@@ -4,7 +4,7 @@
 // fails; the load factor is this run's CPU calibration over the baseline's, never below 1; no baseline fails; the budget
 // fails only on a reference-device run). Expected values come from those rules.
 import { describe, expect, it } from 'vitest';
-import { BUDGET_MS, METRICS, judge, loadFactor, percentile, stats } from '../e2e/perf-gate';
+import { BUDGET_MS, METRICS, OverBudget, judge, loadFactor, needsSecondRun, percentile, secondOpinion, stats, withSecondOpinion } from '../e2e/perf-gate';
 
 const GATE = { enforceBudget: false, requireBaseline: true };
 
@@ -76,5 +76,85 @@ describe('judge', () => {
   });
   it('fails a metric with no samples', () => {
     expect(judge('list', stats([]), { median: 1, p95: 1 }, GATE)).toMatchObject({ ok: false, reason: 'no samples' });
+  });
+});
+
+// P14 review r2 — a load spike on the shared host failed unchanged code (Electron openCached median 87.9 ms over a
+// limit of 78.9 ms at load average 61; Chromium searchComplex 60.3 ms over 53.4 ms; one 50 ms action feedback): every one
+// passed on its rerun. Other load only adds time, so a timing failure gets one second run; it fails only when the
+// second run fails too. A real regression of the code (2× under the same load) fails both runs.
+describe('second opinion for timing failures', () => {
+  const s = (median: number) => ({ n: 20, median, p95: median, max: median });
+  const base = { median: 16.8, p95: 17.9 };
+  const run = (openCached: number, list = 19) => [
+    judge('list', s(list), { median: 19.1, p95: 20.3 }, { ...GATE, loadFactor: 2.2 }),
+    judge('openCached', s(openCached), base, { ...GATE, loadFactor: 2.2 }),
+  ];
+
+  it('the P14 Electron spike: over the limit in the first run, within it in the second → the metric passes', () => {
+    const first = run(87.9);
+    expect(first[1]).toMatchObject({ ok: false, regressionLimit: 78.9 });
+    expect(needsSecondRun(first)).toBe(true);
+    const out = secondOpinion(first, run(16.9));
+    expect(out.map((v) => v.ok)).toEqual([true, true]);
+    expect(out[1]?.median).toBe(16.9);
+    expect(out[1]?.reason).toContain('first run: regression: median 87.9 ms');
+  });
+  it('over the limit in both runs → the metric fails with both runs named', () => {
+    const out = secondOpinion(run(87.9), run(90));
+    expect(out[1]).toMatchObject({ ok: false, median: 90 });
+    expect(out[1]?.reason).toContain('regression: median 90 ms');
+    expect(out[1]?.reason).toContain('first run: regression: median 87.9 ms');
+  });
+  it('a metric that passed in the first run keeps its first verdict, even if the second run is slower', () => {
+    const out = secondOpinion(run(87.9, 19), run(16.9, 200));
+    expect(out[0]).toMatchObject({ ok: true, median: 19 });
+  });
+  it('no second run when every metric passed, or only non-timing failures (no samples, no baseline, enforced budget)', () => {
+    expect(needsSecondRun(run(16.9))).toBe(false);
+    expect(needsSecondRun([judge('list', stats([]), { median: 1, p95: 1 }, GATE)])).toBe(false);
+    expect(needsSecondRun([judge('openCached', s(10), undefined, GATE)])).toBe(false);
+    const ref = { enforceBudget: true, requireBaseline: true };
+    expect(needsSecondRun([judge('openHtml', s(150), { median: 100, p95: 120 }, ref)])).toBe(false);
+  });
+  it('a non-timing failure is never replaced by the second run', () => {
+    const noBaseline = judge('openCached', s(10), undefined, GATE);
+    const out = secondOpinion([noBaseline], [judge('openCached', s(10), base, GATE)]);
+    expect(out[0]).toEqual(noBaseline);
+  });
+  it('without a second run the first verdicts stand', () => {
+    const first = run(87.9);
+    expect(secondOpinion(first, null)).toEqual(first);
+  });
+
+  it('withSecondOpinion: over budget once → a second attempt that passes is enough', async () => {
+    const attempts: number[] = [];
+    const retried: string[] = [];
+    await withSecondOpinion(async (n) => {
+      attempts.push(n);
+      if (n === 1) throw new OverBudget('archive: 61.2 ms ≥ 50 ms');
+    }, (e) => retried.push(e.message));
+    expect(attempts).toEqual([1, 2]);
+    expect(retried).toEqual(['archive: 61.2 ms ≥ 50 ms']);
+  });
+  it('withSecondOpinion: over budget twice → fails with the second attempt\'s error', async () => {
+    await expect(withSecondOpinion(async (n) => {
+      throw new OverBudget(`attempt ${n} over`);
+    })).rejects.toThrow('attempt 2 over');
+  });
+  it('withSecondOpinion: any other failure fails at once, without a second attempt', async () => {
+    const attempts: number[] = [];
+    await expect(withSecondOpinion(async (n) => {
+      attempts.push(n);
+      throw new Error('outbox mismatch');
+    })).rejects.toThrow('outbox mismatch');
+    expect(attempts).toEqual([1]);
+  });
+  it('withSecondOpinion: a first attempt within budget runs once', async () => {
+    const attempts: number[] = [];
+    await withSecondOpinion(async (n) => {
+      attempts.push(n);
+    });
+    expect(attempts).toEqual([1]);
   });
 });

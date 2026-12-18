@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-17 — P16.10, P14.01, P12.11, P10.11
+> Last updated: 2026-12-18 — P17.03, P16.10, P14.01, P12.11
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -40,7 +40,7 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
 
 | Item | Default |
 |---|---|
-| Event replay | 7–30 days |
+| Event replay | 7–30 days (webhook outbox: 30 days, `towhom_webhook_prune`, P14.22) |
 | Redacted logs | 7–30 days |
 | Audit | 90 days (longer for organizations by policy) |
 | Backups | 30 days |
@@ -51,8 +51,26 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
 - **Export and deletion request (P12.11, `service::privacy`):** `POST /v1/privacy/export` reads the caller's profile,
   memberships, granted accounts, consent records, live sessions and BYOK metadata; `DELETE /v1/me` (step-up) inserts
   one `deletion_jobs` row (`target_kind = 'user'`, the request organization, one open request per user and
-  organization), revokes every session of the user and answers `complete_by` = `requested_at` + 30 days. The erase
-  runner and the full E08 lifecycle are P17.03.
+  organization), revokes every session of the user and answers `complete_by` = `requested_at` + 30 days.
+- **Pending deletion and the erase runner (P17.03, `service::privacy`, migration `20261218120000_account_erase`).**
+  An accepted request makes the user `deleting`: `towhom_auth_resolve_access` and sign-in admit only `active` users,
+  so every token and a new sign-in are refused. KR44 ([ADR-0015](../adr/0015-retention-deletion-backup-region.md)):
+  the owner of a team organization with another `invited`, `active` or `suspended` member gets `409 owner_of_team`.
+  `Service::run_account_deletions` claims open user requests (`towhom_deletion_claim`, cross-tenant, owned by the
+  NOLOGIN role `towhom_eraser`; a `running` request untouched for 15 minutes is claimed again) and per membership
+  (`towhom_erase_memberships`) either erases the organization whole (personal, or no other member: every mailbox
+  account disconnected with its cascade, every other tenant row deleted, tombstoned or revoked, the organization
+  tombstoned) or removes only the membership (the P14.21 removal holdings, per-member rows, devices, membership
+  tombstone). BYOK keys go through the vault. `towhom_erase_finish` deletes the consent records, tombstones the user
+  with its OIDC identity replaced (the identity can sign up again as a new account) and completes every open
+  request; audited `privacy.deletion.complete`. Kept: billing (`subscriptions`, `entitlements`, `credit_ledger`),
+  `audit_events`, `deletion_jobs`; content-free `webhook_events` age out with the outbox retention. If an owner's
+  team has members again at run time the requests become `failed` (audited) for operations and the user is `active`
+  again (signs in, removes the members and asks again), never locked in `deleting`.
+- **Backups and an erase.** A restore re-applies the erase's tombstones, revocations and hard-delete live sets, so no
+  erased user, membership, session, key, mailbox account or organization comes back (E08 test); hard-deleted
+  per-member metadata and consent records of an erased user can come back from a backup older than the erase
+  (attached to a tombstoned user and membership, never reachable) until that backup ages out (30 days).
 
 Privacy lifecycle obligations beyond these defaults are owned by [privacy-compliance.md](../security/privacy-compliance.md).
 
@@ -132,7 +150,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 |---|---|
 | organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status; a personal organization has exactly one membership, role owner (trigger) |
 | users | id, primary identity (OIDC `identity_issuer` + `identity_subject`, unique; never an email address), status, locale; global, not tenant-owned |
-| account_standing | user_id (PK, references users), verified_at, risk_hold_at: the free-tier abuse controls' verification and risk-hold signals (P15.08); global like users; RLS: a user reads only its own row; `towhom_app` has `SELECT` only (no self-verification) |
+| account_standing | user_id (PK, references users), verified_at, risk_hold_at: the free-tier abuse controls' verification and risk-hold signals (P15.08); global like users; RLS: a user reads only its own row; `towhom_app` has `SELECT` only (no self-verification); written only by the audited operator function `towhom_operator_set_account_standing` (P15.10) |
 | memberships | organization_id, user_id, role, status (`invited` grants nothing until accepted; `removed` is a status, never a tombstone), invited_by_membership_id (FK in the tenant, P14.01); unique (org, user); the invitee reads only their own open invitations through `towhom_user_invitations()` (SECURITY DEFINER, [ADR-0026](../adr/0026-membership-invitations-by-product-user-id.md)) |
 | teams / team_members | organization_id, name / organization_id, team_id, membership_id, role; unique (team, membership) |
 | idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc (encrypted, client secret included), status |
@@ -165,6 +183,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
 | operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key); send (P8.09): action `send`, draft_id, provider_ref = draft copy, send_state, due_at, attempts; reconcile (P8 review r2/r3): message_id_hash + message_id_key_version (keyed hash of the submitted draft's Message-ID), sent_checked_at + sent_checked_folders (pre-submission Sent check) |
 | provider_drafts | mailbox_account_id, created_by_membership_id, provider_key, revision; the provider draft reference, **no content** (P8.09) |
+| sender_aliases | mailbox_account_id, address_enc (field ciphertext), address_hash + hash_key_version (keyed `sender-alias` lookup), status (unverified/verified/failed; `verified_at` iff verified), created_by_membership_id, revision, tombstone; live (account, address_hash) unique; declared IMAP/SMTP From aliases (P12.21, [ADR-0027](../adr/0027-from-aliases-store-and-verification.md)) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
 | snoozes / followups | user_id, message_id or thread_id, due_at, state, notified_at (P12.04) |
 | working_hours | user_id, time_zone, days (bitmask, Monday = bit 0), start_minute, end_minute (P12.04) |
@@ -301,6 +320,7 @@ Implemented by [`backend/migrations/20261209000012_send_state.up.sql`](../../bac
 
 - `provider_drafts`: the provider key of a draft's current copy, the composing membership (composite tenant FK) and the optimistic `revision`; cascade with the account, forced RLS, `towhom_app` read/write. Never the draft's content (I-06).
 - `operation_dedupe` action `send`: `draft_id` (composite tenant FK, cascade), `provider_ref` (the copy being sent), `send_state` (§8.5 codes), `due_at`, `attempts`; the shape check requires draft, copy and requesting membership for a send and keeps message actions as before. `operation_dedupe_one_live_send_idx` (unique `draft_id` where the send is not `cancelled` / `permanent` / `provider_draft`) allows one live or possibly delivered send per draft; `operation_dedupe_send_due_idx` serves the due scan. Migration `20261209000015_send_reconcile` adds `message_id_hash` / `message_id_key_version` (keyed `message-id` hash of the submitted draft's own `Message-ID`; never the id) and `submitted_at`; `20261209000016_send_sent_check` replaces `submitted_at` with `sent_checked_at` (database time before the provider check) and `sent_checked_folders` (the Sent folders checked), all set together and only when the provider confirmed right before the submission that no Sent folder held that Message-ID (000016 clears hashes recorded without that check); `operation_dedupe_send_reconcile_idx` serves the Sent reconciliation of `accepted` / `unknown_outcome` sends.
+- P12.21 ([`20261217220000_sender_aliases.up.sql`](../../backend/migrations/20261217220000_sender_aliases.up.sql), [ADR-0027](../adr/0027-from-aliases-store-and-verification.md)): `sender_aliases` holds an IMAP/SMTP account's declared From aliases, the address field-encrypted and found by a keyed hash; composite tenant FKs to the account (cascade) and the declaring membership, forced RLS, `towhom_app` select/insert/update (removal is a tombstone). JMAP identities are never stored.
 - P8.10 ([`20261209000013_scheduled_send.up.sql`](../../backend/migrations/20261209000013_scheduled_send.up.sql)): `scheduled_for` (the time the user chose; NULL for an immediate send; only sends carry it and `scheduled` requires it) stays through pause and retry so downgrade/revocation/disconnect cancels exactly the scheduled sends; the due index also covers `scheduled`.
 
 ### Audit trail and operator access
@@ -310,7 +330,7 @@ Implemented by [`backend/migrations/20261209000008_audit_operator.up.sql`](../..
 - **Writer:** `audit::record` inserts one `audit_events` row in the caller's tenant transaction, so the event commits or rolls back with the action and RLS keeps it in the caller's organization (another tenant or no tenant → refused). Fields are the §9.3 set: actor (`user` / `agent` / `automation` / `system`, ID NULL only for system), action, target, outcome, policy version, approval, request ID, time; the ID is a UUIDv7 of the event time.
 - **Codes only (I-06):** `action` matches `[a-z][a-z0-9_.-]{0,127}`, `target_ref` is `<kind>:<uuid>`, `request_id` matches `[A-Za-z0-9._:-]{1,128}`; checked in Rust and by SQL checks, so no writer can put a subject, address or prompt in a row.
 - **Append-only:** trigger `towhom_append_only` rejects every `UPDATE` (owner included); `towhom_app` has `SELECT, INSERT` only, so it cannot update, delete or truncate. Retention purge is an owner-role `DELETE` (not yet built).
-- **Operator access:** support tooling logs in as a member of NOLOGIN `towhom_operator` (`audit::OPERATOR_ROLE`), which holds **no table privilege** (harness `role_violations` fails any) and may only execute `towhom_operator_account_health(operator, organization, ticket, now)`. That SECURITY DEFINER function (owner NOLOGIN `towhom_operator_access`: column-limited `SELECT` on organizations, users, mailbox_accounts, sync_states, job_dead_letters; `INSERT` on audit_events; `operator_access` policies) returns per account: preset, protocol, connection state, `disabled_at`, latest `last_ok_at`, dead-letter count — never the address, capabilities, cursors, secrets or any message row. Each call writes `operator.account_health` (actor `user` = the operator's ToWhom user, target `organization:<id>`, ticket as `request_id`) into that organization's own trail: `allowed`, or `denied` with no data when the operator is not an active user. Unknown organization or malformed ticket → error, nothing written. `towhom_app` cannot execute it.
+- **Operator access:** support tooling logs in as a member of NOLOGIN `towhom_operator` (`audit::OPERATOR_ROLE`), which holds **no table privilege** (harness `role_violations` fails any) and may only execute `towhom_operator_account_health(operator, organization, ticket, now)`. That SECURITY DEFINER function (owner NOLOGIN `towhom_operator_access`: column-limited `SELECT` on organizations, users, mailbox_accounts, sync_states, job_dead_letters; `INSERT` on audit_events; `operator_access` policies) returns per account: preset, protocol, connection state, `disabled_at`, latest `last_ok_at`, dead-letter count — never the address, capabilities, cursors, secrets or any message row. Each call writes `operator.account_health` (actor `user` = the operator's ToWhom user, target `organization:<id>`, ticket as `request_id`) into that organization's own trail: `allowed`, or `denied` with no data when the operator is not an active user. Unknown organization or malformed ticket → error, nothing written. `towhom_app` cannot execute it. **Account standing (P15.10):** `towhom_operator` may also execute `towhom_operator_set_account_standing(operator, user, change, ticket, now)` (same owner; `operator_access` policies and `SELECT, INSERT, UPDATE` on account_standing, column `SELECT` on memberships (organization_id, user_id) and organizations.kind): `verify` / `unverify` set or clear `verified_at`, `hold` / `release` set or clear `risk_hold_at` (a repeated verify or hold keeps the first time); returns only (allowed, verified_at, risk_hold_at). Each call writes `operator.account_verify` / `operator.account_unverify` / `operator.risk_hold` / `operator.risk_release` (target `user:<id>`, ticket as `request_id`) into the user's personal organization's trail: `allowed`, or `denied` with nothing changed when the operator is not an active user or targets itself. Unknown, deleted or personal-organization-less user, unknown change or malformed ticket → error, nothing written.
 
 ### Field encryption and keyed lookup
 

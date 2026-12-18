@@ -5,6 +5,7 @@
 // command without a shortcut (it stays in the palette), "Restore default" and "Restore all defaults" undo remaps.
 // Every change is handed to `onChange` with the full bindings; the workspace stores the remaps on the device.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { trapTab } from '../../design/focusTrap';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
@@ -60,9 +61,10 @@ export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutS
     setStatus({ kind: 'saved', command, chord });
   };
   const record = (command: CommandId, e: KeyboardEvent<HTMLButtonElement>) => {
-    // the recording button owns the keyboard: nothing reaches the workspace shortcuts or the dialog
-    e.stopPropagation();
+    // Tab leaves the recording button through the dialog's focus trap (P17.07); every other key is the recording
+    // button's: nothing reaches the workspace shortcuts or the dialog
     if (e.key === 'Tab') return;
+    e.stopPropagation();
     e.preventDefault();
     if (e.key === 'Escape') {
       setRecording(null);
@@ -76,6 +78,7 @@ export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutS
     else setStatus({ kind: 'refused', check, chord });
   };
   const onDialogKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (trapTab(e, e.currentTarget)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();

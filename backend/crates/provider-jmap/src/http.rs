@@ -47,6 +47,16 @@ impl TlsTrust {
         }
     }
 
+    /// Whether Mozilla's public root store is part of this trust.
+    pub fn trusts_public_roots(&self) -> bool {
+        self.webpki_roots
+    }
+
+    /// The roots trusted besides (or, with [`Self::only`], instead of) the public store.
+    pub fn extra_roots(&self) -> &[CertificateDer<'static>] {
+        &self.extra_roots
+    }
+
     /// Adds an operator-supplied root (DER).
     pub fn with_root(mut self, root: CertificateDer<'static>) -> Self {
         self.extra_roots.push(root);

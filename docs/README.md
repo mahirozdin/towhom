@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-13 — P12.09
+> Last updated: 2026-12-18 — P17.07, P17.06
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -84,10 +84,13 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | Can the Rust backend send an encrypted opaque Web Push wake-up to Chromium (FCM) and Firefox (autopush) with its own VAPID key; what do the push services answer (G-07)? | [benchmarks/g07-push.md](benchmarks/g07-push.md) |
 | Which store policies apply to the packaged apps, and how are the five targets packaged and signed locally (unsigned mode, never CI) (G-09)? | [benchmarks/g09-store-signing.md](benchmarks/g09-store-signing.md) |
 | How does the guided Gmail app-password flow handle 2-Step Verification, Advanced Protection and a Workspace admin block, and how is its usability tested with a real person (G-08, MV-02)? | [benchmarks/g08-gmail-app-password.md](benchmarks/g08-gmail-app-password.md) |
+| What do the backend load and chaos suites assert, and what did the metadata API, live sessions, serving runtime, API crash and database outage measure (P17.01)? | [benchmarks/load-and-chaos.md](benchmarks/load-and-chaos.md) |
 | How do capacity and free-tier cost scale; what is the economics model? | [benchmarks/capacity-and-cost.md](benchmarks/capacity-and-cost.md) |
 | Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
 | Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |
+| What does the accessibility audit cover (full axe, keyboard-only, modal focus trap), what did it fix, and which screen-reader scripts does the VoiceOver/TalkBack/NVDA pass (MV-04) follow? | [quality/accessibility-audit.md](quality/accessibility-audit.md) |
 | What is observed, alerted and backed up; what never appears in observability? | [operations/observability.md](operations/observability.md) |
+| What does an operator do when an alert fires? | [operations/runbooks.md](operations/runbooks.md) |
 
 ## Development
 

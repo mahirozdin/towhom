@@ -12,7 +12,7 @@ import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AccountDeletion, ByokKey } from '../../generated/api';
 import {
-  type AccountDataSource, type ByokProblem, type ByokSource, DELETION_DEADLINE_DAYS, byokInputValid, byokProblem,
+  type AccountDataSource, type ByokProblem, type ByokSource, type DeletionOutcome, DELETION_DEADLINE_DAYS, byokInputValid, byokProblem,
   deletionOutcome, downloadText, exportFileName,
 } from './accountData';
 
@@ -147,7 +147,7 @@ type DeleteStep =
   | { readonly step: 'confirm'; readonly understood: boolean }
   | { readonly step: 'working' }
   | { readonly step: 'requested'; readonly result: AccountDeletion }
-  | { readonly step: 'problem'; readonly outcome: 'step_up' | 'failed' };
+  | { readonly step: 'problem'; readonly outcome: Exclude<DeletionOutcome, 'requested'> };
 
 export interface AccountDataProps {
   source: AccountDataSource;

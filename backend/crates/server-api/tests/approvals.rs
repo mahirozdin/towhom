@@ -7,8 +7,8 @@
 //! * an agent never sends on the `mail:send` scope alone (403 without an approval); asking for an approval needs that
 //!   scope (403 without it) and is agents-only (a human gets 403); the request saves the exact content as the next
 //!   draft revision and binds the approval to the payload hash, account, recipients, action and expiry; a stale
-//!   revision or a repeated Idempotency-Key is 409; bad input (no recipient, a blind recipient (P12.01),
-//!   out-of-range expiry) is 400;
+//!   revision or a repeated Idempotency-Key is 409; bad input (no recipient, a blind recipient (P12.01), a rich
+//!   body (P12.20), out-of-range expiry) is 400;
 //! * the exact preview and the decision are first-party only (an agent is 403) and need a send grant on the
 //!   account (a read grantee 403; an ungranted member, another tenant or an unknown approval 404); the preview shows
 //!   exactly the content the agent submitted, and approving needs the payload hash of that preview (another hash 409);
@@ -120,6 +120,9 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
         bcc: None,
         subject: subject.to_owned(),
         body_text: body.to_owned(),
+        body_html: None,
+        inline_parts: None,
+        from: None,
     }
 }
 
@@ -170,6 +173,8 @@ impl Env {
                 None,
                 ORG,
                 &wire::CreateDraftRequest {
+                    attachments: None,
+                    original_message_id: None,
                     draft_id: id.to_owned(),
                     account_id: ACCT_A.to_owned(),
                     content: content(&[], "taslak", "ilk"),
@@ -330,6 +335,13 @@ async fn approval_queue_binds_previews_decides_and_redeems_once() {
     blind.bcc = Some(vec!["gizli@example.test".to_owned()]);
     is(
         &e.request(&sender, "r-bcc", &ask(D1, 1, blind, None)).await,
+        BAD,
+    );
+    // P12.20: an approval binds a plain-text payload; a rich body (not hashed or previewed) is refused.
+    let mut html = exact.clone();
+    html.body_html = Some("<p>başka metin</p>".to_owned());
+    is(
+        &e.request(&sender, "r-html", &ask(D1, 1, html, None)).await,
         BAD,
     );
     is(
@@ -526,6 +538,8 @@ async fn approval_queue_binds_previews_decides_and_redeems_once() {
             None,
             ORG,
             &wire::UpdateDraftRequest {
+                attachments: None,
+                original_message_id: None,
                 base_revision: 2,
                 content: content(&["başka@example.test"], SUBJECT, BODY),
             },
@@ -704,6 +718,8 @@ async fn approval_hashes_are_keyed_per_tenant_and_legacy_rows_still_verify() {
         bcc: p.content.bcc.clone().unwrap_or_default(),
         subject: p.content.subject.clone(),
         body_text: p.content.body_text.clone(),
+        rich: None,
+        from: None,
     };
     let account: MailboxAccountId = ACCT_A.parse().expect("account");
     let draft: DraftId = D1.parse().expect("draft");

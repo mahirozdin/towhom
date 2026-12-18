@@ -88,11 +88,16 @@ fn content(to: &[&str]) -> wire::DraftContent {
         bcc: None,
         subject: "Teklif — ğüşiöç".to_owned(),
         body_text: "Merhaba,\nteklif ektedir.".to_owned(),
+        body_html: None,
+        inline_parts: None,
+        from: None,
     }
 }
 
 fn new_draft(account: &str, draft: &str) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        attachments: None,
+        original_message_id: None,
         draft_id: draft.to_owned(),
         account_id: account.to_owned(),
         content: content(&[]),

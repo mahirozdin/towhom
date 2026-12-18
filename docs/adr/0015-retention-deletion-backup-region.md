@@ -36,6 +36,11 @@ Detail: [data model → data ownership and retention matrix](../architecture/dat
 - **Disconnect and deletion.** Disconnecting a mailbox revokes credentials (secret deleted immediately),
   cancels jobs, deletes its metadata and classification and removes related webhook/agent access. Account
   deletion and export are tested end to end.
+- **[DECISION] Account deletion and organizations (owner decision KR44, P17.03).** A personal organization and a
+  single-member team organization are erased whole, from other organizations only the membership is removed, and
+  the owner of a team organization that still has other active or invited members is refused (`DELETE /v1/me` →
+  `409 owner_of_team`) until they remove them, so nobody else's data is lost (an ownership-transfer path is added
+  when transfer exists).
 - **[PROPOSED] Region and keys.** The official cloud starts in a single EU region; `kms_key_ref` and
   `data_region` columns exist per organization (single region and shared key hierarchy in MVP, see
   [ADR-0010](0010-tenancy-roles-policy-audit.md)).

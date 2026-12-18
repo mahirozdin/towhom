@@ -90,6 +90,51 @@ fn mcp_oauth_needs_the_mcp_server_and_an_https_consent_url() {
             "https://api.örnek.test/mcp/read-only"
         ]
     );
+    // P14 review r1: only loopback proxies are trusted by default; TOWHOM_TRUSTED_PROXIES lists the others.
+    let lan = "192.168.1.20".parse().unwrap();
+    assert!(
+        c.trusted_proxies
+            .iter()
+            .any(|b| b.contains("127.0.0.1".parse().unwrap()))
+    );
+    assert!(
+        c.trusted_proxies
+            .iter()
+            .any(|b| b.contains("::1".parse().unwrap()))
+    );
+    assert!(!c.trusted_proxies.iter().any(|b| b.contains(lan)));
+    let listed = parse_mcp_oauth(
+        env(&[
+            origin,
+            consent,
+            ("TOWHOM_TRUSTED_PROXIES", "172.18.0.0/16, fd00::/8 10.0.0.7"),
+        ]),
+        mcp.as_ref(),
+    )
+    .expect("ok")
+    .expect("served")
+    .trusted_proxies;
+    for (ip, trusted) in [
+        ("172.18.4.5", true),
+        ("172.19.0.1", false),
+        ("fd12::1", true),
+        ("10.0.0.7", true),
+        ("10.0.0.8", false),
+        ("127.0.0.1", false),
+        ("192.168.1.20", false),
+    ] {
+        let ip = ip.parse().unwrap();
+        assert_eq!(listed.iter().any(|b| b.contains(ip)), trusted, "{ip}");
+    }
+    for bad in ["172.18.0.0/33", "proxy.local", "::1/129"] {
+        let err = parse_mcp_oauth(
+            env(&[origin, consent, ("TOWHOM_TRUSTED_PROXIES", bad)]),
+            mcp.as_ref(),
+        )
+        .unwrap_err();
+        assert!(err.contains("TOWHOM_TRUSTED_PROXIES"), "{bad}: {err}");
+        assert!(!err.contains(bad), "{bad}: {err}");
+    }
     // Without the MCP server, or with a non-https or fragment URL, the configuration is refused.
     let err = parse_mcp_oauth(env(&[consent]), None).unwrap_err();
     assert!(err.contains("TOWHOM_MCP_PUBLIC_ORIGIN"), "{err}");

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { HARNESS, SCENARIOS } from './actions-support';
 import { buildHarness, launchShell, shellEnv, virtualDisplay } from './electron-support';
+import { withSecondOpinion } from './perf-gate';
 
 const APP = 'app://towhom';
 /** The test build's backend: a loopback origin nothing listens on (the harness never reaches a backend). */
@@ -39,7 +40,9 @@ test.afterAll(async () => {
 
 for (const s of SCENARIOS) {
   test(`electron: ${s.name}`, async () => {
-    await s.run(win, (query) => `${APP}${HARNESS}${query}`);
+    // an action over its feedback budget gets one fresh second run of the scenario (s.run reloads the harness)
+    await withSecondOpinion(() => s.run(win, (query) => `${APP}${HARNESS}${query}`),
+      (e) => test.info().annotations.push({ type: 'second-run', description: e.message }));
     await expect(win).toHaveURL(new RegExp(`^${APP}${HARNESS}`));
   });
 }

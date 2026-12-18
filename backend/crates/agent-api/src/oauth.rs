@@ -8,7 +8,9 @@
 //!   `iss` in the authorization response, the grantable scopes);
 //! * `POST /oauth/register` — RFC 7591 registration of a public client (`201`, stateless `client_id`);
 //! * `GET /oauth/authorize` — `302` to ToWhom's consent screen, or back to the client with an OAuth error; a bad
-//!   client or redirect URI is `400` and never redirects;
+//!   client or redirect URI is `400` and never redirects; a source over its pending-authorization cap is `429`
+//!   with `Retry-After` (P14.23). The source is the TCP peer ([`request_source`]); `X-Forwarded-For` counts only
+//!   when that peer is a configured reverse proxy (`TOWHOM_TRUSTED_PROXIES`, default loopback only);
 //! * `POST /oauth/token` — `authorization_code` with the PKCE verifier; the answer (`Cache-Control: no-store`)
 //!   carries the agent grant's token once.
 //!
@@ -17,13 +19,16 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{RawQuery, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use std::net::{IpAddr, SocketAddr};
+
+use axum::Extension;
+use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use service::mcp_oauth::{self, AuthorizeRedirect, McpAuthorizeRequest, McpClient};
+use service::mcp_oauth::{self, AuthorizeRedirect, IpBlock, McpAuthorizeRequest, McpClient};
 use service::{Service, ServiceError};
 use tenancy::scopes::{AGENT_SCOPES, HIGH_RISK_SCOPES};
 
@@ -165,10 +170,43 @@ fn single<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
     found.next().is_none().then_some(first.1.as_str())
 }
 
-async fn authorize(State(service): State<Service>, RawQuery(query): RawQuery) -> Response {
-    if service.mcp_oauth_config().is_none() {
-        return StatusCode::NOT_FOUND.into_response();
+/// The client address of a request for per-source limits: the TCP peer, or, when the peer is one of the configured
+/// reverse proxies (`trusted`, `TOWHOM_TRUSTED_PROXIES`), the right-most `X-Forwarded-For` entry (the address that
+/// proxy saw; earlier entries are whatever the client sent). Any other peer — public or a LAN client reaching the
+/// listener directly — never chooses its source with the header. `None` without a peer.
+pub fn request_source(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    trusted: &[IpBlock],
+) -> Option<IpAddr> {
+    let peer = peer?.ip();
+    if !trusted.iter().any(|b| b.contains(peer)) {
+        return Some(peer);
     }
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok());
+    Some(forwarded.unwrap_or(peer))
+}
+
+async fn authorize(
+    State(service): State<Service>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Some(config) = service.mcp_oauth_config() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let source = request_source(
+        peer.map(|Extension(ConnectInfo(a))| a),
+        &headers,
+        &config.trusted_proxies,
+    );
     let params = form(query.unwrap_or_default().as_bytes());
     let get = |n: &str| single(&params, n).map(str::to_owned);
     let request = McpAuthorizeRequest {
@@ -180,6 +218,7 @@ async fn authorize(State(service): State<Service>, RawQuery(query): RawQuery) ->
         state: get("state"),
         scope: get("scope"),
         resource: get("resource"),
+        source,
     };
     match service.begin_mcp_authorization(&request) {
         Ok(AuthorizeRedirect::Consent(to) | AuthorizeRedirect::Refused(to)) => {
@@ -196,6 +235,16 @@ async fn authorize(State(service): State<Service>, RawQuery(query): RawQuery) ->
         }
         Err(ServiceError::BadRequest(why)) => {
             oauth_error(StatusCode::BAD_REQUEST, "invalid_request", why)
+        }
+        Err(ServiceError::RateLimited { retry_after_s }) => {
+            let mut res = oauth_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "temporarily_unavailable",
+                "too many pending authorizations from this address; try again later",
+            );
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_s));
+            res
         }
         Err(e) => oauth_error(
             StatusCode::SERVICE_UNAVAILABLE,

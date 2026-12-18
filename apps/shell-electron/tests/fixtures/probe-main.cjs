@@ -3,6 +3,7 @@
 // profile directory, then probes what the running shell enforces from the page's side and the main process's side,
 // prints one `SHELL_PROBE <json>` line and exits. Not shipped (the packaged entry is src/main.cjs).
 'use strict';
+const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow } = require('electron');
 const { startShell } = require('../../src/shell.cjs');
@@ -68,6 +69,39 @@ startShell({
   await page(`document.body.insertAdjacentHTML('beforeend', '<webview src="https://example.invalid/"></webview>'); 1`);
   await delay(300);
   out.webviewAttached = wc.mainFrame.framesInSubtree.some((f) => /example\.invalid/.test(f.url));
+  // Server admission (P16 review r1): the page's own CSP, read from the served document.
+  const connectSrc = () => page(`(() => {
+    const p = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+    return p.split(';').map((d) => d.trim().split(/\\s+/)).find((d) => d[0] === 'connect-src').slice(1);
+  })()`);
+  const reload = async () => {
+    const done = new Promise((r) => wc.once('did-finish-load', r));
+    wc.reload();
+    await done;
+  };
+  const admission = {};
+  admission.before = await connectSrc();
+  admission.refused = await page(`window.towhomShell.admitServer('http://mail.example.org').then(() => 'accepted', (e) => String(e.message))`);
+  admission.first = await page(`window.towhomShell.admitServer('https://mail.example.org:8443')`);
+  await reload();
+  admission.after = await connectSrc();
+  admission.again = await page(`window.towhomShell.admitServer('https://mail.example.org:8443')`);
+  // P16 review r2: what a restart serves is the profile file; a check that has not passed is not written there
+  const kept = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(process.env.PROBE_USER_DATA, 'server-origin.json'), 'utf8')).origin;
+    } catch {
+      return null;
+    }
+  };
+  admission.uncommitted = kept();
+  await page(`window.towhomShell.commitServer('https://mail.example.org:8443')`);
+  admission.committed = kept();
+  admission.official = await page(`window.towhomShell.admitServer('')`);
+  await page(`window.towhomShell.commitServer('')`);
+  await reload();
+  admission.cleared = await connectSrc();
+  out.admission = admission;
   process.stdout.write('SHELL_PROBE ' + JSON.stringify(out) + '\n');
   app.exit(0);
 }, fail);

@@ -91,13 +91,21 @@ docker compose -f infra/compose/compose.yaml logs migrate | grep TOWHOM_BOOTSTRA
 Start order: `postgres` healthy → `decision-model` (verifies the pinned model files, exits 0) and `migrate`
 (one-shot, below) → `api` healthy and `worker` → `proxy`. The stack is checked statically by
 `infra/scripts/test_compose.py` (in `gates:test`) and booted from scratch by `bash infra/compose/boot-test.sh`.
+The fresh self-host e2e (P16.04, step 6 of `verify:smoke`) runs `bash infra/compose/e2e/run.sh`: this compose plus the
+test overlay `infra/compose/e2e/compose.e2e.yaml` (a test OpenID Connect provider and a Stalwart with a test-CA
+certificate, configured only through the settings below: `TOWHOM_OIDC_*` + `TOWHOM_OIDC_CA_FILE`,
+`TOWHOM_MAIL_CA_FILE`, `TOWHOM_EGRESS_PRIVATE_ALLOW` = the egress subnet, and `TOWHOM_CORS_ORIGINS=app://towhom` set as
+an operator sets it, in the environment `check-config.py` validates and the production compose forwards); the
+official web client and the Electron shell sign in (the first one with the bootstrap code), connect Stalwart, read
+the seeded message and send one each, which is then found in the mailbox over IMAPS (static checks:
+`infra/scripts/test_selfhost_e2e.py`).
 
 | Requirement | How the compose meets it |
 |---|---|
 | Pinned digests | Third-party images (`postgres`, Caddy, the Node/Rust/Debian build bases) are pinned by tag and digest; the ToWhom images default to the local build (`docker compose build` → `towhom-*:local`), a release deployment names them by digest (`TOWHOM_*_IMAGE=…@sha256:…`; a release lists its digests in `IMAGES` and signs them in its provenance, [release contents](distribution.md#release-contents)) |
 | One-shot migrations | `migrate` runs `towhom-migrate` as the owner; `api` and `worker` wait for `service_completed_successfully` |
 | Health/readiness probes | `postgres` (`pg_isready`), `api` (`GET /health` over bash `/dev/tcp`, the image has no HTTP client), `proxy` (`:8081/healthz`, unpublished); the worker has no port (restart policy) |
-| TLS reverse proxy | Caddy obtains the certificate for `TOWHOM_DOMAIN` (ACME; `localhost` gets its internal CA), redirects HTTP, strips `/api` (the web client's same-origin backend prefix) and proxies everything to `api` |
+| TLS reverse proxy | Caddy obtains the certificate for `TOWHOM_DOMAIN` (ACME; `localhost` gets its internal CA), redirects HTTP, strips `/api` (the web client's same-origin backend prefix) and proxies everything to `api`; it sets `X-Forwarded-For` to the client address, which the API trusts only from a peer listed in `TOWHOM_TRUSTED_PROXIES` (default loopback only; per-source limits such as the MCP authorize cap); another proxy in front must do the same and be listed |
 | Secret files | `init-secrets.sh` writes random values (directory `0700`, files `0644` for the container uids); mounted at `/run/secrets/*` and read through the `*_FILE` variables. Back them up with the database: without `kek`/`field_roots` the vault cannot be decrypted |
 | Resource limits | CPU, memory and pid limits per service (`TOWHOM_*_CPUS`, `TOWHOM_*_MEMORY`) |
 | Non-root containers | `towhom-*` images run as uid 65532, PostgreSQL as 999; every service has a read-only root file system, `cap_drop: ALL`, `no-new-privileges` |
@@ -114,7 +122,9 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 [`infra/compose/config.schema.json`](../../infra/compose/config.schema.json) (JSON Schema 2020-12) is the
 machine-readable schema of every setting the production compose reads from `infra/compose/.env` (the `TOWHOM_*`
 variables of `compose.yaml`, with the compose defaults), including which sign-in and MCP settings need each other,
-plus the secret files that must exist (`x-towhom-secret-files`). `python3 infra/compose/check-config.py [--env-file
+plus the secret files that must exist (`x-towhom-secret-files`); `TOWHOM_EGRESS_PRIVATE_ALLOW` is parsed entry by
+entry exactly as the api and worker parse it (`x-towhom-format: cidr-list`: prefix at most 32/128, host bits zero), so
+a list they would refuse at start is refused here. `python3 infra/compose/check-config.py [--env-file
 FILE]` checks the env file overridden by the shell environment (Compose's precedence; an empty value is unset)
 before start: an unknown `TOWHOM_*` name (typo), a malformed value, a partial sign-in/MCP configuration or a missing
 or empty secret file exits 2 with one line per problem, naming the variable or file, never its value. The boot test
@@ -165,19 +175,23 @@ or `TOWHOM_BACKUP_KEY_FILE`; output is counts only.
 |---|---|
 | `keygen --out FILE` | New 256-bit backup key (64 hex digits, mode 0600). Keep it outside the database host and its backups; a key file readable by group or others is refused. |
 | `create --out FILE` | Full backup at one `REPEATABLE READ` snapshot: every `public` table (metadata, vault rows still sealed under the KEK, billing), sequence states, schema version and the replay set. Needs a superuser or `BYPASSRLS` role (forced RLS would hide tenant rows; refused, never partial). |
-| `tombstones --out FILE` | Replay set only: `deleted_at` tombstones, revocations (`revoked_at` + `revoke_reason`, `disabled_at` + `connection_state`) and the live ID sets of `mailbox_accounts`, `provider_secrets`, `byok_secrets`, `webhook_endpoints`. Small; run it often (more often than `create`). |
+| `tombstones --out FILE` | Replay set only: `deleted_at` tombstones, revocations (`revoked_at` + `revoke_reason`, `disabled_at` + `connection_state`) the live ID sets of `mailbox_accounts`, `provider_secrets`, `byok_secrets`, `webhook_endpoints`, and every `deletion_jobs` row (P17.04). Small; run it often (more often than `create`). |
 | `inspect --in FILE` | Authenticates the whole file and prints its summary, without a database. |
-| `restore --in FILE [--replay FILE]…` | Superuser, into a fresh database: migrates it to the backup's schema version (the release that wrote the backup), refuses any non-empty table, loads with triggers paused, then re-applies each newer replay set with triggers on: tombstones and revocations are set again, and accounts, credentials, BYOK keys and webhook endpoints a newer live set no longer lists are deleted again (accounts with the disconnect cascade, endpoints with their delivery log). A replay set older than the backup is refused. One transaction: a failure leaves the target empty. |
-| `verify --replay FILE` | Checks a restored database against a replay set: no deleted row live, no revoked row active, no hard-deleted ID back. |
+| `restore --in FILE [--replay FILE]…` | Superuser, into a fresh database: migrates it to the backup's schema version (the release that wrote the backup), refuses any non-empty table, loads with triggers paused, then re-applies each newer replay set with triggers on: tombstones and revocations are set again, and accounts, credentials, BYOK keys and webhook endpoints a newer live set no longer lists are deleted again (accounts with the disconnect cascade, endpoints with their delivery log); a deletion request made after the backup is inserted again with its original ID and request time (a user's request in an organization the backup lacks goes into one the restored user still belongs to, personal first) and a restored open request takes the newer state, so a restore never loses an erase a user asked for. A replay set older than the backup is refused. One transaction: a failure leaves the target empty. |
+| `verify --replay FILE` | Checks a restored database against a replay set: no deleted row live, no revoked row active, no hard-deleted ID back, no deletion request lost. |
 
 Files: 48-byte header (magic, version, kind, key ID, nonce prefix), then XChaCha20-Poly1305 chunks of ≤ 1 MiB
 bound to the header, their position and a last-chunk flag: a wrong key, any flipped, reordered, dropped or appended
 chunk and truncation fail before anything is applied. Files are written through `<out>.partial` and never overwrite.
 
-Drill: [`infra/deployment/backup_drill.sh`](../../infra/deployment/backup_drill.sh) (`SOURCE_DATABASE_URL`,
-`SCRATCH_DATABASE_URL`, `TOWHOM_BACKUP_KEY_FILE`, optional `BACKUP_FILE`) restores a backup into a scratch database,
-re-applies the source's current replay set, runs `verify` and prints the elapsed time; tested end to end by
-`backend/bin/api/tests/backup_drill.rs`. Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
+Restore-with-purge drill: [`infra/deployment/backup_drill.sh`](../../infra/deployment/backup_drill.sh)
+(`SOURCE_DATABASE_URL`, `SCRATCH_DATABASE_URL`, `TOWHOM_BACKUP_KEY_FILE`, optional `BACKUP_FILE`,
+`DRILL_RPO_TARGET_S` default 3600, `DRILL_RTO_TARGET_S` default 14400) exports the source's current replay set,
+restores the backup into a scratch database with it and runs `verify`. It measures RPO (replay capture − backup
+capture: what restoring this backup loses, deletions excepted) and RTO (inspect + restore + replay + verify), prints
+`drill rpo_ms=… rto_ms=…` and fails (exit 1) when either misses its target, so drilling the latest scheduled backup
+also checks the backup interval. Tested end to end by `backend/bin/api/tests/backup_drill.rs` and the P17.04 drill
+`tests/drill/restore_purge.rs` (backup → delete a user → restore → purge re-applied). Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
 the operator's.
 
 ## API process configuration
@@ -204,20 +218,22 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
 | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The instance's own Web Push identity (P16.05): a PKCS#8 PEM P-256 secret file and the operator contact (`mailto:` or `https:`), both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
 | `TOWHOM_WEB_ROOT` | Directory of the built web client (holds `index.html`; set in the `towhom-backend` image). Set → every `GET`/`HEAD` no API route answers is served from it: files with their type and `nosniff`, `/assets/*` cached immutably, extension-less paths get `index.html`; API paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`) keep the JSON `404`; traversal, hidden files and symlinks out of the root are refused (P16.01, [`web.rs`](../../backend/crates/server-api/src/web.rs)). Unset → API only |
-| `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
+| `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), and the desktop app's renderer origin `app://towhom` (exactly, P16.04: list it so the desktop app reaches this server), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403`. The production compose forwards it to `api`; `check-config.py` checks each entry as the api parses it |
 | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
 | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
-| `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (no fragment); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
+| `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client, `https://<web client>/mcp/consent` (no fragment; the web server answers that path with the app like every other route, P14.19); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
+| `TOWHOM_TRUSTED_PROXIES` | With `TOWHOM_MCP_CONSENT_URL`: the reverse proxies in front of the API, as addresses or CIDR blocks (spaces or commas), whose right-most `X-Forwarded-For` entry is the source of `/oauth/authorize` for its per-source cap; unset → loopback only. Any other peer, a private-network one included, is its own source, so list the proxy's address or network (for a container proxy, its Docker network) (P14 review r1) |
 | `TOWHOM_MCP_TOKEN_FILE`, `TOWHOM_MCP_TOKEN` | `towhom-api mcp-stdio` only (local stdio bridge, P14.12): the `mcp` agent token, as a secret file (preferred) or value, exactly one; the command needs the same database variables as the API process |
 | `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
 | `TOWHOM_OIDC_REDIRECT_URI` | The backend's exact registered callback, `https://<api>/v1/auth/callback` |
 | `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` | `true` when the provider sends RFC 9207 `iss` (default `false`) |
+| `TOWHOM_OIDC_CA_FILE` | Optional PEM file of the operator's CA certificates for an identity provider behind a private CA (token endpoint and JWKS URI); added to the public roots — see [private certificate authorities](#private-certificate-authorities) |
 | `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
 | `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
-| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy |
+| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW`, `TOWHOM_MAIL_CA_FILE` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy, private-network allow list and mail-server CA file (also trusted by the JMAP autodiscovery probe) |
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
 | `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
@@ -242,7 +258,9 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 | `TOWHOM_KEK_FILE` | Required. Secret file of the vault key-encryption roots, `v<version> = <hex>` per line, highest version current |
 | `TOWHOM_FIELD_ROOTS_FILE` | Required. Secret file of the field-encryption roots, same format (≥ 32 bytes each) |
 | `TOWHOM_WORKER_ID` | Required. Lease owner name `[a-z0-9_.-]{1,64}`, unique per process |
-| `TOWHOM_EGRESS` | `self_hosted` (default; private provider hosts allowed) or `official_cloud` (public addresses only) |
+| `TOWHOM_EGRESS` | `self_hosted` (default) or `official_cloud` (public addresses only). Self-hosted opens no private network by itself: a provider host on a private address is refused by the SSRF guard until its network is listed in `TOWHOM_EGRESS_PRIVATE_ALLOW` |
+| `TOWHOM_EGRESS_PRIVATE_ALLOW` | Self-hosted only (refused with `official_cloud`; P16.16): CIDRs, spaces or commas, whose private addresses provider hosts may sit on — e.g. the compose network or a LAN mail server (`172.16.0.0/12`, `192.168.10.0/24`). Only addresses inside a listed network open; metadata, unspecified and multicast addresses stay refused whatever is listed. The API process reads the same value for its provider connections and autodiscovery |
+| `TOWHOM_MAIL_CA_FILE` | Optional PEM file of the operator's CA certificates for IMAP, SMTP and JMAP servers behind a private CA (P16.17); added to the public roots — see [private certificate authorities](#private-certificate-authorities). The API process reads the same file |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
 | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The same Web Push identity as the API process (P10.13), both or neither. Set → the worker delivers wake-ups (due reminders; important new mail once a decision model is bound) through the Web Push sender; unset → nothing is pushed and due reminders wait. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
@@ -251,6 +269,21 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 Servers of per-server presets (Stalwart, Thundermail, Other) are not process configuration: each account stores
 its own, named at connect (P8.25; [sync](../architecture/sync.md#sync-worker-wiring-p814)). A configuration error
 exits 2, an unreachable database 1; messages name the variable, never its value.
+
+### Private certificate authorities
+
+A self-hosted mail server or identity provider often presents a certificate from the operator's own CA. Point
+`TOWHOM_MAIL_CA_FILE` (API process and worker: every IMAP, SMTP and JMAP connection and the JMAP autodiscovery probe)
+and `TOWHOM_OIDC_CA_FILE` (API process: the sign-in token endpoint and JWKS URI) at a PEM file holding one or more
+`CERTIFICATE` blocks (P16.17). The certificates are **added** to Mozilla's public roots, never replacing them: public
+providers keep verifying, the certificate name is still checked, and a server signed by any other CA is still refused.
+There is no plaintext or "accept any certificate" mode. A file that cannot be read, is larger than 1 MiB, is not PEM,
+holds no certificate, holds a private key or any other block, or holds a certificate that is not a usable CA stops the
+process at start with an error naming the variable (never the path or content). Remote content from mail (image proxy,
+one-click unsubscribe) never trusts these roots. The production compose does not mount the files: add them in a
+compose override, for example a read-only volume `./ca/mail-ca.pem:/etc/towhom/mail-ca.pem:ro` on `api` and `worker`
+with `TOWHOM_MAIL_CA_FILE: /etc/towhom/mail-ca.pem` in their environment. A mail server on a private address also needs
+its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
 
 ## Official apps with a custom server address
 
@@ -270,7 +303,14 @@ exits 2, an unreachable database 1; messages name the variable, never its value.
   serving its own minor or the previous one.
 - Implementation (P16.03): the allowlist is `TOWHOM_CORS_ORIGINS` ([API process configuration](#api-process-configuration));
   E03 runs in `apps/client/tests/custom-server.test.tsx` (egress spy over every network primitive of the page) and
-  `backend/crates/server-api/tests/custom_server.rs`.
+  `backend/crates/server-api/tests/custom_server.rs`. P16.04 runs the official apps against a fresh stack
+  (`infra/compose/e2e/run.sh`, above): the official desktop build (nothing about the server built in) enters the
+  server address and calls it from `app://towhom`. Desktop (P16 review r1): before the handshake the client asks the
+  shell to admit the chosen origin (IPC `server:admit`, `apps/shell-electron/src/serverOrigin.cjs`); the main process
+  accepts only an exact `https` origin (plain `http` only on loopback), keeps it in the profile directory and adds it,
+  over `https` and `wss` and nothing else, to `connect-src` of the `index.html` it serves; the page reloads once and
+  checks the server by itself. One admitted origin at a time; choosing the official backend drops it. A shipped
+  mobile build's `connect-src` still lists only its build-time backend (TODO P16.21).
 - Anyone may also build the client with their own bundle ID, push credentials and OAuth clients, within the
   [license](licensing.md).
 

@@ -46,6 +46,7 @@ pub mod actions;
 pub mod agents;
 pub mod ai_requests;
 pub mod ai_search;
+pub mod aliases;
 pub mod approvals;
 pub mod automations;
 pub mod backfill;
@@ -53,10 +54,12 @@ pub mod byok;
 pub mod context;
 pub mod credits;
 pub mod discovery;
+pub mod draft_parts;
 pub mod drafts;
 pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod mail_read;
 pub mod mailbox_oauth;
 pub mod mcp_oauth;
 pub mod memberships;
@@ -148,6 +151,9 @@ pub enum ServiceError {
     /// The free-tier abuse controls refuse the account: unverified or under a risk hold (403 `scope_required`,
     /// P15.08); the detail is a static message.
     AccountRestricted(&'static str),
+    /// The caller owns a team organization that still has other (active or invited) members: account deletion is
+    /// refused until they are removed (409 `owner_of_team`, owner decision KR44; P17.03).
+    OwnerOfTeam,
 }
 
 impl ServiceError {
@@ -176,6 +182,7 @@ impl ServiceError {
             Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
             Self::NeedsPermission => ApiErrorCode::NeedsPermission,
             Self::AccountRestricted(_) => ApiErrorCode::ScopeRequired,
+            Self::OwnerOfTeam => ApiErrorCode::OwnerOfTeam,
         }
     }
 
@@ -218,6 +225,9 @@ impl ServiceError {
                 "Continuing needs permission to send the context to another provider or model"
             }
             Self::AccountRestricted(detail) => detail,
+            Self::OwnerOfTeam => {
+                "You own a team organization with other members; remove them before deleting your account"
+            }
         }
     }
 }

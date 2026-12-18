@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Command palette dialog (P12.03, UX-06; matching in palette.ts). A modal dialog with one combobox: typing narrows
 // the list, ArrowUp/ArrowDown (Home/End) move the active entry (aria-activedescendant, the focus stays in the field),
-// Enter or a click runs it and closes, Escape closes. Focus returns to where it was when the palette opened. Each
+// Enter or a click runs it and closes, Escape closes; Tab stays inside the dialog (P17.07). Focus returns to where it
+// was when the palette opened. Each
 // entry shows its shortcut as the platform writes it.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { trapTab } from '../../design/focusTrap';
 import { useT } from '../../i18n/I18nProvider';
 import { type PaletteCommand, filterCommands } from './palette';
 import { type Bindings, type KeyPlatform, formatChord } from './shortcuts';
@@ -61,6 +63,7 @@ export function CommandPalette({ commands, bindings, keys, onClose }: CommandPal
     <div className="command-palette-backdrop" data-palette="open" onClick={(e) => e.target === e.currentTarget && onClose()}
       style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'flex', justifyContent: 'center', alignItems: 'flex-start', paddingTop: '12vh' }}>
       <div className="command-palette" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
+        onKeyDown={(e) => trapTab(e, e.currentTarget)}
         style={{ width: 'min(36rem, 92vw)', background: 'var(--color-surface, Canvas)', color: 'var(--color-text, CanvasText)' }}>
         <h2 id={`${id}-title`} className="command-palette-title">{t('commands.palette.title')}</h2>
         <input ref={input} type="text" role="combobox" className="command-palette-input" value={query} dir="auto"

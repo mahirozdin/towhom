@@ -17,33 +17,56 @@
 // backend's draft endpoints and a connection, the provider draft (src/composer/autosave.ts); offline the local draft
 // and the pending send cover it. Bcc (P12.01): an "Add Bcc" control opens the Bcc field (open from the start when
 // the draft already has blind recipients); its addresses go to the backend draft as `bcc` and count in the send
-// review's external check. Threading headers, rich text, attachments and From aliases (owner decision KR39) are
-// P12.18–P12.21 (docs/todo/open-detail.md).
+// review's external check. P12.18: a reply or forward names its original (`originalMessageId`, kept with the draft)
+// so the backend writes `In-Reply-To` / `References`. Rich text, attachments and From aliases (owner decision KR39)
+// are P12.19–P12.21 (docs/todo/open-detail.md).
 // P12.10 schedule send (UX-09, docs/architecture/sync.md "Scheduled send"): with `schedule` the composer offers
 // "Send later": the start of working hours when now is outside them, tomorrow and next week at the start of the
 // working day (src/composer/schedule.ts), or a custom future time. The chosen time goes with the queued draft as
 // `send_at`; a scheduled send has no Undo Send hold, it waits for its time and stays cancellable (here until the
 // backend took it, then in the Scheduled view). Until the backend has it the send waits on this device: the
 // composer and the Scheduled view say it is waiting for sync (`waiting_for_sync`).
-import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from 'react';
+// P12.19 attachments (src/composer/attachments.ts): "Attach files" adds files (each at most 25 MiB, sealed with the
+// local draft until it is sent, so offline drafts keep them); each can be removed while editing. A forward lists the
+// original's attachments, all kept at first; the user chooses which to keep (the backend copies those from the
+// original). Their sizes count in the message size estimate against the mailbox limit.
+// P12.21 From aliases (owner decision KR39, ADR-0027): with `senders` the composer loads the account's sender
+// addresses and, when there is more than its own, shows a From picker with the usable ones only (the own address
+// first; a JMAP identity or an IMAP/SMTP alias verified once in Settings). The pick is kept with the draft as `from`;
+// the own address is the default and is sent as no `from` at all.
+// P12.20 rich text (ADR-0004, src/composer/{lexicalEditor,richText,content}.ts): a "Rich text / Plain text" switch per
+// draft (plain by default; a reopened rich draft opens rich). Rich text is the Lexical editor (its own chunk, loaded on
+// first use) behind the paste policy; pasted raster images become `cid:` inline parts kept with the draft. The draft
+// saves the composed HTML (the document, then the signature and quoted history in their own blocks outside the
+// editable document) as `html`, its plain-text alternative as `body` and the referenced images as `inline`; the
+// backend writes `multipart/alternative`. Switching to plain text keeps the text and drops the formatting.
+import { type ClipboardEvent, type FormEvent, type MutableRefObject, useEffect, useRef, useState } from 'react';
+import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
+import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
 import { type OriginalAddresses, type SendReview, replyAllRecipients, sendReview } from '../../composer/guards';
-import { sanitizePlainPaste } from '../../composer/paste';
+import { type PasteResult, inlineForSend, outgoingHtml, sanitizePlainPaste } from '../../composer/paste';
 import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, autosaveProviderDraft } from '../../composer/autosave';
 import {
   type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
 } from '../../composer/reply';
 import { type SuggestedSendTime, sendTimeSuggestions } from '../../composer/schedule';
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
+import { attachFile, attachmentSizes } from '../../composer/attachments';
 import { customTime } from '../reminders/reminderTime';
 import type { WorkingHoursView } from '../../sync/reminders';
+import type { SenderAddress } from '../../generated/api';
+import { type SenderChoices, fromChoices } from '../settings/senderAliases';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
+import { newDraftId } from '../../composer/draftId';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
-import { type DraftProblem, type LocalDraft, checkDraft, holdRunning, parseRecipients } from '../../store/drafts';
+import {
+  type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, holdRunning, parseRecipients,
+} from '../../store/drafts';
 import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } from '../../store/mailbox';
 
 export interface ComposerFields {
@@ -53,6 +76,10 @@ export interface ComposerFields {
   bcc?: string;
   subject: string;
   body: string;
+  /** P12.20: the rich editor's document (outgoing HTML, without signature and quote); absent = plain text. */
+  html?: string;
+  /** P12.21: the From address picked (absent = the account's own address). */
+  from?: string;
 }
 
 export type ComposerStatus =
@@ -106,6 +133,101 @@ export interface ComposerViewProps {
   autosave?: AutosaveNote | null;
   /** P12.10: Send later — the suggested times, the chosen one (null = send now) and its change. */
   schedule?: ComposerSchedule;
+  /** P12.19: the draft's attachments and their changes; omitted = no attachment controls. */
+  attachments?: ComposerAttachments;
+  /** P12.20: rich text (the format switch and the editor); omitted = plain text only. */
+  rich?: ComposerRich;
+  /** P12.21: the usable From addresses, the account's own first; the picker shows when there is more than one. */
+  senders?: readonly SenderAddress[];
+}
+
+export type RichNotice = 'remoteDropped' | 'imageRefused' | 'missingImage';
+
+export interface ComposerRich {
+  /** Whether the draft is rich text. */
+  on: boolean;
+  /** The document the editor shows (a new version replaces it). */
+  doc: { html: string; version: number };
+  inline: Readonly<Record<string, string>>;
+  notice: RichNotice | null;
+  onToggle(on: boolean): void;
+  onHtml(html: string): void;
+  onInline(parts: Record<string, string>, report: PasteResult): void;
+  handle?: MutableRefObject<RichEditorHandle | null>;
+  load?: () => Promise<LexicalModule>;
+  options?: RichEditorProps['options'];
+}
+
+/** "Rich text" / "Plain text" for the draft (P12.20). */
+function FormatSwitch({ on, disabled, onToggle }: { on: boolean; disabled: boolean; onToggle(on: boolean): void }) {
+  const t = useT();
+  return (
+    <div role="group" aria-label={t('mail.compose.format')} className="composer-format" data-part="format">
+      <button type="button" data-action="format-plain" aria-pressed={!on} disabled={disabled} onClick={() => on && onToggle(false)}>
+        {t('mail.compose.format.plain')}
+      </button>
+      <button type="button" data-action="format-rich" aria-pressed={on} disabled={disabled} onClick={() => !on && onToggle(true)}>
+        {t('mail.compose.format.rich')}
+      </button>
+    </div>
+  );
+}
+
+export interface ComposerAttachments {
+  list: readonly DraftAttachment[];
+  /** A forward's original attachments the user may keep (by section number). */
+  original?: readonly { partId: string; filename: string; mimeType: string; size: number }[];
+  onAdd(files: readonly File[]): void;
+  onRemove(key: string): void;
+  onKeepOriginal(partId: string, keep: boolean): void;
+}
+
+/** Attach files, the attached ones (removable) and a forward's original attachments to keep (P12.19). */
+function AttachmentControls({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
+  const t = useT();
+  const input = useRef<HTMLInputElement>(null);
+  const kept = new Set(a.list.flatMap((x) => (x.original !== undefined ? [x.original] : [])));
+  const files = a.list.filter((x) => x.original === undefined);
+  return (
+    <fieldset className="composer-attachments" data-part="attachments">
+      <legend>{t('mail.compose.attachments')}</legend>
+      {a.original?.length ? (
+        <ul className="composer-attachments-original" aria-label={t('mail.compose.attachments.original')}>
+          {a.original.map((o) => (
+            <li key={o.partId}>
+              <label>
+                <input type="checkbox" data-original-part={o.partId} checked={kept.has(o.partId)} disabled={locked}
+                  onChange={(e) => a.onKeepOriginal(o.partId, e.currentTarget.checked)} />
+                <span dir="auto">{o.filename}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(o.size) })}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {files.length ? (
+        <ul className="composer-attachments-files">
+          {files.map((f) => (
+            <li key={f.key} data-attachment={f.key}>
+              <span dir="auto">{f.name}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(f.size) })}</span>
+              <button type="button" data-action="remove-attachment" disabled={locked} onClick={() => a.onRemove(f.key)}
+                aria-label={t('mail.compose.attachments.remove', { name: f.name })}>
+                {t('mail.compose.attachments.removeShort')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <input ref={input} id="composer-attach" type="file" multiple hidden disabled={locked}
+        onChange={(e) => {
+          const picked = Array.from(e.currentTarget.files ?? []);
+          e.currentTarget.value = '';
+          if (picked.length) a.onAdd(picked);
+        }} />
+      <button type="button" data-action="attach" disabled={locked} onClick={() => input.current?.click()}>
+        {t('mail.compose.attachments.add')}
+      </button>
+    </fieldset>
+  );
 }
 
 export interface ComposerSchedule {
@@ -207,7 +329,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, senders,
 }: ComposerViewProps) {
   const t = useT();
   const time = useTimeText();
@@ -243,6 +365,25 @@ export function ComposerView({
   return (
     <form className="composer" aria-labelledby="composer-title" data-composer={status.step} onSubmit={submit} noValidate>
       <h2 id="composer-title">{t(TITLE[mode])}</h2>
+      {senders && (senders.length > 1 || (fields.from && senders.length > 0)) ? (
+        <>
+          <label htmlFor="composer-from">{t('mail.compose.from')}</label>
+          <select id="composer-from" disabled={locked} value={fields.from ?? ''}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              const { from: _drop, ...rest } = fields;
+              void _drop;
+              onChange(v ? { ...rest, from: v } : rest);
+            }}>
+            {senders.map((s, i) => (
+              <option key={s.address} value={i === 0 ? '' : s.address}>{s.name ? `${s.name} <${s.address}>` : s.address}</option>
+            ))}
+            {fields.from && !senders.some((s) => s.address.toLowerCase() === fields.from?.toLowerCase()) ? (
+              <option value={fields.from}>{fields.from}</option>
+            ) : null}
+          </select>
+        </>
+      ) : null}
       <label htmlFor="composer-to">{t('mail.compose.to')}</label>
       <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
       <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
@@ -259,8 +400,18 @@ export function ComposerView({
       )}
       <label htmlFor="composer-subject">{t('mail.compose.subject')}</label>
       <input id="composer-subject" type="text" {...field('subject')} />
-      <label htmlFor="composer-body">{t('mail.compose.body')}</label>
-      <textarea id="composer-body" rows={12} {...field('body')} onPaste={pasteBody} />
+      <label id="composer-body-label" htmlFor="composer-body">{t('mail.compose.body')}</label>
+      {rich ? <FormatSwitch on={rich.on} disabled={locked || busy} onToggle={rich.onToggle} /> : null}
+      {rich?.on ? (
+        <RichTextArea doc={rich.doc} inline={rich.inline} readOnly={locked} labelledBy="composer-body-label"
+          onChange={rich.onHtml} onInline={rich.onInline}
+          {...(rich.handle ? { handleRef: rich.handle } : {})} {...(rich.load ? { load: rich.load } : {})}
+          {...(rich.options ? { options: rich.options } : {})} />
+      ) : (
+        <textarea id="composer-body" rows={12} {...field('body')} onPaste={pasteBody} />
+      )}
+      {rich?.notice ? <p role="status" data-rich-notice={rich.notice}>{t(`mail.compose.rich.${rich.notice}`)}</p> : null}
+      {attachments ? <AttachmentControls a={attachments} locked={locked} /> : null}
       {signature ? (
         <details className="composer-signature" data-part="signature">
           <summary>{t('mail.compose.signature')}</summary>
@@ -331,6 +482,7 @@ export interface ComposerProps {
   initial?: Partial<ComposerFields>;
   /** P13.06: the AI panel over the draft; omitted = no AI. */
   ai?: AiSource;
+  /** ID source for a new draft and its attachments; default a UUIDv7 (backend IDs are UUIDv7, P16.04). */
   newId?: () => string;
   /** The send left the Undo Send hold (the runtime may dispatch it now). */
   onQueued?(draft: LocalDraft): void;
@@ -358,11 +510,23 @@ export interface ComposerProps {
    * no send-time choice. `now` is the clock (tests).
    */
   schedule?: { hours: WorkingHoursView | null; now?: () => Date };
+  /** P12.20: the rich editor's loader and options (tests); omitted = the Lexical chunk with its defaults. */
+  richEditor?: { load?: () => Promise<LexicalModule>; options?: RichEditorProps['options'] };
+  /** P12.21: the account's sender addresses (`createSenderAliasSource`); omitted = From is the own address. */
+  senders?: SenderChoices;
 }
 
-const fieldsOf = (d?: LocalDraft): ComposerFields =>
-  d ? { to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body }
-    : { to: '', cc: '', bcc: '', subject: '', body: '' };
+const fieldsOf = (d?: LocalDraft): ComposerFields => {
+  if (!d) return { to: '', cc: '', bcc: '', subject: '', body: '' };
+  const base = {
+    to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body,
+    ...(d.from ? { from: d.from } : {}),
+  };
+  if (d.html === undefined) return base;
+  // A reopened rich draft: the editable document only; its signature and quoted history stay outside it.
+  const html = splitComposed(d.html).html;
+  return { ...base, html, body: htmlToText(html) };
+};
 
 function replyFields(original: OriginalAddresses, own: readonly string[]): Pick<ComposerFields, 'to' | 'cc'> {
   const r = replyAllRecipients(original, own);
@@ -385,8 +549,9 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 }
 
 export function Composer({
-  store, accountId, draft, initial, ai, newId = () => crypto.randomUUID(), onQueued, own: ownProp, replyAllOf, messageLimitBytes,
+  store, accountId, draft, initial, ai, newId = newDraftId, onQueued, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
+  richEditor, senders,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
@@ -432,6 +597,21 @@ export function Composer({
   const [status, setStatus] = useState<ComposerStatus>(() => startStatus(draft));
   const [sendAt, setSendAt] = useState<Date | null>(null);
   const clock = schedule?.now ?? (() => new Date());
+  // P12.19: a reopened draft keeps its attachments; a new forward starts with every original attachment kept.
+  const originalFiles = reply?.mode === 'forward' && !draft ? reply.original.attachments ?? [] : [];
+  const [attachments, setAttachments] = useState<DraftAttachment[] | undefined>(() => {
+    if (draft) return draft.attachments;
+    if (!originalFiles.length) return undefined;
+    return originalFiles.map((o) => ({ key: `original-${o.partId}`, name: o.filename, type: o.mimeType, size: o.size, original: o.partId }));
+  });
+  const [offered] = useState(originalFiles);
+  // P12.20 rich text: what a reopened rich draft saved after its document (signature, quoted history), the inline
+  // images by Content-ID, the document the editor shows, and the editor handle (flushed before a save or send).
+  const [richTail, setRichTail] = useState(() => (draft?.html !== undefined ? splitComposed(draft.html).tail : ''));
+  const [inline, setInline] = useState<Record<string, string>>(() => ({ ...(draft?.inline ?? {}) }));
+  const [richDoc, setRichDoc] = useState(() => ({ html: fields.html ?? '', version: 0 }));
+  const [richNotice, setRichNotice] = useState<RichNotice | null>(null);
+  const richHandle = useRef<RichEditorHandle | null>(null);
 
   useEffect(() => {
     if (ownProp) return;
@@ -451,6 +631,15 @@ export function Composer({
       live = false;
     };
   }, [store, accountId, ownProp, replyAllOf, reply]);
+
+  // P12.21: the From choices of this account (usable addresses only; a failed load leaves the own address).
+  const [fromList, setFromList] = useState<SenderAddress[] | null>(null);
+  useEffect(() => {
+    if (!senders || !accountId) return;
+    const ctl = new AbortController();
+    senders.list(accountId, ctl.signal).then((l) => setFromList(fromChoices(l.addresses)), () => undefined);
+    return () => ctl.abort();
+  }, [senders, accountId]);
 
   useEffect(() => {
     if (signatureProp !== undefined || !signatureOn) return;
@@ -498,24 +687,60 @@ export function Composer({
     return () => clearInterval(h);
   }, [until]);
 
+  // A new document for the rich editor (switch to rich, AI apply or undo): the editor shows it, the fields follow it.
+  const showRich = (html: string) => setRichDoc((d) => ({ html, version: d.version + 1 }));
+  const setBody = (body: string) => {
+    setFields((f) => {
+      if (f.html === undefined) return { ...f, body };
+      const html = textToHtml(body);
+      showRich(html);
+      return { ...f, body, html };
+    });
+  };
   const applyAi = (a: AiApply) => {
     if (a.kind !== 'replace_draft') return;
     setUndoBody(a.previous);
-    setFields((f) => ({ ...f, body: a.body }));
+    setBody(a.body);
     setStatus({ step: 'editing' });
   };
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const editing = status.step === 'editing';
-  const latest = useRef({ fields, signature, editing });
+  const latest = useRef({ fields, signature, editing, attachments, inline, richTail });
   useEffect(() => {
-    latest.current = { fields, signature, editing };
+    latest.current = { fields, signature, editing, attachments, inline, richTail };
   });
-  // The saved body: the user's text, then (new messages) the signature, then the quoted history.
-  const bodyOf = (f: ComposerFields) => (signatureOn || quote
-    ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body);
+  // The saved body: the user's text, then (new messages) the signature, then the quoted history. A reopened rich draft
+  // keeps what it saved after its document (P12.20).
+  const bodyOf = (f: ComposerFields) => {
+    if (f.html !== undefined && richTail) return composeBody({ text: f.body, quote: htmlToText(richTail) });
+    return signatureOn || quote ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body;
+  };
+  // P12.20: the composed HTML of a rich draft (document, then signature and quoted history outside it).
+  // Event handlers and the autosave timer pass the latest tail and images (latest.current), a render its state.
+  const htmlOf = (f: ComposerFields, tail: string): string | undefined => {
+    if (f.html === undefined) return undefined;
+    return tail ? outgoingHtml(f.html + tail) : composeHtml({ html: f.html, ...(signatureOn ? { signature } : {}), quote });
+  };
+  const richOf = (
+    f: ComposerFields, tail: string, images: Readonly<Record<string, string>>,
+  ): { html?: string; inline?: Record<string, string> } => {
+    const html = htmlOf(f, tail);
+    if (html === undefined) return {};
+    const { parts } = inlineForSend(html, images);
+    return { html, ...(Object.keys(parts).length ? { inline: parts } : {}) };
+  };
+  // The fields with the rich editor's pending change applied (before a save or send).
+  const current = (): ComposerFields => {
+    if (fields.html === undefined) return fields;
+    const html = richHandle.current?.flush();
+    return html == null ? fields : { ...fields, html, body: htmlToText(html) };
+  };
+  // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
+  const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
   const inputOf = (f: ComposerFields) => ({
-    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
-    subject: f.subject, body: bodyOf(f),
+    draftId, accountId, ...(f.from ? { from: f.from } : {}), to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
+    subject: f.subject, body: bodyOf(f), ...richOf(f, latest.current.richTail, latest.current.inline), ...(originalMessageId ? { originalMessageId } : {}),
+    ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
   const persistSignature = () => {
@@ -524,13 +749,17 @@ export function Composer({
     savedSignature.current = clean;
     void store.call('setSetting', signatureSetting(accountId), clean).catch(() => undefined);
   };
-  const save = () => {
+  const save = (f: ComposerFields = current()) => {
     persistSignature();
-    return saveDraft(store, inputOf(fields));
+    return saveDraft(store, inputOf(f));
   };
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
-      const bytes = estimateMessageBytes({ subject: fields.subject, text: bodyOf(fields) });
+      const r = richOf(fields, richTail, inline);
+      const bytes = estimateMessageBytes({
+        subject: fields.subject, text: bodyOf(fields), ...(r.html !== undefined ? { html: r.html } : {}),
+        ...(r.inline ? { inline: r.inline } : {}), attachments: attachmentSizes(attachments),
+      });
       return { state: sizeState(bytes, messageLimitBytes), bytes, limit: messageLimitBytes };
     })()
     : null;
@@ -586,6 +815,15 @@ export function Composer({
           ...(src.online ? { online: src.online() } : {}),
         });
         providerRevision.current = r.revision;
+        // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
+        const placed = r.attachments;
+        if (placed) {
+          const at = new Map(placed.map((a) => [a.key, a.part] as const));
+          setAttachments((cur) => cur?.map((a) => {
+            const part = at.get(a.key);
+            return part ? { ...a, part } : a;
+          }));
+        }
         if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
         setAutosaveNote(r.outcome);
       }, () => {
@@ -594,7 +832,7 @@ export function Composer({
     }, autosaveDelayMs);
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store]);
+  }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store, attachments, inline]);
 
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
   const schedNow = clock();
@@ -603,6 +841,7 @@ export function Composer({
     <ComposerView
       fields={fields}
       status={status}
+      {...(fromList ? { senders: fromList } : {})}
       {...(schedule ? {
         schedule: {
           suggestions: sendTimeSuggestions(schedNow, schedule.hours),
@@ -615,7 +854,81 @@ export function Composer({
         },
       } : {})}
       mode={reply?.mode ?? 'new'}
-      quote={quote}
+      quote={richTail ? htmlToText(richTail) : quote}
+      rich={{
+        on: fields.html !== undefined,
+        doc: richDoc,
+        inline,
+        notice: richNotice,
+        handle: richHandle,
+        ...(richEditor?.load ? { load: richEditor.load } : {}),
+        ...(richEditor?.options ? { options: richEditor.options } : {}),
+        onToggle: (on) => {
+          dirty.current = true;
+          setRichNotice(null);
+          setStatus({ step: 'editing' });
+          if (on) {
+            const html = textToHtml(fields.body);
+            showRich(html);
+            setFields((f) => ({ ...f, html }));
+            return;
+          }
+          // Back to plain text: the text stays (a reopened draft's signature and quote become part of it).
+          const html = richHandle.current?.flush() ?? fields.html ?? '';
+          const text = htmlToText(html);
+          const body = richTail ? composeBody({ text, quote: htmlToText(richTail) }) : text;
+          setRichTail('');
+          setFields((f) => {
+            const { html: _drop, ...rest } = f;
+            void _drop;
+            return { ...rest, body };
+          });
+        },
+        onHtml: (html) => {
+          dirty.current = true;
+          setUndoBody(null);
+          setFields((f) => (f.html === undefined ? f : { ...f, html, body: htmlToText(html) }));
+          setStatus((s) => (s.step === 'saved' || s.step === 'undone' || s.step === 'error' ? { step: 'editing' } : s));
+        },
+        onInline: (parts, report) => {
+          if (Object.keys(parts).length) {
+            dirty.current = true;
+            setInline((cur) => ({ ...cur, ...parts }));
+          }
+          setRichNotice(report.remoteDropped ? 'remoteDropped' : report.imagesRefused ? 'imageRefused' : null);
+        },
+      }}
+      attachments={{
+        list: attachments ?? [],
+        ...(offered.length ? { original: offered } : {}),
+        onAdd: (files) => {
+          Promise.all(files.map((f) => attachFile(f, newId()))).then((added) => {
+            const next = checkAttachments([...(latest.current.attachments ?? []), ...added]);
+            dirty.current = true;
+            setAttachments(next);
+            setStatus({ step: 'editing' });
+          }).catch((e: unknown) => {
+            setStatus({ step: 'error', problem: e instanceof DraftError ? e.problem : 'bad_attachment' });
+          });
+        },
+        onRemove: (key) => {
+          dirty.current = true;
+          setAttachments((cur) => cur?.filter((a) => a.key !== key));
+          setStatus({ step: 'editing' });
+        },
+        onKeepOriginal: (partId, keep) => {
+          const o = offered.find((x) => x.partId === partId);
+          if (!o) return;
+          dirty.current = true;
+          setAttachments((cur) => {
+            const rest = (cur ?? []).filter((a) => a.original !== partId);
+            return keep
+              ? [...rest, { key: `original-${partId}`, name: o.filename, type: o.mimeType, size: o.size, original: partId }]
+              : rest;
+          });
+          setStatus({ step: 'editing' });
+        },
+      }}
       autosave={autosaveNote}
       {...(signatureOn ? {
         signature: {
@@ -647,8 +960,16 @@ export function Composer({
       }}
       onSend={() => {
         if (size?.state === 'over') return;
+        const f = current();
+        const html = htmlOf(f, richTail);
+        // An image the document shows but the draft does not hold is refused before anything is queued.
+        if (html !== undefined && inlineForSend(html, inline).missing.length) {
+          setRichNotice('missingImage');
+          setStatus({ step: 'error', problem: 'bad_attachment' });
+          return;
+        }
         setStatus({ step: 'saving' });
-        save().then(() => {
+        save(f).then(() => {
           const review = sendReview({
             to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
           }, {
@@ -678,7 +999,7 @@ export function Composer({
         <button type="button" data-action="ai-toggle" aria-expanded={aiOpen} onClick={() => setAiOpen((o) => !o)}>{t('ai.open')}</button>
         {undoBody !== null ? (
           <button type="button" data-action="ai-undo" onClick={() => {
-            setFields((f) => ({ ...f, body: undoBody }));
+            setBody(undoBody);
             setUndoBody(null);
           }}>{t('ai.undo')}</button>
         ) : null}

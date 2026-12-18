@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Provisioning of the fresh self-host e2e's Stalwart (P16.04, infra/compose/e2e/run.sh). Synthetic data only (I-15).
+
+  provision.py wait      ADMIN_URL                       admin HTTP answers
+  provision.py bootstrap ADMIN_URL                       leave bootstrap mode: domain towhom.test, no ACME, no DKIM
+  provision.py accounts  ADMIN_URL CERT_PEM KEY_PEM      the test-CA certificate and the users alice and bob
+  provision.py seed      IMAP_PORT CA_PEM SUBJECT TOKEN  one message in alice's INBOX over IMAPS (verified chain)
+  provision.py find      IMAP_PORT CA_PEM SUBJECT        exit 0 when alice's INBOX holds a message with SUBJECT
+
+Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password). The calls are the ones the
+provider contract suites make (backend/crates/provider-imap/tests/stalwart_contract.rs). Stalwart applies the first two
+steps after a restart, which run.sh does in between.
+"""
+import base64
+import imaplib
+import json
+import os
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+from email.message import EmailMessage
+from email.utils import format_datetime, make_msgid
+from datetime import datetime, timezone
+
+DOMAIN = 'towhom.test'
+HOST = 'mail.towhom.test'
+USER = f'alice@{DOMAIN}'
+
+
+def admin_call(url: str, method_calls: list) -> list:
+    auth = base64.b64encode(os.environ['STALWART_ADMIN'].encode()).decode()
+    body = json.dumps({'using': ['urn:ietf:params:jmap:core', 'urn:stalwart:jmap'], 'methodCalls': method_calls}).encode()
+    req = urllib.request.Request(f'{url}/jmap/', data=body, method='POST', headers={
+        'Authorization': f'Basic {auth}', 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        responses = json.load(r).get('methodResponses', [])
+    for r in responses:
+        if r[0] == 'error' or 'notCreated' in r[1] and r[1]['notCreated'] or 'notUpdated' in r[1] and r[1]['notUpdated']:
+            sys.exit(f'stalwart refused {r}')
+    return responses
+
+
+def wait(url: str) -> None:
+    auth = base64.b64encode(os.environ['STALWART_ADMIN'].encode()).decode()
+    end = time.monotonic() + 90
+    while time.monotonic() < end:
+        try:
+            req = urllib.request.Request(f'{url}/jmap/session', headers={'Authorization': f'Basic {auth}'})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                if r.status == 200:
+                    return
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.5)
+    sys.exit('stalwart admin HTTP did not come up within 90 s')
+
+
+def bootstrap(url: str) -> None:
+    admin_call(url, [['x:Bootstrap/set', {'accountId': 'x', 'update': {'singleton': {
+        'defaultHostname': HOST, 'defaultDomain': DOMAIN, 'requestTlsCertificate': False, 'generateDkimKeys': False}}}, '0']])
+
+
+def accounts(url: str, cert_pem: str, key_pem: str) -> None:
+    domains = admin_call(url, [['x:Domain/get', {'accountId': 'x'}, '0']])
+    domain_id = next(d['id'] for d in domains[0][1]['list'] if d['name'] == DOMAIN)
+    password = os.environ['E2E_MAIL_PASSWORD']
+    user = lambda name: {'@type': 'User', 'name': name, 'domainId': domain_id,  # noqa: E731
+                         'credentials': {'0': {'@type': 'Password', 'secret': password}}, 'roles': {'@type': 'User'}}
+    admin_call(url, [
+        ['x:Certificate/set', {'accountId': 'x', 'create': {'c1': {
+            'certificate': {'@type': 'Text', 'value': open(cert_pem).read()},
+            'privateKey': {'@type': 'Text', 'secret': open(key_pem).read()}}}}, '0'],
+        ['x:Account/set', {'accountId': 'x', 'create': {'u1': user('alice')}}, '1'],
+        ['x:Account/set', {'accountId': 'x', 'create': {'u2': user('bob')}}, '2'],
+    ])
+
+
+def imap(port: str, ca_pem: str) -> imaplib.IMAP4_SSL:
+    # The chain must verify against the run's test CA; the name is mail.towhom.test, reached through a loopback port.
+    ctx = ssl.create_default_context(cafile=ca_pem)
+    ctx.check_hostname = False
+    end = time.monotonic() + 60
+    while True:
+        try:
+            conn = imaplib.IMAP4_SSL('127.0.0.1', int(port), ssl_context=ctx, timeout=10)
+            conn.login(USER, os.environ['E2E_MAIL_PASSWORD'])
+            return conn
+        except (OSError, imaplib.IMAP4.error, ssl.SSLError):
+            if time.monotonic() > end:
+                raise
+            time.sleep(1)
+
+
+def seed(port: str, ca_pem: str, subject: str, token: str) -> None:
+    msg = EmailMessage()
+    msg['From'] = f'Bora Kaya <bob@{DOMAIN}>'
+    msg['To'] = f'Ayşe Yılmaz <{USER}>'
+    msg['Subject'] = subject
+    msg['Date'] = format_datetime(datetime.now(timezone.utc))
+    msg['Message-ID'] = make_msgid(domain=DOMAIN)
+    msg.set_content(f'Merhaba Ayşe,\nkendi sunucumuzdan ilk mesaj: {token}.\nGörüşmek üzere, Bora\n')
+    conn = imap(port, ca_pem)
+    typ, _ = conn.append('INBOX', None, None, msg.as_bytes())
+    conn.logout()
+    if typ != 'OK':
+        sys.exit(f'IMAP APPEND answered {typ}')
+
+
+def find(port: str, ca_pem: str, subject: str) -> None:
+    conn = imap(port, ca_pem)
+    conn.select('INBOX', readonly=True)
+    # run.sh passes ASCII subjects (letters, digits, spaces, hyphens): one quoted IMAP string
+    typ, data = conn.search(None, 'SUBJECT', '"' + subject.replace('\\', '').replace('"', '') + '"')
+    conn.logout()
+    sys.exit(0 if typ == 'OK' and data and data[0].split() else 1)
+
+
+if __name__ == '__main__':
+    cmd, args = sys.argv[1], sys.argv[2:]
+    {'wait': wait, 'bootstrap': bootstrap, 'accounts': accounts, 'seed': seed, 'find': find}[cmd](*args)

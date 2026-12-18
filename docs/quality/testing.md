@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-12 — P13.09
+> Last updated: 2026-12-18 — P17.07, P17.05
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -20,6 +20,11 @@ live under `tests/` (`fixtures/`, `provider-contracts/`, `e2e/`, `security/`, `l
 
 Fresh and upgrade migrations, transactional outbox consistency, concurrent credit reservations, RLS
 cross-tenant negative tests (I-09), restore with purge of deleted users.
+
+Restore with purge (P16.02, P17.04): `backend/crates/storage/tests/backup.rs` (replay of tombstones, revocations,
+hard deletes and deletion requests) and the drill `tests/drill/restore_purge.rs` (`[[test]] drill_restore_purge` of
+`api`: backup → delete a user → `infra/deployment/backup_drill.sh` → purge re-applied, RPO/RTO measured against the
+proposed 1 h / 4 h; [observability → backup and recovery](../operations/observability.md#backup-and-recovery)).
 
 Migration harness (P5.02, `storage` feature `harness`, [`harness.rs`](../../backend/crates/storage/src/harness.rs);
 test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), part of `cargo test`):
@@ -140,6 +145,8 @@ never passes silently. Every test gets its own new database.
   download equal to the upload (and its byte bound), `ifInState` (current applies, stale → `stateMismatch` with
   nothing applied), snapshot on a never-issued and a malformed state for Email/Mailbox/Thread, an EventSource
   `StateChange` after a write whose state is a valid `sinceState`, a wrong password and egress denial (≈ 25 s).
+  `stalwart_jmap_bcc_reaches_only_the_envelope` (P12.18, a second synthetic account) submits a draft with a `Bcc`
+  field through the adapter: delivered to the `To` and the blind recipient, no `Bcc` field on either delivered copy.
   The scripted `tests/scripted.rs` covers what Stalwart cannot show: cross-origin/downgrade/endless redirects,
   `http` and metadata/private discovered URLs, batching by `maxObjectsInGet`/`maxCallsInRequest`, the `limit`
   error, `429` + `Retry-After`, deadlines, `maxConcurrentRequests`, size bounds and split/CRLF EventSource frames.
@@ -165,7 +172,12 @@ second submission of a possibly delivered send, `accepted` ⇒ delivered, cancel
 scheduled sends cancelled. Red once each (mutations, reverted): fence ignored → zombie commit; ambiguous submission
 retried → duplicate send; snapshot sweep off → backend ≠ provider. The client projection follows the documented
 client rules; the TypeScript implementation of them is tested in `apps/client/tests/sync-engine.test.ts`.
-Downgrade/disconnect, two-device draft conflicts and load variants stay with TODO P17.
+Downgrade/disconnect and two-device draft conflicts stay with TODO P17.
+
+**Load and process chaos (P17.01):** `tests/load` (metadata API p95 under concurrent clients, many live sessions,
+decision serving runtime under a background flood) and `tests/chaos` (API SIGKILL and restart with cursor
+continuity, database outage and recovery) are `[[test]]` targets of `api` and `decision-engine`; what they assert
+and their records: [load and chaos](../benchmarks/load-and-chaos.md).
 
 <sub>Blueprint §17.1</sub>
 
@@ -178,6 +190,9 @@ Downgrade/disconnect, two-device draft conflicts and load variants stay with TOD
 - Visual regression for light/dark/RTL/density.
 - Accessibility audits; keyboard-only journeys. Today (P12.08): axe-core in Playwright (`apps/client/e2e/a11y.spec.ts`,
   Chromium in `verify:smoke`) and in jsdom (`apps/client/tests/accessibility.test.tsx`); see [ux.md](../product/ux.md).
+  P17.07 adds the full-coverage, keyboard-only and focus-trap checks (`apps/client/tests/accessibility-audit.test.tsx`,
+  the keyboard-only journey in `a11y.spec.ts`) and the screen-reader scripts of MV-04:
+  [accessibility-audit.md](accessibility-audit.md).
 - IME and large-paste composer tests.
 - Local DB migration.
 - Offline/online transitions.
@@ -249,6 +264,17 @@ The prompt-injection suite is P13.08.
 
 SAST, dependency and secret scanning, tenant and agent scope tests, SSRF/rebinding, webhook replay,
 credential-vault access tests (I-10), log and backup leak scans (I-06), penetration test before GA.
+
+Suite (P17.05, [tests/security](../../tests/security/README.md)): `tests/security/registry.json` maps each of these
+twelve classes (plus "signatures verified") to its evidence — gates (`lockfiles:check`, `vulns:check`,
+`license:audit`, `invariants:check`, `arch:check`), the suite's own scans and the named crate tests — or to its open
+follow-up. Its scans: SAST rules over product sources (TLS verification off, run-time SQL text, sockets outside the
+egress guard, shell commands, weak hashes, library printing, eval, HTML sinks, Electron isolation, `postMessage('*')`)
+with reviewed per-file exceptions, and the INV-SECRETS patterns over every line added in HEAD's history.
+`npm run security:check` (registry + scans) runs in every K2; `npm run security:suite` runs the proofs and then every
+class's evidence (`security.py run`; `--final` for GA fails while a class is pending or manual). Pending: the canary
+scan of a decrypted backup (P17.03); manual: the penetration test (P17.08, M18). Billing webhook signatures are
+proven on the fake vendor until the real vendor adapter (M10).
 
 Product login (P5.07, `cargo test -p auth`): [`auth/tests/oidc.rs`](../../backend/crates/auth/tests/oidc.rs)
 (no database) — RFC 7636 PKCE vector; CSRF (missing, forged, another login's or stale `state`); RFC 9207 mix-up;

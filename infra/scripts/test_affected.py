@@ -14,7 +14,7 @@ import affected  # noqa: E402
 
 DIRS = {'backend/crates/mime': 'mime', 'backend/crates/storage': 'storage', 'backend/crates/service': 'service',
         'backend/bin/api': 'api', 'backend/crates/decision-engine': 'decision-engine',
-        'backend/crates/ai-gateway': 'ai-gateway'}
+        'backend/crates/ai-gateway': 'ai-gateway', 'backend/crates/domain': 'domain'}
 RDEPS = {'storage': {'service'}, 'service': {'api'}, 'mime': {'service'}, 'ai-gateway': {'service'}}
 
 
@@ -27,7 +27,7 @@ def scope(*files):
 
 def test_markdown_only_is_cheap_gates():
     s = scope('TODO.md', 'RUNLOG.md', 'docs/adr/0001-x.md')
-    assert not s['full'] and s['gates'] == {'docs:check', 'invariants:check', 'arch:check'}, s
+    assert not s['full'] and s['gates'] == {'docs:check', 'invariants:check', 'arch:check', 'security:check'}, s
     assert not s['rust'] and not s['rust_all'] and not s['client'], s
     assert affected.classify([], DIRS)['gates'] == set(affected.ALWAYS)  # nothing changed: still the cheap gates
 
@@ -43,6 +43,47 @@ def test_injection_suite_runs_the_ai_gateway_and_its_dependents():
     # P13.08: the red-team cases are read by ai-gateway's injection_suite test; a case change re-runs it.
     s = scope('tests/injection-suite/cases.json')
     assert not s['full'] and s['rust'] == {'ai-gateway', 'service', 'api'} and not s['client'], s
+
+
+def test_load_and_chaos_suites_run_their_owner_packages():
+    # P17.01: tests/load and tests/chaos are [[test]] targets of api and decision-engine; a change re-runs them.
+    s = scope('tests/load/api.rs')
+    assert not s['full'] and s['rust'] == {'api', 'decision-engine'} and not s['client'], s
+    s = scope('tests/chaos/api.rs')
+    assert not s['full'] and s['rust'] == {'api'}, s
+    # P17.04: the restore-with-purge drill is a [[test]] of api.
+    s = scope('tests/drill/restore_purge.rs')
+    assert not s['full'] and s['rust'] == {'api'}, s
+
+
+def test_security_suite_runs_its_proofs_and_check():
+    # P17.05: tests/security holds the suite's registry, runner and proofs (Python): a change runs the proofs in
+    # gates:test; security:check (SAST, secret history, registry) is always on; its evidence is the owning crates'.
+    s = scope('tests/security/registry.json', 'tests/security/security.py')
+    assert not s['full'] and {'gates:test', 'security:check'} <= s['gates'] and not s['rust'] and not s['client'], s
+    assert 'security:check' in scope('README.md')['gates']
+
+
+def test_suite_table_matches_the_real_cargo_declarations():
+    # P17.01 drift guard: every [[test]] a backend Cargo.toml declares under tests/load or tests/chaos belongs to a
+    # package SUITE_DIRS lists for that directory, and each suite file resolves to its declared target.
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+    found = 0
+    for suite, owners in affected.SUITE_DIRS.items():
+        for f in sorted(os.listdir(os.path.join(root, suite))):
+            if not f.endswith('.rs'):
+                continue
+            targets = affected.suite_tests(root, suite + f)
+            assert targets, f'{suite}{f}: no [[test]] target runs it'
+            for d, name in targets:
+                found += 1
+                assert any(d in o for o in affected.SUITE_DIRS.values()), (f, d)
+            exact = [t for t in targets if t[1] == suite.split('/')[1] + '_' + f[:-3]]
+            for d, _ in exact:
+                assert d in owners, f'{suite}{f} is declared by {d}, which SUITE_DIRS does not list for {suite}'
+    assert found, 'no load/chaos suite declared'
+    assert ('backend/bin/api', 'drill_restore_purge') in affected.suite_tests(root, 'tests/drill/restore_purge.rs')
+    assert affected.suite_tests(root, 'tests/load/unknown.rs'), 'support files run every suite'
 
 
 def test_workspace_wide_rust_triggers():
@@ -72,6 +113,25 @@ def test_gate_scripts_and_ci():
     assert 'ci:guard' in scope('.github/workflows/ci.yml')['gates']
     assert scope('tools/model-fetch/fetch.py')['tools'] == {'tools/model-fetch'}
     assert 'license-audit test' in scope('tools/license-audit/license_audit.py')['gates']
+
+
+def test_perf_budget_inputs_run_the_gate_tests():
+    # P17.02: perf_budget.py check reads the registry, the §16.1 target table and the client gate's budgets; a
+    # change to any of them must run its proof (test_perf_budget.py checks the real repository) in gates:test
+    for f in ['infra/perf/budget.json', 'docs/benchmarks/performance-budget.md', 'apps/client/e2e/perf-gate.ts']:
+        assert 'gates:test' in scope(f)['gates'], f
+    assert 'gates:test' not in scope('docs/benchmarks/client-perf.md')['gates']
+
+
+def test_ops_inputs_run_the_gate_tests():
+    # P17.06: ops_check.py check reads the metric mirror, alert rules, environments and runbooks; a change to any
+    # of them must run its proof (test_ops_check.py checks the real repository) in gates:test. The metric mirror
+    # is also checked against the Rust catalogue by the domain crate's tests.
+    for f in ['infra/observability/metrics.json', 'infra/observability/alerts.json',
+              'infra/observability/environments.json', 'docs/operations/runbooks.md']:
+        assert 'gates:test' in scope(f)['gates'], f
+    assert 'domain' in scope('infra/observability/metrics.json')['rust']
+    assert 'gates:test' not in scope('docs/operations/observability.md')['gates']
 
 
 def test_unknown_or_toolchain_paths_are_full():

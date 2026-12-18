@@ -16,7 +16,10 @@
 //!    MCP endpoints). A bad client or redirect URI is `400` and never redirects; any later refusal redirects to the
 //!    client with an OAuth `error`. The pending authorization lives in this process ([`PENDING_TTL_S`], single use,
 //!    at most [`MAX_PENDING`]) keyed by the SHA-256 of a random request ID, and the browser goes to the consent
-//!    screen with that ID.
+//!    screen with that ID. The endpoint is unauthenticated and clients are free to register, so one source (the
+//!    request's [`McpAuthorizeRequest::source`]: an IPv4 address or an IPv6 `/64`) keeps at most
+//!    [`MAX_PENDING_PER_SOURCE`] of them; the next is `429` with `Retry-After` until its oldest one expires
+//!    (P14.23), so nobody fills the store and locks every other consent out.
 //! 3. **consent** (first-party only: [`Service::mcp_authorization`], [`Service::decide_mcp_authorization`]): the
 //!    signed-in member sees the client, its redirect host, the requested scopes (high-risk ones marked) and picks
 //!    the mailboxes, the scopes (a subset of the request; with no requested scope any non-high-risk scope; a
@@ -31,6 +34,7 @@
 //! memory of the API process (sticky routing with several replicas, as for sign-in).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use auth::pkce;
@@ -52,6 +56,8 @@ pub const PENDING_TTL_S: i64 = 600;
 pub const CODE_TTL_S: i64 = 60;
 /// Most pending authorizations (and, separately, unredeemed codes) one process keeps.
 pub const MAX_PENDING: usize = 10_000;
+/// Most pending authorizations one source (an IPv4 address or an IPv6 `/64`) keeps (P14.23).
+pub const MAX_PENDING_PER_SOURCE: usize = 30;
 /// Most redirect URIs one client registers.
 pub const MAX_REDIRECT_URIS: usize = 5;
 /// Longest client name (characters).
@@ -70,6 +76,83 @@ pub struct McpOAuthConfig {
     pub consent_url: String,
     /// The MCP resource identifiers a client may name in `resource` (RFC 8707).
     pub resources: Vec<String>,
+    /// The reverse proxies in front of the API whose `X-Forwarded-For` names the request's source for the
+    /// per-source pending cap (`TOWHOM_TRUSTED_PROXIES`). Any other peer is its own source, whatever it sends: a
+    /// LAN client reaching the listener directly cannot rotate its source (P14 review r1).
+    pub trusted_proxies: Vec<IpBlock>,
+}
+
+/// An address block (`address/prefix`, or one address) for [`McpOAuthConfig::trusted_proxies`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpBlock {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl IpBlock {
+    /// Loopback (`127.0.0.0/8` and `::1`): a proxy on the same host, the default when nothing is configured.
+    pub const LOOPBACK: [IpBlock; 2] = [
+        IpBlock {
+            network: IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 0)),
+            prefix: 8,
+        },
+        IpBlock {
+            network: IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            prefix: 128,
+        },
+    ];
+
+    /// Parses `address` or `address/prefix` (IPv4 or IPv6); host bits are masked off.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (addr, prefix) = match text.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (text, None),
+        };
+        let addr: IpAddr = addr
+            .parse()
+            .map_err(|_| "not an IP address or CIDR block".to_owned())?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            None => max,
+            Some(p) => p
+                .parse::<u8>()
+                .ok()
+                .filter(|p| *p <= max)
+                .ok_or_else(|| "bad CIDR prefix length".to_owned())?,
+        };
+        Ok(Self {
+            network: mask(addr, prefix),
+            prefix,
+        })
+    }
+
+    /// Whether `ip` (an IPv4-mapped IPv6 address counts as IPv4) is inside the block.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_ipv4() == self.network.is_ipv4() && mask(ip, self.prefix) == self.network
+    }
+}
+
+fn mask(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => {
+            let bits = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            IpAddr::V4((u32::from(v4) & bits).into())
+        }
+        IpAddr::V6(v6) => {
+            let bits = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            IpAddr::V6((u128::from(v6) & bits).into())
+        }
+    }
 }
 
 /// A registered (stateless) client.
@@ -102,6 +185,32 @@ pub struct McpAuthorizeRequest {
     pub scope: Option<String>,
     /// RFC 8707 resource indicator.
     pub resource: Option<String>,
+    /// The address the request came from (the transport's client address), for the per-source cap. `None` (no
+    /// address known, e.g. an in-process call) is one shared source.
+    pub source: Option<IpAddr>,
+}
+
+/// The unit [`MAX_PENDING_PER_SOURCE`] counts: an IPv4 address, or the `/64` of an IPv6 address (the smallest
+/// block one subscriber usually holds; IPv4-mapped addresses are IPv4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    Unknown,
+    V4([u8; 4]),
+    V6Net([u8; 8]),
+}
+
+impl Source {
+    fn of(ip: Option<IpAddr>) -> Self {
+        match ip.map(|ip| ip.to_canonical()) {
+            None => Self::Unknown,
+            Some(IpAddr::V4(v4)) => Self::V4(v4.octets()),
+            Some(IpAddr::V6(v6)) => {
+                let mut net = [0u8; 8];
+                net.copy_from_slice(&v6.octets()[..8]);
+                Self::V6Net(net)
+            }
+        }
+    }
 }
 
 /// Where the browser goes after `GET /oauth/authorize` (both `302`).
@@ -189,6 +298,7 @@ struct Pending {
     state: Option<String>,
     requested: Vec<String>,
     resource: Option<String>,
+    source: Source,
     started_at: i64,
 }
 
@@ -387,6 +497,20 @@ impl Service {
             .lock()
             .map_err(|_| ServiceError::Internal("pending_mcp_authorizations"))?;
         pending.retain(|_, p| now - p.started_at <= PENDING_TTL_S);
+        let source = Source::of(request.source);
+        let (from_source, oldest) = pending
+            .values()
+            .filter(|p| p.source == source)
+            .fold((0usize, now), |(n, oldest), p| {
+                (n + 1, oldest.min(p.started_at))
+            });
+        if from_source >= MAX_PENDING_PER_SOURCE {
+            // Free again when the oldest one of this source expires.
+            let retry_after_s = (oldest + PENDING_TTL_S + 1 - now).max(1);
+            return Err(ServiceError::RateLimited {
+                retry_after_s: u64::try_from(retry_after_s).unwrap_or(1),
+            });
+        }
         if pending.len() >= MAX_PENDING {
             return Err(ServiceError::Unavailable);
         }
@@ -399,6 +523,7 @@ impl Service {
                 state: request.state.clone(),
                 requested,
                 resource: request.resource.clone(),
+                source,
                 started_at: now,
             },
         );
@@ -492,7 +617,7 @@ impl Service {
             pending.remove(&key).ok_or(ServiceError::NotFound)?
         };
         let issuer = st.config.issuer.clone();
-        let back = |first: (&str, &str)| {
+        let back = |p: &Pending, first: (&str, &str)| {
             let mut params = vec![first];
             if let Some(s) = &p.state {
                 params.push(("state", s.as_str()));
@@ -502,7 +627,7 @@ impl Service {
         };
         let (scopes, accounts, expires_at_ms) = match decision {
             McpDecision::Deny => {
-                return Ok(back(("error", "access_denied")));
+                return Ok(back(&p, ("error", "access_denied")));
             }
             McpDecision::Approve {
                 scopes,
@@ -510,7 +635,11 @@ impl Service {
                 expires_at_ms,
             } => (scopes, accounts, expires_at_ms),
         };
-        let issued = self
+        // The request is taken out first so two decisions cannot both issue a grant. When the grant is refused
+        // (another tenant's account, an invalid grant, a reused key, a transient failure) nothing was issued: the
+        // request goes back with its original start time, so the member can correct the decision instead of the
+        // client restarting the whole OAuth flow.
+        let issued = match self
             .create_agent_grant(
                 caller,
                 key,
@@ -523,7 +652,16 @@ impl Service {
                     expires_at_ms: *expires_at_ms,
                 },
             )
-            .await?;
+            .await
+        {
+            Ok(issued) => issued,
+            Err(e) => {
+                if let Ok(mut pending) = st.pending.lock() {
+                    pending.insert(request_key(request_id), p);
+                }
+                return Err(e);
+            }
+        };
         let code = Secret::generate("").map_err(|_| ServiceError::Internal("randomness"))?;
         {
             let mut codes = st
@@ -547,7 +685,7 @@ impl Service {
                 },
             );
         }
-        Ok(back(("code", code.expose())))
+        Ok(back(&p, ("code", code.expose())))
     }
 
     /// `POST /oauth/token` with `grant_type=authorization_code`: answers the grant's token once for the exact

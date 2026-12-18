@@ -4,6 +4,7 @@
 // note that nothing is kept on this device and that the app lock is not offered. AppLockGate covers the signed-in
 // app with the lock screen after the chosen idle time. Logic and storage: deviceSecurity.ts.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { trapTab } from '../../design/focusTrap';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { DeviceSession } from '../../generated/api';
@@ -247,7 +248,8 @@ export function AppLockGate({ store, onLockout, revision = 0, now = Date.now, ti
   };
 
   return (
-    <section className="app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title" data-app-lock="locked">
+    <section className="app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title" data-app-lock="locked"
+      onKeyDown={(e) => trapTab(e, e.currentTarget)}>
       <h1 id="app-lock-title">{t('security.lock.lockedTitle')}</h1>
       <form onSubmit={unlock}>
         <label>

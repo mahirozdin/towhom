@@ -731,7 +731,7 @@ impl Service {
 
     /// The cascade in one tenant transaction (the credential is already gone), audited as `recorded`. `None` when the
     /// account no longer exists (a concurrent disconnect).
-    async fn remove_account(
+    pub(crate) async fn remove_account(
         &self,
         organization: OrganizationId,
         user: UserId,

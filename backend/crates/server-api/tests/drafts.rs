@@ -16,7 +16,15 @@
 //! * a read-only grantee is 403 everywhere, a draft-only grantee may draft but not send (403); another tenant, an
 //!   ungranted member or a foreign draft/operation answers exactly like an unknown one (cross-tenant negatives);
 //! * header injection through an address or the subject cannot add a header; bad input is 400; a provider failure
-//!   is 503 and records nothing; without the draft configuration every call is 503.
+//!   is 503 and records nothing; without the draft configuration every call is 503;
+//! * attachments (P12.19): an uploaded file becomes an attachment part of the provider copy (next revision, the
+//!   text untouched), an edit keeps exactly the parts it names (none named: all of them), a forward keeps the
+//!   original's parts the user chose; stale revisions, unknown parts, empty and oversized files are refused before
+//!   the provider changes; no file name or byte reaches the database (I-06);
+//! * rich text (P12.20, ADR-0004): `body_html` makes the provider copy `multipart/alternative` of the plain-text
+//!   alternative and the HTML, its `inline_parts` images with their Content-ID inside `multipart/related`; an
+//!   upload keeps that body whole; inline parts without HTML, of another type or not base64 are 400 before the
+//!   provider changes; neither HTML nor image bytes reach the database (I-06).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -56,12 +64,16 @@ async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
         b = b.header(*k, v);
     }
     b = b.header("authorization", format!("Bearer {}", token(user)));
-    let body = match req.body {
-        Some(json) => {
+    let body = match (req.body, req.bytes) {
+        (Some(json), _) => {
             b = b.header("content-type", "application/json");
             Body::from(json)
         }
-        None => Body::empty(),
+        (None, Some(bytes)) => {
+            b = b.header("content-type", "application/octet-stream");
+            Body::from(bytes)
+        }
+        (None, None) => Body::empty(),
     };
     let res = tower::ServiceExt::oneshot(app.clone(), b.body(body).expect("request"))
         .await
@@ -92,11 +104,16 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
         bcc: None,
         subject: subject.to_owned(),
         body_text: body.to_owned(),
+        body_html: None,
+        inline_parts: None,
+        from: None,
     }
 }
 
 fn create(draft: &str, account: &str, c: wire::DraftContent) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        attachments: None,
+        original_message_id: None,
         draft_id: draft.to_owned(),
         account_id: account.to_owned(),
         content: c,
@@ -218,6 +235,8 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
 
     // Edit from a stale revision: 409 before the provider; from the current one: revision 2, one copy left.
     let edit = |base: i64, body: &str| wire::UpdateDraftRequest {
+        attachments: None,
+        original_message_id: None,
         base_revision: base,
         content: content(&[RECIPIENT], SUBJECT, body),
     };
@@ -561,6 +580,8 @@ async fn scopes_and_cross_tenant_negatives() {
                 None,
                 org,
                 &wire::UpdateDraftRequest {
+                    attachments: None,
+                    original_message_id: None,
                     base_revision: 1,
                     content: content(&[], "s", "b"),
                 },
@@ -647,6 +668,8 @@ async fn scopes_and_cross_tenant_negatives() {
                 None,
                 o,
                 &wire::UpdateDraftRequest {
+                    attachments: None,
+                    original_message_id: None,
                     base_revision: 1,
                     content: content(&[], "s", "b"),
                 },
@@ -955,4 +978,722 @@ async fn blind_recipients_reach_the_provider_draft_and_are_checked() {
     .await;
     assert_eq!(r.status, 201, "{}", r.show());
     assert!(header(&e.raw(D2).await, "Bcc").is_empty());
+}
+
+/// P12.18: a Reply / Reply all / Forward names its original by canonical message ID; the backend reads the original's
+/// `Message-ID` / `References` from the provider when composing (never stored, I-06) and writes `In-Reply-To` and
+/// `References` (RFC 5322 §3.6.4: the parent's references, else its single `In-Reply-To`, then its own id). The
+/// original must be a live message of an account the caller can read; anything else answers like an unknown message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_carries_the_threading_headers_of_its_original() {
+    let e = env().await;
+    e.f.store_email(ORG_A, ACCT_A2, "ikinci@örnek.test").await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    // MSG_A[0]: a message deep in a conversation; MSG_A[1]: a first reply that names only its parent in In-Reply-To;
+    // MSG_A[2]: never delivered (the provider no longer has it).
+    e.mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M0",
+        b"Message-ID: <Orig-77.Canary@mail.example.test>\r\n\
+In-Reply-To: <mid-2@example.test>\r\n\
+References: <root-1@example.test>\r\n <mid-2@example.test>\r\n\
+From: Ay\xc5\x9fe <ayse@example.test>\r\nSubject: =?UTF-8?Q?Toplant=C4=B1?=\r\n\r\nCanary-Orig-body\r\n"
+            .to_vec(),
+    );
+    e.mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M1",
+        b"Message-ID: <first-reply@example.test>\r\nIn-Reply-To: <parent@example.test>\r\nSubject: Re: x\r\n\r\nb\r\n"
+            .to_vec(),
+    );
+    let reply = |draft: &str, account: &str, original: Option<&str>| wire::CreateDraftRequest {
+        attachments: None,
+        original_message_id: original.map(str::to_owned),
+        ..create(
+            draft,
+            account,
+            content(&["ayse@example.test"], "Re: Toplantı", "Tamam."),
+        )
+    };
+
+    // A reply to a message deep in a conversation: In-Reply-To = its id; References = its chain + its id.
+    let r = call(
+        app,
+        wire::create_draft_request("k-r1", None, org, &reply(D1, ACCT_A, Some(MSG_A[0]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<Orig-77.Canary@mail.example.test>"]
+    );
+    assert!(
+        raw.contains(
+            "References: <root-1@example.test>\r\n <mid-2@example.test>\r\n <Orig-77.Canary@mail.example.test>\r\n"
+        ),
+        "{raw}"
+    );
+    assert_ne!(
+        header(&raw, "Message-ID"),
+        vec!["<Orig-77.Canary@mail.example.test>"],
+        "the draft has its own Message-ID"
+    );
+
+    // An edit names the original again and keeps the headers; an edit without it composes a new conversation.
+    let edit = |key: &str, base: i64, original: Option<&str>| {
+        wire::update_draft_request(
+            D1,
+            key,
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                attachments: None,
+                original_message_id: original.map(str::to_owned),
+                base_revision: base,
+                content: content(&["ayse@example.test"], "Re: Toplantı", "Tamam, yarın."),
+            },
+        )
+    };
+    let r = call(app, edit("k-r2", 1, Some(MSG_A[0])), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<Orig-77.Canary@mail.example.test>"]
+    );
+    let r = call(app, edit("k-r3", 2, None), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert!(header(&raw, "In-Reply-To").is_empty(), "{raw}");
+    assert!(header(&raw, "References").is_empty(), "{raw}");
+
+    // A first reply (no References): References = the parent's single In-Reply-To + its id.
+    let r = call(
+        app,
+        wire::create_draft_request("k-r4", None, org, &reply(D2, ACCT_A, Some(MSG_A[1]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(D2).await;
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<first-reply@example.test>"]
+    );
+    assert!(
+        raw.contains("References: <parent@example.test>\r\n <first-reply@example.test>\r\n"),
+        "{raw}"
+    );
+
+    // Answering from another granted account of the organization: the original is read from its own account.
+    let r = call(
+        app,
+        wire::create_draft_request("k-r5", None, org, &reply(D3, ACCT_A2, Some(MSG_A[0]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let key = e.provider_key(D3).await;
+    let raw =
+        String::from_utf8(e.mail.raw(ORG_A, ACCT_A2, &key).await.expect("copy")).expect("utf-8");
+    assert_eq!(header(&raw, "From"), vec!["ikinci@örnek.test"]);
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<Orig-77.Canary@mail.example.test>"]
+    );
+
+    // The provider no longer has the original: the draft is saved without threading headers.
+    let d4 = "01900000-0000-7000-8000-0000000de004";
+    let r = call(
+        app,
+        wire::create_draft_request("k-r6", None, org, &reply(d4, ACCT_A, Some(MSG_A[2]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(d4).await;
+    assert!(header(&raw, "In-Reply-To").is_empty(), "{raw}");
+    assert!(header(&raw, "References").is_empty(), "{raw}");
+
+    // A provider hiccup reading the original: 503 and no draft.
+    let before = e.mail.draft_count(ORG_A, ACCT_A);
+    e.mail.fail_next_fetch(ORG_A, ACCT_A);
+    let d5 = "01900000-0000-7000-8000-0000000de005";
+    let r = call(
+        app,
+        wire::create_draft_request("k-r7", None, org, &reply(d5, ACCT_A, Some(MSG_A[0]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (503, "provider_unavailable"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), before);
+
+    // Another tenant's message, a deleted one and an unknown one answer alike (404); a malformed ID is 400.
+    for original in [MSG_B, MSG_A_DELETED, "01900000-0000-7000-8000-00000004a0ee"] {
+        let r = call(
+            app,
+            wire::create_draft_request("k-r8", None, org, &reply(d5, ACCT_A, Some(original))),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "not_found"),
+            "{original}: {}",
+            r.show()
+        );
+    }
+    // ORG_B's owner cannot reach ORG_A's message from its own account either.
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "k-r9",
+            None,
+            Some(ORG_B),
+            &reply(d5, ACCT_B, Some(MSG_A[0])),
+        ),
+        U_OWNER_B,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (404, "not_found"),
+        "{}",
+        r.show()
+    );
+    let r = call(
+        app,
+        wire::create_draft_request("k-r10", None, org, &reply(d5, ACCT_A, Some("not-an-id"))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad_request"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), before);
+
+    // The original's ids are not stored anywhere (I-06).
+    let hits =
+        e.f.canary_hits(&["Orig-77.Canary", "first-reply@example", "root-1@example"])
+            .await;
+    assert!(hits.is_empty(), "threading ids stored: {hits:?}");
+}
+
+/// The attachment parts of a provider copy: (part ID, file name, type, decoded bytes).
+fn parts_of(raw: &str) -> Vec<(String, String, String, Vec<u8>)> {
+    draft_attachments(raw.as_bytes())
+}
+
+fn text_of(raw: &str) -> String {
+    draft_text(raw.as_bytes())
+}
+
+fn upload(
+    draft: &str,
+    key: &str,
+    base: i64,
+    name: &str,
+    ty: Option<&str>,
+    bytes: &[u8],
+) -> wire::Request {
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b".-_~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    wire::add_draft_attachment_request(draft, base, key, &encoded, None, Some(ORG_A), ty, bytes)
+}
+
+fn keep(refs: &[(&str, &str)]) -> Option<Vec<wire::DraftAttachmentRef>> {
+    Some(
+        refs.iter()
+            .map(|(source, part)| wire::DraftAttachmentRef {
+                source: if *source == "draft" {
+                    wire::DraftAttachmentRefSource::Draft
+                } else {
+                    wire::DraftAttachmentRefSource::Original
+                },
+                part_id: (*part).to_owned(),
+            })
+            .collect(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachments_reach_the_provider_draft_transiently() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let pdf: Vec<u8> = b"%PDF-1.7 Canary-Ek-3b9d\x00\xff\xfe binary"
+        .iter()
+        .copied()
+        .chain((0..=255u8).cycle().take(5000))
+        .collect();
+    let png: Vec<u8> = b"\x89PNG\r\n\x1a\nCanary-Resim-77aa".to_vec();
+    const PDF_NAME: &str = "Rapor şubat Canary-Ad-41f0.pdf";
+
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "a-1",
+            None,
+            org,
+            &create(D1, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY)),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    assert_eq!(r.json()["attachments"], serde_json::json!([]));
+
+    // An uploaded file is the copy's attachment part 2 (next revision); the text stays as it was.
+    let r = call(
+        app,
+        upload(D1, "a-2", 1, PDF_NAME, Some("Application/PDF"), &pdf),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let j = r.json();
+    assert_eq!(j["revision"], 2);
+    assert_eq!(
+        j["attachments"],
+        serde_json::json!([{"part_id": "2", "filename": PDF_NAME, "content_type": "application/pdf", "size": pdf.len()}])
+    );
+    let raw = e.raw(D1).await;
+    assert_eq!(
+        parts_of(&raw),
+        vec![(
+            "2".to_owned(),
+            PDF_NAME.to_owned(),
+            "application/pdf".to_owned(),
+            pdf.clone()
+        )]
+    );
+    assert_eq!(text_of(&raw), BODY);
+    assert_eq!(header(&raw, "To"), vec![RECIPIENT]);
+
+    // The same upload from the old revision is stale: 409, the copy is unchanged.
+    let r = call(app, upload(D1, "a-3", 1, "x.png", None, &png), U_OWNER_A).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.raw(D1).await, raw);
+
+    // A second file (no declared type, a path in its name) follows the first.
+    let r = call(
+        app,
+        upload(D1, "a-4", 2, "../gizli/\u{202e}resim.png", None, &png),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json()["attachments"][1]["filename"], "resim.png");
+    assert_eq!(
+        r.json()["attachments"][1]["content_type"],
+        "application/octet-stream"
+    );
+    assert_eq!(parts_of(&e.raw(D1).await).len(), 2);
+
+    // An edit that names no parts keeps all of them; the text changes.
+    let edit = |key: &str, base: i64, body: &str, refs: Option<Vec<wire::DraftAttachmentRef>>| {
+        wire::update_draft_request(
+            D1,
+            key,
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                attachments: refs,
+                original_message_id: None,
+                base_revision: base,
+                content: content(&[RECIPIENT], SUBJECT, body),
+            },
+        )
+    };
+    let r = call(app, edit("a-5", 3, "ikinci metin", None), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json()["revision"], 4);
+    let raw = e.raw(D1).await;
+    let parts = parts_of(&raw);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].3, pdf);
+    assert_eq!(parts[1].3, png);
+    assert_eq!(text_of(&raw), "ikinci metin");
+
+    // An edit keeps exactly the parts it names, in that order (the PDF removed).
+    let r = call(
+        app,
+        edit("a-6", 4, "üçüncü", keep(&[("draft", "3")])),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json()["attachments"][0]["part_id"], "2");
+    assert_eq!(r.json()["attachments"][0]["filename"], "resim.png");
+    let parts = parts_of(&e.raw(D1).await);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].3, png);
+
+    // Unknown parts, original parts without an original, and stale edits are refused; the copy does not move.
+    let before = e.raw(D1).await;
+    for (key, base, refs, want) in [
+        ("a-7", 5, keep(&[("draft", "9")]), (400, "bad_request")),
+        ("a-8", 5, keep(&[("original", "2")]), (400, "bad_request")),
+        ("a-9", 5, keep(&[("draft", "2.")]), (400, "bad_request")),
+        ("a-10", 4, keep(&[("draft", "2")]), (409, "conflict")),
+    ] {
+        let r = call(app, edit(key, base, "x", refs), U_OWNER_A).await;
+        assert_eq!((r.status, r.code().as_str()), want, "{key}: {}", r.show());
+    }
+    assert_eq!(e.raw(D1).await, before);
+
+    // An empty file is 400, a file over the limit 413, before anything is saved.
+    let r = call(app, upload(D1, "a-11", 5, "bos.txt", None, &[]), U_OWNER_A).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad_request"),
+        "{}",
+        r.show()
+    );
+    let big = vec![7u8; service::draft_parts::MAX_FILE_BYTES + 1];
+    let r = call(
+        app,
+        upload(D1, "a-12", 5, "buyuk.bin", None, &big),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (413, "too_large"),
+        "{}",
+        r.show()
+    );
+    drop(big);
+    let r = wire::add_draft_attachment_request(D1, 5, "a-13", "%ZZ", None, org, None, b"x");
+    let r = call(app, r, U_OWNER_A).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad_request"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.raw(D1).await, before);
+
+    // An edit with an empty list removes every part: the copy is plain text again.
+    let r = call(app, edit("a-14", 5, "son", keep(&[])), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert!(parts_of(&raw).is_empty());
+    assert_eq!(
+        header(&raw, "Content-Type"),
+        vec!["text/plain; charset=utf-8"]
+    );
+
+    // A read-only grantee may not upload (403); another tenant's owner and an unknown draft see 404.
+    let r = call(app, upload(D1, "a-15", 6, "x.png", None, &png), U_READER_A).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (403, "scope_required"),
+        "{}",
+        r.show()
+    );
+    let r = call(
+        app,
+        wire::add_draft_attachment_request(D1, 6, "a-16", "x.png", None, Some(ORG_B), None, &png),
+        U_OWNER_B,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (404, "not_found"),
+        "{}",
+        r.show()
+    );
+    let r = call(
+        app,
+        upload(D_UNKNOWN, "a-17", 1, "x.png", None, &png),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (404, "not_found"),
+        "{}",
+        r.show()
+    );
+
+    // A forward keeps the original's parts the user chose (here its PDF, not its image).
+    e.mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M0",
+        b"Message-ID: <fwd-orig@example.test>\r\nSubject: Ekler\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain\r\n\r\nmetin\r\n\
+--b1\r\nContent-Type: application/pdf; name=\"fatura.pdf\"\r\nContent-Disposition: attachment; filename=\"fatura.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nQ2FuYXJ5LUZhdHVyYS05OWUx\r\n\
+--b1\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-Disposition: attachment; filename=\"logo.png\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\naW1n\r\n--b1--\r\n"
+            .to_vec(),
+    );
+    let forward = wire::CreateDraftRequest {
+        attachments: keep(&[("original", "2")]),
+        original_message_id: Some(MSG_A[0].to_owned()),
+        ..create(D2, ACCT_A, content(&[], "Fwd: Ekler", "bakar mısın"))
+    };
+    let r = call(
+        app,
+        wire::create_draft_request("a-18", None, org, &forward),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(D2).await;
+    assert_eq!(
+        parts_of(&raw),
+        vec![(
+            "2".to_owned(),
+            "fatura.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"Canary-Fatura-99e1".to_vec()
+        )]
+    );
+    assert_eq!(header(&raw, "In-Reply-To"), vec!["<fwd-orig@example.test>"]);
+    // A new draft has no parts of its own to keep; an original part that does not exist is 400.
+    for (key, refs) in [
+        ("a-19", keep(&[("draft", "2")])),
+        ("a-20", keep(&[("original", "7")])),
+    ] {
+        let r = call(
+            app,
+            wire::create_draft_request(
+                key,
+                None,
+                org,
+                &wire::CreateDraftRequest {
+                    attachments: refs,
+                    original_message_id: Some(MSG_A[0].to_owned()),
+                    ..create(D3, ACCT_A, content(&[], "s", "b"))
+                },
+            ),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{key}: {}",
+            r.show()
+        );
+    }
+
+    // No file name or byte reached the database (I-06).
+    let hits =
+        e.f.canary_hits(&[
+            "Canary-Ek-3b9d",
+            "Canary-Resim-77aa",
+            "Canary-Ad-41f0",
+            "Canary-Fatura-99e1",
+            "fatura.pdf",
+        ])
+        .await;
+    assert!(hits.is_empty(), "attachment content stored: {hits:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rich_draft_reaches_the_provider_as_multipart_alternative() {
+    use base64::Engine as _;
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    const HTML: &str = "<p dir=\"auto\">Canary-Html-5d1e <strong>kalın</strong></p><p dir=\"auto\"><img src=\"cid:pasted-1@towhom.invalid\"></p>";
+    let image = b"\x89PNG\r\n\x1a\nCanary-Satir-9e0c".to_vec();
+    let inline = |cid: &str, ty: &str, data: &str| wire::DraftInlinePart {
+        content_id: cid.to_owned(),
+        content_type: ty.to_owned(),
+        data: data.to_owned(),
+    };
+    let png = base64::engine::general_purpose::STANDARD.encode(&image);
+    let rich = |html: Option<&str>, parts: Option<Vec<wire::DraftInlinePart>>| wire::DraftContent {
+        body_html: html.map(str::to_owned),
+        inline_parts: parts,
+        ..content(&[RECIPIENT], SUBJECT, BODY)
+    };
+
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "h-1",
+            None,
+            org,
+            &create(
+                D1,
+                ACCT_A,
+                rich(
+                    Some(HTML),
+                    Some(vec![inline("pasted-1@towhom.invalid", "image/png", &png)]),
+                ),
+            ),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    assert_eq!(
+        r.json()["attachments"],
+        serde_json::json!([]),
+        "an inline image is not an attachment"
+    );
+    let raw = e.raw(D1).await;
+    assert!(
+        header(&raw, "Content-Type")[0].starts_with("multipart/alternative;"),
+        "{raw}"
+    );
+    let bodies = draft_bodies(raw.as_bytes());
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].0, "plain");
+    assert_eq!(bodies[0].1.replace("\r\n", "\n"), BODY);
+    assert_eq!(bodies[1].0, "html");
+    assert!(
+        bodies[1]
+            .1
+            .contains("Canary-Html-5d1e <strong>kalın</strong>")
+    );
+    assert_eq!(
+        draft_inline_images(raw.as_bytes()),
+        vec![("pasted-1@towhom.invalid".to_owned(), true, image.clone())]
+    );
+
+    // An uploaded file joins as an attachment; the rich body stays whole.
+    let r = call(
+        app,
+        wire::add_draft_attachment_request(
+            D1,
+            1,
+            "h-2",
+            "ek.txt",
+            None,
+            org,
+            Some("text/plain"),
+            b"ek",
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json()["attachments"][0]["filename"], "ek.txt");
+    let raw = e.raw(D1).await;
+    let bodies = draft_bodies(raw.as_bytes());
+    assert_eq!(bodies.len(), 2, "{raw}");
+    assert!(bodies[1].1.contains("Canary-Html-5d1e"));
+    assert_eq!(draft_inline_images(raw.as_bytes()).len(), 1);
+
+    // Inline parts are checked before the provider changes.
+    let before = e.raw(D1).await;
+    for (key, c) in [
+        (
+            "h-3",
+            rich(None, Some(vec![inline("a@x", "image/png", &png)])),
+        ),
+        (
+            "h-4",
+            rich(Some(HTML), Some(vec![inline("a@x", "image/svg+xml", &png)])),
+        ),
+        (
+            "h-5",
+            rich(Some(HTML), Some(vec![inline("a@x", "image/png", "%%%")])),
+        ),
+        (
+            "h-6",
+            rich(
+                Some(HTML),
+                Some(vec![inline("a>\r\nBcc: e@x.test", "image/png", &png)]),
+            ),
+        ),
+        (
+            "h-7",
+            rich(
+                Some(HTML),
+                Some(vec![
+                    inline("a@x", "image/png", &png),
+                    inline("a@x", "image/png", &png),
+                ]),
+            ),
+        ),
+    ] {
+        let r = call(
+            app,
+            wire::update_draft_request(
+                D1,
+                key,
+                None,
+                org,
+                &wire::UpdateDraftRequest {
+                    attachments: None,
+                    original_message_id: None,
+                    base_revision: 2,
+                    content: c,
+                },
+            ),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{key}: {}",
+            r.show()
+        );
+    }
+    assert_eq!(e.raw(D1).await, before);
+
+    // Back to plain text: the copy is text/plain plus its attachment.
+    let r = call(
+        app,
+        wire::update_draft_request(
+            D1,
+            "h-8",
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                attachments: None,
+                original_message_id: None,
+                base_revision: 2,
+                content: content(&[RECIPIENT], SUBJECT, BODY),
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    let bodies = draft_bodies(raw.as_bytes());
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].0, "plain");
+
+    // Neither the HTML nor the image reaches the database (I-06).
+    let hits =
+        e.f.canary_hits(&["Canary-Html-5d1e", "Canary-Satir-9e0c", "pasted-1@towhom"])
+            .await;
+    assert!(hits.is_empty(), "rich content stored: {hits:?}");
 }

@@ -16,6 +16,12 @@
 //!   secret that a newer live set no longer lists is deleted (the account with the disconnect cascade), so a
 //!   deleted secret never comes back (ADR-0015, `.claude/rules/credentials.md`). A replay set older than the
 //!   backup is refused: its live sets would delete rows created in between.
+//! * **Deletion requests (P17.04).** The replay set also carries every `deletion_jobs` row: a request made after
+//!   the backup is inserted again (its original `requested_at`, so the 30-day deadline keeps counting) and a
+//!   restored open request takes the newer state, so a restore never loses an erase a user asked for. A user's
+//!   request in an organization the restore lacks moves into one the user still belongs to (personal first; a
+//!   removed membership when the user has no live one). The erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
+//!   sets above.
 //! * **Encryption.** A 256-bit operator key that never enters the database ([`BackupKey`], hex in a 0600 file).
 //!   The file is a 48-byte header (magic, format version, kind, key ID = HMAC of the key, random 16-byte nonce
 //!   prefix) followed by XChaCha20-Poly1305 chunks of at most 1 MiB: nonce = prefix ‖ chunk counter, associated
@@ -594,7 +600,28 @@ pub type RevocationKey = (String, String, String);
 /// `(id, timestamp, companion value or "")`.
 pub type Revocation = (String, String, String);
 
-/// Tombstones, revocations and live ID sets captured at one snapshot (see the module docs).
+/// A `deletion_jobs` row carried by a replay set (P17.04): text forms, `""` for SQL NULL.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeletionRequest {
+    /// Job ID.
+    pub id: String,
+    /// Organization of the request.
+    pub organization_id: String,
+    /// Requesting user (`""` = none).
+    pub requested_by: String,
+    /// `user`, `mailbox_account` or `organization`.
+    pub target_kind: String,
+    /// Target ID.
+    pub target_id: String,
+    /// Job state.
+    pub state: String,
+    /// When it was requested (the deadline counts from here).
+    pub requested_at: String,
+    /// When it completed (`""` = not yet).
+    pub completed_at: String,
+}
+
+/// Tombstones, revocations, live ID sets and deletion requests captured at one snapshot (see the module docs).
 #[derive(Clone, Debug, Default)]
 pub struct ReplaySet {
     /// Snapshot time in microseconds since the Unix epoch.
@@ -607,6 +634,8 @@ pub struct ReplaySet {
     pub revoked: BTreeMap<RevocationKey, Vec<Revocation>>,
     /// `table → live IDs` for [`HARD_DELETE_TABLES`].
     pub live: BTreeMap<String, BTreeSet<String>>,
+    /// Every `deletion_jobs` row, by ID.
+    pub requests: Vec<DeletionRequest>,
 }
 
 impl ReplaySet {
@@ -623,6 +652,11 @@ impl ReplaySet {
     /// Number of live IDs across the hard-delete tables.
     pub fn live_ids(&self) -> usize {
         self.live.values().map(BTreeSet::len).sum()
+    }
+
+    /// Number of deletion requests.
+    pub fn requests(&self) -> usize {
+        self.requests.len()
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -642,6 +676,19 @@ impl ReplaySet {
             for id in ids {
                 s.push_str(&format!("id\t{t}\t{id}\n"));
             }
+        }
+        for r in &self.requests {
+            s.push_str(&format!(
+                "request\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                r.id,
+                r.organization_id,
+                r.requested_by,
+                r.target_kind,
+                r.target_id,
+                r.state,
+                r.requested_at,
+                r.completed_at
+            ));
         }
         s.into_bytes()
     }
@@ -678,6 +725,18 @@ impl ReplaySet {
                     .insert((*id).to_owned())
                     .then_some(())
                     .ok_or_else(bad)?,
+                ["request", id, org, by, kind, target, state, at, done] => {
+                    self.requests.push(DeletionRequest {
+                        id: (*id).to_owned(),
+                        organization_id: (*org).to_owned(),
+                        requested_by: (*by).to_owned(),
+                        target_kind: (*kind).to_owned(),
+                        target_id: (*target).to_owned(),
+                        state: (*state).to_owned(),
+                        requested_at: (*at).to_owned(),
+                        completed_at: (*done).to_owned(),
+                    })
+                }
                 _ => return Err(bad()),
             }
         }
@@ -698,6 +757,8 @@ pub struct Summary {
     pub revocations: usize,
     /// Live IDs in the replay set.
     pub live_ids: usize,
+    /// Deletion requests in the replay set.
+    pub requests: usize,
 }
 
 impl Summary {
@@ -711,7 +772,8 @@ impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} backup, schema {}, captured {}: {} tables, {} rows; replay set: {} tombstones, {} revocations, {} live IDs",
+            "{} backup, schema {}, captured {}: {} tables, {} rows; replay set: {} tombstones, {} revocations, {} live IDs, \
+             {} deletion requests",
             self.manifest.kind.as_str(),
             self.manifest.schema_version,
             self.manifest.captured_at,
@@ -719,7 +781,8 @@ impl fmt::Display for Summary {
             self.total_rows(),
             self.tombstones,
             self.revocations,
-            self.live_ids
+            self.live_ids,
+            self.requests
         )
     }
 }
@@ -979,6 +1042,32 @@ async fn collect_replay(
         };
         set.live.insert((*t).to_owned(), ids.into_iter().collect());
     }
+    if !tables.iter().any(|(n, _)| n == "deletion_jobs") {
+        return Err(BackupError::Unsupported(
+            "table deletion_jobs is missing".into(),
+        ));
+    }
+    let rows = sqlx::query(
+        "SELECT id::text, organization_id::text, coalesce(requested_by::text, ''), target_kind, target_id::text,
+                state, requested_at::text, coalesce(completed_at::text, '')
+           FROM deletion_jobs ORDER BY id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        let field =
+            |i: usize| -> Result<String, BackupError> { clean(row.try_get::<String, _>(i)?) };
+        set.requests.push(DeletionRequest {
+            id: field(0)?,
+            organization_id: field(1)?,
+            requested_by: field(2)?,
+            target_kind: field(3)?,
+            target_id: field(4)?,
+            state: field(5)?,
+            requested_at: field(6)?,
+            completed_at: field(7)?,
+        });
+    }
     Ok(set)
 }
 
@@ -1086,6 +1175,7 @@ async fn write_file<W: Write>(
         tombstones: replay.tombstones(),
         revocations: replay.revocations(),
         live_ids: replay.live_ids(),
+        requests: replay.requests(),
     })
 }
 
@@ -1162,6 +1252,7 @@ pub fn inspect<R: Read>(key: &BackupKey, input: R) -> Result<Summary, BackupErro
         tombstones: replay.tombstones(),
         revocations: replay.revocations(),
         live_ids: replay.live_ids(),
+        requests: replay.requests(),
     })
 }
 
@@ -1223,6 +1314,10 @@ pub struct RestoreReport {
     pub byok_deleted: u64,
     /// Restored webhook endpoints deleted again (with their delivery log).
     pub webhooks_deleted: u64,
+    /// Deletion requests made after the backup, inserted again.
+    pub requests_restored: u64,
+    /// Restored open deletion requests moved on to their newer state.
+    pub requests_advanced: u64,
 }
 
 impl fmt::Display for RestoreReport {
@@ -1230,7 +1325,8 @@ impl fmt::Display for RestoreReport {
         write!(
             f,
             "restored {} tables, {} rows; {} replay sets: {} tombstones and {} revocations re-applied, \
-             {} mailbox accounts, {} credentials, {} BYOK keys and {} webhook endpoints deleted again",
+             {} mailbox accounts, {} credentials, {} BYOK keys and {} webhook endpoints deleted again; \
+             {} deletion requests carried over, {} moved on",
             self.tables,
             self.rows,
             self.replays,
@@ -1239,7 +1335,9 @@ impl fmt::Display for RestoreReport {
             self.accounts_deleted,
             self.secrets_deleted,
             self.byok_deleted,
-            self.webhooks_deleted
+            self.webhooks_deleted,
+            self.requests_restored,
+            self.requests_advanced
         )
     }
 }
@@ -1496,6 +1594,80 @@ async fn apply_replay(
                 .await?
                 .rows_affected();
     }
+    apply_requests(conn, &r.requests, report).await
+}
+
+/// SQL of the organization a carried deletion request is recorded in (`v.id`, `v.org`, `v.kind`, `v.target` in scope):
+/// its own organization when the restore has it; for a user erase whose organization the restore lacks (created
+/// after the backup) an organization the restored user still belongs to — their personal organization first, else
+/// their oldest membership — so the erase they asked for is never dropped with that organization (P17 review r1).
+/// A live membership wins; a user the restore holds only through removed or deleted memberships (left every
+/// organization before the backup, joined a new one after it) still gets the request, in the organization of such a
+/// membership (P17 review r2). `NULL` only when the restore holds nothing the request could apply to.
+macro_rules! request_home {
+    () => {
+        "CASE WHEN EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org) THEN v.org
+                WHEN v.kind = 'user' THEN (
+                    SELECT m.organization_id FROM memberships m JOIN organizations o ON o.id = m.organization_id
+                     WHERE m.user_id = v.target
+                     ORDER BY (m.status <> 'removed' AND m.deleted_at IS NULL AND o.deleted_at IS NULL) DESC,
+                              (o.kind = 'personal' AND m.role = 'owner') DESC, m.created_at, m.organization_id
+                     LIMIT 1)
+           END"
+    };
+}
+
+/// Carries deletion requests over (P17.04): a request the restored database lacks is inserted with its original
+/// ID and times (into the organization `request_home!` picks; skipped only when there is none), and a restored
+/// open request takes the newer state. A requester the restore lacks is recorded as none.
+async fn apply_requests(
+    conn: &mut PgConnection,
+    requests: &[DeletionRequest],
+    report: &mut RestoreReport,
+) -> Result<(), BackupError> {
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let col = |f: fn(&DeletionRequest) -> &String| -> Vec<String> {
+        requests.iter().map(|r| f(r).clone()).collect()
+    };
+    let ids = col(|r| &r.id);
+    let states = col(|r| &r.state);
+    let done = col(|r| &r.completed_at);
+    report.requests_advanced += sqlx::query(
+        "UPDATE deletion_jobs d SET state = v.state, completed_at = nullif(v.done, '')::timestamptz
+           FROM unnest($1::text[]::uuid[], $2::text[], $3::text[]) AS v(id, state, done)
+          WHERE d.id = v.id AND d.state IN ('requested', 'running') AND d.state <> v.state",
+    )
+    .bind(&ids)
+    .bind(&states)
+    .bind(&done)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    report.requests_restored += sqlx::query(concat!(
+        "INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, state,
+                                    requested_at, completed_at)
+         SELECT v.id, h.org, u.id, v.kind, v.target, v.state, v.at::timestamptz, nullif(v.done, '')::timestamptz
+           FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[], $5::text[]::uuid[],
+                       $6::text[], $7::text[], $8::text[]) AS v(id, org, by, kind, target, state, at, done)
+           CROSS JOIN LATERAL (SELECT ",
+        request_home!(),
+        " AS org) h
+           LEFT JOIN users u ON u.id = nullif(v.by, '')::uuid
+          WHERE h.org IS NOT NULL AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)"
+    ))
+    .bind(&ids)
+    .bind(col(|r| &r.organization_id))
+    .bind(col(|r| &r.requested_by))
+    .bind(col(|r| &r.target_kind))
+    .bind(col(|r| &r.target_id))
+    .bind(&states)
+    .bind(col(|r| &r.requested_at))
+    .bind(&done)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
     Ok(())
 }
 
@@ -1581,6 +1753,31 @@ pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupE
             ));
         }
     }
+    if !r.requests.is_empty() {
+        let ids: Vec<String> = r.requests.iter().map(|q| q.id.clone()).collect();
+        let col = |f: fn(&DeletionRequest) -> &String| -> Vec<String> {
+            r.requests.iter().map(|q| f(q).clone()).collect()
+        };
+        // The same home rule as the restore: a request is lost when the restore holds something it applies to.
+        let lost: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*)
+               FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]::uuid[])
+                    AS v(id, org, kind, target)
+              WHERE (",
+            request_home!(),
+            ") IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)"
+        ))
+        .bind(&ids)
+        .bind(col(|q| &q.organization_id))
+        .bind(col(|q| &q.target_kind))
+        .bind(col(|q| &q.target_id))
+        .fetch_one(&mut *tx)
+        .await?;
+        if lost > 0 {
+            failures.push(format!("deletion_jobs: {lost} deletion requests are lost"));
+        }
+    }
     tx.rollback().await?;
     Ok(failures)
 }
@@ -1628,6 +1825,22 @@ mod tests {
                 })
                 .collect(),
         );
+        set.requests = (0..3)
+            .map(|n| DeletionRequest {
+                id: uuid(n + 3_000_000),
+                organization_id: uuid(1),
+                requested_by: if n == 0 { String::new() } else { uuid(2) },
+                target_kind: "user".into(),
+                target_id: uuid(2),
+                state: if n == 2 { "completed" } else { "requested" }.into(),
+                requested_at: "2026-12-14 10:00:00+00".into(),
+                completed_at: if n == 2 {
+                    "2026-12-15 10:00:00+00".into()
+                } else {
+                    String::new()
+                },
+            })
+            .collect();
         let encoded = set.encode();
         assert!(encoded.len() > 2 * CHUNK, "the set spans several frames");
 
@@ -1660,5 +1873,9 @@ mod tests {
         assert_eq!(back.deleted, set.deleted);
         assert_eq!(back.revoked, set.revoked);
         assert_eq!(back.live, set.live, "no live ID is truncated or lost");
+        assert_eq!(
+            back.requests, set.requests,
+            "deletion requests round-trip, NULLs included"
+        );
     }
 }

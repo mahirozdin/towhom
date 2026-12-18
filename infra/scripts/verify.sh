@@ -72,7 +72,8 @@ case "$mode" in
     all=$(printf '%s\n' "$changed" "$@" | sed '/^$/d' | sort -u)
     grep -q '\.md$' <<<"$all" && run "docs:check" npm run -s docs:check
     grep -q '^docs/blueprint/' <<<"$all" && run "blueprint:check" npm run -s blueprint:check
-    grep -q '^infra/scripts/' <<<"$all" && run "gates:test" npm run -s gates:test
+    grep -qE '^infra/(scripts|perf|observability)/|^docs/benchmarks/performance-budget\.md$|^apps/client/e2e/perf-gate\.ts$|^docs/operations/runbooks\.md$' <<<"$all" &&
+      run "gates:test" npm run -s gates:test
     grep -q '^\.github/' <<<"$all" && run "ci:guard" npm run -s ci:guard
     grep -qE '^(contracts/|apps/client/src/generated/|backend/crates/server-api/src/generated\.rs$|infra/scripts/openapi_gen\.py$)' <<<"$all" &&
       run "contracts:check" npm run -s contracts:check
@@ -84,6 +85,8 @@ case "$mode" in
       run "license:audit" npm run -s license:audit
     run "invariants:check" npm run -s invariants:check
     run "arch:check" npm run -s arch:check  # I-05/I-11 crate graph + client features (P4.11), cheap → always
+    grep -qE '^(backend/.+/src/|apps/|tests/security(/|$))' <<<"$all" &&
+      run "security:check" npm run -s security:check  # P17.05: SAST + secret history + security registry
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi
@@ -115,6 +118,22 @@ case "$mode" in
           elif ! python3 -c 'import json,sys; sys.exit(0 if "test" in (json.load(open(sys.argv[1])).get("scripts") or {}) else 1)' "$spike/package.json" 2>/dev/null; then
             broken "$kind test $spike" "$spike/package.json has no \"test\" script"
           else run "$kind test $spike" npm --prefix "$spike" run -s test; fi ;;
+        tests/load/*|tests/chaos/*|tests/drill/*)  # P17.01/P17.04: a suite is a [[test]] of the backend package declaring it
+          if ! rust_present; then skip "suite $p" "backend not present yet (TODO P4)"
+          elif ! have cargo; then broken "suite $p" "cargo is not installed"
+          elif ! suites=$(python3 infra/scripts/affected.py --suite "$p"); then
+            broken "suite $p" "no backend Cargo.toml declares a [[test]] for $p"
+          else
+            while IFS=$'\t' read -r dir name; do
+              case " ${suites_run:-} " in *" $dir:$name "*) continue ;; esac
+              suites_run="${suites_run:-} $dir:$name"
+              run "cargo test -p ${dir##*/} --test $name" cargo test --manifest-path backend/Cargo.toml -p "path+file://$PWD/$dir" --test "$name"
+            done <<<"$suites"
+          fi ;;
+        tests/security|tests/security/*)  # P17.05: the directory itself (the documented K1 command) or a file in it: the suite's proofs, then every §17.1 security class's evidence (security.py run)
+          case " ${suites_run:-} " in *" security "*) continue ;; esac
+          suites_run="${suites_run:-} security"
+          run "security:suite" npm run -s security:suite ;;
         *) : ;;  # docs/infra paths are covered by the gates above
       esac
     done
@@ -164,6 +183,7 @@ case "$mode" in
       gate "lockfiles:check" npm run -s lockfiles:check  # I-13: lockfiles present, tracked and in sync (P4.10)
       gate "vulns:check" npm run -s vulns:check          # I-13: no known advisory (OSV) in a locked package (P4.10)
       gate "license-audit test" npm --prefix tools/license-audit run -s test  # I-13: the audit's own red proofs
+      gate "security:check" npm run -s security:check    # P17.05: SAST rules, secrets in history, security registry
       if scoped; then
         for t in ${AFF_TOOLS:-}; do run "tool test $t" npm --prefix "$t" run -s test; done
       fi

@@ -1,6 +1,6 @@
 # Privacy and compliance
 
-> Last updated: 2026-12-17 — P12.11, P10.08
+> Last updated: 2026-12-18 — P17.03, P12.11, P10.08
 > Source: blueprint §14.4–14.5 · Owner of: provider/platform compliance stance, privacy policy content, consent, encryption claims, no-training and telemetry rules
 
 ## Provider and platform compliance
@@ -53,6 +53,12 @@
   credential or key) and "Delete my account" (`DELETE /v1/me`, step-up): the screen states the rule first — erased
   within 30 days, billing records kept for their legal period and the security log for its retention period, mail
   untouched at the provider — and the request signs the member out on every device.
+- From the request on the account is pending deletion: no token works and a new sign-in is refused; the erase
+  runner (P17.03) completes it within the 30 days. A personal or single-member team organization is erased whole,
+  other organizations only lose the membership; the owner of a team that still has other members is refused until
+  they remove them (KR44, [ADR-0015](../adr/0015-retention-deletion-backup-region.md)). Erased: memberships,
+  sessions, devices, BYOK keys, consent records, per-member metadata and the sign-in identity; kept: billing records
+  and the audit trail ([data model](../architecture/data-model.md#retention-defaults)).
 
 Retention numbers and deletion behaviour are owned by the [data model](../architecture/data-model.md).
 

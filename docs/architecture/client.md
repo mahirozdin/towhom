@@ -160,7 +160,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
   `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell
   (`actions-electron.spec.ts`), in `verify:smoke` (≤ 50 ms from click to DOM change measured in the page, each action on
-  its first and only attempt).
+  its first and only attempt in the page; an over-budget action fails only when a fresh second run of the scenario is
+  over budget too: [second opinion](../benchmarks/client-perf.md#gate)).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
   **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
   flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the
@@ -190,7 +191,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   platform}}`; sign-in and web links open in SFSafariViewController/Custom Tabs, `mailto` stays in the app; the
   sign-in redirect `towhom://auth/callback` arrives as a URL open (launch URL once, then live). No service worker, Web
   Push or local notifications. Push credentials stay with the operator (M07/M08).
-- Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
+- Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend. Desktop: the Electron shell adds exactly the chosen server origin to `connect-src` of the page it serves (`apps/shell-electron/src/serverOrigin.cjs`, one reload; P16 review r1).
 - Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
 
 <sub>Blueprint §6.3</sub>

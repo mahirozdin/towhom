@@ -214,6 +214,7 @@ pub struct ApiFixture {
     _server: TestServer,
     admin: PgPool,
     app: PgPool,
+    backup_key: storage::backup::BackupKey,
     /// The service under test (unlimited quota unless built with [`ApiFixture::start_with`]).
     pub service: Service,
 }
@@ -266,6 +267,7 @@ impl ApiFixture {
             _server: server,
             admin,
             app,
+            backup_key: storage::backup::BackupKey::generate().map_err(|e| e.to_string())?,
             service,
         })
     }
@@ -282,6 +284,39 @@ impl ApiFixture {
             store: Box::new(storage::vault::byok::ByokWriter::new(vault, kek)),
             url_guard: Box::new(ScriptedUrlGuard),
         }))
+    }
+
+    /// A full encrypted backup of the fixture database now (`storage::backup::create`, the fixture's backup key;
+    /// P17.03 backup leak scan).
+    pub async fn backup(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        storage::backup::create(&self.admin, &self.backup_key, &mut out)
+            .await
+            .unwrap_or_else(|e| panic!("fixture backup failed: {e}"));
+        out
+    }
+
+    /// The replay set of the fixture database now (`storage::backup::export_replay`).
+    pub async fn replay(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        storage::backup::export_replay(&self.admin, &self.backup_key, &mut out)
+            .await
+            .unwrap_or_else(|e| panic!("fixture replay export failed: {e}"));
+        out
+    }
+
+    /// Restores `backup` (from [`ApiFixture::backup`]) with the later `replays` into a fresh database on the
+    /// fixture's server: the decrypted backup, for inspection.
+    pub async fn restore(&self, backup: &[u8], replays: &[&[u8]]) -> Result<RestoredDb, String> {
+        let sets = replays
+            .iter()
+            .map(|r| storage::backup::read_replay(&self.backup_key, *r).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, String>>()?;
+        let db = self._server.fresh_db().await.map_err(|e| e.to_string())?;
+        storage::backup::restore(&db, &self.backup_key, backup, &sets)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(RestoredDb(db))
     }
 
     /// The owner pool (superuser of the throwaway database; RLS does not apply). Setup and inspection only.
@@ -325,6 +360,17 @@ impl ApiFixture {
             .map_err(|e| e.to_string())?;
         tx.rollback().await.map_err(|e| e.to_string())?;
         Ok(rows.len())
+    }
+
+    /// Runs `sql` as the owner inside a transaction left open: the caller commits (or drops) it. For races with a
+    /// concurrent request (row locks held until the commit).
+    pub async fn exec_held(&self, sql: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut tx = self.admin.begin().await.expect("begin");
+        sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("fixture sql failed: {e}"));
+        tx
     }
 
     /// Runs `sql` as the owner (setup only).
@@ -596,6 +642,26 @@ impl ApiFixture {
     }
 }
 
+/// A database restored from a fixture backup (owner pool; inspection only, P17.03).
+pub struct RestoredDb(PgPool);
+
+impl RestoredDb {
+    /// Runs `sql` and returns the single `bigint` it selects.
+    pub async fn count(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&self.0)
+            .await
+            .unwrap_or_else(|e| panic!("restored count failed: {e}"))
+    }
+
+    /// Canary leak scan of the whole restored database (`storage::harness::canary_hits`).
+    pub async fn canary_hits(&self, canaries: &[&str]) -> Vec<String> {
+        harness::canary_hits(&self.0, canaries)
+            .await
+            .expect("canary scan")
+    }
+}
+
 /// One backfill job row as the P8.23 tests inspect it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackfillJobRow {
@@ -833,6 +899,50 @@ impl FakeMail {
         self.provider.draft_count(&Self::account(org, account))
     }
 
+    /// P12.21: `account` of `org` offers these sender identities `(email, name)` (JMAP `Identity/get`).
+    pub fn set_identities(&self, org: &str, account: &str, identities: &[(&str, &str)]) {
+        self.provider.set_identities(
+            &Self::account(org, account),
+            identities
+                .iter()
+                .map(|(email, name)| provider_core::SenderIdentity {
+                    email: (*email).to_owned(),
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+        );
+    }
+
+    /// P12.21: the submission server of `account` refuses `sender` as envelope sender.
+    pub fn refuse_sender(&self, org: &str, account: &str, sender: &str) {
+        self.provider
+            .refuse_sender(&Self::account(org, account), sender);
+    }
+
+    /// P12.21: the alias test messages the provider accepted for `account`, in order.
+    pub fn sender_checks(&self, org: &str, account: &str) -> Vec<Vec<u8>> {
+        self.provider.sender_checks(&Self::account(org, account))
+    }
+
+    /// P12.21: the next `Identity/get` of `account` fails with a transient provider error.
+    pub fn fail_next_identities(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::SenderIdentities);
+    }
+
+    /// P12.21: the next alias test submission of `account` fails with a transient provider error.
+    pub fn fail_next_sender_check(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::SenderCheck);
+    }
+
+    fn fail_next(&self, org: &str, account: &str, op: provider_core::fake::Op) {
+        use provider_core::fake::ScriptedFailure;
+        self.provider.script(
+            &Self::account(org, account),
+            op,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
     /// The next draft save of `account` fails with a transient provider error.
     pub fn fail_next_save(&self, org: &str, account: &str) {
         use provider_core::fake::{Op, ScriptedFailure};
@@ -1009,4 +1119,68 @@ impl crate::byok::ByokUrlGuard for ScriptedUrlGuard {
             }
         })
     }
+}
+
+/// The attachment parts of a provider draft copy `raw` as the reader numbers them: (part ID, sanitized file name,
+/// declared type, decoded bytes). For the P12.19 acceptance test, which may not reach the MIME crate itself (I-11).
+pub fn draft_attachments(raw: &[u8]) -> Vec<(String, String, String, Vec<u8>)> {
+    let limits = mime::Limits::default();
+    let parsed = mime::parse(raw, &limits).expect("parse");
+    parsed
+        .attachments
+        .iter()
+        .map(|a| {
+            let c = mime::part_content(raw, &a.part_id, &limits, u64::MAX).expect("part");
+            (
+                a.part_id.clone(),
+                a.filename.clone().unwrap_or_default(),
+                a.mime_type.clone(),
+                c.bytes,
+            )
+        })
+        .collect()
+}
+
+/// The body parts of a provider draft copy `raw` as (`plain` or `html`, canonical text) (P12.20 test helper).
+pub fn draft_bodies(raw: &[u8]) -> Vec<(&'static str, String)> {
+    let parsed = mime::parse(raw, &mime::Limits::default()).expect("parse");
+    parsed
+        .body
+        .iter()
+        .map(|p| {
+            let kind = if p.kind == mime::TextKind::Html {
+                "html"
+            } else {
+                "plain"
+            };
+            (kind, p.text.clone())
+        })
+        .collect()
+}
+
+/// The inline images of a provider draft copy `raw` as (Content-ID, shown inline, decoded bytes) (P12.20 test
+/// helper).
+pub fn draft_inline_images(raw: &[u8]) -> Vec<(String, bool, Vec<u8>)> {
+    let limits = mime::Limits::default();
+    let parsed = mime::parse(raw, &limits).expect("parse");
+    parsed
+        .attachments
+        .iter()
+        .filter_map(|a| {
+            let cid = a.content_id.clone()?;
+            let c = mime::part_content(raw, &a.part_id, &limits, u64::MAX).expect("part");
+            Some((cid, a.disposition == mime::Disposition::Inline, c.bytes))
+        })
+        .collect()
+}
+
+/// The canonical text of every body part of a provider draft copy `raw`, joined with `|` (P12.19 test helper).
+pub fn draft_text(raw: &[u8]) -> String {
+    let parsed = mime::parse(raw, &mime::Limits::default()).expect("parse");
+    parsed
+        .body
+        .iter()
+        .map(|p| p.text.clone())
+        .collect::<Vec<_>>()
+        .join("|")
 }

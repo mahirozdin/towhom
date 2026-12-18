@@ -59,6 +59,24 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P12.21: the From picker reads an account's sender addresses with a draft grant (service::aliases authorizes
+    // MailboxRead, then the grant); declaring, verifying and removing an alias need a manage grant (MailboxModify).
+    Declared {
+        id: "listSenderAddresses",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "addSenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "removeSenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "verifySenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P12.12: autodiscovery for the "Other" preset needs what connecting needs; it reads nothing of the tenant.
     Declared {
         id: "discoverAccountSettings",
@@ -95,6 +113,11 @@ pub const ROUTES: &[Declared] = &[
     },
     Declared {
         id: "getAttachment",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P14.20: the attachment descriptors of a message read mail like a stream (any scope).
+    Declared {
+        id: "listAttachments",
         access: Access::Member(Permission::MailboxRead),
     },
     // P8.20: the image proxy reads mail like a stream (any scope); one-click unsubscribe acts for the mailbox
@@ -243,6 +266,24 @@ pub const ROUTES: &[Declared] = &[
         id: "listMyInvitations",
         access: Access::Member(Permission::OrganizationRead),
     },
+    // P14.18: the agent read surface reads mail metadata like a snapshot: a live grant on the account (any scope) is
+    // checked by the service (`service::mail_read`); the event replay is filtered to the caller's grants and membership.
+    Declared {
+        id: "listFolders",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listMessages",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getThread",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listEvents",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P14.01: every role reads its own audit events; owners and admins (audit.read_organization) read all of them.
     Declared {
         id: "listAuditEvents",
@@ -366,6 +407,11 @@ pub const ROUTES: &[Declared] = &[
     },
     Declared {
         id: "updateDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    // P12.19: a file streamed into a draft (same grants as updateDraft).
+    Declared {
+        id: "addDraftAttachment",
         access: Access::Member(Permission::MailboxModify),
     },
     Declared {

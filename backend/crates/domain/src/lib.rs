@@ -14,14 +14,20 @@
 //! * [`log`] — the allowlisted log and telemetry schema and its leak scanner (P5.09; I-10, I-15).
 //! * [`smart_box`] — the custom smart box definition contract: strict bounded JSON, allowlisted filter AST,
 //!   tenant-scoped accounts, `view_only` (P10.03; `contracts/box-schema/`).
+//! * [`metrics`] — the closed §18.3 metric catalogue, hashed-tenant labels, OpenMetrics export and its leak scan;
+//!   [`telemetry`] — the opt-in §1.6 product telemetry allowlist; [`cost_guard`] — latched managed-AI cost kill
+//!   switches (P17.06; I-15).
 //!
 //! The crate is std-only and pure: clocks and randomness are inputs. Property tests: `tests/properties.rs`.
 
 pub mod capability;
 pub mod command;
+pub mod cost_guard;
 pub mod error;
 pub mod id;
 pub mod log;
 pub mod mail;
+pub mod metrics;
 pub mod provider;
 pub mod smart_box;
+pub mod telemetry;

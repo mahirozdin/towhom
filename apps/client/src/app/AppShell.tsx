@@ -33,6 +33,8 @@ export interface AppShellProps {
   /** Why the last sign-in failed after the browser returned. */
   signInError?: MessageKey | null;
   initialAddress: string;
+  /** Check `initialAddress` at once (the page reloaded for it, P16 review r1). */
+  autoConnect?: boolean;
   connect(input: string): Promise<ServerIdentity>;
   signIn(server: ServerIdentity, opts?: { publicComputer: boolean }): void;
   signOut?(): void;
@@ -58,7 +60,7 @@ function MailboxReturned() {
   );
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned, security, approvals, mail }: AppShellProps) {
+export function AppShell({ session, signedIn, signInError, initialAddress, autoConnect, connect, signIn, signOut, onboarding, mailboxReturned, security, approvals, mail }: AppShellProps) {
   if (session) {
     return (
       <Suspense fallback={null}>
@@ -72,6 +74,7 @@ export function AppShell({ session, signedIn, signInError, initialAddress, conne
     <SignInScreen
       key={signInError ?? ''}
       initialAddress={initialAddress}
+      autoConnect={autoConnect ?? false}
       connect={connect}
       signIn={signIn}
       initialError={signInError ?? undefined}

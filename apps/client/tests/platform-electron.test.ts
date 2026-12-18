@@ -59,6 +59,8 @@ function fakeBridge(available = true) {
       listeners.add(l);
       return () => void listeners.delete(l);
     }),
+    admitServer: vi.fn(async () => 'ready' as const),
+    commitServer: vi.fn(async () => undefined),
   };
   return {
     bridge,

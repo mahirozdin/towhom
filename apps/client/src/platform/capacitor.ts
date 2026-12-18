@@ -139,8 +139,12 @@ export type KeyProtection = 'os' | 'baseline';
  * The decision is made once per session so one profile never mixes the two.
  */
 export class MobileKeyStore implements KeyStore {
+  /**
+   * `storage` resolves to a holder, never to the plugin itself: a Capacitor plugin is a Proxy that answers `then` with
+   * a native call, so a promise resolved with it never settles (P12.14).
+   */
   constructor(
-    private readonly storage: (() => Promise<SecureStoragePlugin>) | null,
+    private readonly storage: (() => Promise<Pick<CapacitorPlugins, 'secureStorage'>>) | null,
     private readonly baseline: KeyStore,
     private readonly subtle: SubtleCrypto,
     private readonly random: (b: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>,
@@ -159,7 +163,7 @@ export class MobileKeyStore implements KeyStore {
   async load(profile: string): Promise<LocalKeys | null> {
     if (!this.storage) return this.baseline.load(profile);
     const key = this.item(profile);
-    const s = await this.storage();
+    const s = (await this.storage()).secureStorage;
     // A missing item rejects on both platforms; ask first so a real Keychain/Keystore failure is not read as "none".
     if (!(await s.keys()).value.includes(key)) return null;
     const material = fromBase64((await s.get({ key })).value);
@@ -172,7 +176,7 @@ export class MobileKeyStore implements KeyStore {
     if (!this.storage) return createKeys(this.baseline, profile);
     const key = this.item(profile);
     const material = this.random(new Uint8Array(MATERIAL_BYTES));
-    const s = await this.storage();
+    const s = (await this.storage()).secureStorage;
     await s.set({ key, value: toBase64(material) });
     return importMaterial(this.subtle, material);
   }
@@ -186,7 +190,7 @@ export class MobileKeyStore implements KeyStore {
   async drop(profile: string): Promise<void> {
     if (!this.storage) return this.baseline.drop(profile);
     const key = this.item(profile);
-    const s = await this.storage();
+    const s = (await this.storage()).secureStorage;
     if ((await s.keys()).value.includes(key)) await s.remove({ key });
   }
 }
@@ -305,7 +309,7 @@ export function createCapacitorAdapter(
         return rng.getRandomValues(b);
       };
       const storage = runtime.isPluginAvailable(CAPACITOR_PLUGINS.secureStorage)
-        ? async () => (await get()).secureStorage
+        ? get
         : null;
       return (keys ??= new MobileKeyStore(storage, web.keyStore(), subtle as SubtleCrypto, random));
     },

@@ -121,6 +121,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0024](docs/adr/0024-task-correction-override.md) | Task correction override for Action Required / Awaiting Reply | Accepted |
 | [0025](docs/adr/0025-smart-group-follows-taxonomy-v1.md) | The Smart box group follows the decision model's taxonomy v1 | Accepted |
 | [0026](docs/adr/0026-membership-invitations-by-product-user-id.md) | Membership invitations by product user ID | Accepted |
+| [0027](docs/adr/0027-from-aliases-store-and-verification.md) | From aliases: JMAP identities live, IMAP/SMTP aliases verified once | Accepted |
 
 ## Deferred decisions
 

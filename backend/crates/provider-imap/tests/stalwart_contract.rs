@@ -1510,10 +1510,51 @@ async fn stalwart_worker_adapter() {
     other.append(&inbox, &[], &raw).await.unwrap();
     assert!(wait.await.unwrap(), "IDLE notice");
 
+    // P12.21 (ADR-0027): the one-time test submission of a From alias. The account's own address is accepted and
+    // delivered once to the To address (nothing else is kept: no Sent copy, no draft); an address the account may
+    // not send as is a refusal of the sender (permission_denied), not a transient failure.
+    let check = |from: &str, id: &str| {
+        DraftMessage::new(
+            format!(
+                "From: {from}\r\nTo: {USER}\r\nSubject: ToWhom sender address check\r\nMessage-ID: <{id}>\r\n\
+                 Date: Thu, 17 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: text/plain; charset=utf-8\r\n\r\ncheck\r\n"
+            )
+            .into_bytes(),
+        )
+    };
+    let own_id = "sender-check-own@towhom.test";
+    waiter
+        .submit_sender_check(&acct, &check(USER, own_id))
+        .await
+        .expect("own address accepted");
+    assert_eq!(
+        wait_for(&mut other, &inbox, own_id, 1).await.len(),
+        1,
+        "delivered once"
+    );
+    let refused = waiter
+        .submit_sender_check(&acct, &check(BOB, "sender-check-bob@towhom.test"))
+        .await
+        .expect_err("another user's address");
+    assert_eq!(
+        refused.kind(),
+        ProviderErrorKind::PermissionDenied,
+        "{refused:?}"
+    );
+
     // Another account of the organization does not exist for this adapter.
     let stranger = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a9".parse().unwrap());
     assert_eq!(
         waiter.bootstrap(&stranger, None).await.unwrap_err().kind(),
+        ProviderErrorKind::NotFound
+    );
+    assert_eq!(
+        waiter
+            .submit_sender_check(&stranger, &check(USER, "x@towhom.test"))
+            .await
+            .unwrap_err()
+            .kind(),
         ProviderErrorKind::NotFound
     );
     other.logout().await;

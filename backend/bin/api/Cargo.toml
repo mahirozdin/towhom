@@ -26,6 +26,21 @@ path = "src/migrate_main.rs"
 name = "towhom-backup"
 path = "src/backup_main.rs"
 
+# P17.01: the load and chaos suites of the API process live in the repository's `tests/load` and `tests/chaos`
+# (docs/benchmarks/load-and-chaos.md); they drive this package's `towhom-api` binary.
+[[test]]
+name = "load_api"
+path = "../../../tests/load/api.rs"
+
+[[test]]
+name = "chaos_api"
+path = "../../../tests/chaos/api.rs"
+
+# P17.04: the restore-with-purge drill drives this package's `towhom-backup` binary and the drill script.
+[[test]]
+name = "drill_restore_purge"
+path = "../../../tests/drill/restore_purge.rs"
+
 [dependencies]
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
 # P14.04: the remote MCP server router, merged next to the REST router when configured.
@@ -61,6 +76,12 @@ service = { path = "../../crates/service", features = ["harness"] }
 # P16.01 migrate test and P16.02 backup drill test: a throwaway PostgreSQL server seeded with the migration harness (feature only).
 storage = { path = "../../crates/storage", features = ["harness"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
+# P16.17 operator CA test: TLS mail and identity-provider servers whose certificate a throwaway operator CA signed,
+# reached through the IMAP and JMAP adapters with the trust the production connector builds.
+provider-imap = { path = "../../crates/provider-imap" }
+provider-jmap = { path = "../../crates/provider-jmap" }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 
 [lints]
 workspace = true

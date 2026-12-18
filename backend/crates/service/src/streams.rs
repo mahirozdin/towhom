@@ -269,6 +269,31 @@ impl fmt::Debug for AttachmentDownload {
     }
 }
 
+/// One attachment part of a message (descriptor only, P14.20 `mail.attachments.get`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachmentInfo {
+    /// Section number.
+    pub part_id: String,
+    /// Sanitized file name.
+    pub filename: Option<String>,
+    /// Declared type (lower case).
+    pub content_type: String,
+    /// Decoded size.
+    pub size: u64,
+    /// `Content-Disposition: inline`.
+    pub inline: bool,
+}
+
+impl fmt::Debug for AttachmentInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachmentInfo")
+            .field("part_id", &self.part_id)
+            .field("content_type", &self.content_type)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
 pub(crate) fn stream_error(e: StreamError) -> ServiceError {
     match e {
         StreamError::Provider(_) => ServiceError::Unavailable,
@@ -475,6 +500,66 @@ impl Service {
             headers: stream.response_headers(),
             bytes: stream.chunks().flatten().copied().collect(),
         })
+    }
+
+    /// The same service steps as a stream (organization, `MailboxRead`, a live grant on the account, the agent's
+    /// listed accounts, the live message, the quota, the stored size) for a read that serves descriptors only, so no
+    /// stream grant is involved (P14.20 [`Service::list_attachments`]). The transaction is closed before the provider
+    /// is read.
+    async fn open_in_process(
+        &self,
+        config: &StreamsConfig,
+        caller: &Caller,
+        account: MailboxAccountId,
+        message: MessageId,
+    ) -> Result<ProviderRef, ServiceError> {
+        let (auth, key, size) = self.stream_message(caller, account, message).await?;
+        self.charge(&auth, Some(account))?;
+        let organization = auth.context.organization;
+        drop(auth);
+        admit_size(u64::try_from(size).unwrap_or(0), &config.limits).map_err(stream_error)?;
+        let key = parse_key(account, &key).ok_or(ServiceError::Internal("provider_key"))?;
+        Ok(ProviderRef::new(
+            AccountRef::new(organization, account),
+            key,
+        ))
+    }
+
+    /// `GET /v1/accounts/{account}/messages/{message}/attachments` (P14.20, `mail.attachments.get` without a part):
+    /// descriptors only, read transiently from the provider (I-06); nested `message/rfc822` containers are left out
+    /// (their own parts are listed).
+    pub async fn list_attachments(
+        &self,
+        caller: &Caller,
+        account: MailboxAccountId,
+        message: MessageId,
+    ) -> Result<Vec<AttachmentInfo>, ServiceError> {
+        let config = self.streams_config()?;
+        let reference = self
+            .open_in_process(&config, caller, account, message)
+            .await?;
+        let raw = config
+            .source
+            .open_raw(&reference, &config.limits)
+            .await
+            .map_err(stream_error)?;
+        let parsed = mime::parse(&raw, &mime::Limits::default()).map_err(|e| match e {
+            mime::MimeError::TooLarge { .. } => ServiceError::TooLarge,
+            mime::MimeError::NotAMessage => ServiceError::NotFound,
+        })?;
+        drop(raw);
+        Ok(parsed
+            .attachments
+            .into_iter()
+            .filter(|a| !a.is_message)
+            .map(|a| AttachmentInfo {
+                inline: a.disposition == mime::Disposition::Inline,
+                part_id: a.part_id,
+                filename: a.filename,
+                content_type: a.mime_type,
+                size: a.size,
+            })
+            .collect())
     }
 }
 

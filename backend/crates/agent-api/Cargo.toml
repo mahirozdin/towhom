@@ -9,6 +9,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# P14.20: `mail.attachments.get` answers a downloaded part base64-encoded. MIT OR Apache-2.0; already in the graph.
+base64 = "0.22.1"
 # P14.04: the remote MCP server (Streamable HTTP). Same HTTP framework and features as server-api (MIT); no
 # tracing feature: nothing about a request is logged by the framework (I-06/I-15).
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }

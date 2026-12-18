@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-17 — P12.11, P16.07, P16.08, P16.09
+> Last updated: 2026-12-18 — P17.02
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -35,8 +35,10 @@
   web app registers the worker on start; install precaches the build into `towhom-shell-<version>` and activates at
   once, activate drops earlier versions. Hashed files come from the cache; a page load goes to the network first (a
   new release still takes effect on the next load) and starts from the cached shell only when the network fails or
-  the server answers 5xx. `/api`, other origins, writes and anything outside the build pass through and are never
-  stored. The dev server's worker has no manifest and caches nothing.
+  the server answers 5xx. The backend's paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`, the same set the
+  backend never serves from the bundle), other origins, writes and anything outside the build pass through and are
+  never stored, so a page load of a backend path shows the server's real error (P16.15). The dev server's worker has
+  no manifest and caches nothing.
 
 ## Desktop targets
 
@@ -162,6 +164,7 @@ Built by `infra/scripts/release.py assemble` (P16.08; tests `infra/scripts/test_
 | `MIGRATIONS.md` | Backend migrations added since the previous tag with their header line; backup-first upgrade note |
 | `IMAGES` | Container images as `name@sha256:…` (the digests a deployment pins in `TOWHOM_*_IMAGE`) |
 | `platforms.json` | The minimum OS/browser pins below |
+| `perf-report.json` | The passing performance report of the tagged commit (`perf_budget.py release`, P17.02): every §16.1 metric, its status and its records with their setup; `assemble` refuses without it, so a regression blocks the release ([release gate](../benchmarks/performance-budget.md#e19-coverage-and-release-gate)) |
 | `provenance.intoto.dsse.json` | in-toto v1 statement, SLSA v1 provenance (subjects = `SHA256SUMS` + `IMAGES`; source tag commit, toolchain and lockfile digests), in a DSSE envelope signed with Ed25519 |
 
 - **Refusals:** no tag `vX.Y.Z`, the tag not on `HEAD`, uncommitted changes, a pin below a dependency floor, or a

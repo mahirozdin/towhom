@@ -130,11 +130,17 @@ export function createAccountDataSource(api: AccountDataApi, o: SettingsApiOptio
   };
 }
 
-/** How a deletion request ended, as the screen tells it. */
-export type DeletionOutcome = 'requested' | 'step_up' | 'failed';
+/**
+ * How a deletion request ended, as the screen tells it. `owner_of_team`: the member owns a team organization that
+ * still has other members (owner decision KR44, P17.03); they remove them first, nothing was recorded.
+ */
+export type DeletionOutcome = 'requested' | 'step_up' | 'owner_of_team' | 'failed';
 
 export function deletionOutcome(e: unknown): Exclude<DeletionOutcome, 'requested'> {
-  return codeOf(e) === 'step_up_required' ? 'step_up' : 'failed';
+  const code = codeOf(e);
+  if (code === 'step_up_required') return 'step_up';
+  if (code === 'owner_of_team') return 'owner_of_team';
+  return 'failed';
 }
 
 /** The export's file name: `towhom-export-YYYY-MM-DD.json` (UTC date of the document). */

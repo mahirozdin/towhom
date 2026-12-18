@@ -1,0 +1,117 @@
+{
+  "schema": "towhom.perf-budget/1",
+  "about": "E19 coverage of every blueprint §16.1 target (P17.02). Statuses: gated = a bench records it and its regression/budget verdict is required by `perf_budget.py release` (release.py assemble refuses without a passing report); asserted = a K2/smoke test fails over the budget, no release record (so `release --final` refuses it); pending = not measured yet, see open. Checked by `npm run perf:check`. Guide: docs/benchmarks/performance-budget.md.",
+  "recordingFields": ["cpu", "os", "build", "power", "corpus", "cache", "network", "background"],
+  "client": {
+    "surfaces": ["chromium", "firefox", "webkit", "electron"],
+    "rows": 100000,
+    "gate": "apps/client/e2e/perf-gate.ts",
+    "command": "cd apps/client && node_modules/.bin/playwright test -c playwright.perf.config.ts"
+  },
+  "load": {
+    "command": "cargo test --manifest-path backend/Cargo.toml -p api --test load_api -- --nocapture"
+  },
+  "metrics": [
+    {
+      "id": "warm-list", "metric": "Warm local inbox list", "target": "≤ 50 ms",
+      "scope": "100k cached metadata rows, first visible rows", "budgetMs": 50, "status": "gated",
+      "bench": ["apps/client/e2e/perf-support.ts", "apps/client/e2e/perf.spec.ts", "apps/client/e2e/perf-electron.spec.ts"],
+      "record": {"client": ["list"]},
+      "open": [{"id": "P17.14", "what": "p95 enforced on reference devices (PERF_ENFORCE_BUDGET=1)"},
+               {"id": "MV-07", "what": "mid-range Android and older iPhone"}]
+    },
+    {
+      "id": "open-cached", "metric": "Open locally cached message", "target": "≤ 100 ms",
+      "scope": "realistic sanitized HTML including layout", "budgetMs": 100, "status": "gated",
+      "bench": ["apps/client/e2e/perf-support.ts"],
+      "record": {"client": ["openCached", "openHtml"]},
+      "open": [{"id": "P17.14", "what": "p95 enforced on reference devices"}]
+    },
+    {
+      "id": "search-simple", "metric": "Local simple search", "target": "≤ 100 ms",
+      "scope": "100k indexed messages, top 50", "budgetMs": 100, "status": "gated",
+      "bench": ["apps/client/e2e/perf-support.ts"],
+      "record": {"client": ["searchSimple"]},
+      "open": [{"id": "P17.14", "what": "p95 enforced on reference devices"}]
+    },
+    {
+      "id": "search-complex", "metric": "Local complex search", "target": "≤ 300 ms",
+      "scope": "1M indexed corpus (desktop), filters, pagination", "budgetMs": 300, "status": "gated",
+      "bench": ["apps/client/e2e/perf-support.ts"],
+      "record": {"client": ["searchComplex"]},
+      "open": [{"id": "P17.14", "what": "the gate runs the 100k corpus; the 1M desktop corpus on a reference device"}]
+    },
+    {
+      "id": "web-first-load", "metric": "Web first load to interactive (cold, no cache)", "target": "≤ 2.5 s",
+      "scope": "broadband, mid-range laptop; code-split entry bundle budget enforced in CI", "budgetMs": 2500,
+      "status": "pending",
+      "bench": ["infra/scripts/supply_chain.py"],
+      "record": null,
+      "open": [{"id": "P17.12", "what": "cold first-load bench; until then only the entry bundle ceiling (bundle:check) holds"}]
+    },
+    {
+      "id": "web-desktop-warm-start", "metric": "Web/desktop warm start to cached inbox", "target": "≤ 1 s",
+      "scope": "service worker / packaged app", "budgetMs": 1000, "status": "pending",
+      "bench": [], "record": null,
+      "open": [{"id": "P17.12", "what": "warm start bench, web (app-shell worker) and Electron"}]
+    },
+    {
+      "id": "mobile-warm-start", "metric": "Mobile warm start to cached inbox", "target": "≤ 800 ms",
+      "scope": "mid-tier Android and supported older iPhone", "budgetMs": 800, "status": "pending",
+      "bench": ["spikes/G-01/scripts/measure-android.sh", "spikes/G-01/scripts/run-ios.sh"], "record": null,
+      "open": [{"id": "MV-07", "what": "device run; G-01 emulator numbers are not a device verdict"},
+               {"id": "MV-01", "what": "older iPhone start-up"}]
+    },
+    {
+      "id": "frame", "metric": "UI frame time", "target": "≤ 16.7 ms at 60 Hz",
+      "scope": "scroll, select, keyboard navigation; 120 Hz tracked separately", "budgetMs": 16.7, "status": "gated",
+      "bench": ["apps/client/e2e/perf-support.ts"],
+      "record": {"client": ["frame"]},
+      "open": [{"id": "P17.14", "what": "keyboard-navigation frames and the 120 Hz track"},
+               {"id": "MV-07", "what": "mobile scroll frames"}]
+    },
+    {
+      "id": "action-feedback", "metric": "Optimistic action feedback", "target": "≤ 50 ms",
+      "scope": "excludes provider confirmation", "budgetMs": 50, "status": "asserted",
+      "bench": ["apps/client/e2e/actions-support.ts"], "record": null,
+      "open": [{"id": "P17.14", "what": "on reference devices"}]
+    },
+    {
+      "id": "typing", "metric": "Typing latency in composer", "target": "≤ 30 ms",
+      "scope": "reply to a thread with very large quoted history", "budgetMs": 30, "status": "asserted",
+      "bench": ["apps/client/tests/composer-rich.test.tsx"], "record": null,
+      "open": [{"id": "P17.14", "what": "the test measures jsdom; real engines on reference devices"}]
+    },
+    {
+      "id": "metadata-api", "metric": "Backend metadata API", "target": "≤ 150 ms",
+      "scope": "same region, excludes provider calls", "budgetMs": 150, "status": "gated",
+      "bench": ["tests/load/api.rs", "tests/load/process.rs"],
+      "record": {"load": "load_api.metadata"},
+      "open": [{"id": "P17.11", "what": "folder page p95 172 ms at 100 000 messages, 32 clients (debug build)"}]
+    },
+    {
+      "id": "decision", "metric": "Decision model end-to-end after body available", "target": "≤ 250 ms",
+      "scope": "normal load including queue and DB", "budgetMs": 250, "status": "asserted",
+      "bench": ["tests/load/inference.rs"], "record": null,
+      "open": [{"id": "P9.10", "what": "the selected model on the reference server; the suite uses a test double"}]
+    },
+    {
+      "id": "change-to-classified", "metric": "Provider change → classified", "target": "≤ 5 s",
+      "scope": "IDLE/EventSource-capable provider; polling providers reported separately", "budgetMs": 5000,
+      "status": "pending", "bench": [], "record": null,
+      "open": [{"id": "P17.13", "what": "Stalwart IDLE/JMAP push → classified bench"}]
+    },
+    {
+      "id": "desktop-memory", "metric": "Desktop idle / active memory", "target": "≤ 300 MB / ≤ 500 MB",
+      "scope": "Electron process tree, realistic thread + composer", "budgetMs": null, "status": "pending",
+      "bench": [], "record": null,
+      "open": [{"id": "P17.12", "what": "Electron process-tree memory bench"}]
+    },
+    {
+      "id": "stability", "metric": "Stability", "target": "≥ 99.9% crash-free sessions",
+      "scope": "opt-in aggregate", "budgetMs": null, "status": "pending",
+      "bench": [], "record": null,
+      "open": [{"id": "P17.09", "what": "crash-free sessions of the staged beta (opt-in telemetry)"}]
+    }
+  ]
+}

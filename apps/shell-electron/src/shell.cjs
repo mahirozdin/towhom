@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Electron shell's main-process wiring: applies policy.cjs, registers the IPC allowlist (ipc.cjs) and the
-// safeStorage key vault (keyVault.cjs), serves the bundled client build over app://towhom and opens the window.
+// safeStorage key vault (keyVault.cjs), serves the bundled client build over app://towhom (index.html with the
+// chosen server origin admitted into its CSP, serverOrigin.cjs) and opens the window.
 // main.cjs starts it with the production defaults; tests/fixtures/probe-main.cjs starts it on a fixture build and
 // a throwaway profile directory and reports what the running shell actually enforces (tests/electron.test.cjs).
 'use strict';
@@ -11,6 +12,7 @@ const { randomBytes } = require('node:crypto');
 const policy = require('./policy.cjs');
 const { registerIpc } = require('./ipc.cjs');
 const { createKeyVault } = require('./keyVault.cjs');
+const { createServerAdmission } = require('./serverOrigin.cjs');
 const { readUpdateConfig, startUpdateLifecycle } = require('./updateLifecycle.cjs');
 
 /** The client build inside a packaged app (packaging/stage.cjs copies it next to src/, P16.07). */
@@ -28,6 +30,7 @@ const DEFAULT_DIST = fs.existsSync(path.join(PACKAGED_DIST, 'index.html'))
 function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = true } = {}) {
   const { app, BrowserWindow, protocol, net, safeStorage, shell, session, ipcMain } = require('electron');
   const dist = path.resolve(distDir);
+  const indexFile = path.join(dist, 'index.html');
   if (userDataDir) app.setPath('userData', path.resolve(userDataDir));
 
   protocol.registerSchemesAsPrivileged([{ scheme: policy.APP_SCHEME, privileges: policy.APP_SCHEME_PRIVILEGES }]);
@@ -76,6 +79,7 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
   });
 
   const vault = createKeyVault({ safeStorage, dir: app.getPath('userData'), fs, randomBytes });
+  const admission = createServerAdmission({ fs, dir: app.getPath('userData') });
 
   // Signed auto-update with rollback (P16.07): only a packaged build that carries an update configuration.
   let updates = null;
@@ -105,6 +109,11 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
     protocol.handle(policy.APP_SCHEME, (request) => {
       const file = policy.resolveAppFile(dist, request.url);
       if (!file) return new Response('forbidden', { status: 403 });
+      if (file === indexFile) {
+        return new Response(admission.serveIndex(fs.readFileSync(file, 'utf8')), {
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
       return net.fetch(pathToFileURL(file).toString());
     });
 
@@ -122,6 +131,8 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
         if (!policy.systemBrowserUrlAllowed(url)) throw new Error('system browser takes http(s) URLs only');
         await shell.openExternal(new URL(url).href);
       },
+      'server:admit': (value) => admission.admit(value),
+      'server:commit': (value) => admission.commit(value),
       'auth:take-callback': () => {
         const cb = pendingCallback;
         pendingCallback = null;

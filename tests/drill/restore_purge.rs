@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P17.04 acceptance — restore-with-purge drill (ADR-0015; blueprint §18.3, P7 exit gate).
+//!
+//! Backup → delete a user → restore → purge re-applied, through the operator tooling (`towhom-backup` and
+//! `infra/deployment/backup_drill.sh`):
+//!
+//! * after the nightly backup, user B's deletion request completes (user and membership tombstoned, every session
+//!   and device revoked, the BYOK key purged) and user A asks for deletion; the drill restores the backup into a
+//!   scratch database with the live replay set: none of B's data is live again, B's job is completed, A's pending
+//!   request is not lost and keeps its original request time;
+//! * the drill measures RPO (replay capture − backup capture) and RTO (inspect + restore + replay + verify) and
+//!   checks them against the proposed 1 h / 4 h targets: a missed target fails the drill (exit 1), a malformed
+//!   target is a configuration error (exit 2);
+//! * output carries counts and times only, never an ID.
+//!
+//! Registered in `backend/bin/api/Cargo.toml` (it drives that package's `towhom-backup` binary).
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use sqlx::postgres::PgPool;
+use sqlx::{AssertSqlSafe, Executor};
+use storage::harness::{Seeds, TestServer};
+
+const BIN: &str = env!("CARGO_BIN_EXE_towhom-backup");
+const USER_A: &str = "01900000-0000-7000-8000-00000000a001";
+const USER_B: &str = "01900000-0000-7000-8000-00000000a002";
+const MEMBERSHIP_B: &str = "01900000-0000-7000-8000-00000000c003";
+const PERSONAL_ORG: &str = "01900000-0000-7000-8000-00000000b001";
+const DEVICE_B: &str = "01900000-0000-7000-8000-0000000f1001";
+const BYOK_B: &str = "01900000-0000-7000-8000-0000000f1a01";
+const SESSION_B: &str = "01900000-0000-7000-8000-0000001d0001";
+/// The seeded deletion request for user B (requested, not yet run).
+const JOB_B: &str = "01900000-0000-7000-8000-0000000b001c";
+const JOB_A: &str = "01900000-0000-7000-8000-0000001d0002";
+const RPO_TARGET_MS: u64 = 3_600_000;
+const RTO_TARGET_MS: u64 = 14_400_000;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn scratch_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("towhom-purge-drill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "status {:?}\nstdout: {}\nstderr: {}",
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn drill(source: &str, scratch: &str, key: &Path, backup: &Path, env: &[(&str, &str)]) -> Output {
+    let mut c = Command::new("bash");
+    c.arg(repo().join("infra/deployment/backup_drill.sh"))
+        .env("SOURCE_DATABASE_URL", source)
+        .env("SCRATCH_DATABASE_URL", scratch)
+        .env("TOWHOM_BACKUP_KEY_FILE", key)
+        .env("BACKUP_FILE", backup)
+        .env("TOWHOM_BACKUP_BIN", BIN)
+        .env_remove("DRILL_RPO_TARGET_S")
+        .env_remove("DRILL_RTO_TARGET_S");
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().expect("drill runs")
+}
+
+/// `drill rpo_ms=… rto_ms=…` → `(rpo_ms, rto_ms)`.
+fn measured(o: &Output) -> (u64, u64) {
+    let out = String::from_utf8_lossy(&o.stdout);
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("drill rpo_ms="))
+        .unwrap_or_else(|| panic!("no measurement line: {}", text(o)));
+    let field = |name: &str| -> u64 {
+        line.split(' ')
+            .find_map(|f| f.strip_prefix(name))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("no {name} in {line}"))
+    };
+    (field("rpo_ms="), field("rto_ms="))
+}
+
+async fn holds(db: &PgPool, sql: &str) -> bool {
+    sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS ({sql})")))
+        .fetch_one(db)
+        .await
+        .expect("query")
+}
+
+#[tokio::test]
+async fn restore_with_purge_drill() {
+    let server = TestServer::start().await.expect("test database");
+    let seeds = Seeds::from_dir(&repo().join("backend/crates/storage/tests/seeds")).expect("seeds");
+    let source = server
+        .seeded_db(&storage::MIGRATOR, &seeds)
+        .await
+        .expect("seeded");
+    let source_url = server.database_url(&source);
+    // User B signed in on a device before the backup.
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+             VALUES ('{SESSION_B}', '{USER_B}', 'seed-install-1', 'android', now(), now() + interval '30 days')"
+        )))
+        .await
+        .expect("session of user B");
+
+    let dir = scratch_dir();
+    let key = dir.join("backup.key");
+    let o = Command::new(BIN)
+        .args(["keygen", "--out"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let backup = dir.join("nightly.twb");
+    let o = Command::new(BIN)
+        .args(["create", "--out"])
+        .arg(&backup)
+        .env("DATABASE_URL", &source_url)
+        .env("TOWHOM_BACKUP_KEY_FILE", &key)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // Delete user B after the backup: the erase of the seeded request, then the job completes. User A asks too.
+    source
+        .execute(AssertSqlSafe(format!(
+            "BEGIN;
+             UPDATE auth_sessions SET revoked_at = now(), revoke_reason = 'all_sessions'
+              WHERE user_id = '{USER_B}' AND revoked_at IS NULL;
+             UPDATE devices SET revoked_at = now() WHERE user_id = '{USER_B}' AND revoked_at IS NULL;
+             DELETE FROM byok_secrets WHERE user_id = '{USER_B}';
+             UPDATE memberships SET deleted_at = now() WHERE id = '{MEMBERSHIP_B}';
+             UPDATE users SET deleted_at = now() WHERE id = '{USER_B}';
+             UPDATE deletion_jobs SET state = 'completed', completed_at = now() WHERE id = '{JOB_B}';
+             INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id)
+             VALUES ('{JOB_A}', '{PERSONAL_ORG}', '{USER_A}', 'user', '{USER_A}');
+             COMMIT;"
+        )))
+        .await
+        .expect("delete user B");
+
+    let scratch = server.fresh_db().await.expect("scratch");
+    let o = drill(
+        &source_url,
+        &server.database_url(&scratch),
+        &key,
+        &backup,
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        stdout.contains("PASS backup drill") && stdout.contains("RPO ") && stdout.contains("RTO "),
+        "{}",
+        text(&o)
+    );
+    let (rpo_ms, rto_ms) = measured(&o);
+    assert!(
+        (20..=RPO_TARGET_MS).contains(&rpo_ms),
+        "RPO is the backup's age at the replay capture: {rpo_ms} ms"
+    );
+    assert!((1..=RTO_TARGET_MS).contains(&rto_ms), "RTO {rto_ms} ms");
+    println!("restore-with-purge drill: RPO {rpo_ms} ms, RTO {rto_ms} ms");
+
+    // Purge re-applied: nothing of user B is live again.
+    for (what, sql) in [
+        (
+            "user B stays deleted",
+            format!("SELECT 1 FROM users WHERE id = '{USER_B}' AND deleted_at IS NOT NULL"),
+        ),
+        (
+            "B's membership stays deleted",
+            format!(
+                "SELECT 1 FROM memberships WHERE id = '{MEMBERSHIP_B}' AND deleted_at IS NOT NULL"
+            ),
+        ),
+        (
+            "B's session stays revoked",
+            format!(
+                "SELECT 1 FROM auth_sessions WHERE id = '{SESSION_B}' AND revoked_at IS NOT NULL
+                    AND revoke_reason = 'all_sessions'"
+            ),
+        ),
+        (
+            "B's device stays revoked",
+            format!("SELECT 1 FROM devices WHERE id = '{DEVICE_B}' AND revoked_at IS NOT NULL"),
+        ),
+        (
+            "B's deletion request is completed",
+            format!(
+                "SELECT 1 FROM deletion_jobs WHERE id = '{JOB_B}' AND state = 'completed'
+                    AND completed_at IS NOT NULL"
+            ),
+        ),
+        (
+            "A's pending request is not lost",
+            format!(
+                "SELECT 1 FROM deletion_jobs d WHERE d.id = '{JOB_A}' AND d.state = 'requested'
+                    AND d.target_id = '{USER_A}'"
+            ),
+        ),
+    ] {
+        assert!(holds(&scratch, &sql).await, "{what}");
+    }
+    assert!(
+        !holds(
+            &scratch,
+            &format!("SELECT 1 FROM byok_secrets WHERE id = '{BYOK_B}'")
+        )
+        .await,
+        "B's purged BYOK key does not come back"
+    );
+    assert!(
+        !holds(
+            &scratch,
+            &format!(
+                "SELECT 1 FROM auth_sessions WHERE user_id = '{USER_B}' AND revoked_at IS NULL"
+            )
+        )
+        .await,
+        "no session of B is live"
+    );
+    let at = |db: PgPool| async move {
+        sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+            "SELECT requested_at::text FROM deletion_jobs WHERE id = '{JOB_A}'"
+        )))
+        .fetch_one(&db)
+        .await
+        .expect("requested_at")
+    };
+    assert_eq!(
+        at(scratch.clone()).await,
+        at(source.clone()).await,
+        "the deadline keeps counting from A's original request"
+    );
+    for out in [&o.stdout, &o.stderr] {
+        let s = String::from_utf8_lossy(out);
+        for id in [
+            USER_A,
+            USER_B,
+            MEMBERSHIP_B,
+            SESSION_B,
+            BYOK_B,
+            JOB_A,
+            JOB_B,
+        ] {
+            assert!(!s.contains(id), "output carries counts and times only: {s}");
+        }
+    }
+
+    // A missed target fails the drill; a malformed one is a configuration error.
+    let o = drill(
+        &source_url,
+        &server.database_url(&server.fresh_db().await.expect("scratch 2")),
+        &key,
+        &backup,
+        &[("DRILL_RPO_TARGET_S", "0")],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("RPO ")
+            && String::from_utf8_lossy(&o.stderr).contains("over the 0s target"),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        !String::from_utf8_lossy(&o.stdout).contains("PASS backup drill"),
+        "{}",
+        text(&o)
+    );
+    let o = drill(
+        &source_url,
+        &server.database_url(&server.fresh_db().await.expect("scratch 3")),
+        &key,
+        &backup,
+        &[("DRILL_RTO_TARGET_S", "4h")],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+
+    std::fs::remove_dir_all(&dir).ok();
+}

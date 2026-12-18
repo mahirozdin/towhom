@@ -14,7 +14,9 @@
 //!   `X-Organization-Id` may be absent or name that organization; any other is `404`.
 //! * **Role change and removal** (owner or admin): `admin` / `member` only; the owner's membership is never changed
 //!   or removed here (`403`, ownership transfer is not part of the MVP API). Removal sets `removed` (never a
-//!   tombstone, so the person can be invited again); the membership is refused from the next request on.
+//!   tombstone, so the person can be invited again); the membership is refused from the next request on. The
+//!   removal also revokes the member's account grants, team memberships and agent grants and deletes their webhook
+//!   endpoints (P14.21), so a re-invited member starts with nothing.
 //! * **Audit trail** (`GET /v1/audit`): owners and admins read the organization's events, members only their own
 //!   (actor = the caller); newest first with an opaque page token. Metadata only (I-06).
 //!
@@ -390,6 +392,28 @@ impl Service {
         Ok(view)
     }
 
+    /// P14.21: everything a removed membership held goes with the removal, in its transaction, so a re-invite of
+    /// the same row restores nothing: live account grants are revoked, team memberships end (team grants reach
+    /// accounts too), live agent grants are revoked (their tokens are refused from the next request) and the
+    /// member's webhook endpoints — an agent's included — are deleted with their delivery log. Revoked grants stay
+    /// as history; nothing at the provider changes.
+    pub(crate) async fn revoke_holdings(
+        tx: &mut sqlx::PgConnection,
+        membership: Uuid,
+    ) -> Result<(), ServiceError> {
+        let id = membership.to_string();
+        for sql in [
+            "UPDATE mailbox_grants SET revoked_at = now()
+              WHERE grantee_membership_id = $1::uuid AND revoked_at IS NULL",
+            "DELETE FROM team_members WHERE membership_id = $1::uuid",
+            "DELETE FROM webhook_endpoints WHERE membership_id = $1::uuid",
+            "UPDATE agent_grants SET revoked_at = now() WHERE membership_id = $1::uuid AND revoked_at IS NULL",
+        ] {
+            sqlx::query(sql).bind(&id).execute(&mut *tx).await?;
+        }
+        Ok(())
+    }
+
     /// `DELETE /v1/memberships/{id}`: removes a non-owner membership or withdraws an invitation.
     pub async fn remove_membership(
         &self,
@@ -410,6 +434,7 @@ impl Service {
         .bind(membership.to_string())
         .fetch_one(&mut *auth.tx)
         .await?;
+        Self::revoke_holdings(&mut auth.tx, membership).await?;
         let view = membership_view(row)?;
         let organization = auth.context.organization;
         self.record_membership_event(

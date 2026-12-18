@@ -5,6 +5,7 @@ only what a change touches; the full suite runs in the nightly layer).
 
   python3 infra/scripts/affected.py --since <sha>      # shell assignments for verify.sh (eval)
   python3 infra/scripts/affected.py --since <sha> --json
+  python3 infra/scripts/affected.py --suite tests/load/api.rs   # "<package dir>\t<test name>" (verify.sh task)
 
 Changed files = `git diff --name-only <sha>...HEAD` + uncommitted + untracked. Every path must map to a known
 area; a path that does not (or a git error, or a root-level toolchain file) makes the scope FULL, so an unknown
@@ -19,14 +20,24 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 # Gates that are cheap and global: they always run, whatever changed.
-ALWAYS = ['docs:check', 'invariants:check', 'arch:check']
+ALWAYS = ['docs:check', 'invariants:check', 'arch:check', 'security:check']
 GATE_ORDER = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
-              'i18n:check', 'lockfiles:check', 'vulns:check', 'license-audit test']
+              'i18n:check', 'lockfiles:check', 'vulns:check', 'license-audit test', 'security:check']
 LOCKFILES = {'pnpm-lock.yaml', 'backend/Cargo.lock'}
 MANIFESTS = re.compile(r'(^|/)(package\.json|pnpm-workspace\.yaml|Cargo\.toml)$')
+# Inputs of `perf_budget.py check` (P17.02): its proof test_perf_budget.py checks the real repository.
+PERF_BUDGET_INPUTS = {'infra/perf/budget.json', 'docs/benchmarks/performance-budget.md', 'apps/client/e2e/perf-gate.ts'}
+# Inputs of `ops_check.py check` (P17.06): its proof test_ops_check.py checks the real repository; the metric mirror
+# is also compared with the Rust catalogue by the domain crate's tests (tests/observability.rs).
+OPS_INPUTS = {'infra/observability/metrics.json', 'infra/observability/alerts.json',
+              'infra/observability/environments.json', 'docs/operations/runbooks.md'}
 FULL_FILES = {'rust-toolchain.toml', '.node-version', 'infra/scripts/verify.sh', 'infra/scripts/affected.py',
               'infra/scripts/toolchain.py', 'package.json'}
 CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps/client/e2e/)')
+# P17.01: the load and chaos suites (P17.04: and the restore-with-purge drill) are `[[test]]` targets of these
+# backend packages (their Cargo.toml declares the path); test_affected.py proves the table matches every declaration.
+SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine'), 'tests/chaos/': ('backend/bin/api',),
+              'tests/drill/': ('backend/bin/api',)}
 
 
 def new_scope():
@@ -49,6 +60,12 @@ def classify(files, crate_dirs):
         if f in FULL_FILES:
             full(s, f)
             continue
+        if f in PERF_BUDGET_INPUTS:
+            s['gates'].add('gates:test')  # perf_budget.py check reads it (P17.02); the path's own owner follows
+        if f in OPS_INPUTS:
+            s['gates'].add('gates:test')  # ops_check.py check reads it (P17.06); the path's own owner follows
+            if f == 'infra/observability/metrics.json' and 'backend/crates/domain' in crate_dirs:
+                s['rust'].add(crate_dirs['backend/crates/domain'])
         if f.endswith('.md'):
             s['gates'].add('blueprint:check' if f.startswith('docs/blueprint/') else 'docs:check')
             continue
@@ -141,12 +158,24 @@ def classify(files, crate_dirs):
             continue
         if f.startswith('spikes/'):
             continue  # spikes are outside K2 (their own test scripts, run by their tasks)
+        if f.startswith('tests/security/'):
+            s['gates'].add('gates:test')  # the suite's proofs (P17.05); security:check is always on; its evidence
+            continue                      # is the owning crates' tests, re-run when those crates change
         if f.startswith('tests/injection-suite/'):
             pkg = crate_dirs.get('backend/crates/ai-gateway')  # red-team cases of ai-gateway's injection_suite (P13.08)
             if pkg:
                 s['rust'].add(pkg)
             else:
                 s['rust_all'] = True
+            continue
+        suite = next((d for d in SUITE_DIRS if f.startswith(d)), None)
+        if suite:
+            for d in SUITE_DIRS[suite]:
+                pkg = crate_dirs.get(d)
+                if pkg:
+                    s['rust'].add(pkg)
+                else:
+                    s['rust_all'] = True
             continue
         if f.startswith('tests/html-corpus/'):
             s['client'], s['client_tests'] = True, 'all'  # shared reader corpus: client reader tests + mime crate
@@ -201,6 +230,29 @@ def graph_from_metadata(meta, root):
     return dirs, rdeps, pkgs
 
 
+def suite_tests(root, path):
+    """[(package dir, test name)] of the backend `[[test]]` targets for a `tests/load` or `tests/chaos` file: the one
+    that declares `path`, or for an undeclared file (shared support code, included by suites of both directories)
+    every target declared under tests/load and tests/chaos."""
+    import glob
+    import tomllib
+    declared = []
+    for manifest in sorted(glob.glob(os.path.join(root, 'backend', '*', '*', 'Cargo.toml'))):
+        pdir = os.path.dirname(manifest)
+        try:
+            tests = tomllib.load(open(manifest, 'rb')).get('test', [])
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for t in tests:
+            if 'path' in t and 'name' in t:
+                rel = os.path.relpath(os.path.normpath(os.path.join(pdir, t['path'])), root)
+                declared.append((rel, os.path.relpath(pdir, root), t['name']))
+    exact = [(d, n) for rel, d, n in declared if rel == path]
+    if exact:
+        return exact
+    return [(d, n) for rel, d, n in declared if rel.startswith(tuple(SUITE_DIRS))]
+
+
 def changed_files(root, since):
     def git(*a):
         return subprocess.run(['git', *a], capture_output=True, text=True, check=True, cwd=root).stdout.split('\n')
@@ -242,6 +294,11 @@ def to_shell(s, since):
 
 
 def main(argv):
+    if len(argv) == 3 and argv[1] == '--suite':  # verify.sh task: the [[test]] targets of a load/chaos file
+        found = suite_tests(ROOT, argv[2])
+        for d, n in found:
+            print(f'{d}\t{n}')
+        return 0 if found else 1
     if len(argv) < 3 or argv[1] != '--since':
         print('usage: affected.py --since <sha> [--json]', file=sys.stderr)
         return 2

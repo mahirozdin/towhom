@@ -13,6 +13,9 @@
 //! * a tool contract added to `contracts/mcp/` without a case here fails (coverage);
 //! * P14.12: `mail.accounts.list` never lists A's accounts to another tenant's agent, and `mail.webhooks.create`
 //!   limited to A's account is `not_found` like an unknown account (no endpoint is registered).
+//! * P14.20: `mail.messages.list`/`.get`, `mail.threads.get`, `mail.attachments.get` and `mail.messages.reply` naming
+//!   A's account, message or thread are `not_found` like unknown IDs (a refused reply leaves no draft), and
+//!   `mail.events.list` never replays A's events to another tenant's agent.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -30,6 +33,8 @@ const ORIGIN: &str = "https://api.towhom.test";
 const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
 const D_A: &str = "01900000-0000-7000-8000-0000000fb001";
 const UNKNOWN: &str = "01900000-0000-7000-8000-0000000fbfff";
+/// The seeded thread of A's messages.
+const THREAD_A: &str = "01900000-0000-7000-8000-00000007a001";
 
 async fn post(
     app: &Router,
@@ -86,6 +91,7 @@ struct Ids<'a> {
     message: &'a str,
     draft: &'a str,
     smart_box: &'a str,
+    thread: &'a str,
 }
 
 fn content() -> Value {
@@ -96,7 +102,18 @@ fn content() -> Value {
 fn arguments(name: &str, ids: &Ids<'_>, n: usize) -> Option<Value> {
     let key = format!("e17-{name}-{n}");
     Some(match name {
-        "mail.accounts.list" | "mail.boxes.list" => return None,
+        "mail.accounts.list" | "mail.boxes.list" | "mail.events.list" => return None,
+        // P14.20.
+        "mail.messages.list" => json!({ "account_id": ids.account }),
+        "mail.messages.get" => {
+            json!({ "account_id": ids.account, "message_id": ids.message, "representation": "metadata" })
+        }
+        "mail.threads.get" => json!({ "thread_id": ids.thread }),
+        "mail.attachments.get" => json!({ "account_id": ids.account, "message_id": ids.message }),
+        "mail.messages.reply" => json!({
+            "idempotency_key": key, "draft_id": format!("01900000-0000-7000-8000-0000000fd{n:03x}"),
+            "account_id": ids.account, "message_id": ids.message, "content": content()
+        }),
         "mail.boxes.query" => json!({ "box_id": ids.smart_box }),
         "mail.context.get" => {
             json!({ "account_id": ids.account, "message_id": ids.message, "representation": "metadata" })
@@ -148,7 +165,12 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
          INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
                                      scope, granted_by_membership_id)
          VALUES ('01900000-0000-7000-8000-00000006a0a3', '{ORG_A}', '{ACCT_A3}', 'member',
-                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');"
+                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');
+         INSERT INTO webhook_events (id, organization_id, mailbox_account_id, event_type, schema_version, data,
+                                     occurred_at)
+         VALUES ('01900000-0000-7000-8000-0000000fbe01', '{ORG_A}', '{ACCT_A}', 'message.received', 1,
+                 '{{\"message_id\": \"{msg}\", \"revision\": 1}}', '2026-12-17T10:00:00Z');",
+        msg = MSG_A[0],
     ))
     .await;
     let mail = FakeMail::new();
@@ -221,12 +243,14 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
         message: MSG_A[0],
         draft: D_A,
         smart_box: &smart_box,
+        thread: THREAD_A,
     };
     let unknown = Ids {
         account: ACCT_UNKNOWN,
         message: UNKNOWN,
         draft: UNKNOWN,
         smart_box: UNKNOWN,
+        thread: UNKNOWN,
     };
     let a_ids = [
         ORG_A,
@@ -236,6 +260,7 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
         MSG_A[2],
         D_A,
         smart_box.as_str(),
+        THREAD_A,
     ];
     let mut failures = Vec::new();
     let mut n = 0;
@@ -246,7 +271,14 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
                 // A listing: another tenant's agent sees none of A's resources.
                 let (err, data) = tool(&app, agent, name, json!({})).await;
                 let text = data.to_string();
-                if label.starts_with("B's") && (err || a_ids.iter().any(|id| text.contains(id))) {
+                // P14.20: an event of A's account is never replayed to an agent whose grant does not list it (the
+                // owner's own agent may see the owner's member events, such as its box).
+                let unlisted_events = *name == "mail.events.list"
+                    && (err || [ACCT_A, MSG_A[0]].iter().any(|id| text.contains(id)));
+                if unlisted_events
+                    || (label.starts_with("B's")
+                        && (err || a_ids.iter().any(|id| text.contains(id))))
+                {
                     failures.push(format!("{name} as {label}: {data}"));
                 }
                 continue;
@@ -300,6 +332,7 @@ fn a_tool_without_a_case_is_red() {
         message: MSG_A[0],
         draft: D_A,
         smart_box: UNKNOWN,
+        thread: UNKNOWN,
     };
     let _ = arguments("mail.messages.forward", &ids, 0);
 }

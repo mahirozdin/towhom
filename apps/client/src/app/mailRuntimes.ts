@@ -17,10 +17,15 @@
 // P10.13: a push wake-up (the service worker forwards it, `wakeUps`) is one more hint: decoded, deduplicated by event
 // ID, then a pass plus a delta run of every account's runtime (the change feed carries the truth, never the push).
 // P10.14: `organizationId` names the organization the store was opened for, so the app's mail views act in it.
+// P8.35: every persistent profile a session opens is recorded (`profiles`, src/store/knownProfiles.ts); a session that
+// never learned its organization (offline after a reload) wipes on sign-out every profile recorded for its server, each
+// opened by its stored key, so cached mail and keys never outlive the sign-out. A "public computer" session neither
+// records nor wipes persistent profiles.
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
 import { openSessionStore, type LocalStoreClient } from '../store/client';
+import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import type { DraftApi } from '../sync/drafts';
 import type { SyncApi } from '../sync/engine';
@@ -50,6 +55,8 @@ export interface MailRuntimesOptions {
   timers?: MailRuntimeOptions['timers'];
   /** Called after a run changed what the user sees. */
   onChange?(): void;
+  /** The device's record of persistent profiles (P8.35; the app: `localStorage`). Without it only an opened or known profile is wiped. */
+  profiles?: KnownProfiles;
   /** The previous session's `closed` on the same store: this one opens the store only after it settled. */
   after?: Promise<unknown>;
 }
@@ -65,7 +72,7 @@ export interface MailRuntimes {
   /**
    * Stops every runtime. `close` (default: unmount, a session change) keeps the local cache; `signOut` (the session
    * ended) wipes it (ADR-0002: sign-out deletes the local cache by default), opening the session's profile first when
-   * the organization is known but the store was not open yet.
+   * the organization is known but the store was not open yet, and every recorded profile of the server when it is not.
    */
   stop(mode?: 'close' | 'signOut'): void;
 }
@@ -102,8 +109,10 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       organizationId = me.organization_id;
     }
     if (!opened) {
-      await openSessionStore(o.store, profileFor(o.server, organizationId), { publicComputer: o.publicComputer });
+      const profile = profileFor(o.server, organizationId);
+      await openSessionStore(o.store, profile, { publicComputer: o.publicComputer });
       opened = true;
+      if (!o.publicComputer) o.profiles?.remember(profile);
     }
     if (stopped) return true;
     const listed = await o.api.listAccounts({ organizationId }).catch(() => null);
@@ -186,11 +195,27 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       const end = async (): Promise<void> => {
         await (pass ?? Promise.resolve(true));
         if (mode === 'signOut') {
-          if (!opened && organizationId !== null) {
-            await openSessionStore(o.store, profileFor(o.server, organizationId), { publicComputer: o.publicComputer });
-            opened = true;
+          if (organizationId !== null) {
+            const profile = profileFor(o.server, organizationId);
+            if (!opened) {
+              await openSessionStore(o.store, profile, { publicComputer: o.publicComputer });
+              opened = true;
+            }
+            await o.store.signOut('delete');
+            if (!o.publicComputer) o.profiles?.forget(profile);
+          } else if (!o.publicComputer && o.profiles) {
+            // The organization was never learned: wipe every persistent profile recorded for this server.
+            for (const org of o.profiles.organizations(o.server.instanceId)) {
+              const profile = profileFor(o.server, org);
+              try {
+                await openSessionStore(o.store, profile, { publicComputer: false });
+                await o.store.signOut('delete');
+                o.profiles.forget(profile);
+              } catch {
+                // This one stays recorded; the others are still wiped.
+              }
+            }
           }
-          if (opened) await o.store.signOut('delete');
         } else if (opened) {
           await o.store.close();
         }

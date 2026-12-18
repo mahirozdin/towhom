@@ -12,6 +12,11 @@
 //! It lives here, below the service layer, because the writers of the changes do too: the sync store and the send
 //! store (`provider-sync`), the classification commit (`decision-engine`) and the service layer all call it.
 //!
+//! **Written only when read** (P14.22, owner decision KR43): an organization with no enabled webhook endpoint and
+//! no live agent grant holding `events:read` gets no row at all ([`emit`] answers `None`) — nobody could receive
+//! or replay the event. **Retention**: [`prune`] (`towhom_webhook_prune`, cross-tenant) deletes events and finished
+//! deliveries older than [`RETENTION_DAYS`], the replay window; an event with an unfinished delivery stays.
+//!
 //! **Content-free** (I-06): new emitters build `data` with [`WebhookData`], whose keys are codes and whose values
 //! are IDs, integers, flags or codes — there is no way to put a body, subject, address or free text in it.
 
@@ -20,6 +25,14 @@ use std::fmt::Write as _;
 use domain::id::{MailboxAccountId, MembershipId, OrganizationId, Uuid};
 use domain::log::is_code;
 use sqlx::postgres::PgConnection;
+
+/// How long events and finished deliveries are kept (days): the event replay window (data-model retention defaults).
+pub const RETENTION_DAYS: i64 = 30;
+/// Most rows of each table one [`prune`] call deletes.
+pub const MAX_PRUNE_BATCH: i32 = 100_000;
+
+/// Scope an agent grant needs to replay events (`GET /v1/events`, `mail.events.list`) or receive them.
+pub const EVENTS_SCOPE: &str = "events:read";
 
 /// Version of the envelope and of every event's `data`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -183,18 +196,24 @@ pub struct NewWebhookEvent<'a> {
 }
 
 /// Writes `event` and queues its deliveries on `conn` (inside the caller's tenant transaction); returns the event
-/// ID.
+/// ID, or `None` when the organization has neither an enabled webhook endpoint nor a live agent grant with
+/// `events:read` (nothing is written: no one could receive or replay it).
 pub async fn emit(
     conn: &mut PgConnection,
     event: &NewWebhookEvent<'_>,
-) -> Result<Uuid, OutboxError> {
+) -> Result<Option<Uuid>, OutboxError> {
     if !EVENT_TYPES.contains(&event.event_type) {
         return Err(OutboxError::Invalid);
     }
-    let id: String = sqlx::query_scalar(
+    let id: Option<String> = sqlx::query_scalar(
         "INSERT INTO webhook_events (id, organization_id, mailbox_account_id, membership_id, event_type,
                                      schema_version, data, occurred_at)
-         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, now())
+         SELECT uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb, now()
+          WHERE EXISTS (SELECT 1 FROM webhook_endpoints w
+                         WHERE w.organization_id = $1::uuid AND w.enabled AND w.deleted_at IS NULL)
+             OR EXISTS (SELECT 1 FROM agent_grants g
+                         WHERE g.organization_id = $1::uuid AND g.revoked_at IS NULL
+                           AND (g.expires_at IS NULL OR g.expires_at > now()) AND $7 = ANY (g.scopes))
          RETURNING id::text",
     )
     .bind(event.organization.to_string())
@@ -203,8 +222,12 @@ pub async fn emit(
     .bind(event.event_type)
     .bind(SCHEMA_VERSION as i32)
     .bind(event.data)
-    .fetch_one(&mut *conn)
+    .bind(EVENTS_SCOPE)
+    .fetch_optional(&mut *conn)
     .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
     sqlx::query(
         "INSERT INTO webhook_deliveries (id, organization_id, endpoint_id, event_id, next_run_at)
          SELECT uuidv7(), e.organization_id, e.id, $1::uuid, now()
@@ -220,7 +243,36 @@ pub async fn emit(
     .bind(event.membership.map(|m| m.to_string()))
     .execute(&mut *conn)
     .await?;
-    id.parse().map_err(|_| OutboxError::Invalid)
+    id.parse().map(Some).map_err(|_| OutboxError::Invalid)
+}
+
+/// What one [`prune`] call deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Events deleted.
+    pub events: u64,
+    /// Finished deliveries deleted.
+    pub deliveries: u64,
+}
+
+/// The retention job (P14.22): deletes, across every organization, up to `limit` (1–[`MAX_PRUNE_BATCH`]) finished
+/// deliveries and up to `limit` events older than [`RETENTION_DAYS`] (an event only once no delivery points at
+/// it). Runs on its own (no tenant transaction) through `towhom_webhook_prune`; call it again while it deletes.
+pub async fn prune<'e, E>(executor: E, limit: i32) -> Result<PruneReport, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let (events, deliveries): (i64, i64) = sqlx::query_as(
+        "SELECT events, deliveries FROM towhom_webhook_prune(now() - make_interval(days => $1::int), $2)",
+    )
+    .bind(RETENTION_DAYS as i32)
+    .bind(limit)
+    .fetch_one(executor)
+    .await?;
+    Ok(PruneReport {
+        events: events.max(0) as u64,
+        deliveries: deliveries.max(0) as u64,
+    })
 }
 
 /// Writes an event whose `data` is built with [`WebhookData`]; `Invalid` when it is not content-free.
@@ -231,7 +283,7 @@ pub async fn emit_data(
     membership: Option<MembershipId>,
     event_type: &'static str,
     data: &WebhookData,
-) -> Result<Uuid, OutboxError> {
+) -> Result<Option<Uuid>, OutboxError> {
     let json = data.to_json().ok_or(OutboxError::Invalid)?;
     emit(
         conn,

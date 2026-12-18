@@ -1,10 +1,12 @@
 # Capacity and cost
 
-> Last updated: 2026-12-09 — P9.09
+> Last updated: 2026-12-18 — P17.01
 > Source: blueprint §16.2–16.3 · Owner of: the backend capacity model, scaling and fairness rules, free-tier unit economics, go/no-go and kill switches
 
-**Status: only the bytes per idle long-lived connection (G-05, P2.03) and dev-machine throughput of the G-06
-candidate models (P2.07) have been measured** (see below). Inputs
+**Status: only the bytes per idle long-lived connection (G-05, P2.03), dev-machine throughput of the G-06
+candidate models (P2.07) and the development-host load and chaos records of P17.01 ([load and
+chaos](load-and-chaos.md): metadata API latency and throughput, live-session memory, serving-runtime overhead) have
+been measured** (see below). Inputs
 such as `r` and bytes per message must come from measurements on the selected model and hardware; the worked
 example is illustrative only. Prices are
 approximate (`~`); the plans themselves are owned by the [commercial model](../product/commercial-model.md).
@@ -49,6 +51,11 @@ GLiNER2.5 candidates, far from the `r` = 50/s of the illustrative example. Refer
 (CPU INT8, CPU FP32, GPU) in [models/capacity/records](../../models/capacity/README.md), measured by
 `decision_engine::measure_capacity`; cost per 1M messages = hourly price ÷ (per-worker `r` × 3600) × 10⁶, derived
 only from an owner-given price with its source (M12). No record exists yet: no model is selected (M15); the first records are task P9.10 (⏸M12, M15).
+
+**Measured on the development host (P17.01, debug build; [load and chaos](load-and-chaos.md#records)):** one API
+process served 669–785 metadata requests/s with 8–32 concurrent clients; a held client live session (`WS /v1/live`)
+grows the API's RSS by ≈ 141 KB; the serving runtime adds 0.012 ms per message per worker, so `r` is the model's
+alone. Reference-server values replace these with M12.
 
 <sub>Blueprint §16.2</sub>
 

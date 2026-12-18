@@ -48,8 +48,12 @@ pub fn supported_api_minors(version: &str) -> Vec<String> {
     out
 }
 
+/// The official desktop app's renderer origin (apps/shell-electron/src/policy.cjs `APP_SCHEME` + host): an operator
+/// lists it so the desktop app reaches a self-hosted backend (P16.04). Accepted only exactly; no other `app://` host.
+pub const DESKTOP_SHELL_ORIGIN: &str = "app://towhom";
+
 const CONFIG_ERR: &str = "TOWHOM_CORS_ORIGINS must be `none` or a comma-separated list of exact origins \
-     (https://host[:port]; plain http only on localhost, 127.0.0.1 or [::1])";
+     (https://host[:port]; plain http only on localhost, 127.0.0.1 or [::1]; the desktop app's app://towhom)";
 
 fn valid_host(host: &str) -> bool {
     if host == "[::1]" {
@@ -70,6 +74,9 @@ fn valid_host(host: &str) -> bool {
 
 fn parse_origin(raw: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
+    if lower == DESKTOP_SHELL_ORIGIN {
+        return Some(lower);
+    }
     let (scheme, rest) = lower.split_once("://")?;
     if scheme != "https" && scheme != "http" {
         return None;

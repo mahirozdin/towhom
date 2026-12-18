@@ -16,6 +16,9 @@
 //! * a message whose stored size is over the limit is 413 `too_large` before anything is fetched; an attachment over
 //!   the attachment limit is 413 too; a provider failure is 503 `provider_unavailable` (retryable); an unknown part
 //!   is 404; a malformed target is 400.
+//! * P14.20 `GET …/messages/{id}/attachments` lists every attachment part by descriptor (section number, sanitized
+//!   name, declared type, decoded size, inline) and nothing else; another tenant, an ungranted member, an unknown
+//!   message are 404.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -423,4 +426,87 @@ async fn grants_expire() {
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     let r = get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
     assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+}
+
+/// P14.20: `listAttachments`.
+#[tokio::test(flavor = "multi_thread")]
+async fn attachment_descriptors_are_listed_for_granted_callers_only() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+    let app = app_with(&f, &mail, |_| {});
+    let r = send(
+        &app,
+        wire::list_attachments_request(ACCT_A, MSG_A[0], None, Some(ORG_A)),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let list = r.decode(wire::list_attachments_decode);
+    let got: Vec<(&str, Option<&str>, &str, i64, bool)> = list
+        .attachments
+        .iter()
+        .map(|a| {
+            (
+                a.part_id.as_str(),
+                a.filename.as_deref(),
+                a.content_type.as_str(),
+                a.size,
+                a.inline,
+            )
+        })
+        .collect();
+    let png_len = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".len() as i64;
+    assert_eq!(
+        got,
+        [
+            ("2", None, "image/png", png_len, true),
+            (
+                "3",
+                Some("Çizelge.pdf"),
+                "application/pdf",
+                PDF.len() as i64,
+                false
+            ),
+            (
+                "4",
+                Some("fatura.pdf"),
+                "application/pdf",
+                EXE.len() as i64,
+                false
+            ),
+        ]
+    );
+    // The descriptors only: no content, nothing stored.
+    let body = String::from_utf8_lossy(&r.body);
+    assert!(
+        !body.contains("PDF-1.4") && !body.contains("Merhaba"),
+        "{body}"
+    );
+
+    // Denied: another tenant, an ungranted member, an unknown message, A's message under B's organization.
+    for (user, org, account, message) in [
+        (U_OWNER_B, ORG_B, ACCT_A, MSG_A[0]),
+        (U_OWNER_B, ORG_A, ACCT_A, MSG_A[0]),
+        (U_NOGRANT_A, ORG_A, ACCT_A, MSG_A[0]),
+        (
+            U_OWNER_A,
+            ORG_A,
+            ACCT_A,
+            "01900000-0000-7000-8000-00000004afff",
+        ),
+        (U_OWNER_A, ORG_A, ACCT_A, MSG_B),
+    ] {
+        let r = send(
+            &app,
+            wire::list_attachments_request(account, message, None, Some(org)),
+            user,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "not_found"),
+            "{user} {message}"
+        );
+    }
 }

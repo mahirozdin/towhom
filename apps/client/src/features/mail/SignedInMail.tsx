@@ -16,6 +16,7 @@ import type { SmartBoxSource } from '../../sync/smartBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { Settings, type SettingsProps } from '../settings/Settings';
+import type { SenderChoices } from '../settings/senderAliases';
 import { MailWorkspace, type WorkspaceActionViews, type WorkspaceScreener } from './MailWorkspace';
 
 export interface SignedInMailProps {
@@ -33,6 +34,8 @@ export interface SignedInMailProps {
   smartBoxes: SmartBoxSource;
   /** P12.10: snooze, follow-up, scheduled sends and working hours (`createRemindersSource`); omitted = none. */
   reminders?: WorkspaceReminders;
+  /** P12.21: the composer's From choices (`createSenderAliasSource`); omitted = From is the account's own address. */
+  senders?: SenderChoices;
   /** P12.13: the Settings screen's sources and callbacks (everything but the store); omitted = no Settings entry. */
   settings?: Omit<SettingsProps, 'store'>;
 }
@@ -42,7 +45,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes, reminders, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -62,6 +65,7 @@ export function SignedInMail({ store, bodySource, refreshKey, screener, actionVi
           actionViews={actionViews}
           library={{ entries: LIBRARY, open: () => setSection('boxes') }}
           {...(reminders ? { reminders } : {})}
+          {...(senders ? { senders } : {})}
           {...(refreshKey === undefined ? {} : { refreshKey })}
         />
       ) : section === 'settings' && settings ? (

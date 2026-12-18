@@ -26,8 +26,8 @@ test('only the allowlisted channels get a handler', () => {
   registerIpc(ipc, allHandlers([]));
   assert.deepEqual([...ipc.handlers.keys()].sort(), Object.keys(INVOKE_CHANNELS).sort());
   assert.deepEqual(Object.keys(INVOKE_CHANNELS).sort(), [
-    'auth:take-callback', 'shell:open-external', 'shell:open-system-browser', 'vault:create', 'vault:drop',
-    'vault:load', 'vault:status',
+    'auth:take-callback', 'server:admit', 'server:commit', 'shell:open-external', 'shell:open-system-browser', 'vault:create',
+    'vault:drop', 'vault:load', 'vault:status',
   ]);
 });
 
@@ -68,7 +68,16 @@ test('arguments must match the channel shape', async () => {
   await assert.rejects(ipc.handlers.get('vault:status')(ev, 'x'), /bad arguments/);
   await assert.rejects(ipc.handlers.get('shell:open-external')(ev, 'x'.repeat(9000)), /bad arguments/);
   await assert.rejects(ipc.handlers.get('shell:open-external')(ev, 42), /bad arguments/);
-  assert.deepEqual(calls, [['vault:load', PROFILE]]);
+  // server:admit takes one string ('' = the official backend); the origin itself is validated by its handler
+  assert.equal(await ipc.handlers.get('server:admit')(ev, ''), 'ok:server:admit');
+  for (const bad of [[], [42], ['x'.repeat(9000)], ['https://a.example', 'extra'], [null]]) {
+    await assert.rejects(ipc.handlers.get('server:admit')(ev, ...bad), /bad arguments/, JSON.stringify(bad));
+  }
+  assert.equal(await ipc.handlers.get('server:commit')(ev, 'https://a.example'), 'ok:server:commit');
+  for (const bad of [[], [42], ['x'.repeat(9000)], ['https://a.example', 'extra'], [null]]) {
+    await assert.rejects(ipc.handlers.get('server:commit')(ev, ...bad), /bad arguments/, JSON.stringify(bad));
+  }
+  assert.deepEqual(calls, [['vault:load', PROFILE], ['server:admit', ''], ['server:commit', 'https://a.example']]);
 });
 
 test('the preload exposes exactly the allowlisted channels as named functions, no ipcRenderer or generic invoke', () => {

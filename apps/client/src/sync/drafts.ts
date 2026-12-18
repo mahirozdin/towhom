@@ -24,13 +24,18 @@
 //      then. `409 waiting_for_sync` (the provider draft is not there yet) records nothing at the backend: the draft
 //      stays queued with its pin and key and the next run replays the same request, so the UI shows the send as
 //      waiting for sync until the backend takes it (docs/architecture/sync.md "Scheduled send").
+//   5. Attachments (P12.19, composer/attachments.ts): step 1 names the parts the provider copy keeps and then streams
+//      in the queued draft's files it does not hold (their bytes are sealed in the local draft), one revision each;
+//      the pin is the revision after the last file, so the send is of the copy with every attachment.
 // Nothing here sends without the user's Send: only `pending_send` drafts with a send key are dispatched.
 // The production caller is the mail runtime (src/sync/runtime.ts): every run dispatches its account's queued sends
 // after the outbox flush, so a Send pressed offline leaves when the runtime runs again (tick, `online`, kick).
 import { ApiError, type ApiClient, type DraftContent, type Operation } from '../generated/api';
 import type { LocalDraft } from '../store/drafts';
+import { type AttachmentApi, attachmentsField, uploadMissing } from '../composer/attachments';
+import { draftContent } from '../composer/content';
 
-export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft' | 'sendDraft'>;
+export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft' | 'sendDraft'> & Partial<AttachmentApi>;
 
 export interface DraftQueue {
   listDrafts(accountId?: string): Promise<LocalDraft[]>;
@@ -72,8 +77,14 @@ export type DispatchResult =
   | { draftId: string; outcome: 'retry'; code?: string }
   | { draftId: string; outcome: 'failed'; code: string };
 
+/** P12.20: plain or rich content (composer/content.ts). */
 function content(d: LocalDraft): DraftContent {
-  return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
+  return draftContent(d);
+}
+
+/** P12.18: the original a reply or forward names (omitted for a new conversation). */
+function original(d: LocalDraft): { original_message_id?: string } {
+  return d.originalMessageId ? { original_message_id: d.originalMessageId } : {};
 }
 
 function conflict(e: unknown): boolean {
@@ -83,13 +94,17 @@ function conflict(e: unknown): boolean {
 /** Saves the draft at the backend (create, or bring an existing unheld copy up to date); its revision. */
 async function saveDraft(api: DraftApi, d: LocalDraft, org: { organizationId?: string }): Promise<number> {
   const key = `draft-${d.draftId}-${d.sendKey ?? ''}`;
+  const upload: AttachmentApi = {
+    addDraftAttachment: (x) => (api.addDraftAttachment ? api.addDraftAttachment(x) : Promise.reject(new Error('no upload'))),
+  };
+  const parts = { ...org, key: (a: { key: string }, revision: number) => `${key}-a${a.key}-r${revision}` };
   try {
     const created = await api.createDraft({
       ...org,
       idempotencyKey: key,
-      body: { draft_id: d.draftId, account_id: d.accountId, content: content(d) },
+      body: { draft_id: d.draftId, account_id: d.accountId, content: content(d), ...original(d), ...attachmentsField(d, null) },
     });
-    return created.revision;
+    return (await uploadMissing(upload, d, null, created, parts)).revision;
   } catch (e) {
     if (!conflict(e)) throw e;
   }
@@ -99,9 +114,9 @@ async function saveDraft(api: DraftApi, d: LocalDraft, org: { organizationId?: s
     ...org,
     draftId: d.draftId,
     idempotencyKey: `${key}-r${existing.revision}`,
-    body: { base_revision: existing.revision, content: content(d) },
+    body: { base_revision: existing.revision, content: content(d), ...original(d), ...attachmentsField(d, existing.revision) },
   });
-  return updated.revision;
+  return (await uploadMissing(upload, d, existing.revision, updated, parts)).revision;
 }
 
 function waitingForSync(e: unknown): boolean {

@@ -6,10 +6,40 @@
 
 export type DraftStatus = 'draft' | 'pending_send';
 
+/**
+ * One attachment of a local draft (P12.19, docs/architecture/sync.md "Draft attachments"). A file the user attached
+ * keeps its bytes (`data`, base64) sealed in the local draft until the draft is sent or discarded, so an offline draft
+ * and its queued send carry it; `part` says where the backend's provider draft holds it (its section number in that
+ * revision), so a later save keeps it there instead of uploading it again. A part of a forward's original the user
+ * chose to keep has `original` (its section number there) and no bytes: the backend copies it from the original.
+ */
+export interface DraftAttachment {
+  /** Local key (stable while the draft is edited). */
+  key: string;
+  /** File name (untrusted when it comes from an original). */
+  name: string;
+  /** Declared media type ('' = not known). */
+  type: string;
+  /** Size in bytes. */
+  size: number;
+  /** The file's bytes, base64 (an attached file). */
+  data?: string;
+  /** Section number of the part in the forwarded original. */
+  original?: string;
+  /** Section number in the provider draft at `revision`. */
+  part?: { id: string; revision: number };
+}
+
 export interface DraftInput {
   /** Stable draft ID (UUID); the composer keeps it across saves. */
   draftId: string;
   accountId: string;
+  /**
+   * P12.21 (ADR-0027): the From address the user picked, one of the account's usable sender addresses (its own, a
+   * JMAP identity or a verified IMAP/SMTP alias); sent to the backend's draft as `from`. Absent = the account's own
+   * address.
+   */
+  from?: string;
   to: string[];
   cc: string[];
   /**
@@ -18,8 +48,25 @@ export interface DraftInput {
    */
   bcc?: string[];
   subject: string;
-  /** Plain text body. */
+  /** Plain text body; with `html` it is the plain-text alternative of the rich body (P12.20). */
   body: string;
+  /**
+   * P12.20 rich text: the composed HTML (the editable document, then the signature and the quoted history in their own
+   * blocks, src/composer/richText.ts); sent as `body_html`. Absent = a plain-text draft.
+   */
+  html?: string;
+  /** P12.20: the inline images `html` shows by `cid:` (Content-ID → data: URL), sent as `inline_parts`. */
+  inline?: Record<string, string>;
+  /**
+   * P12.18: the canonical message ID of the message this draft replies to or forwards; sent to the backend's draft as
+   * `original_message_id` (threading headers). Absent = a new conversation.
+   */
+  originalMessageId?: string;
+  /**
+   * P12.19: the draft's attachments in order. Absent = the draft never had any (an older draft, or none attached): its
+   * saves leave the provider copy's parts as they are; present (also empty) = exactly these.
+   */
+  attachments?: DraftAttachment[];
 }
 
 export interface LocalDraft extends DraftInput {
@@ -67,7 +114,7 @@ export function claimLive(d: LocalDraft, now: string): boolean {
   return Number.isFinite(age) && age < SEND_CLAIM_MS;
 }
 
-export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft' | 'bad_send_time';
+export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft' | 'bad_send_time' | 'bad_attachment';
 
 export class DraftError extends Error {
   constructor(readonly problem: DraftProblem, readonly detail?: string) {
@@ -77,8 +124,72 @@ export class DraftError extends Error {
 }
 
 export const MAX_RECIPIENTS = 100;
-/** Plain-text body limit for a local draft (UTF-8 bytes); attachments are P12.19. */
+/** Plain-text body limit for a local draft (UTF-8 bytes); attachments are bounded on their own (P12.19). */
 export const MAX_DRAFT_BYTES = 1024 * 1024;
+/** Largest attached file (bytes): the backend's upload limit (`service::draft_parts::MAX_FILE_BYTES`). */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** Most attachments of one draft (the backend's limit). */
+export const MAX_ATTACHMENTS = 100;
+/** All attached files of one draft together (bytes): below the backend's composed-draft limit (48 MiB encoded). */
+export const MAX_ATTACHMENTS_TOTAL = 35 * 1024 * 1024;
+/** Most inline images of one rich draft (the backend's limit). */
+export const MAX_INLINE_PARTS = 50;
+/** Longest inline image data: URL (characters; composer/paste.ts MAX_INLINE_IMAGE_BYTES). */
+export const MAX_INLINE_URL_CHARS = 256 * 1024;
+
+// A Content-ID the backend accepts: printable ASCII without spaces, angle brackets, quotes or backslashes.
+const CONTENT_ID = /^[\x21-\x7e]{1,250}$/;
+const INLINE_URL = /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i;
+
+/** Checks a rich draft's inline images: bounded count, well-formed Content-IDs, raster data: URLs within the limit. */
+export function checkInline(inline: Readonly<Record<string, string>>): Record<string, string> {
+  const entries = Object.entries(inline);
+  if (entries.length > MAX_INLINE_PARTS) throw new DraftError('too_large', 'too many inline images');
+  const out: Record<string, string> = {};
+  for (const [cid, url] of entries) {
+    if (!CONTENT_ID.test(cid) || /[<>"\\]/.test(cid)) throw new DraftError('bad_attachment', 'inline content id');
+    if (typeof url !== 'string' || url.length > MAX_INLINE_URL_CHARS || !INLINE_URL.test(url)) {
+      throw new DraftError('bad_attachment', 'inline image');
+    }
+    out[cid] = url;
+  }
+  return out;
+}
+
+const PART_ID = /^\d+(\.\d+)*$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** Checks a draft's attachments: bounded count and sizes, bytes or an original part each, well-formed IDs. */
+export function checkAttachments(list: readonly DraftAttachment[]): DraftAttachment[] {
+  if (list.length > MAX_ATTACHMENTS) throw new DraftError('too_large', 'too many attachments');
+  let total = 0;
+  const keys = new Set<string>();
+  const out: DraftAttachment[] = [];
+  for (const a of list) {
+    if (!a.key || keys.has(a.key)) throw new DraftError('bad_attachment', 'attachment keys must be distinct');
+    keys.add(a.key);
+    if (!Number.isSafeInteger(a.size) || a.size < 0) throw new DraftError('bad_attachment', 'size');
+    // eslint-disable-next-line no-control-regex
+    const name = String(a.name ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'attachment';
+    if (a.original !== undefined) {
+      if (!PART_ID.test(a.original) || a.original.length > 64) throw new DraftError('bad_attachment', 'original part');
+      out.push({ key: a.key, name, type: a.type ?? '', size: a.size, original: a.original });
+      continue;
+    }
+    if (typeof a.data !== 'string' || !BASE64.test(a.data) || a.data.length % 4 !== 0) {
+      throw new DraftError('bad_attachment', 'data');
+    }
+    const decoded = (a.data.length / 4) * 3 - (a.data.endsWith('==') ? 2 : a.data.endsWith('=') ? 1 : 0);
+    if (decoded !== a.size) throw new DraftError('bad_attachment', 'size does not match the bytes');
+    if (a.size === 0) throw new DraftError('bad_attachment', 'empty file');
+    if (a.size > MAX_ATTACHMENT_BYTES) throw new DraftError('too_large', 'attachment');
+    total += a.size;
+    if (total > MAX_ATTACHMENTS_TOTAL) throw new DraftError('too_large', 'attachments');
+    const part = a.part && PART_ID.test(a.part.id) && Number.isSafeInteger(a.part.revision) ? { part: a.part } : {};
+    out.push({ key: a.key, name, type: a.type ?? '', size: a.size, data: a.data, ...part });
+  }
+  return out;
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // One address, no display name: local part and domain, no whitespace, angle brackets, commas or control characters.
@@ -117,8 +228,24 @@ export function checkDraft(d: DraftInput): DraftInput {
   const bad = [...to, ...cc, ...bcc].find((a) => !isAddress(a));
   if (bad !== undefined) throw new DraftError('bad_address', bad);
   const subject = d.subject.replace(/[\r\n]+/g, ' ');
-  if (new TextEncoder().encode(subject + d.body).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
-  return { draftId: d.draftId, accountId: d.accountId, to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body };
+  const html = typeof d.html === 'string' ? d.html : undefined;
+  if (new TextEncoder().encode(subject + d.body + (html ?? '')).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
+  if (html === undefined && d.inline && Object.keys(d.inline).length) throw new DraftError('bad_attachment', 'inline images need html');
+  const inline = html !== undefined && d.inline ? checkInline(d.inline) : {};
+  const from = d.from?.trim();
+  if (from && !isAddress(from)) throw new DraftError('bad_address', from);
+  if (d.originalMessageId && !UUID.test(d.originalMessageId)) {
+    throw new DraftError('unknown_draft', 'originalMessageId must be a UUID');
+  }
+  if (!d.originalMessageId && d.attachments?.some((a) => a.original !== undefined)) {
+    throw new DraftError('bad_attachment', 'original attachments need the original');
+  }
+  return {
+    draftId: d.draftId, accountId: d.accountId, ...(from ? { from } : {}), to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body,
+    ...(html !== undefined ? { html, ...(Object.keys(inline).length ? { inline } : {}) } : {}),
+    ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}),
+    ...(d.attachments !== undefined ? { attachments: checkAttachments(d.attachments) } : {}),
+  };
 }
 
 /** A draft can be queued only with at least one recipient. */

@@ -5,7 +5,9 @@
 //! router ([`server_api::http::router`]) over the shared service layer ([`service::Service`]), on a PostgreSQL
 //! pool, a change-feed cursor keyring and request quotas read from the environment and secret files
 //! ([`RootConfig::from_env`]); the `LISTEN` task that feeds `WS /v1/live` ([`service::Service::run_live_listener`],
-//! restarted with backoff); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); and a
+//! restarted with backoff); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); the
+//! webhook retention loop ([`crate::webhooks::prune_until`], always); the account erase loop
+//! ([`crate::privacy::erase_until`], always, P17.03); and a
 //! graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
 //! for at most [`SHUTDOWN_GRACE`], stop the listener task, close the pool).
 //!
@@ -34,6 +36,7 @@
 //! | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin of this API; set → the remote MCP server (`/mcp`, `/mcp/read-only`, RFC 9728 metadata) is served (P14.04); unset → no MCP endpoint |
 //! | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 //! | `TOWHOM_MCP_CONSENT_URL` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (e.g. `https://<app>/mcp/consent`); set → the OAuth authorization-code flow for MCP clients is served (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin, P14.12); unset → MCP clients use tokens issued in Developer settings |
+//! | `TOWHOM_TRUSTED_PROXIES` | with `TOWHOM_MCP_CONSENT_URL`: the reverse proxies in front of the API (addresses or CIDR blocks, spaces or commas) whose `X-Forwarded-For` names the source of `/oauth/authorize` for its per-source cap; default loopback only, any other peer is its own source |
 //! | `TOWHOM_WEBHOOK_ROOT_KEY_FILE`, `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | webhook delivery (P14.13, [`crate::webhooks`]): the root key the endpoint secrets derive from, the self-hosted private-network and `http` opt-ins; needs the mailbox services. Set → `/v1/webhooks` is served and the delivery loop runs until shutdown; unset → registering answers `503` |
 //! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
 //!
@@ -124,6 +127,7 @@ const SIGN_IN_VARS: &[&str] = &[
     "TOWHOM_OIDC_JWKS_URI",
     "TOWHOM_OIDC_REDIRECT_URI",
     "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED",
+    "TOWHOM_OIDC_CA_FILE",
     "TOWHOM_SIGNIN_REDIRECT_URIS",
     "TOWHOM_SIGNIN_DATA_REGION",
     "TOWHOM_SIGNIN_LOCALE",
@@ -183,7 +187,9 @@ pub fn parse_sign_in(
     .map_err(|e| format!("TOWHOM_OIDC_*: {e}"))?;
     let transport =
         HttpsIdentityProvider::new(&token_endpoint, &jwks_uri, &client_id, client_secret)
-            .map_err(|e| format!("TOWHOM_OIDC_TOKEN_ENDPOINT / TOWHOM_OIDC_JWKS_URI: {e}"))?;
+            .map_err(|e| format!("TOWHOM_OIDC_TOKEN_ENDPOINT / TOWHOM_OIDC_JWKS_URI: {e}"))?
+            // P16.17: a self-hosted identity provider behind a private CA; added to the public roots.
+            .with_extra_roots(worker::config::parse_ca_file(&var, "TOWHOM_OIDC_CA_FILE")?);
     let redirect_uris: Vec<String> = required("TOWHOM_SIGNIN_REDIRECT_URIS")?
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|u| !u.is_empty())
@@ -431,7 +437,25 @@ pub fn parse_mcp_oauth(
         issuer: mcp.public_origin.clone(),
         consent_url: url,
         resources: vec![mcp.resource(Profile::Full), mcp.resource(Profile::ReadOnly)],
+        trusted_proxies: parse_trusted_proxies(&var)?,
     }))
+}
+
+/// `TOWHOM_TRUSTED_PROXIES` (P14 review r1): the reverse proxies whose `X-Forwarded-For` names a request's source
+/// for per-source limits, as addresses or CIDR blocks separated by spaces or commas. Unset or blank → loopback only
+/// (a proxy on the same host); a private address is not trusted unless listed, so a LAN client reaching the listener
+/// directly is its own source. An error names the variable, never the value.
+pub fn parse_trusted_proxies(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<service::mcp_oauth::IpBlock>, String> {
+    use service::mcp_oauth::IpBlock;
+    let Some(v) = var("TOWHOM_TRUSTED_PROXIES").filter(|v| !v.trim().is_empty()) else {
+        return Ok(IpBlock::LOOPBACK.to_vec());
+    };
+    v.split([' ', ','])
+        .filter(|p| !p.is_empty())
+        .map(|p| IpBlock::parse(p).map_err(|why| format!("TOWHOM_TRUSTED_PROXIES: {why}")))
+        .collect()
 }
 
 /// The CORS allowlist (P16.03, ADR-0013): `TOWHOM_CORS_ORIGINS` unset or blank → the official web origin(s)
@@ -727,6 +751,16 @@ pub async fn run(
             crate::webhooks::POLL,
         ))
     });
+    let prune_task = tokio::spawn(crate::webhooks::prune_until(
+        service.clone(),
+        stop_rx.clone(),
+        crate::webhooks::PRUNE_EVERY,
+    ));
+    let erase_task = tokio::spawn(crate::privacy::erase_until(
+        service.clone(),
+        stop_rx.clone(),
+        crate::privacy::ERASE_EVERY,
+    ));
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
@@ -766,6 +800,8 @@ pub async fn run(
     if let Some(task) = webhook_task {
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, task).await;
     }
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, prune_task).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, erase_task).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
     if let Some(vault) = vault_pool {

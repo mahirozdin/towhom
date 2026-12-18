@@ -14,11 +14,15 @@
 //! * classification takes never-classified mail first, commits for every member with a grant, keeps an unreadable
 //!   message visibly `pending` and classifies it on a later pass; after a committed new-mail classification the
 //!   worker dispatches push (an important new message reaches the member's device), history is never pushed;
-//! * the only provider call is the read-only fetch (I-07): no flag, folder or provider command.
+//! * the only provider call is the read-only fetch (I-07): no flag, folder or provider command;
+//! * P10.18 (review P10-R0-3): a classification pass never outruns the account lease — it renews the lease before
+//!   every fetch and commit, fences each commit at the current time (a lease that expired mid-pass stops the pass,
+//!   nothing commits), and stops fetching once its time budget is spent, leaving the rest for the next pass.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,9 +47,10 @@ use service::push::PushConfig;
 use service::smart_boxes::SmartBoxConfig;
 use storage::field::FieldKeyring;
 use storage::jobs::{Backoff, JobQueue};
+use worker::WorkerError;
 use worker::decide::{
-    ClassifyPass, DecisionClient, DecisionConfig, Decisions, RescorePass, run_box_rescore,
-    run_classification,
+    ClassifyPass, DecisionClient, DecisionConfig, Decisions, PassLease, RescorePass,
+    run_box_rescore, run_classification,
 };
 
 const MODEL: &str = "decision-test-v1";
@@ -176,6 +181,8 @@ fn calibrator() -> Calibrator {
 struct Provider {
     fake: FakeProvider,
     calls: Mutex<Vec<&'static str>>,
+    /// A test clock every fetch moves forward by the step (a slow provider), if set.
+    tick: Option<(Arc<AtomicI64>, i64)>,
 }
 
 impl Provider {
@@ -193,7 +200,14 @@ impl Provider {
         Self {
             fake,
             calls: Mutex::new(Vec::new()),
+            tick: None,
         }
+    }
+
+    /// Every fetch takes `step_ms` on `clock`.
+    fn slow(mut self, clock: Arc<AtomicI64>, step_ms: i64) -> Self {
+        self.tick = Some((clock, step_ms));
+        self
     }
 
     /// Delivers `raw` as the seeded message `jmap:<email_id>`.
@@ -259,6 +273,9 @@ impl ProviderAdapter for Provider {
             FetchFields::Full => "fetch_full",
             FetchFields::Headers => "fetch_headers",
         });
+        if let Some((clock, step)) = &self.tick {
+            clock.fetch_add(*step, Ordering::SeqCst);
+        }
         self.fake.fetch_message(m, f)
     }
     fn search(
@@ -348,6 +365,14 @@ fn web_subscription() -> Subscription {
         endpoint: "https://push.example.test/send/owner".into(),
         p256dh: b64(&key),
         auth: b64(&[9u8; 16]),
+    }
+}
+
+/// A pass at a fixed time that only checks the lease (no renewal).
+fn fixed(clock: &(dyn Fn() -> i64 + Send + Sync)) -> PassLease<'_> {
+    PassLease {
+        clock,
+        renewal: None,
     }
 }
 
@@ -551,16 +576,26 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
     // ---- classification: M1 is not readable at first → visibly pending, then classified on a later pass.
     let provider2 = Provider::new();
     deliver_m0_m2(&provider2);
-    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
-        .await
-        .expect("classification");
+    let at_later = move || later;
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &provider2,
+        &keys,
+        &decisions,
+        fixed(&at_later),
+    )
+    .await
+    .expect("classification");
     assert_eq!(
         pass,
         ClassifyPass {
             classified: 2,
             pending: 1,
             stale: 0,
-            pushed: 1
+            pushed: 1,
+            deferred: 0
         }
     );
     // Every member with a grant on ACCT_A (owner, reader, team member) gets their own row.
@@ -586,18 +621,34 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
     assert_eq!(web.sent().len(), 1, "one push for MSG_A[2] only");
 
     deliver_m1(&provider2);
-    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
-        .await
-        .expect("second classification");
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &provider2,
+        &keys,
+        &decisions,
+        fixed(&at_later),
+    )
+    .await
+    .expect("second classification");
     assert_eq!(
         (pass.classified, pass.pending, pass.pushed),
         (1, 0, 0),
         "only the pending message is classified again; not important → no push"
     );
     assert_eq!(decisions_of(&f, MSG_A[1]).await, rows("not_important"));
-    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
-        .await
-        .expect("third classification");
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &provider2,
+        &keys,
+        &decisions,
+        fixed(&at_later),
+    )
+    .await
+    .expect("third classification");
     assert_eq!(
         pass,
         ClassifyPass::default(),
@@ -627,9 +678,17 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
              '01900000-0000-7000-8000-00000003a004', 'member')"
     ))
     .await;
-    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
-        .await
-        .expect("classification after a new grant");
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &provider2,
+        &keys,
+        &decisions,
+        fixed(&at_later),
+    )
+    .await
+    .expect("classification after a new grant");
     assert_eq!(
         (pass.classified, pass.pending, pass.pushed),
         (3, 0, 1),
@@ -658,9 +717,17 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
     assert_eq!(sent.len(), 2, "one more push: to the new member only");
     assert!(sent[1].0 == joiner, "the new member's device");
     assert_eq!(
-        run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
-            .await
-            .expect("fourth classification"),
+        run_classification(
+            &pool,
+            OWNER,
+            &lease,
+            &provider2,
+            &keys,
+            &decisions,
+            fixed(&at_later)
+        )
+        .await
+        .expect("fourth classification"),
         ClassifyPass::default(),
         "everyone current again: nothing classified"
     );
@@ -691,5 +758,314 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
             .await,
         0,
         "no provider-bound job"
+    );
+}
+
+async fn lease_expiry(f: &ApiFixture) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (extract(epoch FROM lease_expires_at) * 1000)::bigint FROM connection_leases
+          WHERE mailbox_account_id = $1::uuid",
+    )
+    .bind(ACCT_A)
+    .fetch_one(f.admin_pool())
+    .await
+    .expect("lease row")
+}
+
+/// P10.18 (review P10-R0-3): the classification pass renews the account lease while it runs, fences every commit
+/// at the current time, and is bounded by its time budget. The provider is slow on a test clock: every fetch takes
+/// the given step. Expected values come from the task text: a pass longer than the 90 s lease keeps the account
+/// only by renewing; without a renewal it must stop at the expired lease (no commit behind a stale `now`); and
+/// it stops fetching at its budget, leaving the rest for the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn classification_pass_keeps_the_lease_and_stops_at_its_time_budget() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let pool = f.app_pool().clone();
+    let model = Arc::new(
+        ModelPool::start(
+            PoolConfig {
+                workers: 1,
+                ..PoolConfig::default()
+            },
+            move |_| {
+                Ok(Box::new(BodyModel {
+                    background: Arc::new(Mutex::new(0)),
+                }) as Box<dyn DecisionBackend>)
+            },
+        )
+        .expect("model pool"),
+    );
+    let service = Arc::new(f.service.clone());
+    let decisions = |budget_s: u64| Decisions {
+        service: service.clone(),
+        client: Arc::new(DecisionClient::new(
+            model.clone(),
+            calibrator(),
+            DecisionConfig {
+                wait: Duration::from_secs(20),
+                classify_budget: Duration::from_secs(budget_s),
+                ..DecisionConfig::default()
+            },
+        )),
+    };
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring");
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), OWNER).unwrap();
+    let t0 = now_ms();
+    let time = Arc::new(AtomicI64::new(t0));
+    let t = time.clone();
+    let clock = move || t.load(Ordering::SeqCst);
+    let claim = |now: i64| {
+        let leases = &leases;
+        async move {
+            leases
+                .claim(10, 90_000, now)
+                .await
+                .expect("claim")
+                .into_iter()
+                .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
+                .expect("ACCT_A lease")
+        }
+    };
+    let committed = || f.count("SELECT count(*) FROM priorities");
+    let lease = claim(t0).await;
+    assert_eq!(lease_expiry(&f).await, t0 + 90_000);
+
+    // ---- 1. Three fetches of 40 s: the pass runs 120 s, past the 90 s lease, and keeps it by renewing.
+    let slow = Provider::new().slow(time.clone(), 40_000);
+    deliver_m0_m2(&slow);
+    deliver_m1(&slow);
+    let renewing = PassLease {
+        clock: &clock,
+        renewal: Some((&leases, 90_000)),
+    };
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &slow,
+        &keys,
+        &decisions(300),
+        renewing,
+    )
+    .await
+    .expect("a renewing pass");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.stale, pass.deferred),
+        (3, 0, 0, 0)
+    );
+    assert_eq!(time.load(Ordering::SeqCst), t0 + 120_000);
+    assert_eq!(
+        lease_expiry(&f).await,
+        t0 + 120_000 + 90_000,
+        "renewed at the last commit"
+    );
+    assert_eq!(committed().await, 9, "three messages for three members");
+
+    // ---- 2. Without a renewal the same pass outruns the lease (expires at t0 + 210 s; commits at t0 + 240 s):
+    // it stops with the lease lost and commits nothing — the fence reads the clock, not the pass's start time.
+    f.exec("DELETE FROM priorities; DELETE FROM classifications")
+        .await;
+    let checking = PassLease {
+        clock: &clock,
+        renewal: None,
+    };
+    let err = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &slow,
+        &keys,
+        &decisions(300),
+        checking,
+    )
+    .await
+    .expect_err("the lease expired mid-pass");
+    assert!(matches!(err, WorkerError::LeaseLost), "{err:?}");
+    assert_eq!(time.load(Ordering::SeqCst), t0 + 240_000);
+    assert_eq!(
+        committed().await,
+        0,
+        "nothing committed behind an expired lease"
+    );
+
+    // ---- 3. A 30 s budget with 20 s fetches: the third message is not fetched; it is left for the next pass.
+    let lease = claim(time.load(Ordering::SeqCst)).await;
+    let fetches = slow.calls().len();
+    let renewing = PassLease {
+        clock: &clock,
+        renewal: Some((&leases, 90_000)),
+    };
+    let quick = Provider::new().slow(time.clone(), 20_000);
+    deliver_m0_m2(&quick);
+    deliver_m1(&quick);
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &quick,
+        &keys,
+        &decisions(30),
+        renewing,
+    )
+    .await
+    .expect("a bounded pass");
+    assert_eq!(quick.calls().len(), 2, "no fetch after the budget is spent");
+    assert_eq!(slow.calls().len(), fetches);
+    assert!(
+        pass.classified >= 1,
+        "the first message is always answered: {pass:?}"
+    );
+    assert_eq!(
+        pass.pending, 0,
+        "a budget cut is never committed as pending: {pass:?}"
+    );
+    assert_eq!(pass.classified + pass.deferred, 3, "{pass:?}");
+    let first = pass.classified;
+    assert_eq!(committed().await, 3 * first as i64);
+    // The next pass takes what was deferred.
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &quick,
+        &keys,
+        &decisions(300),
+        renewing,
+    )
+    .await
+    .expect("the next pass");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.deferred),
+        (3 - first, 0, 0)
+    );
+    assert_eq!(committed().await, 9);
+
+    // ---- 4. A zero budget still makes progress: the first message gets its full wait.
+    f.exec("DELETE FROM priorities; DELETE FROM classifications")
+        .await;
+    let pass = run_classification(&pool, OWNER, &lease, &quick, &keys, &decisions(0), renewing)
+        .await
+        .expect("a zero-budget pass");
+    assert_eq!((pass.classified, pass.pending, pass.deferred), (1, 0, 2));
+    assert!(
+        quick.calls().iter().all(|c| *c == "fetch_full"),
+        "read-only (I-07)"
+    );
+}
+
+/// P10.19 (review P10-R0-4): when the worker's model pool is not the model the service counts scores of, every
+/// commit of a `box.rescore` pass would be discarded as stale. Expected from the task text: such a pass is no
+/// progress and must never hand the job straight back to the queue (an endless loop); the job ends (dead
+/// letter) at once, before any provider fetch or model run, and the box's coverage stays visibly partial.
+#[tokio::test(flavor = "multi_thread")]
+async fn box_rescore_with_a_mismatched_model_ends_the_job_instead_of_requeuing_it() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let pool = f.app_pool().clone();
+    // The service counts scores of another model than the one the pool serves.
+    let service = f.service.clone().with_smart_boxes(SmartBoxConfig {
+        active_model: "decision-test-v0".to_owned(),
+    });
+    let background = Arc::new(Mutex::new(0u32));
+    let b = background.clone();
+    let model = ModelPool::start(
+        PoolConfig {
+            workers: 1,
+            ..PoolConfig::default()
+        },
+        move |_| {
+            Ok(Box::new(BodyModel {
+                background: b.clone(),
+            }) as Box<dyn DecisionBackend>)
+        },
+    )
+    .expect("model pool");
+    let config = DecisionConfig {
+        wait: Duration::from_secs(20),
+        rescore_jobs: 1,
+        rescore_limit: 1,
+        retry_ms: 5_000,
+        ..DecisionConfig::default()
+    };
+    let decisions = Decisions {
+        service: Arc::new(service.clone()),
+        client: Arc::new(DecisionClient::new(Arc::new(model), calibrator(), config)),
+    };
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), OWNER).unwrap();
+    let lease = leases
+        .claim(10, 3_600_000, now_ms())
+        .await
+        .expect("claim")
+        .into_iter()
+        .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
+        .expect("ACCT_A lease");
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring");
+    let queue = JobQueue::new(pool.clone(), OWNER, Backoff::default()).unwrap();
+    let provider = Provider::new();
+    deliver_m0_m2(&provider);
+    deliver_m1(&provider);
+
+    let def = format!(
+        r#"{{"name":"Invoices","version":1,"semantic":[{{"label":"{LABEL}","min_score":0.8}}],"action":"view_only"}}"#
+    );
+    let created = service
+        .create_smart_box(&caller(U_OWNER_A), "k-box-mismatch", &def)
+        .await
+        .expect("box");
+    let box_id = created.id.to_string();
+    let start = now_ms() + 1;
+    let warm = *background.lock().unwrap();
+
+    let p = run_box_rescore(
+        &pool, OWNER, &lease, &provider, &keys, &queue, &decisions, start,
+    )
+    .await
+    .expect("rescore pass");
+    assert_eq!(
+        p,
+        RescorePass {
+            jobs: 1,
+            scored: 0,
+            completed: 0,
+            requeued: 0
+        },
+        "a pass whose results are all stale is never progress"
+    );
+    let (status, _, _) = job(&f, &box_id).await;
+    assert_eq!(status, "dead", "the job ends instead of looping");
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM job_dead_letters d JOIN jobs j ON j.id = d.job_id
+              WHERE j.ref_id = '{box_id}' AND d.error_code = 'model_mismatch'"
+        ))
+        .await,
+        1,
+        "dead letter names the cause"
+    );
+    assert!(
+        !provider.calls().iter().any(|c| c.starts_with("fetch")),
+        "no provider fetch for results that would be discarded"
+    );
+    assert_eq!(*background.lock().unwrap(), warm, "no model run");
+    assert_eq!(
+        run_box_rescore(
+            &pool,
+            OWNER,
+            &lease,
+            &provider,
+            &keys,
+            &queue,
+            &decisions,
+            start + 600_000
+        )
+        .await
+        .expect("rescore pass")
+        .jobs,
+        0,
+        "nothing left to claim"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM semantic_box_matches").await,
+        0,
+        "coverage stays partial, never guessed"
     );
 }

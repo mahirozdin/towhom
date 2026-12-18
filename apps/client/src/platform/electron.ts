@@ -7,7 +7,8 @@
 //     side imports it as non-extractable WebCrypto keys. Without OS protection (safeStorage unavailable, Linux
 //     `basic_text`) the IndexedDB baseline is used and `keyProtection()` says so;
 //   - sign-in and mail links open in the OS browser / handler (never inside the app window);
-//   - the sign-in redirect is the private-use scheme towhom://auth/callback (RFC 8252 §7.1), delivered by the shell.
+//   - the sign-in redirect is the private-use scheme towhom://auth/callback (RFC 8252 §7.1), delivered by the shell;
+//   - the server address the user chose is admitted into the page CSP by the shell (one reload, P16 review r1).
 // No service worker (the app is bundled and updated with the app), no Web Push; tray and auto-update come with
 // packaging (P16.07) and stay false until then.
 import type { LocalKeys } from '../store/crypto';
@@ -29,6 +30,10 @@ export interface ShellBridge {
   openSystemBrowser(url: string): Promise<void>;
   takeAuthCallback(): Promise<string | null>;
   onAuthCallback(listener: (url: string) => void): () => void;
+  /** Admits the chosen server origin into the page CSP ('' = the official backend; P16 review r1). */
+  admitServer(origin: string): Promise<'ready' | 'reload'>;
+  /** Remembers the server the client saved after its handshake passed ('' = official; P16 review r2). */
+  commitServer(origin: string): Promise<void>;
 }
 
 export const ELECTRON_AUTH_REDIRECT_URI = 'towhom://auth/callback';
@@ -39,7 +44,7 @@ export function electronBridge(scope: unknown): ShellBridge | null {
   const s = (scope as { towhomShell?: Partial<ShellBridge> } | null | undefined)?.towhomShell;
   if (!s || s.kind !== 'electron' || !s.vault) return null;
   const fns = [s.vault.status, s.vault.load, s.vault.create, s.vault.drop, s.openExternal, s.openSystemBrowser,
-    s.takeAuthCallback, s.onAuthCallback];
+    s.takeAuthCallback, s.onAuthCallback, s.admitServer, s.commitServer];
   return fns.every((f) => typeof f === 'function') ? (s as ShellBridge) : null;
 }
 
@@ -180,6 +185,14 @@ export function createElectronAdapter(
 
     authRedirectUri() {
       return ELECTRON_AUTH_REDIRECT_URI;
+    },
+
+    async admitBackend(origin) {
+      return (await bridge.admitServer(origin ?? '')) === 'ready' ? 'ready' : 'reload';
+    },
+
+    async rememberBackend(origin) {
+      await bridge.commitServer(origin ?? '');
     },
 
     devicePlatform(): DevicePlatform {

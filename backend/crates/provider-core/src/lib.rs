@@ -331,6 +331,26 @@ impl fmt::Debug for DraftMessage {
     }
 }
 
+/// A sender identity the provider offers for an account (JMAP `Identity`, RFC 8621 §6; P12.21, ADR-0027): an address
+/// the provider lets the account send as, with its display name. Read live and never stored; `Debug` hides the address
+/// and name (personal data, I-15).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SenderIdentity {
+    /// The identity's address (`email`).
+    pub email: String,
+    /// Its display name (`name`, may be empty).
+    pub name: String,
+}
+
+impl fmt::Debug for SenderIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SenderIdentity")
+            .field("email_len", &self.email.len())
+            .field("name_len", &self.name.len())
+            .finish()
+    }
+}
+
 /// A server-side search. `Debug` redacts the text (search terms are user content).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderQuery {
@@ -530,4 +550,28 @@ pub trait ProviderAdapter {
         folder: FolderId,
         message_id: &str,
     ) -> impl Future<Output = Result<Vec<ProviderKey>>> + Send;
+
+    /// The sender identities the provider offers for the account (P12.21, ADR-0027: JMAP `Identity/get`), read live.
+    /// A protocol without identities (IMAP/SMTP) is `unsupported`, the default.
+    fn sender_identities(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Vec<SenderIdentity>>> + Send {
+        let _ = account;
+        std::future::ready(Err(ProviderError::new(ProviderErrorKind::Unsupported)))
+    }
+
+    /// Submits `message`, the one-time test message of a declared From alias (P12.21, ADR-0027), through the account's
+    /// submission server: envelope sender = its `From`, recipients = its `To`. `Ok` is the provider's acceptance; a
+    /// refusal of the sender is `permission_denied` (or `permanent`), a lost final reply `ambiguous_submission`. It
+    /// is never stored, appended to Sent or retried. A protocol without SMTP submission is `unsupported`, the
+    /// default.
+    fn submit_sender_check(
+        &self,
+        account: &AccountRef,
+        message: &DraftMessage,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (account, message);
+        std::future::ready(Err(ProviderError::new(ProviderErrorKind::Unsupported)))
+    }
 }

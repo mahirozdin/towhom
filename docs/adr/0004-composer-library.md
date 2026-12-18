@@ -85,3 +85,6 @@ Forces from the blueprint:
 - License audit gate (I-13; wired in Foundation, TODO P4) checks the selected library. The spike's license review
   (`spikes/G-01/scripts/g04-composer-units.mjs`) found MIT for all 15 Lexical and all 43 TipTap packages.
 - Phase wiring (TODO): G-04 spike in P1; basic compose in P6; full compose in P12; E01/E19 in P17.
+- Integrated in P12.20: `apps/client/src/composer/lexicalEditor.ts` (the only module importing Lexical, loaded with a
+  dynamic import: 277 KB / 86.5 KB gzip chunk in a `vite build` on 2026-12-17, entry bundle unchanged by it) with the
+  constraints above; `NOTICE` lists the Lexical packages. Locked by `apps/client/tests/composer-rich.test.tsx`.

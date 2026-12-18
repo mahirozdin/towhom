@@ -261,3 +261,52 @@ fn allowlist_accepts_exact_origins_only() {
         assert!(!err.contains("example.org"), "{bad}: {err}");
     }
 }
+
+/// P16.04: the official desktop app's renderer runs on `app://towhom` (apps/shell-electron/src/policy.cjs), so it calls a
+/// self-hosted backend cross-origin with `Origin: app://towhom`. An operator lists that exact origin like a web origin;
+/// no other `app://` host, no port, path or look-alike is accepted, and listing it grants nothing to anyone else.
+#[tokio::test]
+async fn desktop_shell_origin_is_an_exact_allowlist_entry() {
+    const SHELL: &str = "app://towhom";
+    assert_eq!(
+        parse_cors_origins("app://towhom, https://app.towhom.example").unwrap(),
+        vec![SHELL, WEB]
+    );
+    assert_eq!(parse_cors_origins(" APP://TOWHOM ").unwrap(), vec![SHELL]);
+    for bad in [
+        "app://towhom/",
+        "app://towhom:443",
+        "app://other",
+        "app://towhom.evil.net",
+        "app://user@towhom",
+        "app://",
+        "towhom://towhom",
+    ] {
+        let err = parse_cors_origins(bad).expect_err(bad);
+        assert!(err.contains("TOWHOM_CORS_ORIGINS"), "{bad}: {err}");
+    }
+
+    let (_fx, app) = app_with(&[SHELL]).await;
+    let (status, h) = call(
+        &app,
+        "OPTIONS",
+        "/v1/accounts",
+        &[
+            ("origin", SHELL),
+            ("access-control-request-method", "POST"),
+            (
+                "access-control-request-headers",
+                "authorization, content-type",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert_eq!(header(&h, "access-control-allow-origin"), Some(SHELL));
+    let (_, h) = call(&app, "GET", "/v1/capabilities", &[("origin", SHELL)]).await;
+    assert_eq!(header(&h, "access-control-allow-origin"), Some(SHELL));
+    for near in ["app://towhom2", "app://other", WEB] {
+        let (_, h) = call(&app, "GET", "/v1/capabilities", &[("origin", near)]).await;
+        assert_eq!(header(&h, "access-control-allow-origin"), None, "{near}");
+    }
+}

@@ -181,10 +181,13 @@ pub enum ApiErrorCode {
     InsufficientCredits,
     /// 409: continuing needs the user's permission to send the context to another provider or model (P13.05).
     NeedsPermission,
+    /// 409: the caller owns a team organization that still has other members; an account deletion is refused until
+    /// they are removed (owner decision KR44, P17.03).
+    OwnerOfTeam,
 }
 
 /// All API error codes, for exhaustive tests.
-pub const API_ERROR_CODES: [ApiErrorCode; 17] = [
+pub const API_ERROR_CODES: [ApiErrorCode; 18] = [
     ApiErrorCode::BadRequest,
     ApiErrorCode::Unauthorized,
     ApiErrorCode::ScopeRequired,
@@ -202,6 +205,7 @@ pub const API_ERROR_CODES: [ApiErrorCode; 17] = [
     ApiErrorCode::ConsentRequired,
     ApiErrorCode::InsufficientCredits,
     ApiErrorCode::NeedsPermission,
+    ApiErrorCode::OwnerOfTeam,
 ];
 
 impl ApiErrorCode {
@@ -225,6 +229,7 @@ impl ApiErrorCode {
             Self::ConsentRequired => "consent_required",
             Self::InsufficientCredits => "insufficient_credits",
             Self::NeedsPermission => "needs_permission",
+            Self::OwnerOfTeam => "owner_of_team",
         }
     }
 
@@ -248,6 +253,7 @@ impl ApiErrorCode {
             Self::ConsentRequired => 403,
             Self::InsufficientCredits => 402,
             Self::NeedsPermission => 409,
+            Self::OwnerOfTeam => 409,
         }
     }
 }

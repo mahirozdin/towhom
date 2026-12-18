@@ -16,6 +16,12 @@
 //!   address, credential, cursor or message — and writes an `operator.account_health` audit event into the
 //!   organization's own trail in the same transaction, `allowed` or `denied`, with the support ticket as the
 //!   request ID. No human view of raw mail exists on this path.
+//! * **Account standing** ([`operator_set_account_standing`], P15.10): the only writer of `account_standing`, the
+//!   verification and risk-hold signals the free-tier abuse controls read (`service::abuse`). Support tooling, as
+//!   [`OPERATOR_ROLE`], verifies or unverifies a user and puts on or lifts a risk hold through the SECURITY DEFINER
+//!   function `towhom_operator_set_account_standing`; each call is audited (`allowed` / `denied`) in the target
+//!   user's personal organization. The application role cannot call it, and an operator cannot change its own
+//!   standing.
 
 use std::fmt;
 
@@ -29,6 +35,14 @@ pub const OPERATOR_ROLE: &str = "towhom_operator";
 pub const OPERATOR_ACCESS_ROLE: &str = "towhom_operator_access";
 /// Audit action of an operator's account-health lookup.
 pub const OPERATOR_ACCOUNT_HEALTH: &str = "operator.account_health";
+/// Audit action of an operator verifying a user's account (P15.10).
+pub const OPERATOR_ACCOUNT_VERIFY: &str = "operator.account_verify";
+/// Audit action of an operator removing a user's verification (P15.10).
+pub const OPERATOR_ACCOUNT_UNVERIFY: &str = "operator.account_unverify";
+/// Audit action of an operator putting a user on a risk hold (P15.10).
+pub const OPERATOR_RISK_HOLD: &str = "operator.risk_hold";
+/// Audit action of an operator lifting a user's risk hold (P15.10).
+pub const OPERATOR_RISK_RELEASE: &str = "operator.risk_release";
 
 /// Why an audit event or operator call is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +55,8 @@ pub enum AuditError {
     OperatorDenied,
     /// The organization does not exist.
     UnknownOrganization,
+    /// The user does not exist, is deleted or has no personal organization to audit into.
+    UnknownUser,
     /// The operating system's random source failed.
     Randomness,
     /// Any other database failure, with its SQLSTATE when there is one.
@@ -55,6 +71,7 @@ impl AuditError {
             Self::PermissionDenied => "permission_denied",
             Self::OperatorDenied => "operator_denied",
             Self::UnknownOrganization => "unknown_organization",
+            Self::UnknownUser => "unknown_user",
             Self::Randomness => "randomness",
             Self::Database(_) => "database",
         }
@@ -312,4 +329,101 @@ pub async fn operator_account_health(
         });
     }
     Ok(out)
+}
+
+/// A change to a user's account standing (P15.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandingChange {
+    /// Mark the account verified (keeps the first verification time).
+    Verify,
+    /// Remove the verification.
+    Unverify,
+    /// Put the account on a risk hold (keeps the first hold time).
+    Hold,
+    /// Lift the risk hold.
+    Release,
+}
+
+impl StandingChange {
+    /// The change code the SQL writer takes.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Verify => "verify",
+            Self::Unverify => "unverify",
+            Self::Hold => "hold",
+            Self::Release => "release",
+        }
+    }
+
+    /// The audit action the change is recorded under.
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::Verify => OPERATOR_ACCOUNT_VERIFY,
+            Self::Unverify => OPERATOR_ACCOUNT_UNVERIFY,
+            Self::Hold => OPERATOR_RISK_HOLD,
+            Self::Release => OPERATOR_RISK_RELEASE,
+        }
+    }
+}
+
+impl std::str::FromStr for StandingChange {
+    type Err = AuditError;
+
+    fn from_str(s: &str) -> Result<Self, AuditError> {
+        match s {
+            "verify" => Ok(Self::Verify),
+            "unverify" => Ok(Self::Unverify),
+            "hold" => Ok(Self::Hold),
+            "release" => Ok(Self::Release),
+            _ => Err(AuditError::Invalid),
+        }
+    }
+}
+
+/// A user's account standing after an operator change (Unix milliseconds; `None` = not verified / no hold).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountStanding {
+    /// When the account was verified.
+    pub verified_at_ms: Option<i64>,
+    /// When the risk hold was put on.
+    pub risk_hold_at_ms: Option<i64>,
+}
+
+/// An operator's change to `user`'s account standing under support ticket `ticket`, on a connection acting as
+/// [`OPERATOR_ROLE`]. Audited in the user's personal organization in the same statement (`allowed` or `denied`);
+/// an inactive operator or an operator targeting itself gets [`AuditError::OperatorDenied`] and nothing changes.
+pub async fn operator_set_account_standing(
+    conn: &mut PgConnection,
+    operator: UserId,
+    user: UserId,
+    change: StandingChange,
+    ticket: &str,
+    now_ms: i64,
+) -> Result<AccountStanding, AuditError> {
+    if !is_request_id(ticket) {
+        return Err(AuditError::Invalid);
+    }
+    let row = sqlx::query(
+        "SELECT allowed, (extract(epoch FROM verified_at) * 1000)::bigint,
+                (extract(epoch FROM risk_hold_at) * 1000)::bigint
+           FROM towhom_operator_set_account_standing($1::uuid, $2::uuid, $3, $4, to_timestamp($5::float8 / 1000))",
+    )
+    .bind(operator.to_string())
+    .bind(user.to_string())
+    .bind(change.code())
+    .bind(ticket)
+    .bind(now_ms)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| match AuditError::from(e) {
+        AuditError::UnknownOrganization => AuditError::UnknownUser,
+        other => other,
+    })?;
+    if !row.try_get::<bool, _>(0)? {
+        return Err(AuditError::OperatorDenied);
+    }
+    Ok(AccountStanding {
+        verified_at_ms: row.try_get(1)?,
+        risk_hold_at_ms: row.try_get(2)?,
+    })
 }

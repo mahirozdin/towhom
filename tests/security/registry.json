@@ -1,0 +1,150 @@
+{
+  "schema": "towhom.security-suite/1",
+  "about": "Blueprint §17.1 security class (P17.05): every class, its status and the evidence that proves it. Checked and run by tests/security/security.py; guide tests/security/README.md.",
+  "classes": [
+    {
+      "id": "sast",
+      "title": "Static analysis",
+      "status": "covered",
+      "evidence": [
+        {"scan": "sast"},
+        {"gate": "arch:check"}
+      ],
+      "note": "The suite's own rules (security.py RULES) over backend and client sources; K2 adds cargo clippy -D warnings with unsafe_code = forbid, and client lint/typecheck."
+    },
+    {
+      "id": "dependency-scan",
+      "title": "Dependency scanning",
+      "status": "covered",
+      "evidence": [
+        {"gate": "lockfiles:check"},
+        {"gate": "vulns:check", "network": true},
+        {"gate": "license:audit"}
+      ],
+      "note": "Locked Cargo and pnpm packages against OSV advisories; licenses against the I-13 policy."
+    },
+    {
+      "id": "secret-scan",
+      "title": "Secret scanning",
+      "status": "covered",
+      "evidence": [
+        {"gate": "invariants:check"},
+        {"scan": "secrets-history"}
+      ],
+      "note": "INV-SECRETS over the tree, the same patterns over every line ever added on HEAD's history."
+    },
+    {
+      "id": "tenant-scopes",
+      "title": "Tenant scope tests (I-09)",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/tenancy", "target": "rls", "tests": ["tenancy_rls_cross_tenant_negatives"]},
+        {"package": "backend/crates/tenancy", "target": "authz", "tests": ["denials_map_to_404_and_403", "unchecked_operation_fails_coverage"]},
+        {"package": "backend/crates/server-api", "target": "authorization", "tests": ["every_rest_operation_is_authorized_and_cross_tenant_safe", "the_live_channel_is_cross_tenant_safe", "an_unchecked_contract_operation_is_red"]},
+        {"package": "backend/crates/server-api", "target": "tenancy", "tests": ["personal_organization_runs_the_team_path_and_both_are_audited", "mailbox_grant_scopes_are_enforced_for_members_and_teams"]}
+      ]
+    },
+    {
+      "id": "agent-scopes",
+      "title": "Agent scope tests (I-08, I-11)",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/agent-api", "target": "authorization", "tests": ["every_mcp_tool_is_authorized_and_cross_tenant_safe", "an_undeclared_or_public_tool_is_red"]},
+        {"package": "backend/crates/agent-api", "target": "tenancy", "tests": ["every_mcp_tool_is_cross_tenant_safe"]},
+        {"package": "backend/crates/agent-api", "target": "draft_only", "tests": ["only_approval_gated_operations_pass_a_high_risk_scope", "e15_no_send_without_a_human_and_injected_mail_cannot_change_recipients"]},
+        {"package": "backend/crates/server-api", "target": "agent_grants", "tests": ["agent_grants_scope_hide_revoke_and_limit_agents"]}
+      ]
+    },
+    {
+      "id": "ssrf-rebinding",
+      "title": "SSRF and DNS rebinding",
+      "status": "covered",
+      "evidence": [
+        {"scan": "sast"},
+        {"package": "backend/crates/egress", "target": "guard", "tests": ["official_cloud_denies_every_non_public_range", "rebinding_after_the_check_cannot_redirect_a_pinned_target", "urls_are_checked_by_scheme_credentials_host_and_address", "redirects_are_bounded_rechecked_and_never_downgrade"]},
+        {"package": "backend/crates/service", "target": "remote_fetch", "tests": ["private_and_metadata_targets_are_refused_on_the_official_cloud", "redirects_are_followed_bounded_and_rechecked"]},
+        {"package": "backend/crates/service", "target": "byok", "tests": ["byok_keys_with_consent_policy_ssrf_revoke_and_no_credits"]},
+        {"package": "backend/crates/service", "target": "webpush", "tests": ["a_loopback_endpoint_never_receives_a_push_through_the_egress_guard"]},
+        {"package": "backend/crates/provider-jmap", "target": "scripted", "tests": ["discovery_refuses_unsafe_redirects_urls_and_sessions"]}
+      ],
+      "note": "The SAST rule RS-RAW-SOCKET keeps every outbound socket behind the egress guard; webhook endpoint URLs are refused in the webhook-replay evidence."
+    },
+    {
+      "id": "webhook-replay",
+      "title": "Webhook and event replay",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/server-api", "target": "webhooks", "tests": ["webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes"]},
+        {"package": "backend/crates/events", "target": "cursor", "tests": ["altered_truncated_and_foreign_cursors_are_refused", "every_refusal_answers_cursor_expired"]},
+        {"package": "backend/crates/billing", "target": "subscriptions", "tests": ["redelivery_is_applied_exactly_once", "older_events_arriving_late_never_regress_state", "concurrent_redelivery_in_any_order_converges_to_the_vendor"]}
+      ]
+    },
+    {
+      "id": "signatures",
+      "title": "Signatures verified",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/events", "target": "lib", "file": "backend/crates/events/src/webhooks.rs", "tests": ["webhooks::tests::signature_round_trip_tamper_tolerance_and_rotation", "webhooks::tests::known_vector"]},
+        {"package": "backend/crates/auth", "target": "oidc", "tests": ["forged_signatures_and_algorithms_are_refused", "substituted_or_invalid_id_tokens_are_refused"]},
+        {"package": "backend/crates/service", "target": "webpush", "tests": ["vapid_header_verifies_against_the_instance_key_with_origin_audience"]},
+        {"package": "backend/crates/server-api", "target": "approvals", "tests": ["approval_hashes_are_keyed_per_tenant_and_legacy_rows_still_verify"]},
+        {"package": "backend/crates/billing", "target": "subscriptions", "tests": ["unverified_deliveries_never_change_state", "rotated_secret_verifies_both_signatures"]}
+      ],
+      "note": "Outbound webhook HMAC (consumer reference verify), product sign-in ID tokens, VAPID, approval hashes; billing webhooks on the fake vendor until the real vendor adapter (M10, P15.04)."
+    },
+    {
+      "id": "vault-access",
+      "title": "Credential vault access (I-10)",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/storage", "target": "vault", "tests": ["single_writer_through_the_vault_role", "sealing_is_envelope_encryption", "secret_bytes_are_redacted", "key_file_must_be_private"]},
+        {"package": "backend/crates/connection-manager", "target": "vault", "tests": ["decrypt_only_for_its_own_context", "vault_read_is_bounded_by_a_timeout"]},
+        {"package": "backend/crates/tenancy", "target": "mailbox", "tests": ["mailbox_metadata_schema_isolation_vault_and_field_encryption"]}
+      ]
+    },
+    {
+      "id": "log-leaks",
+      "title": "Log and trace leak scans (I-06, I-10)",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/domain", "target": "log", "tests": ["deliberately_logged_secret_fails", "encoded_secrets_are_found", "content_keys_and_free_text_fail"]},
+        {"package": "backend/crates/storage", "target": "log_scan", "tests": ["vault_logs_pass_the_allowlist_scan"]},
+        {"package": "backend/crates/server-api", "target": "no_body", "tests": ["canaries_never_reach_the_database_jobs_logs_or_traces"]}
+      ]
+    },
+    {
+      "id": "backup-leaks",
+      "title": "Backup leak scans (I-06)",
+      "status": "covered",
+      "evidence": [
+        {"package": "backend/crates/storage", "target": "backup", "tests": ["backup_restore_replay_and_refusals"]},
+        {"package": "backend/crates/server-api", "target": "privacy_lifecycle", "tests": ["e08_account_deletion_lifecycle"]}
+      ],
+      "note": "Backups are encrypted dumps of a schema without body columns (INV-NO-BODY-COLS); P17.03 restores a backup taken after an account erase and scans it for the erased users' canaries, and restores a pre-erase backup with a later replay set: no erased account, membership, session or key comes back."
+    },
+    {
+      "id": "pen-test",
+      "title": "Penetration test before GA",
+      "status": "manual",
+      "open": ["P17.08", "M18"],
+      "note": "External test with a scope document, fixes and retest (owner, M18)."
+    }
+  ],
+  "sast_allow": [
+    {"rule": "RS-RAW-SOCKET", "file": "backend/crates/egress/src/guard.rs", "max": 2, "reason": "The egress guard itself: resolves once, checks every answer, connects only to the pinned addresses."},
+    {"rule": "RS-RAW-SOCKET", "file": "backend/crates/service/src/signin.rs", "max": 1, "reason": "Product sign-in identity provider: an operator-configured https issuer (not user input), which self-hosters may run on a private network; certificates verified against public or operator roots."},
+    {"rule": "RS-PRINT", "file": "backend/crates/domain/src/log.rs", "max": 1, "reason": "The log sink itself: writes only lines that passed the allowlisted event schema."},
+    {"rule": "RS-RAW-SQL", "file": "backend/bin/api/src/migrate.rs", "max": 4, "reason": "Login role provisioning: the role name is a validated plain identifier, the password is quoted by the server (quote_literal), other role names come from pg_roles and are quote-escaped."},
+    {"rule": "RS-RAW-SQL", "file": "backend/bin/api/src/root.rs", "max": 1, "reason": "SET ROLE with the compile-time constant storage::APP_ROLE."},
+    {"rule": "RS-RAW-SQL", "file": "backend/bin/worker/src/main.rs", "max": 1, "reason": "SET ROLE with the compile-time constant storage::APP_ROLE."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/provider-sync/src/send_pg.rs", "max": 5, "reason": "Only compile-time constants are spliced (column lists, the HOLDING predicate, an optional FOR UPDATE); every value is bound."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/automations.rs", "max": 2, "reason": "Only the constant POLICY_COLUMNS and an optional FOR UPDATE are spliced; every value is bound."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/reminders.rs", "max": 1, "reason": "The safe() wrapper: splices only a table name from ReminderKind::table or a fixed list, never input."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/smart_boxes.rs", "max": 1, "reason": "Only the constant BOX_COLUMNS and an optional FOR UPDATE are spliced; every value is bound."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/storage/src/backup.rs", "max": 9, "reason": "Backup/restore over every table: names come from the database catalog, fixed lists (REVOCATION_COLUMNS, HARD_DELETE_TABLES) or a replay set authenticated with the backup key; values are bound."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/harness.rs", "max": 9, "reason": "Test harness behind the harness feature: its seed, constant role names and SQL text the tests themselves pass to fixture helpers (also on a restored backup, P17.03); never compiled into a product binary."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/storage/src/harness.rs", "max": 6, "reason": "Test harness behind the harness feature: throwaway database names it generates and catalog snapshots; never compiled into a product binary."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/tenancy/src/harness.rs", "max": 3, "reason": "Test harness behind the harness feature: its seed and constant role names; never compiled into a product binary."},
+    {"rule": "TS-HTML-SINK", "file": "apps/client/src/composer/lexicalEditor.ts", "max": 1, "reason": "Parsing into a detached <template> element: its content is inert (no script, no load) and only re-serialized by the composer, whose output is sanitized on paste and on send."}
+  ]
+}

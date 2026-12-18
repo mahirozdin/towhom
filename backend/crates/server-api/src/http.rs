@@ -31,7 +31,9 @@
 //!   decoded bytes with the download-only headers of `provider_sync::stream::AttachmentStream`. Both still need the
 //!   bearer token: the grant is checked against the authenticated caller. Bytes pass through memory only (I-06).
 //! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH /v1/drafts/{id}` (draft content up to
-//!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/send` (optional RFC 3339
+//!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/attachments` (P12.19: the
+//!   file as an `application/octet-stream` body, read into memory up to [`MAX_UPLOAD_BODY`] and never written
+//!   anywhere; name and type from `X-Attachment-Name` / `X-Attachment-Type`), `POST /v1/drafts/{id}/send` (optional RFC 3339
 //!   `send_at`) and `POST /v1/operations/{id}/cancel`; operations of sends carry their §8.5 send state.
 //! * **Remote content** (P8.20) — `GET …/messages/{id}/remote-images/{index}` answers one proxied image under its
 //!   sniffed type with `nosniff`, a sandbox CSP and same-origin resource policy; `POST …/messages/{id}/unsubscribe`
@@ -74,6 +76,8 @@
 //! * **Memberships and audit** (P14.01, KR40) — `GET`/`POST /v1/memberships`, `PATCH`/`DELETE
 //!   /v1/memberships/{id}`, `POST …/accept`, `GET /v1/me/invitations` and `GET /v1/audit`
 //!   (`service::memberships`); members are product IDs only, audit events metadata only.
+//! * **Mail read surface and event replay** (P14.18) — `GET /v1/accounts/{id}/folders`, `GET /v1/messages`,
+//!   `GET /v1/threads/{id}` and `GET /v1/events` (`service::mail_read`); metadata only.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -96,7 +100,8 @@ use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::context::{ContextRequest, Representation};
 use service::discovery::{Discovered, DiscoverySource};
-use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
+use service::draft_parts::{AttachmentRef, AttachmentSource, NewAttachment};
+use service::drafts::{DraftContent, DraftView, InlinePart, RichBody, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
@@ -113,6 +118,9 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
 /// room for JSON escaping and 100 recipients.
 pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
+/// Largest attachment upload body (bytes, P12.19): one file of `service::draft_parts::MAX_FILE_BYTES`; a larger
+/// body is `too_large` as soon as it is seen.
+pub const MAX_UPLOAD_BODY: usize = service::draft_parts::MAX_FILE_BYTES;
 /// Largest `POST /v1/ai/requests` body (bytes): a `draft_text` of `service::ai_requests::MAX_DRAFT_CHARS`
 /// characters at the JSON worst case of 6 bytes each (`\u0001`; a 4-byte UTF-8 character stays below that) plus
 /// the longest instruction and 20 message IDs, with headroom. The service's length rules decide past the transport.
@@ -266,6 +274,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::ConsentRequired => wire::ErrorCode::ConsentRequired,
         ApiErrorCode::InsufficientCredits => wire::ErrorCode::InsufficientCredits,
         ApiErrorCode::NeedsPermission => wire::ErrorCode::NeedsPermission,
+        ApiErrorCode::OwnerOfTeam => wire::ErrorCode::OwnerOfTeam,
     }
 }
 
@@ -994,7 +1003,7 @@ async fn request_approval(
             .draft_id
             .parse()
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
-        let content = draft_content(body.content);
+        let content = draft_content(body.content)?;
         let a = state
             .service
             .request_approval(
@@ -1032,6 +1041,9 @@ async fn get_approval(
                 bcc: (!p.content.bcc.is_empty()).then_some(p.content.bcc),
                 subject: p.content.subject,
                 body_text: p.content.body_text,
+                body_html: None,
+                inline_parts: None,
+                from: None,
             },
         })
     };
@@ -1377,6 +1389,187 @@ fn classification(
     })
 }
 
+fn folder_meta(f: service::sync::FolderMeta) -> Result<wire::FolderMeta, ServiceError> {
+    Ok(wire::FolderMeta {
+        folder_id: f.folder.to_string(),
+        name: f.name,
+        role: f.role.as_deref().map(wire_enum).transpose()?,
+        revision: f.revision,
+    })
+}
+
+fn message_meta(m: service::sync::MessageMeta) -> Result<wire::MessageMeta, ServiceError> {
+    Ok(wire::MessageMeta {
+        message_id: m.message.to_string(),
+        thread_id: m.thread.to_string(),
+        received_at: m.received_at,
+        flags: wire::MessageFlags {
+            seen: m.flags.seen,
+            flagged: m.flags.flagged,
+            answered: m.flags.answered,
+            draft: m.flags.draft,
+        },
+        size: m.size,
+        revision: m.revision,
+        folder_ids: m.folders.iter().map(ToString::to_string).collect(),
+        classification: m.classification.map(classification).transpose()?,
+    })
+}
+
+/// `GET /v1/accounts/{account_id}/folders` (P14.18).
+async fn list_folders(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Reply<Json<wire::FolderList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let folders = state.service.list_folders(&c, account).await?;
+        Ok::<_, ServiceError>(wire::FolderList {
+            folders: folders
+                .into_iter()
+                .map(folder_meta)
+                .collect::<Result<_, ServiceError>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    account_id: Option<String>,
+    folder_id: Option<String>,
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/messages` (P14.18).
+async fn list_messages(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<MessagesQuery>, QueryRejection>,
+) -> Reply<Json<wire::MessageList>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = q
+            .account_id
+            .as_deref()
+            .ok_or(ServiceError::BadRequest("account_id is required"))?
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("malformed account_id"))?;
+        let folder = q
+            .folder_id
+            .as_deref()
+            .map(|f| {
+                f.parse()
+                    .map_err(|_| ServiceError::BadRequest("malformed folder_id"))
+            })
+            .transpose()?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state
+            .service
+            .list_messages(&c, account, folder, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::MessageList {
+            account_id: account.to_string(),
+            messages: page
+                .messages
+                .into_iter()
+                .map(message_meta)
+                .collect::<Result<_, ServiceError>>()?,
+            next_page_token: page.next_page_token,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct ThreadQuery {
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/threads/{thread_id}` (P14.18).
+async fn get_thread(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(thread): Path<String>,
+    query: Result<Query<ThreadQuery>, QueryRejection>,
+) -> Reply<Json<wire::ThreadPage>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let thread = path_id(&thread)?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let t = state
+            .service
+            .get_thread(&c, thread, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::ThreadPage {
+            thread_id: t.thread.to_string(),
+            account_id: t.account.to_string(),
+            last_activity_at: t.last_activity_at,
+            confidence: wire_enum(&t.confidence)?,
+            status: wire_enum(&t.status)?,
+            revision: t.revision,
+            messages: t
+                .messages
+                .into_iter()
+                .map(message_meta)
+                .collect::<Result<_, ServiceError>>()?,
+            next_page_token: t.next_page_token,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    cursor: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/events` (P14.18).
+async fn list_events(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Reply<Json<wire::EventPage>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state
+            .service
+            .list_events(&c, q.cursor.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::EventPage {
+            events: page
+                .events
+                .into_iter()
+                .map(|e| wire::Event {
+                    id: e.id.to_string(),
+                    r#type: e.event_type,
+                    schema_version: i64::from(e.schema_version),
+                    occurred_at: e.occurred_at,
+                    account_id: e.account.map(|a| a.to_string()),
+                    sequence: e.sequence,
+                    data: e.data,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+            has_more: page.has_more,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct SnapshotQuery {
     page_token: Option<String>,
@@ -1404,35 +1597,12 @@ async fn snapshot(
             folders: s
                 .folders
                 .into_iter()
-                .map(|f| {
-                    Ok(wire::FolderMeta {
-                        folder_id: f.folder.to_string(),
-                        name: f.name,
-                        role: f.role.as_deref().map(wire_enum).transpose()?,
-                        revision: f.revision,
-                    })
-                })
+                .map(folder_meta)
                 .collect::<Result<_, ServiceError>>()?,
             messages: s
                 .messages
                 .into_iter()
-                .map(|m| {
-                    Ok(wire::MessageMeta {
-                        message_id: m.message.to_string(),
-                        thread_id: m.thread.to_string(),
-                        received_at: m.received_at,
-                        flags: wire::MessageFlags {
-                            seen: m.flags.seen,
-                            flagged: m.flags.flagged,
-                            answered: m.flags.answered,
-                            draft: m.flags.draft,
-                        },
-                        size: m.size,
-                        revision: m.revision,
-                        folder_ids: m.folders.iter().map(ToString::to_string).collect(),
-                        classification: m.classification.map(classification).transpose()?,
-                    })
-                })
+                .map(message_meta)
                 .collect::<Result<_, ServiceError>>()?,
             cursor: s.cursor,
             next_page_token: s.next_page_token,
@@ -1541,14 +1711,76 @@ fn send_state(state: domain::command::SendState) -> wire::SendState {
     }
 }
 
-fn draft_content(c: wire::DraftContent) -> DraftContent {
-    DraftContent {
+/// The optional `original_message_id` of a draft request (P12.18).
+fn original_message(id: Option<&str>) -> Result<Option<MessageId>, ServiceError> {
+    id.map(|m| {
+        m.parse()
+            .map_err(|_| ServiceError::BadRequest("original_message_id must be an ID"))
+    })
+    .transpose()
+}
+
+/// The kept attachment parts of a draft request (P12.19).
+fn attachment_refs(
+    refs: Option<Vec<wire::DraftAttachmentRef>>,
+) -> Result<Option<Vec<AttachmentRef>>, ServiceError> {
+    refs.map(|list| {
+        list.into_iter()
+            .map(|r| {
+                let source = match r.source {
+                    wire::DraftAttachmentRefSource::Draft => AttachmentSource::Draft,
+                    wire::DraftAttachmentRefSource::Original => AttachmentSource::Original,
+                };
+                AttachmentRef::new(source, &r.part_id).ok_or(ServiceError::BadRequest(
+                    "part_id must be a section number such as 2 or 2.1",
+                ))
+            })
+            .collect()
+    })
+    .transpose()
+}
+
+/// Percent-decodes an `X-Attachment-Name` (UTF-8, RFC 3986).
+fn percent_decode(raw: &str) -> Option<String> {
+    let b = raw.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The service's draft content from the wire form: `inline_parts` decoded and checked (P12.20); inline parts without
+/// `body_html` are 400.
+fn draft_content(c: wire::DraftContent) -> Result<DraftContent, ServiceError> {
+    let inline = c
+        .inline_parts
+        .unwrap_or_default()
+        .iter()
+        .map(|p| InlinePart::from_base64(&p.content_id, &p.content_type, &p.data))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rich = match c.body_html {
+        Some(html) => Some(RichBody { html, inline }),
+        None if inline.is_empty() => None,
+        None => return Err(ServiceError::BadRequest("inline_parts need body_html")),
+    };
+    Ok(DraftContent {
         to: c.to,
         cc: c.cc,
         bcc: c.bcc.unwrap_or_default(),
         subject: c.subject,
         body_text: c.body_text,
-    }
+        rich,
+        from: c.from,
+    })
 }
 
 fn draft(d: DraftView) -> wire::Draft {
@@ -1557,6 +1789,16 @@ fn draft(d: DraftView) -> wire::Draft {
         account_id: d.account.to_string(),
         revision: d.revision,
         held: d.held,
+        attachments: d.attachments.map(|list| {
+            list.into_iter()
+                .map(|a| wire::DraftAttachment {
+                    part_id: a.part_id,
+                    filename: a.filename,
+                    content_type: a.content_type,
+                    size: i64::try_from(a.size).unwrap_or(i64::MAX),
+                })
+                .collect()
+        }),
     }
 }
 
@@ -1578,9 +1820,18 @@ async fn create_draft(
             .draft_id
             .parse()
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
+        let refs = attachment_refs(body.attachments)?.unwrap_or_default();
         state
             .service
-            .create_draft(&c, &key, account, id, &draft_content(body.content))
+            .create_draft(
+                &c,
+                &key,
+                account,
+                id,
+                &draft_content(body.content)?,
+                original_message(body.original_message_id.as_deref())?,
+                &refs,
+            )
             .await
     };
     run.await
@@ -1614,6 +1865,7 @@ async fn update_draft(
         let key = idempotency_key(&headers)?;
         let id: DraftId = path_id(&id)?;
         let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let refs = attachment_refs(body.attachments)?;
         state
             .service
             .update_draft(
@@ -1621,7 +1873,63 @@ async fn update_draft(
                 &key,
                 id,
                 body.base_revision,
-                &draft_content(body.content),
+                &draft_content(body.content)?,
+                original_message(body.original_message_id.as_deref())?,
+                refs.as_deref(),
+            )
+            .await
+    };
+    run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    base_revision: i64,
+}
+
+/// `POST /v1/drafts/{draft_id}/attachments` (P12.19): the body is the file, read up to [`MAX_UPLOAD_BODY`] into
+/// memory only, handed to the service and dropped.
+async fn add_draft_attachment(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    query: Result<Query<UploadQuery>, QueryRejection>,
+    body: axum::body::Body,
+) -> Reply<Json<wire::Draft>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: DraftId = path_id(&id)?;
+        let Query(q) =
+            query.map_err(|_| ServiceError::BadRequest("base_revision must be an integer"))?;
+        let filename = headers
+            .get(wire::headers::ATTACHMENT_NAME)
+            .and_then(|v| v.to_str().ok())
+            .and_then(percent_decode)
+            .filter(|n| !n.trim().is_empty())
+            .ok_or(ServiceError::BadRequest(
+                "X-Attachment-Name must be a percent-encoded UTF-8 file name",
+            ))?;
+        let content_type = headers
+            .get(wire::headers::ATTACHMENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = axum::body::to_bytes(body, MAX_UPLOAD_BODY)
+            .await
+            .map_err(|_| ServiceError::TooLarge)?;
+        state
+            .service
+            .add_draft_attachment(
+                &c,
+                &key,
+                id,
+                q.base_revision,
+                NewAttachment {
+                    filename,
+                    content_type,
+                    bytes: bytes.to_vec(),
+                },
             )
             .await
     };
@@ -2258,6 +2566,113 @@ async fn disconnect_account(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn sender_address_wire(v: service::aliases::SenderAddressView) -> wire::SenderAddress {
+    use service::aliases::{SenderSource, SenderStatus};
+    wire::SenderAddress {
+        usable: v.usable(),
+        alias_id: v.alias.map(|a| a.to_string()),
+        address: v.address,
+        name: v.name,
+        source: match v.source {
+            SenderSource::Account => wire::SenderAddressSource::Account,
+            SenderSource::Provider => wire::SenderAddressSource::Provider,
+            SenderSource::Declared => wire::SenderAddressSource::Declared,
+        },
+        status: match v.status {
+            SenderStatus::Verified => wire::SenderAddressStatus::Verified,
+            SenderStatus::Unverified => wire::SenderAddressStatus::Unverified,
+            SenderStatus::Failed => wire::SenderAddressStatus::Failed,
+        },
+        verified_at: v.verified_at_ms.map(service::streams::rfc3339_ms),
+    }
+}
+
+/// `GET /v1/accounts/{account_id}/sender-addresses` (P12.21).
+async fn list_sender_addresses(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Reply<Json<wire::SenderAddressList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let (list, declarable) = state.service.list_sender_addresses(&c, account).await?;
+        Ok::<_, ServiceError>(wire::SenderAddressList {
+            declarable,
+            addresses: list.into_iter().map(sender_address_wire).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/accounts/{account_id}/sender-addresses` (P12.21).
+async fn add_sender_alias(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::AddSenderAliasRequest>, JsonRejection>,
+) -> Reply<(StatusCode, Json<wire::SenderAddress>)> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        state
+            .service
+            .add_sender_alias(&c, &key, account, &body.address, Some(&rid.0))
+            .await
+    };
+    run.await
+        .map(|v| (StatusCode::CREATED, Json(sender_address_wire(v))))
+        .map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/accounts/{account_id}/sender-addresses/{alias_id}` (P12.21).
+async fn remove_sender_alias(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, alias)): Path<(String, String)>,
+) -> Reply<Json<wire::SenderAliasRemoved>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let alias: domain::id::Uuid = path_id(&alias)?;
+        state
+            .service
+            .remove_sender_alias(&c, &key, account, alias, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(wire::SenderAliasRemoved {
+            alias_id: alias.to_string(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/accounts/{account_id}/sender-addresses/{alias_id}/verify` (P12.21).
+async fn verify_sender_alias(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, alias)): Path<(String, String)>,
+) -> Reply<Json<wire::SenderAddress>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let alias: domain::id::Uuid = path_id(&alias)?;
+        let v = state
+            .service
+            .verify_sender_alias(&c, &key, account, alias, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(sender_address_wire(v))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn get_operation(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -2456,7 +2871,8 @@ struct GrantQuery {
     part_id: Option<String>,
 }
 
-async fn stream_grant(
+/// `GET …/stream-grant` (`getStreamGrant`).
+async fn get_stream_grant(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
     headers: HeaderMap,
@@ -2554,7 +2970,8 @@ async fn message_body(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
-async fn attachment(
+/// `GET …/attachments/{part_id}?grant=` (`getAttachment`).
+async fn get_attachment(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
     headers: HeaderMap,
@@ -2581,6 +2998,34 @@ async fn attachment(
         Ok::<_, ServiceError>(res)
     };
     run.await.map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` (P14.20): the message's attachment descriptors.
+async fn list_attachments(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+) -> Reply<Json<wire::AttachmentList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let parts = state.service.list_attachments(&c, account, message).await?;
+        Ok::<_, ServiceError>(wire::AttachmentList {
+            attachments: parts
+                .into_iter()
+                .map(|p| wire::AttachmentPart {
+                    part_id: p.part_id,
+                    filename: p.filename,
+                    content_type: p.content_type,
+                    size: i64::try_from(p.size).unwrap_or(i64::MAX),
+                    inline: p.inline,
+                })
+                .collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 async fn remote_image(
@@ -3769,12 +4214,28 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts/discovery", post(discover_account_settings))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route(
+            "/v1/accounts/{account_id}/sender-addresses",
+            get(list_sender_addresses).post(add_sender_alias),
+        )
+        .route(
+            "/v1/accounts/{account_id}/sender-addresses/{alias_id}",
+            delete(remove_sender_alias),
+        )
+        .route(
+            "/v1/accounts/{account_id}/sender-addresses/{alias_id}/verify",
+            post(verify_sender_alias),
+        )
+        .route(
             "/v1/accounts/{account_id}/oauth/authorize",
             post(authorize_account_oauth),
         )
         .route("/v1/accounts/oauth/callback", get(account_oauth_callback))
         .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
         .route("/v1/accounts/{account_id}/changes", get(changes))
+        .route("/v1/accounts/{account_id}/folders", get(list_folders))
+        .route("/v1/messages", get(list_messages))
+        .route("/v1/threads/{thread_id}", get(get_thread))
+        .route("/v1/events", get(list_events))
         .route(
             "/v1/accounts/{account_id}/backfill",
             get(get_backfill)
@@ -3783,7 +4244,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/stream-grant",
-            get(stream_grant),
+            get(get_stream_grant),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/body",
@@ -3791,7 +4252,11 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
-            get(attachment),
+            get(get_attachment),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/attachments",
+            get(list_attachments),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}",
@@ -3915,6 +4380,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             "/v1/drafts/{draft_id}",
             get(get_draft).merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
         )
+        .route(
+            "/v1/drafts/{draft_id}/attachments",
+            post(add_draft_attachment).layer(DefaultBodyLimit::disable()),
+        )
         .route("/v1/drafts/{draft_id}/send", post(send_draft))
         .route("/v1/live", get(live))
         .route("/v1/auth/authorize", get(authorize))
@@ -3930,9 +4399,14 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .with_state(state)
 }
 
-/// Serves `router` on `listener` until the process ends.
+/// Serves `router` on `listener` until the process ends. Handlers see the TCP peer as
+/// `ConnectInfo<SocketAddr>` (per-source limits, P14.23).
 pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<()> {
-    axum::serve(listener, router).await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
 }
 
 /// Serves `router` on `listener` until `shutdown` resolves, then stops accepting and waits for in-flight requests
@@ -3942,7 +4416,10 @@ pub async fn serve_until(
     router: Router,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
 }

@@ -22,6 +22,10 @@ pub mod headers {
     pub const IF_MATCH: &str = "If-Match";
     /// `Retry-After`
     pub const RETRY_AFTER: &str = "Retry-After";
+    /// `X-Attachment-Name`
+    pub const ATTACHMENT_NAME: &str = "X-Attachment-Name";
+    /// `X-Attachment-Type`
+    pub const ATTACHMENT_TYPE: &str = "X-Attachment-Type";
     /// `X-Organization-Id`
     pub const ORGANIZATION_ID: &str = "X-Organization-Id";
     /// `X-Request-Id`
@@ -31,7 +35,7 @@ pub mod headers {
 /// Opaque correlation ID, e.g. req_123.
 pub type RequestId = String;
 
-/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission). New codes are additive; clients treat an unknown code by its status.
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`
@@ -85,6 +89,9 @@ pub enum ErrorCode {
     /// `needs_permission`
     #[serde(rename = "needs_permission")]
     NeedsPermission,
+    /// `owner_of_team`
+    #[serde(rename = "owner_of_team")]
+    OwnerOfTeam,
 }
 
 impl ErrorCode {
@@ -108,6 +115,7 @@ impl ErrorCode {
             ErrorCode::ConsentRequired => "consent_required",
             ErrorCode::InsufficientCredits => "insufficient_credits",
             ErrorCode::NeedsPermission => "needs_permission",
+            ErrorCode::OwnerOfTeam => "owner_of_team",
         }
     }
 
@@ -131,6 +139,7 @@ impl ErrorCode {
             ErrorCode::ConsentRequired => 403,
             ErrorCode::InsufficientCredits => 402,
             ErrorCode::NeedsPermission => 409,
+            ErrorCode::OwnerOfTeam => 409,
         }
     }
 }
@@ -1560,6 +1569,78 @@ pub struct AuditEvent {
     pub at: String,
 }
 
+/// `FolderList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderList {
+    /// Live provider folders of the account, ordered by ID.
+    pub folders: Vec<FolderMeta>,
+}
+
+/// `MessageList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageList {
+    /// `account_id`
+    pub account_id: String,
+    /// Live messages, newest first.
+    pub messages: Vec<MessageMeta>,
+    /// Opaque token of the next (older) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// One conversation (metadata only, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadPage {
+    /// `thread_id`
+    pub thread_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// RFC 3339 UTC.
+    pub last_activity_at: String,
+    /// How certain the threading is (ADR-0006).
+    pub confidence: ThreadPageConfidence,
+    /// `status`
+    pub status: ThreadPageStatus,
+    /// `revision`
+    pub revision: i64,
+    /// Live messages of the thread, oldest first.
+    pub messages: Vec<MessageMeta>,
+    /// Opaque token of the next (newer) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// One event as the webhook envelope carries it (docs/api/webhooks.md): stable ID (the consumer's dedupe key), type, schema version, time, the account it is about, sequence and metadata only (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// `id`
+    pub id: String,
+    /// One of the webhook event types (e.g. message.received, approval.decided).
+    pub r#type: String,
+    /// `schema_version`
+    pub schema_version: i64,
+    /// RFC 3339 UTC.
+    pub occurred_at: String,
+    /// The account the event is about; absent for an account-less event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// Monotonic within the organization; gaps allowed.
+    pub sequence: i64,
+    /// The type's metadata object as JSON text, exactly the envelope's `data` (IDs, revisions, codes, flags, times; never content).
+    pub data: String,
+}
+
+/// `EventPage` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventPage {
+    /// Events in ascending sequence.
+    pub events: Vec<Event>,
+    /// Cursor to continue from (the same cursor again when nothing new was found).
+    pub next_cursor: String,
+    /// More events exist after next_cursor.
+    pub has_more: bool,
+}
+
 /// `AuditEventList` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEventList {
@@ -2088,7 +2169,7 @@ pub struct SearchResult {
     pub complete: bool,
 }
 
-/// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
+/// A draft's content. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus bodies (`body_text` and `body_html`) at most 1 MiB (UTF-8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftContent {
     /// `to`
@@ -2100,8 +2181,123 @@ pub struct DraftContent {
     pub bcc: Option<Vec<String>>,
     /// `subject`
     pub subject: String,
-    /// `body_text`
+    /// The plain-text body; with `body_html` it is the plain-text alternative of the rich body.
     pub body_text: String,
+    /// P12.21 (ADR-0027): the From address, one of the account's `usable` sender addresses (listSenderAddresses: its own address, a JMAP identity, or a declared IMAP/SMTP alias verified once). Compared case-insensitively; anything else is 400. Omitted = the account's own address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// P12.20: the rich text body (the composer's HTML, already cleaned by its paste policy; images only by `cid:`). With it the body of the provider copy is `multipart/alternative` of `body_text` and this HTML (with `inline_parts`, the HTML and its images as `multipart/related`). Omitted = a plain-text draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_html: Option<String>,
+    /// P12.20: the images the HTML shows by `cid:` (at most 50, each at most 256 KiB decoded; PNG, JPEG, GIF or WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_parts: Option<Vec<DraftInlinePart>>,
+}
+
+/// One From address of a mailbox account (P12.21, ADR-0027). `source`: `account` (its own address), `provider` (a JMAP identity, read live) or `declared` (an IMAP/SMTP alias the user added). Only `usable` addresses may be a draft's `from`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SenderAddress {
+    /// The declared alias (only for source declared).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_id: Option<String>,
+    /// `address`
+    pub address: String,
+    /// The display name the provider's identity carries (only for source provider, when set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `source`
+    pub source: SenderAddressSource,
+    /// `status`
+    pub status: SenderAddressStatus,
+    /// Whether a draft may use it as from (status verified).
+    pub usable: bool,
+    /// When a declared alias passed its test submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
+}
+
+/// `SenderAddressSource` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SenderAddressSource {
+    /// `account`
+    #[serde(rename = "account")]
+    Account,
+    /// `provider`
+    #[serde(rename = "provider")]
+    Provider,
+    /// `declared`
+    #[serde(rename = "declared")]
+    Declared,
+}
+
+impl SenderAddressSource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SenderAddressSource::Account => "account",
+            SenderAddressSource::Provider => "provider",
+            SenderAddressSource::Declared => "declared",
+        }
+    }
+}
+
+/// `SenderAddressStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SenderAddressStatus {
+    /// `verified`
+    #[serde(rename = "verified")]
+    Verified,
+    /// `unverified`
+    #[serde(rename = "unverified")]
+    Unverified,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl SenderAddressStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SenderAddressStatus::Verified => "verified",
+            SenderAddressStatus::Unverified => "unverified",
+            SenderAddressStatus::Failed => "failed",
+        }
+    }
+}
+
+/// `SenderAddressList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SenderAddressList {
+    /// Whether the account takes declared aliases (an IMAP/SMTP account). A JMAP account's aliases are its provider identities: false.
+    pub declarable: bool,
+    /// `addresses`
+    pub addresses: Vec<SenderAddress>,
+}
+
+/// `AddSenderAliasRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddSenderAliasRequest {
+    /// A bare mailbox (local@domain; internationalized parts allowed).
+    pub address: String,
+}
+
+/// `SenderAliasRemoved` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SenderAliasRemoved {
+    /// `alias_id`
+    pub alias_id: String,
+}
+
+/// One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftInlinePart {
+    /// The Content-ID without angle brackets (printable ASCII, no spaces, `<`, `>` or quotes).
+    pub content_id: String,
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`; anything else is 400.
+    pub content_type: String,
+    /// The image bytes, standard base64.
+    pub data: String,
 }
 
 /// `CreateDraftRequest` object.
@@ -2113,6 +2309,12 @@ pub struct CreateDraftRequest {
     pub account_id: String,
     /// `content`
     pub content: DraftContent,
+    /// The message this draft replies to or forwards (P12.18), by its canonical message ID. The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_message_id: Option<String>,
+    /// P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider copy (`draft`, an update only) and parts of the original (`original`, a forward; needs `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current copy. An unknown part is 400; at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<DraftAttachmentRef>>,
 }
 
 /// `UpdateDraftRequest` object.
@@ -2122,6 +2324,34 @@ pub struct UpdateDraftRequest {
     pub base_revision: i64,
     /// `content`
     pub content: DraftContent,
+    /// The message this draft replies to or forwards (P12.18), by its canonical message ID; an edit names it again (the draft is composed anew). The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_message_id: Option<String>,
+    /// P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider copy (`draft`, an update only) and parts of the original (`original`, a forward; needs `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current copy. An unknown part is 400; at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<DraftAttachmentRef>>,
+}
+
+/// One attachment part a composed draft keeps (P12.19).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftAttachmentRef {
+    /// The draft's current provider copy, or the original named by `original_message_id`.
+    pub source: DraftAttachmentRefSource,
+    /// The part's section number in that message (`2`, `2.1`, …).
+    pub part_id: String,
+}
+
+/// One attachment part of a composed draft (P12.19), described from the copy the backend just composed (never stored); `part_id` is its section number in that revision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftAttachment {
+    /// `part_id`
+    pub part_id: String,
+    /// Sanitized file name.
+    pub filename: String,
+    /// `content_type`
+    pub content_type: String,
+    /// Decoded size in bytes.
+    pub size: i64,
 }
 
 /// The backend's reference to a provider draft (no content).
@@ -2135,6 +2365,9 @@ pub struct Draft {
     pub revision: i64,
     /// A send that is live or may have been delivered holds the draft (read-only until cancelled).
     pub held: bool,
+    /// P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<DraftAttachment>>,
 }
 
 /// `SendDraftRequest` object.
@@ -2678,6 +2911,29 @@ impl BodyKind {
     }
 }
 
+/// One attachment part of a message, by descriptor (P14.20); its bytes stream through an attachment grant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentPart {
+    /// IMAP section number.
+    pub part_id: String,
+    /// Sanitized file name (email-derived, untrusted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// Declared type (lower case); the attachment stream checks it against the bytes.
+    pub content_type: String,
+    /// `size`
+    pub size: i64,
+    /// Marked `Content-Disposition: inline`.
+    pub inline: bool,
+}
+
+/// The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentList {
+    /// `attachments`
+    pub attachments: Vec<AttachmentPart>,
+}
+
 /// An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InlinePart {
@@ -3142,7 +3398,7 @@ pub struct AccountDeletion {
     pub requested_at: String,
     /// The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]).
     pub complete_by: String,
-    /// Sessions of the caller this request revoked (0 on a replay).
+    /// Sessions of the caller this call revoked (on a replay, those signed in since the last revoke).
     pub sessions_revoked: i64,
 }
 
@@ -3856,6 +4112,56 @@ impl BackfillStage {
     }
 }
 
+/// How certain the threading is (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThreadPageConfidence {
+    /// `low`
+    #[serde(rename = "low")]
+    Low,
+    /// `medium`
+    #[serde(rename = "medium")]
+    Medium,
+    /// `high`
+    #[serde(rename = "high")]
+    High,
+}
+
+impl ThreadPageConfidence {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ThreadPageConfidence::Low => "low",
+            ThreadPageConfidence::Medium => "medium",
+            ThreadPageConfidence::High => "high",
+        }
+    }
+}
+
+/// `ThreadPageStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThreadPageStatus {
+    /// `open`
+    #[serde(rename = "open")]
+    Open,
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `closed`
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+impl ThreadPageStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ThreadPageStatus::Open => "open",
+            ThreadPageStatus::Pending => "pending",
+            ThreadPageStatus::Closed => "closed",
+        }
+    }
+}
+
 /// `McpAuthorizationDecisionDecision` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum McpAuthorizationDecisionDecision {
@@ -3873,6 +4179,27 @@ impl McpAuthorizationDecisionDecision {
         match self {
             McpAuthorizationDecisionDecision::Approve => "approve",
             McpAuthorizationDecisionDecision::Deny => "deny",
+        }
+    }
+}
+
+/// The draft's current provider copy, or the original named by `original_message_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DraftAttachmentRefSource {
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `original`
+    #[serde(rename = "original")]
+    Original,
+}
+
+impl DraftAttachmentRefSource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DraftAttachmentRefSource::Draft => "draft",
+            DraftAttachmentRefSource::Original => "original",
         }
     }
 }
@@ -4041,6 +4368,8 @@ pub struct Request {
     pub headers: Vec<(&'static str, String)>,
     /// JSON request body (send with `Content-Type: application/json`), if the operation has one.
     pub body: Option<String>,
+    /// Raw upload body (send with `Content-Type: application/octet-stream`), if the operation takes one (P12.19).
+    pub bytes: Option<Vec<u8>>,
     /// Whether the bearer product token must be attached.
     pub authenticated: bool,
 }
@@ -4321,6 +4650,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listSenderAddresses",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/sender-addresses",
+        scope: "mail:draft",
+        public: false,
+    },
+    OperationSpec {
+        id: "addSenderAlias",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/sender-addresses",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "removeSenderAlias",
+        method: "DELETE",
+        path: "/v1/accounts/{account_id}/sender-addresses/{alias_id}",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "verifySenderAlias",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/sender-addresses/{alias_id}/verify",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "getAccountSnapshot",
         method: "GET",
         path: "/v1/accounts/{account_id}/snapshot",
@@ -4405,6 +4762,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "addDraftAttachment",
+        method: "POST",
+        path: "/v1/drafts/{draft_id}/attachments",
+        scope: "mail:draft",
+        public: false,
+    },
+    OperationSpec {
         id: "searchMail",
         method: "POST",
         path: "/v1/search",
@@ -4430,6 +4794,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/body",
         scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
+        id: "listAttachments",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/attachments",
+        scope: "mail:attachments",
         public: false,
     },
     OperationSpec {
@@ -4887,6 +5258,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         scope: "audit:read",
         public: false,
     },
+    OperationSpec {
+        id: "listFolders",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/folders",
+        scope: "mail:metadata",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMessages",
+        method: "GET",
+        path: "/v1/messages",
+        scope: "mail:metadata",
+        public: false,
+    },
+    OperationSpec {
+        id: "getThread",
+        method: "GET",
+        path: "/v1/threads/{thread_id}",
+        scope: "mail:metadata",
+        public: false,
+    },
+    OperationSpec {
+        id: "listEvents",
+        method: "GET",
+        path: "/v1/events",
+        scope: "events:read",
+        public: false,
+    },
 ];
 
 /// Process liveness. `GET /health` · scope `public`.
@@ -4900,6 +5299,7 @@ pub fn get_health_request(request_id: Option<&str>) -> Request {
         path: "/health".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -4920,6 +5320,7 @@ pub fn get_capabilities_request(request_id: Option<&str>) -> Request {
         path: "/v1/capabilities".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -4943,6 +5344,7 @@ pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -
         path: "/v1/me".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -4971,6 +5373,7 @@ pub fn request_account_deletion_request(
         path: "/v1/me".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -4999,6 +5402,7 @@ pub fn get_entitlements_request(
         path: "/v1/entitlements".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5022,6 +5426,7 @@ pub fn list_accounts_request(request_id: Option<&str>, organization_id: Option<&
         path: "/v1/accounts".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5051,6 +5456,7 @@ pub fn connect_account_request(
         path: "/v1/accounts".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5080,6 +5486,7 @@ pub fn discover_account_settings_request(
         path: "/v1/accounts/discovery".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5111,6 +5518,7 @@ pub fn disconnect_account_request(
         path: format!("/v1/accounts/{}", encode_component(account_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5119,6 +5527,145 @@ pub fn disconnect_account_request(
 pub fn disconnect_account_decode(
     response: &Response<'_>,
 ) -> Result<AccountDisconnected, ClientError> {
+    decode(response)
+}
+
+/// The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`.
+pub fn list_sender_addresses_request(
+    account_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses",
+            encode_component(account_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_sender_addresses_request`].
+pub fn list_sender_addresses_decode(
+    response: &Response<'_>,
+) -> Result<SenderAddressList, ClientError> {
+    decode(response)
+}
+
+/// Declare a From alias of an IMAP/SMTP account (unverified until checked once). `POST /v1/accounts/{account_id}/sender-addresses` · scope `accounts:manage`.
+pub fn add_sender_alias_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AddSenderAliasRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses",
+            encode_component(account_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`add_sender_alias_request`].
+pub fn add_sender_alias_decode(response: &Response<'_>) -> Result<SenderAddress, ClientError> {
+    decode(response)
+}
+
+/// Remove a declared From alias. `DELETE /v1/accounts/{account_id}/sender-addresses/{alias_id}` · scope `accounts:manage`.
+pub fn remove_sender_alias_request(
+    account_id: &str,
+    alias_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses/{}",
+            encode_component(account_id),
+            encode_component(alias_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`remove_sender_alias_request`].
+pub fn remove_sender_alias_decode(
+    response: &Response<'_>,
+) -> Result<SenderAliasRemoved, ClientError> {
+    decode(response)
+}
+
+/// Verify a declared alias once with a test submission to the account's own address (human action). `POST /v1/accounts/{account_id}/sender-addresses/{alias_id}/verify` · scope `accounts:manage`.
+pub fn verify_sender_alias_request(
+    account_id: &str,
+    alias_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses/{}/verify",
+            encode_component(account_id),
+            encode_component(alias_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`verify_sender_alias_request`].
+pub fn verify_sender_alias_decode(response: &Response<'_>) -> Result<SenderAddress, ClientError> {
     decode(response)
 }
 
@@ -5153,6 +5700,7 @@ pub fn get_account_snapshot_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5190,6 +5738,7 @@ pub fn get_account_changes_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5217,6 +5766,7 @@ pub fn get_backfill_request(
         path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5247,6 +5797,7 @@ pub fn set_backfill_plan_request(
         path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5277,6 +5828,7 @@ pub fn control_backfill_request(
         path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5306,6 +5858,7 @@ pub fn create_action_request(
         path: "/v1/actions".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5333,6 +5886,7 @@ pub fn get_operation_request(
         path: format!("/v1/operations/{}", encode_component(operation_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5362,6 +5916,7 @@ pub fn cancel_operation_request(
         path: format!("/v1/operations/{}/cancel", encode_component(operation_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5391,6 +5946,7 @@ pub fn create_draft_request(
         path: "/v1/drafts".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5418,6 +5974,7 @@ pub fn get_draft_request(
         path: format!("/v1/drafts/{}", encode_component(draft_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5448,6 +6005,7 @@ pub fn update_draft_request(
         path: format!("/v1/drafts/{}", encode_component(draft_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5478,12 +6036,58 @@ pub fn send_draft_request(
         path: format!("/v1/drafts/{}/send", encode_component(draft_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
 
 /// Decodes the response of [`send_draft_request`].
 pub fn send_draft_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}
+
+/// Stream one file into a draft as a new attachment part (next revision). `POST /v1/drafts/{draft_id}/attachments` · scope `mail:draft`.
+#[allow(clippy::too_many_arguments)]
+pub fn add_draft_attachment_request(
+    draft_id: &str,
+    base_revision: i64,
+    idempotency_key: &str,
+    attachment_name: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    attachment_type: Option<&str>,
+    body: &[u8],
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = vec![
+        (headers::IDEMPOTENCY_KEY, idempotency_key.to_string()),
+        (headers::ATTACHMENT_NAME, attachment_name.to_string()),
+    ];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    if let Some(v) = attachment_type {
+        hdrs.push((headers::ATTACHMENT_TYPE, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![("base_revision", base_revision.to_string())];
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/drafts/{}/attachments{}",
+            encode_component(draft_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: Some(body.to_vec()),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`add_draft_attachment_request`].
+pub fn add_draft_attachment_decode(response: &Response<'_>) -> Result<Draft, ClientError> {
     decode(response)
 }
 
@@ -5507,6 +6111,7 @@ pub fn search_mail_request(
         path: "/v1/search".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5536,6 +6141,7 @@ pub fn get_message_context_request(
         path: "/v1/context".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5575,6 +6181,7 @@ pub fn get_stream_grant_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5610,12 +6217,46 @@ pub fn get_message_body_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
 
 /// Decodes the response of [`get_message_body_request`].
 pub fn get_message_body_decode(response: &Response<'_>) -> Result<MessageBodyContent, ClientError> {
+    decode(response)
+}
+
+/// List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`.
+pub fn list_attachments_request(
+    account_id: &str,
+    message_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/attachments",
+            encode_component(account_id),
+            encode_component(message_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_attachments_request`].
+pub fn list_attachments_decode(response: &Response<'_>) -> Result<AttachmentList, ClientError> {
     decode(response)
 }
 
@@ -5647,6 +6288,7 @@ pub fn get_attachment_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5681,6 +6323,7 @@ pub fn get_remote_image_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5715,6 +6358,7 @@ pub fn unsubscribe_message_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5750,6 +6394,7 @@ pub fn change_classification_override_request(
         ),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5778,6 +6423,7 @@ pub fn list_smart_boxes_request(
         path: "/v1/smart-boxes".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5807,6 +6453,7 @@ pub fn create_smart_box_request(
         path: "/v1/smart-boxes".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5834,6 +6481,7 @@ pub fn get_smart_box_request(
         path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5864,6 +6512,7 @@ pub fn update_smart_box_request(
         path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5893,6 +6542,7 @@ pub fn delete_smart_box_request(
         path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5920,6 +6570,7 @@ pub fn preview_smart_box_request(
         path: format!("/v1/smart-boxes/{}/preview", encode_component(box_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5946,6 +6597,7 @@ pub fn list_automations_request(
         path: "/v1/automations".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5977,6 +6629,7 @@ pub fn create_automation_request(
         path: "/v1/automations".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6004,6 +6657,7 @@ pub fn get_automation_request(
         path: format!("/v1/automations/{}", encode_component(policy_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6034,6 +6688,7 @@ pub fn update_automation_request(
         path: format!("/v1/automations/{}", encode_component(policy_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6063,6 +6718,7 @@ pub fn kill_automation_request(
         path: format!("/v1/automations/{}/kill", encode_component(policy_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6090,6 +6746,7 @@ pub fn dry_run_automation_request(
         path: format!("/v1/automations/{}/dry-run", encode_component(policy_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6123,6 +6780,7 @@ pub fn authorize_account_o_auth_request(
         ),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6165,6 +6823,7 @@ pub fn account_o_auth_callback_request(
         path: format!("/v1/accounts/oauth/callback{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6208,6 +6867,7 @@ pub fn authorize_sign_in_request(
         path: format!("/v1/auth/authorize{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6244,6 +6904,7 @@ pub fn sign_in_callback_request(
         path: format!("/v1/auth/callback{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6269,6 +6930,7 @@ pub fn request_token_request(
         path: "/v1/auth/token".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6292,6 +6954,7 @@ pub fn list_sessions_request(request_id: Option<&str>, organization_id: Option<&
         path: "/v1/sessions".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6321,6 +6984,7 @@ pub fn revoke_session_request(
         path: format!("/v1/sessions/{}", encode_component(session_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6351,6 +7015,7 @@ pub fn register_push_request(
         path: format!("/v1/devices/{}/push", encode_component(device_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6380,6 +7045,7 @@ pub fn unregister_push_request(
         path: format!("/v1/devices/{}/push", encode_component(device_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6406,6 +7072,7 @@ pub fn get_notification_previews_request(
         path: "/v1/me/notification-previews".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6437,6 +7104,7 @@ pub fn set_notification_previews_request(
         path: "/v1/me/notification-previews".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6465,6 +7133,7 @@ pub fn list_agent_grants_request(
         path: "/v1/agent-grants".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6494,6 +7163,7 @@ pub fn create_agent_grant_request(
         path: "/v1/agent-grants".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6523,6 +7193,7 @@ pub fn revoke_agent_grant_request(
         path: format!("/v1/agent-grants/{}", encode_component(grant_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6553,6 +7224,7 @@ pub fn get_mcp_authorization_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6588,6 +7260,7 @@ pub fn decide_mcp_authorization_request(
         ),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6613,6 +7286,7 @@ pub fn list_approvals_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/approvals".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6642,6 +7316,7 @@ pub fn request_approval_request(
         path: "/v1/approvals".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6669,6 +7344,7 @@ pub fn get_approval_request(
         path: format!("/v1/approvals/{}", encode_component(approval_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6699,6 +7375,7 @@ pub fn decide_approval_request(
         path: format!("/v1/approvals/{}/decide", encode_component(approval_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6722,6 +7399,7 @@ pub fn list_webhooks_request(request_id: Option<&str>, organization_id: Option<&
         path: "/v1/webhooks".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6751,6 +7429,7 @@ pub fn create_webhook_request(
         path: "/v1/webhooks".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6780,6 +7459,7 @@ pub fn delete_webhook_request(
         path: format!("/v1/webhooks/{}", encode_component(webhook_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6812,6 +7492,7 @@ pub fn rotate_webhook_secret_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6841,6 +7522,7 @@ pub fn list_webhook_deliveries_request(
         path: format!("/v1/webhooks/{}/deliveries", encode_component(webhook_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6877,6 +7559,7 @@ pub fn replay_webhook_delivery_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6902,6 +7585,7 @@ pub fn list_models_request(request_id: Option<&str>, organization_id: Option<&st
         path: "/v1/models".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6925,6 +7609,7 @@ pub fn get_credits_request(request_id: Option<&str>, organization_id: Option<&st
         path: "/v1/credits".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6954,6 +7639,7 @@ pub fn create_ai_request_request(
         path: "/v1/ai/requests".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6983,6 +7669,7 @@ pub fn ai_search_request(
         path: "/v1/ai/search".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7006,6 +7693,7 @@ pub fn get_ai_consent_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/ai/consent".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7035,6 +7723,7 @@ pub fn set_ai_consent_request(
         path: "/v1/ai/consent".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7063,6 +7752,7 @@ pub fn export_account_data_request(
         path: "/v1/privacy/export".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7086,6 +7776,7 @@ pub fn list_byok_keys_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/ai/byok-keys".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7116,6 +7807,7 @@ pub fn put_byok_key_request(
         path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7145,6 +7837,7 @@ pub fn revoke_byok_key_request(
         path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7168,6 +7861,7 @@ pub fn list_reminders_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/reminders".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7197,6 +7891,7 @@ pub fn create_reminder_request(
         path: "/v1/reminders".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7226,6 +7921,7 @@ pub fn cancel_reminder_request(
         path: format!("/v1/reminders/{}/cancel", encode_component(reminder_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7252,6 +7948,7 @@ pub fn get_working_hours_request(
         path: "/v1/me/working-hours".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7281,6 +7978,7 @@ pub fn set_working_hours_request(
         path: "/v1/me/working-hours".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7307,6 +8005,7 @@ pub fn list_scheduled_sends_request(
         path: "/v1/sends/scheduled".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7335,6 +8034,7 @@ pub fn list_memberships_request(
         path: "/v1/memberships".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7364,6 +8064,7 @@ pub fn invite_member_request(
         path: "/v1/memberships".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7394,6 +8095,7 @@ pub fn change_membership_role_request(
         path: format!("/v1/memberships/{}", encode_component(membership_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7423,6 +8125,7 @@ pub fn remove_membership_request(
         path: format!("/v1/memberships/{}", encode_component(membership_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7452,6 +8155,7 @@ pub fn accept_membership_request(
         path: format!("/v1/memberships/{}/accept", encode_component(membership_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7480,6 +8184,7 @@ pub fn list_my_invitations_request(
         path: "/v1/me/invitations".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7515,11 +8220,158 @@ pub fn list_audit_events_request(
         path: format!("/v1/audit{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
 
 /// Decodes the response of [`list_audit_events_request`].
 pub fn list_audit_events_decode(response: &Response<'_>) -> Result<AuditEventList, ClientError> {
+    decode(response)
+}
+
+/// The provider folders of one mailbox account. `GET /v1/accounts/{account_id}/folders` · scope `mail:metadata`.
+pub fn list_folders_request(
+    account_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/accounts/{}/folders", encode_component(account_id)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_folders_request`].
+pub fn list_folders_decode(response: &Response<'_>) -> Result<FolderList, ClientError> {
+    decode(response)
+}
+
+/// A scoped page of one account's messages. `GET /v1/messages` · scope `mail:metadata`.
+pub fn list_messages_request(
+    account_id: &str,
+    folder_id: Option<&str>,
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("account_id", account_id.to_string())];
+    if let Some(v) = folder_id {
+        q.push(("folder_id", v.to_string()));
+    }
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/messages{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_messages_request`].
+pub fn list_messages_decode(response: &Response<'_>) -> Result<MessageList, ClientError> {
+    decode(response)
+}
+
+/// One conversation and a page of its messages. `GET /v1/threads/{thread_id}` · scope `mail:metadata`.
+pub fn get_thread_request(
+    thread_id: &str,
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/threads/{}{}",
+            encode_component(thread_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_thread_request`].
+pub fn get_thread_decode(response: &Response<'_>) -> Result<ThreadPage, ClientError> {
+    decode(response)
+}
+
+/// Cursor-based replay of safe metadata events. `GET /v1/events` · scope `events:read`.
+pub fn list_events_request(
+    cursor: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = cursor {
+        q.push(("cursor", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/events{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_events_request`].
+pub fn list_events_decode(response: &Response<'_>) -> Result<EventPage, ClientError> {
     decode(response)
 }

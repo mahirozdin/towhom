@@ -35,8 +35,9 @@
 - [x] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
 - Done (chain towhom-202612112319, stopped by the owner 2026-12-14): reply / reply-all / forward context (`src/features/mail/replyContext.ts`, `src/composer/reply.ts`), provider draft autosave (`src/composer/autosave.ts`), UX-04 composer wiring in `MailWorkspace`; tests `composer-reply`, `composer-autosave`, `composer-ux04`, `composer-safety`.
 - Done (2026-12-17): Bcc end to end — `DraftContent.bcc` (additive OpenAPI), `service::drafts` checks it with To/Cc (distinct, 100 in all) and writes the provider draft's `Bcc` (envelope-only at submission), approval hashes bind it (unchanged without Bcc), an agent approval request with Bcc is `400`, the approval preview lists it; client "Add Bcc" field, local draft `bcc`, autosave and dispatch send it, the send review counts it; tests `composer-bcc`, `drafts-dispatch`, `approval-queue`, `server-api/tests/drafts.rs`, `server-api/tests/approvals.rs`, unit tests in `service::drafts` / `service::approvals`.
-- Split out (the box closes on the delivered plain composer): threading headers → P12.18, attachments → P12.19, rich text (ADR-0004 editor) → P12.20, From aliases → P12.21.
+- Split out (the box closes on the delivered plain composer): threading headers → P12.18 (done 2026-12-17: `original_message_id` on draft create/update, `service::drafts::Threading`, client `originalMessageId`; JMAP Bcc contract `stalwart_jmap_bcc_reaches_only_the_envelope`), attachments → P12.19 (done 2026-12-17: `addDraftAttachment` upload, `attachments` on draft create/update, `service::draft_parts`, client `composer/attachments.ts`), rich text (ADR-0004 editor) → P12.20 (done 2026-12-17: Lexical 0.53.0 behind the paste policy, `body_html` + `inline_parts` → `multipart/alternative`, client `composer/{lexicalEditor,richText,content}.ts`), From aliases → P12.21.
 - From aliases (P12.21), owner decision KR39 (2026-12-13): JMAP identities (`Identity/get`) offered automatically, plus user-declared aliases for IMAP/SMTP accounts; each alias is verified once (test submission / provider acceptance) before it can be used. Needs an ADR (alias store, verification flow) + OpenAPI + Settings (P12.05) entry.
+- P12.21 done 2026-12-17 ([ADR-0027](../adr/0027-from-aliases-store-and-verification.md)): `listSenderAddresses` / `addSenderAlias` / `removeSenderAlias` / `verifySenderAlias`, `DraftContent.from`, table `sender_aliases`, `service::aliases`, adapter `sender_identities` (JMAP `Identity/get`) and `submit_sender_check` (SMTP test submission); client Settings → Sender addresses (`features/settings/SenderAliases.tsx`) and the composer From picker.
 
 ## P14.01
 
@@ -44,3 +45,27 @@
 - Membership adding, owner decision KR40 (2026-12-13): invite by product user ID (the person copies it from `GET /v1/me`); the membership starts `invited`, the invitee accepts with `POST /v1/memberships/{id}/accept`; admins change role or remove; every step audited. Needs an ADR + OpenAPI + tenancy migration.
 - Done (2026-12-17): ADR-0026; migration `20261217000001_membership_invitations` (`invited_by_membership_id`, `towhom_user_invitations()`); `tenancy::authz::authorize_invitee`; `service::memberships`; operations `listMemberships`, `inviteMember`, `changeMembershipRole`, `removeMembership`, `acceptMembership`, `listMyInvitations`, `listAuditEvents` (clients regenerated); tests `server-api/tests/memberships.rs`, the `tests/http.rs` sweep, the migration seed.
 - Split out (the box closes on memberships + audit): organizations (create), teams, mailbox grants, policies, mail (messages, threads, folders) and events → P14.18.
+
+## P14.18
+
+- [x] **P14.18 — REST surface: organizations, teams, mailbox grants, policies, mail, events.** Remaining §13.2 groups of P14.01 in OpenAPI + clients; scope + cross-tenant tests each. Kaynak: P14.01. Kritik yol.
+- Done (2026-12-17): `listFolders` (`GET /v1/accounts/{id}/folders`), `listMessages` (`GET /v1/messages`), `getThread` (`GET /v1/threads/{id}`), `listEvents` (`GET /v1/events`); `service::mail_read`; clients regenerated; tests `server-api/tests/mail_read.rs` and the `tests/http.rs` sweep. Metadata only (I-06); see [REST: mail and events](../api/rest.md#mail-and-events).
+- Split out: organizations (create), teams, mailbox grants and policies → P14.25.
+
+## P14.25
+
+- `GET/POST /v1/organizations` (company organization, creator becomes owner), `GET/POST /v1/teams` (+ team members), `GET/POST/DELETE /v1/mailbox-grants` (member or team grantee, scopes read/draft/send_as/send_on_behalf/manage, needs a `manage` grant or owner/admin), `GET/PUT /v1/policies` (organization/team/user policy documents of the `policies` kinds); first-party only (`org:*`, `policy:manage` never grantable), every change audited; check `towhom_app` privileges and RLS for creating an organization row (tenancy rule: migration + fresh/upgrade tests if needed). Source: blueprint §13.2, ADR-0010, [data model](../architecture/data-model.md#tenancy-model).
+
+## P16.21
+
+- [ ] **P16.21 — Official desktop and mobile builds reach a custom server address.** `apps/client/src/sync/csp.ts`: a shipped build's `connect-src` lists only its build-time backend (`TOWHOM_BACKEND_ORIGIN`), so the official Electron/Capacitor app's page CSP blocks every call to a self-hosted address the user enters (the P16.04 e2e builds its desktop app with the server's origin); decide how the shell admits the chosen origin (e.g. the shell serving the CSP per profile) without opening `connect-src` to any host (I-03), with a test. Kaynak: P16.04 (2026-12-18).
+
+
+## P16.22
+
+- [ ] **P16.22 — Production source of message envelopes.** No production path fills sender, subject, snippet and attachment metadata of synced messages: snapshot/changes carry none (I-06) and only e2e harnesses call `putEnvelope` (`apps/client/src/store/host.ts:12`), so the shipped app lists every message as "(unknown sender)" / "(no subject)" and search/explorer have nothing to index (seen in the P16.04 e2e); choose the source (transient provider header fetch through the backend vs. the field-encrypted `subject_enc` / participants) in an ADR and wire it, with tests. Kaynak: P16.04 (2026-12-18). Kritik yol.
+
+## P16.04
+
+- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. On top of P16.16/P16.17: compose overlay (test identity provider, Stalwart with a test-CA certificate, provisioning, a seeded message), web + Electron spec (towhom:// deep link, `app://towhom` CORS origin), `infra/smoke/run.sh` step. Since P16.10 the first sign-in of the fresh stack must present the `TOWHOM_BOOTSTRAP_CODE` that `migrate` prints (Setup code field / `bootstrap_code`).
+- Done (2026-12-18): `infra/compose/e2e/` (overlay, test identity provider, Stalwart provisioning, `run.sh`), `apps/client/e2e/selfhost.spec.ts`, step 6 of `infra/smoke/run.sh`; `app://towhom` accepted in `TOWHOM_CORS_ORIGINS`; client draft IDs are UUIDv7. Found and split out: P16.21, P16.22.

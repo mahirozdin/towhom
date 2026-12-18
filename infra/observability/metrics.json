@@ -1,0 +1,182 @@
+{
+  "_comment": "Mirror of domain::metrics::Metric (P17.06, blueprint §18.3). backend/crates/domain/tests/observability.rs checks it equals the Rust catalogue; ops:check checks alerts against it.",
+  "metrics": [
+    {
+      "name": "towhom.provider.connections",
+      "instrument": "gauge",
+      "unit": "1",
+      "labels": [
+        "preset"
+      ]
+    },
+    {
+      "name": "towhom.provider.reconnects",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "preset",
+        "outcome"
+      ]
+    },
+    {
+      "name": "towhom.sync.lag",
+      "instrument": "histogram",
+      "unit": "ms",
+      "labels": [
+        "preset"
+      ]
+    },
+    {
+      "name": "towhom.sync.cursor_resets",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "preset"
+      ]
+    },
+    {
+      "name": "towhom.queue.age",
+      "instrument": "gauge",
+      "unit": "s",
+      "labels": [
+        "queue"
+      ]
+    },
+    {
+      "name": "towhom.queue.depth",
+      "instrument": "gauge",
+      "unit": "1",
+      "labels": [
+        "queue"
+      ]
+    },
+    {
+      "name": "towhom.decision.latency",
+      "instrument": "histogram",
+      "unit": "ms",
+      "labels": [
+        "operation"
+      ]
+    },
+    {
+      "name": "towhom.decision.abstains",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation"
+      ]
+    },
+    {
+      "name": "towhom.provider.rate_limited",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "preset"
+      ]
+    },
+    {
+      "name": "towhom.webhook.retries",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "outcome"
+      ]
+    },
+    {
+      "name": "towhom.webhook.dead_letters",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": []
+    },
+    {
+      "name": "towhom.push.deliveries",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "surface",
+        "outcome"
+      ]
+    },
+    {
+      "name": "towhom.db.lock_waits",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation"
+      ]
+    },
+    {
+      "name": "towhom.ai.credits",
+      "instrument": "counter",
+      "unit": "{credit}",
+      "labels": [
+        "operation"
+      ]
+    },
+    {
+      "name": "towhom.ai.requests",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation",
+        "outcome"
+      ]
+    },
+    {
+      "name": "towhom.credits.stuck_reservations",
+      "instrument": "gauge",
+      "unit": "1",
+      "labels": []
+    },
+    {
+      "name": "towhom.errors",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation",
+        "outcome"
+      ]
+    },
+    {
+      "name": "towhom.client.crashes",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "surface"
+      ]
+    },
+    {
+      "name": "towhom.quota.exhausted",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation",
+        "tenant"
+      ]
+    },
+    {
+      "name": "towhom.security.anomalies",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation"
+      ]
+    },
+    {
+      "name": "towhom.ai.kill_switch",
+      "instrument": "gauge",
+      "unit": "1",
+      "labels": [
+        "scope"
+      ]
+    },
+    {
+      "name": "towhom.telemetry.rejected",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "outcome"
+      ]
+    }
+  ]
+}

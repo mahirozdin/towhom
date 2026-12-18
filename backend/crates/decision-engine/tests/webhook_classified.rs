@@ -198,7 +198,8 @@ async fn app_pool(db: &PgPool) -> PgPool {
     pool
 }
 
-/// A second member of organization A with their own endpoint, and A's member's endpoint; both subscribed.
+/// A second member of organization A with their own endpoint, and A's member's endpoint; both subscribed. B's
+/// member has an `events:read` agent grant (a reader without an endpoint).
 fn endpoints() -> String {
     let (u2, m2) = (rid('a', "03"), rid('a', "04"));
     format!(
@@ -206,10 +207,15 @@ fn endpoints() -> String {
          INSERT INTO memberships (id, organization_id, user_id, role) VALUES ('{m2}', '{ORG_A}', '{u2}', 'member');
          INSERT INTO webhook_endpoints (id, organization_id, membership_id, url_enc, secret_ref, filters, verified_at)
          VALUES ('{h1}', '{ORG_A}', '{m1}', {ENVELOPE}, 'gen:1', '{{\"event_types\": [\"message.classified\"]}}', now()),
-                ('{h2}', '{ORG_A}', '{m2}', {ENVELOPE}, 'gen:1', '{{\"event_types\": [\"message.classified\"]}}', now());",
+                ('{h2}', '{ORG_A}', '{m2}', {ENVELOPE}, 'gen:1', '{{\"event_types\": [\"message.classified\"]}}', now());
+         -- B has no endpoint but an agent replaying its events: without any reader B would write nothing (P14.22).
+         INSERT INTO agent_grants (id, organization_id, grant_scope, membership_id, principal_id, scopes)
+         VALUES ('{g}', '{ORG_B}', 'user', '{mb}', 'replay-agent', '{{events:read}}');",
         h1 = rid('a', "d1"),
         h2 = rid('a', "d2"),
         m1 = rid('a', "02"),
+        g = rid('b', "e1"),
+        mb = rid('b', "02"),
     )
 }
 

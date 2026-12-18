@@ -1,0 +1,29 @@
+{
+  "_comment": "Environment isolation and canary rollout (P17.06, blueprint §18.3). Values are references, never secrets; hostnames stay references until the domain is decided (M03) and the official cloud exists (M12). Checked by `npm run ops:check`.",
+  "schema": "towhom.environments/1",
+  "environments": [
+    {"name": "development", "data": "synthetic", "provider_mode": "fake", "managed_ai": "mock", "telemetry": "none",
+     "database": "towhom_dev", "secret_namespace": "towhom/dev", "api_origin_ref": "config://dev/api_origin",
+     "kek_ref": "secret://towhom/dev/kek", "tenant_hash_key_ref": "secret://towhom/dev/tenant-hash-key",
+     "metrics_sink_ref": "config://dev/metrics_sink"},
+    {"name": "staging", "data": "synthetic", "provider_mode": "sandbox", "managed_ai": "mock", "telemetry": "none",
+     "database": "towhom_staging", "secret_namespace": "towhom/staging", "api_origin_ref": "config://staging/api_origin",
+     "kek_ref": "secret://towhom/staging/kek", "tenant_hash_key_ref": "secret://towhom/staging/tenant-hash-key",
+     "metrics_sink_ref": "config://staging/metrics_sink"},
+    {"name": "production", "data": "real", "provider_mode": "live", "managed_ai": "live", "telemetry": "opt_in_aggregate",
+     "database": "towhom", "secret_namespace": "towhom/prod", "api_origin_ref": "config://prod/api_origin",
+     "kek_ref": "secret://towhom/prod/kek", "tenant_hash_key_ref": "secret://towhom/prod/tenant-hash-key",
+     "metrics_sink_ref": "config://prod/metrics_sink"}
+  ],
+  "canary": {
+    "environment": "production",
+    "stages": [
+      {"percent": 1, "min_minutes": 60},
+      {"percent": 10, "min_minutes": 120},
+      {"percent": 50, "min_minutes": 240},
+      {"percent": 100, "min_minutes": 0}
+    ],
+    "abort_on": ["error_rate_high", "queue_age_high", "security_anomaly_burst", "ai_cost_kill_switch"],
+    "rollback": "previous_release"
+  }
+}

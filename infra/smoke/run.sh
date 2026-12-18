@@ -24,6 +24,10 @@
 #      apps/client/e2e/perf-baseline.json (median over baseline × load factor × 2 + 5 ms fails); p95 vs the [TARGET] budget is recorded
 #      in perf-<surface>.json and enforced only with PERF_ENFORCE_BUDGET=1 (playwright.perf.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
+#   6. fresh self-host e2e (P16.04, infra/compose/e2e/run.sh): the production compose from scratch with a test identity
+#      provider and a provisioned Stalwart; the official web client and the Electron shell sign in (bootstrap code,
+#      towhom:// deep link, app://towhom CORS origin), connect Stalwart, read and send. Needs Docker; builds the images
+#      unless SELFHOST_SKIP_BUILD=1
 # Every step is bounded; the first failure prints the logs and exits 1. Contract:
 # docs/development/verification.md ("Run test").
 
@@ -136,3 +140,9 @@ if playwright_run down-ok ok e2e/start-page.spec.ts; then
 fi
 playwright_run down down e2e/start-page.spec.ts || smoke_fail "Playwright: start page did not report the backend as down" "$SMOKE_TMP/playwright-down.log"
 echo "smoke: PASS with the backend stopped the run fails (start page reports data-backend=down)"
+
+# 6. fresh self-host e2e against the production compose (its own stack, images and teardown)
+bash "$ROOT/infra/compose/e2e/run.sh" >"$SMOKE_TMP/selfhost-e2e.log" 2>&1 ||
+  smoke_fail "the fresh self-host e2e failed" "$SMOKE_TMP/selfhost-e2e.log"
+grep -E '^selfhost' "$SMOKE_TMP/selfhost-e2e.log" | tail -n 4 || true
+echo "smoke: PASS fresh self-host — production compose from scratch; web client and Electron sign in with the bootstrap code, connect Stalwart, read, send"

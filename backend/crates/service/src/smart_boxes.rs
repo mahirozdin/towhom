@@ -227,6 +227,12 @@ impl Service {
         self.smart_boxes.as_ref().map(|c| c.active_model.clone())
     }
 
+    /// The decision model whose box scores count (`None`: no model configured). A rescoring job whose scorer
+    /// serves another model can only produce stale results, so its runner ends the job instead (P10.19).
+    pub fn smart_box_model(&self) -> Option<&str> {
+        self.smart_boxes.as_ref().map(|c| c.active_model.as_str())
+    }
+
     /// `GET /v1/smart-boxes`: the caller's live boxes, oldest first.
     pub async fn list_smart_boxes(
         &self,

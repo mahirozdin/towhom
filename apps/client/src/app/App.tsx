@@ -23,7 +23,8 @@
 // P8 review r1: a session that ended (sign-out, a device sign-out, a refused refresh) wipes its local store (ADR-0002
 // sign-out default); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
 // is a separate chunk loaded once the app starts, so it stays out of the entry bundle budget (blueprint §16.1); a
-// failed load (no connection) is retried on the next `online` hint.
+// failed load (no connection) is retried on the next `online` hint. P8.35: the persistent profiles opened on this
+// device are recorded in `localStorage`, so a session that never learned its organization still wipes on sign-out.
 // P10.13: the onboarding "Turn on notifications" button subscribes this device to Web Push (the browser asks for
 // permission then) and registers the subscription in the session's organization when the server offers it; the
 // runtimes reconcile on every push wake-up the service worker forwards (`wakeUps`). A public computer never subscribes.
@@ -35,8 +36,12 @@
 // ID and public computer choice for the push switch, a refresh after Settings changed the store, and the sign-out
 // (store wiped) once an account deletion was requested. The store Settings uses is the one the runtimes opened with
 // `openSessionStore(…, { publicComputer })`.
+// P16 review r2: the startup probe of a page reloaded for a chosen server goes to that server (I-12).
 // P16.13 (store checklist S-04): the public account-deletion link (ACCOUNT_DELETION_PATH, given in the Play listing)
 // shows what deleting does and its steps above the sign-in while nobody is signed in; deleting is Settings' flow.
+// P14.19: the MCP consent screen (MCP_CONSENT_PATH = the operator's TOWHOM_MCP_CONSENT_URL): the `request` ID is kept in
+// this tab's session storage across the sign-in; once signed in the consent screen replaces the app until the member
+// approves or denies (the browser then goes to the client redirect) or leaves a request that is gone.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -52,24 +57,32 @@ import {
 import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
-import { connectToServer } from '../session/connect';
+import { PageReloadRequired, connectToServer } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
-import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
+import {
+  type KeyValueStorage, type ServerAddress, ServerAddressStore, addressText, endpointFor, parseServerAddress,
+} from '../session/serverAddress';
 import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
+import { knownProfiles } from '../store/knownProfiles';
 import { createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
 import type { MailAreaSettings } from './mailArea';
 import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
+import { captureConsentRequest, createMcpConsentSource, forgetConsentRequest } from '../features/mcp/mcpConsent';
 import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
 /** The mail area (P10.14): its own chunk, loaded once the session's store is open (entry bundle budget, §16.1). */
 const MailArea = lazy(() => import('./mailArea').then((m) => ({ default: m.MailArea })));
+
+/** The MCP consent screen (P14.19): its own chunk, loaded only for a consent request (entry bundle budget, §16.1). */
+const McpConsent = lazy(() => import('../features/mcp/McpConsent').then((m) => ({ default: m.McpConsent })));
+const McpConsentSignIn = lazy(() => import('../features/mcp/McpConsent').then((m) => ({ default: m.McpConsentSignIn })));
 
 /** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
 const SERVICE_WORKER_URL = '/sw.js';
@@ -122,7 +135,17 @@ export interface AppProps {
    * server's worker caches nothing). Surfaces without a service worker ignore it.
    */
   appShell?: boolean;
+  /** Sends the browser to an MCP client's redirect after the consent decision (tests); default `location.assign`. */
+  navigate?: (url: string) => void;
+  /** Reloads the page once the surface admitted a server origin (tests); default `location.reload`. */
+  reload?: () => void;
 }
+
+/**
+ * The server address typed on the sign-in screen while the page reloads for it (P16 review r1, sessionStorage of the
+ * tab): the reloaded page puts it back in the field and checks it again by itself, once.
+ */
+export const CONNECT_RESUME_KEY = 'towhom.connect.resume';
 
 type RuntimesModule = typeof import('./mailRuntimes');
 let runtimesModule: Promise<RuntimesModule> | null = null;
@@ -140,7 +163,9 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
   return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
 }
 
-export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD }: AppProps = {}) {
+export function App({
+  adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
+}: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
   useEffect(() => {
@@ -160,23 +185,70 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
   // Read during render: absent when rendered outside a browser (static markup).
   const pageOrigin = globalThis.location?.origin ?? '';
   const deletionPage = isAccountDeletionPath(globalThis.location?.pathname);
+  // P14.19: the pending MCP consent request of this tab (from the consent URL, or kept across the sign-in).
+  const [consentRequest, setConsentRequest] = useState(() => captureConsentRequest(pending, globalThis.location?.href));
+  // P16 review r1: an address this tab reloaded for (read once; cleared after the first render).
+  const [resumeAddress] = useState(() => {
+    try {
+      return pending?.getItem(CONNECT_RESUME_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      pending?.removeItem(CONNECT_RESUME_KEY);
+    } catch {
+      // storage refused: the address is only offered again
+    }
+  }, [pending]);
   const connect = useCallback(
-    (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
-    [addresses, pageOrigin, fetchFn],
+    async (input: string) => {
+      try {
+        return await connectToServer(input, {
+          store: addresses,
+          pageOrigin,
+          admit: (origin) => surface.admitBackend(origin),
+          remembered: (origin) => surface.rememberBackend(origin),
+          ...(fetchFn ? { fetch: fetchFn } : {}),
+        });
+      } catch (e) {
+        // The surface admitted the origin for the next load: reload once and check it there. An address the page
+        // was already reloaded for fails here instead (no reload loop).
+        if (!(e instanceof PageReloadRequired) || input === resumeAddress || !pending) throw e;
+        try {
+          pending.setItem(CONNECT_RESUME_KEY, input);
+        } catch {
+          throw e;
+        }
+        (reload ?? (() => globalThis.location.reload()))();
+        return new Promise<never>(() => undefined);
+      }
+    },
+    [addresses, pageOrigin, fetchFn, surface, pending, resumeAddress, reload],
   );
 
   useEffect(() => {
     const ctrl = new AbortController();
     // I-12: the saved server address decides which backend is asked; a custom one means never the official backend.
-    void checkConfiguredBackend(addresses.load(), {
-      pageOrigin,
-      signal: ctrl.signal,
-      ...(fetchFn ? { fetch: fetchFn } : {}),
-    }).then((s) => {
+    // P16 review r2: a page reloaded for a server the user just chose asks that server, never the saved (possibly
+    // official) one; an address that does not parse reads as down without sending anything.
+    let target: ServerAddress | null = addresses.load();
+    if (resumeAddress !== null) {
+      try {
+        target = parseServerAddress(resumeAddress);
+      } catch {
+        target = null;
+      }
+    }
+    const probe = target === null
+      ? Promise.resolve('down' as const)
+      : checkConfiguredBackend(target, { pageOrigin, signal: ctrl.signal, ...(fetchFn ? { fetch: fetchFn } : {}) });
+    void probe.then((s) => {
       if (!ctrl.signal.aborted) setBackend(s);
     });
     return () => ctrl.abort();
-  }, [addresses, pageOrigin, fetchFn]);
+  }, [addresses, pageOrigin, fetchFn, resumeAddress]);
 
   // The redirect back from the system browser: redeem the code once, keep the tokens in memory.
   useEffect(() => {
@@ -280,6 +352,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
           store: sessionStore,
           server: signedIn.server,
           publicComputer,
+          profiles: knownProfiles(storage('localStorage')),
           after,
           wakeUps: surface,
           onChange: () => setMailRefresh((k) => k + 1),
@@ -346,9 +419,11 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
   // P12.13: Settings' server switch remembers the verified address, signs out here and starts sign-in there.
   const switchServer = useCallback((server: ServerIdentity) => {
     addresses.save(server.address);
+    // P16 review r2: the surface keeps the saved server's origin (Electron: the page CSP across restarts)
+    void surface.rememberBackend(server.address.kind === 'custom' ? server.endpoint.origin : null).catch(() => undefined);
     signOut();
     startSignIn(server, { publicComputer });
-  }, [addresses, signOut, startSignIn, publicComputer]);
+  }, [addresses, signOut, startSignIn, publicComputer, surface]);
   // P12.13: the session's part of Settings.
   const settings = useMemo<MailAreaSettings | undefined>(() => {
     if (!signedIn) return undefined;
@@ -380,6 +455,18 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
     [api],
   );
+  const consentSource = useMemo(
+    () => (api && consentRequest ? createMcpConsentSource(api, consentRequest) : null),
+    [api, consentRequest],
+  );
+  const leaveConsent = useCallback(() => {
+    forgetConsentRequest(pending);
+    setConsentRequest(null);
+  }, [pending]);
+  const toClient = useCallback((url: string) => {
+    forgetConsentRequest(pending);
+    (navigate ?? ((u: string) => globalThis.location.assign(u)))(url);
+  }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
       <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
@@ -418,20 +505,28 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
-        <AppShell
-          session={null}
-          onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
-          mailboxReturned={mailboxReturned}
-          signedIn={signedIn?.server ?? null}
-          signInError={signInError}
-          initialAddress={addressText(addresses.load())}
-          connect={connect}
-          security={security}
-          approvals={approvals}
-          mail={mail}
-          signIn={startSignIn}
-          signOut={signOut}
-        />
+        {consentRequest && !signedIn ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
+        {consentSource ? (
+          <Suspense fallback={null}>
+            <McpConsent source={consentSource} navigate={toClient} onClose={leaveConsent} />
+          </Suspense>
+        ) : (
+          <AppShell
+            session={null}
+            onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
+            mailboxReturned={mailboxReturned}
+            signedIn={signedIn?.server ?? null}
+            signInError={signInError}
+            initialAddress={resumeAddress ?? addressText(addresses.load())}
+            autoConnect={resumeAddress !== null}
+            connect={connect}
+            security={security}
+            approvals={approvals}
+            mail={mail}
+            signIn={startSignIn}
+            signOut={signOut}
+          />
+        )}
       </I18nProvider>
     </main>
   );

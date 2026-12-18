@@ -185,6 +185,21 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
     ) -> provider_core::Result<Vec<ProviderKey>> {
         delegate!(self, a => a.find_by_message_id(account, folder, message_id))
     }
+
+    async fn sender_identities(
+        &self,
+        account: &AccountRef,
+    ) -> provider_core::Result<Vec<provider_core::SenderIdentity>> {
+        delegate!(self, a => a.sender_identities(account))
+    }
+
+    async fn submit_sender_check(
+        &self,
+        account: &AccountRef,
+        message: &DraftMessage,
+    ) -> provider_core::Result<()> {
+        delegate!(self, a => a.submit_sender_check(account, message))
+    }
 }
 
 impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapter<R, L> {

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P16.10, P12.13, P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-18 — P17.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -34,7 +34,10 @@ reduced transparency applied without an app setting, and no sideways scroll at t
 `apps/client/tests/accessibility.test.tsx` runs axe in jsdom (structure rules; contrast stays in the browser) on
 sign-in, onboarding, the workspace with the command palette open and the composer (EN/TR), and fails on any Turkish
 text left equal to English outside a reviewed list of names and formats, and (P12.13) on Settings with every
-delivered section (EN/TR). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
+delivered section (EN/TR). P17.07 (accessibility audit): every screen part is reached by an axe audit, nothing reacts
+to the pointer alone, a modal dialog keeps Tab inside, and the keyboard focus never falls to `<body>` when the
+focused element leaves (it moves to the list heading); details, findings and the screen-reader scripts in
+[accessibility-audit.md](../quality/accessibility-audit.md). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
 is no in-app appearance setting.
 
 <sub>Blueprint §3.1</sub>
@@ -63,7 +66,7 @@ without a session that receives one says it can be closed. Other: a provider's o
 the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a preset (Workspace / Microsoft 365 by MX)
 or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
 outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
-found the form is filled in by hand ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
+found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
 state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
 the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
@@ -211,11 +214,17 @@ only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer dr
 text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
 Reply / Reply all and the Bcc field are wired (P12.01: "Add Bcc" opens the field, a reopened draft with blind
 recipients shows it; the Bcc list goes to `sendReview` and to the backend draft as `bcc`; the approval preview lists
-Bcc when a draft has it); the rich editor and attachments are P12.20 / P12.19 (they pass the HTML and parts to these
-functions); the mailbox's message limit is not in the client API yet
+Bcc when a draft has it); a reply or forward keeps its original's message ID with the draft so the backend writes
+`In-Reply-To` / `References` (P12.18); **attachments** (P12.19): "Attach files" adds files (at most 25 MiB each, 35 MiB
+together), each removable while editing, kept sealed in the local draft (offline drafts and queued sends carry them)
+and streamed to the provider draft through the backend; a Forward lists the original's attachments, all kept at
+first, and the user unticks the ones to leave out (a Reply carries none); attachment sizes count in the size estimate;
+**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
-store work while typing (tested), no reference-device measurement in this task.
+store work while typing (tested), the rich editor reports its HTML only after a 150 ms pause, and a jsdom check types
+in the editor with ~860 KB of quoted history outside it (median under 30 ms, `composer-rich.test.tsx`); no
+reference-device measurement in this task.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

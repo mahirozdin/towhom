@@ -11,6 +11,13 @@
 //   * the OS settings apply with no app setting: prefers-reduced-motion → 0 ms motion, prefers-contrast: more → the
 //     more-contrast palette (text 7:1), prefers-reduced-transparency → opaque surfaces;
 //   * at text scale 2 the type is twice as large and the three-pane layout does not scroll sideways.
+// P17.07 (accessibility audit) extends it:
+//   * axe covers every mail harness the product mounts: also the optimistic actions, search, sync health, box groups
+//     and the attachment/contacts explorer (EN and TR);
+//   * a keyboard-only journey (no pointer event at all) reaches every pane: Tab to a message, Enter opens it, J/K step
+//     through the list, Shift+R/Shift+I switch views, Mod+K opens the palette with the focus in its field, typing and
+//     Enter runs a command, Escape closes it and gives the focus back; the shortcut dialog opens from the palette;
+//   * a modal dialog keeps the keyboard inside: Tab and Shift+Tab never leave the open palette or shortcut dialog.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
@@ -46,6 +53,16 @@ const SCREENS: [string, string, number][] = [
   ['boxes', '', 1280],
   ['screener', '', 1280],
   ['action-views', '?locale=tr', 1280],
+  // P17.07: the remaining harnesses
+  ['actions', '', 1280],
+  ['actions', '?locale=tr', 1280],
+  ['search', '', 1280],
+  ['search', '?locale=tr', 1280],
+  ['health', '', 1280],
+  ['health', '?locale=tr&net=offline', 1280],
+  ['box-groups', '', 1280],
+  ['explorer', '', 1280],
+  ['explorer', '?locale=tr', 1280],
 ];
 
 for (const [name, query, width] of SCREENS) {
@@ -149,4 +166,100 @@ test('type scaling: text scale 2 doubles the type and three panes do not scroll 
   }));
   expect(scaled.font).toBeCloseTo(base * 2, 1);
   expect(scaled.overflow).toBeLessThanOrEqual(0);
+});
+
+/** Where the keyboard focus is now: the focused element's description, or "body". */
+async function focused(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body) return 'body';
+    const dialog = el.closest('[role="dialog"]');
+    return `${dialog ? `dialog.${dialog.className}>` : ''}${el.tagName.toLowerCase()}${el.getAttribute('role') ? `[${el.getAttribute('role')}]` : ''}`;
+  });
+}
+
+test('keyboard only: a message, list steps, views, the palette and the shortcut dialog — focus never lost', async ({ page }) => {
+  // any pointer event fails the journey: it must run on the keyboard alone
+  await page.addInitScript(() => {
+    for (const type of ['pointerdown', 'mousedown', 'click']) {
+      document.addEventListener(type, (e) => {
+        if ((e as MouseEvent).detail > 0 || e.type !== 'click') (globalThis as { __pointer?: number }).__pointer = ((globalThis as { __pointer?: number }).__pointer ?? 0) + 1;
+      }, true);
+    }
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await harness(page, 'workspace', '?commands=1');
+  const subject = page.locator('.mail-detail #reader-subject');
+  const listTitle = page.locator('#workspace-list-title');
+
+  // Tab from the document start to the first message row, then open it
+  let onRow = false;
+  for (let i = 0; i < 80 && !onRow; i++) {
+    await page.keyboard.press('Tab');
+    onRow = await page.evaluate(() => document.activeElement?.matches('.inbox-row') ?? false);
+  }
+  expect(onRow).toBe(true);
+  const firstId = await page.evaluate(() => (document.activeElement as HTMLElement).dataset.messageId);
+  await page.keyboard.press('Enter');
+  await expect(subject).toBeVisible();
+  const first = await subject.textContent();
+
+  // J / K step through the list
+  await page.keyboard.press('j');
+  await expect(subject).not.toHaveText(first ?? '');
+  await page.keyboard.press('k');
+  await expect(subject).toHaveText(first ?? '');
+  expect(await page.locator(`.inbox-row[data-message-id="${firstId}"]`).getAttribute('aria-current')).not.toBeNull();
+
+  // Shift+R → Needs review, Shift+I → Important
+  const important = await listTitle.textContent();
+  await page.keyboard.press('Shift+R');
+  await expect(listTitle).not.toHaveText(important ?? '');
+  // the focused row left with the old list: the focus moved to the list heading, not to <body>
+  expect(await focused(page)).toBe('h2');
+  await page.keyboard.press('Shift+I');
+  await expect(listTitle).toHaveText(important ?? '');
+
+  // Mod+K: the palette opens with the focus in its field; Tab stays inside the dialog
+  const before = await focused(page);
+  expect(before).not.toBe('body');
+  await page.keyboard.press('Control+k');
+  const palette = page.locator('[role="dialog"].command-palette');
+  await expect(palette).toBeVisible();
+  expect(await focused(page)).toBe('dialog.command-palette>input[combobox]');
+  for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+    await page.keyboard.press(key);
+    expect(await focused(page), `after ${key}`).toMatch(/^dialog\.command-palette>/);
+  }
+  // Escape closes it and the focus goes back where it was
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  expect(await focused(page)).toBe(before);
+
+  // type to find a command, Enter runs it
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('Needs review');
+  await page.keyboard.press('Enter');
+  await expect(palette).toHaveCount(0);
+  await expect(listTitle).not.toHaveText(important ?? '');
+  expect(await focused(page)).not.toBe('body');
+
+  // the shortcut dialog from the palette: focus inside, Tab stays inside, Escape closes it
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('Keyboard shortcuts');
+  await page.keyboard.press('Enter');
+  const dialog = page.locator('[role="dialog"].shortcut-settings');
+  await expect(dialog).toBeVisible();
+  expect(await focused(page)).toMatch(/^dialog\.shortcut-settings>/);
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press('Tab');
+    expect(await focused(page), `Tab ${i + 1}`).toMatch(/^dialog\.shortcut-settings>/);
+  }
+  await page.keyboard.press('Shift+Tab');
+  expect(await focused(page)).toMatch(/^dialog\.shortcut-settings>/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(await focused(page)).not.toBe('body');
+
+  expect(await page.evaluate(() => (globalThis as { __pointer?: number }).__pointer ?? 0)).toBe(0);
 });

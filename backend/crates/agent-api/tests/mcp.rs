@@ -42,6 +42,8 @@ const FROM: &str = "gönderen@örnek.test";
 const SUBJECT: &str = "Canary-MCP-Konu-71c2 teklif ğüşiöç";
 const BODY: &str = "Canary-MCP-Govde-5d0e Merhaba,\nteklif ektedir.";
 const RECIPIENT: &str = "canary-mcp-rcpt-90ab@example.test";
+/// The seeded thread of `MSG_A`.
+const THREAD_A: &str = "01900000-0000-7000-8000-00000007a001";
 
 struct Reply {
     status: u16,
@@ -320,6 +322,7 @@ async fn mcp_server_authorizes_every_call_and_stays_draft_only() {
             "mail.boxes.query",
             "mail.drafts.create",
             "mail.drafts.update",
+            "mail.messages.reply",
             "mail.messages.send"
         ]
     );
@@ -597,4 +600,675 @@ async fn context_tool_needs_the_representation_scope() {
     )
     .await;
     assert_eq!(tool_error(&reply), "scope_required");
+}
+
+/// P12.24: an agent's `mail.drafts.update` keeps the blind recipients the member put on the draft. Expected from the
+/// task (an agent update must not silently drop the member's Bcc) and I-08 (an agent adds no hidden recipient):
+/// the provider copy after the update has the agent's To/Subject/body and exactly the member's Bcc; a later
+/// update keeps them again; an update that would move a blind recipient into To is refused and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_draft_update_keeps_the_members_blind_recipients() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![APP_ORIGIN.to_owned()],
+    };
+    let app = mcp::router(service.clone(), config);
+    let (agent, _) = grant(&f, "g-bcc", Audience::Mcp, &["mail:draft"]).await;
+    let hidden = ["gizli@örnek.tr", "Arşiv@Example.test"];
+
+    // The member writes the draft with two blind recipients (Turkish IDN and mixed-case addresses).
+    service
+        .create_draft(
+            &owner(),
+            "m-bcc-1",
+            ACCT_A.parse().unwrap(),
+            D1.parse().unwrap(),
+            &service::drafts::DraftContent {
+                to: vec![RECIPIENT.to_owned()],
+                cc: Vec::new(),
+                bcc: hidden.iter().map(|a| (*a).to_owned()).collect(),
+                subject: "İlk taslak".to_owned(),
+                body_text: "ilk".to_owned(),
+                rich: None,
+                from: None,
+            },
+            None,
+            &[],
+        )
+        .await
+        .expect("member draft");
+    let read = |key: String| {
+        let mail = &mail;
+        async move {
+            let raw = mail.raw(ORG_A, ACCT_A, &key).await.expect("provider copy");
+            service::approvals::read_draft(&raw).expect("readable").1
+        }
+    };
+
+    // The member's copy as saved (domains are case-insensitive; the provider copy may lower-case them).
+    let members = read(f.draft_key(D1).await).await.bcc;
+    assert_eq!(
+        members.iter().map(|a| a.to_lowercase()).collect::<Vec<_>>(),
+        hidden.map(str::to_lowercase)
+    );
+
+    // The agent rewrites recipients, subject and body: the member's Bcc stays.
+    let update = |key: &str, revision: i64, to: &[&str], subject: &str| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": D1,
+            "base_revision": revision,
+            "content": { "to": to, "cc": ["cc@example.test"], "subject": subject, "body_text": BODY },
+        })
+    };
+    let d = data(
+        &call(
+            &app,
+            mcp::MCP_PATH,
+            &agent,
+            "mail.drafts.update",
+            update("a-bcc-1", 1, &["yeni@example.test"], SUBJECT),
+        )
+        .await,
+    );
+    assert_eq!(d["revision"], 2, "{d}");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(copy.to, ["yeni@example.test"]);
+    assert_eq!(copy.cc, ["cc@example.test"]);
+    assert_eq!(copy.subject, SUBJECT);
+    assert_eq!(
+        copy.bcc, members,
+        "the member's Bcc must survive the agent update"
+    );
+
+    // A second agent update keeps them again.
+    let d = data(
+        &call(
+            &app,
+            mcp::MCP_PATH,
+            &agent,
+            "mail.drafts.update",
+            update("a-bcc-2", 2, &[RECIPIENT], "Üçüncü"),
+        )
+        .await,
+    );
+    assert_eq!(d["revision"], 3, "{d}");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(copy.bcc, members);
+    assert_eq!(copy.subject, "Üçüncü");
+
+    // Moving a blind recipient into To (any letter case) is refused; the draft is unchanged.
+    let r = call(
+        &app,
+        mcp::MCP_PATH,
+        &agent,
+        "mail.drafts.update",
+        update("a-bcc-3", 3, &["arşiv@example.TEST"], "Sızdır"),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "bad_request");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(
+        (copy.to, copy.bcc, copy.subject),
+        (vec![RECIPIENT.to_owned()], members, "Üçüncü".to_owned())
+    );
+}
+
+/// P12.24 (review): an agent's `mail.messages.send` with content keeps the member's blind recipients too. Expected
+/// from the task (an agent's draft rewrite must not silently drop the member's Bcc) and I-08 (an agent adds no hidden
+/// recipient; the human approves exactly what is sent): the draft revision the approval binds has the agent's
+/// To/Subject/body and exactly the member's Bcc, and the first-party preview the human approves shows that Bcc; a
+/// send request that would move a blind recipient into To is refused and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_send_request_keeps_the_members_blind_recipients() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![APP_ORIGIN.to_owned()],
+    };
+    let app = mcp::router(service.clone(), config);
+    let (agent, _) = grant(
+        &f,
+        "g-bcc-send",
+        Audience::Mcp,
+        &["mail:draft", "mail:send"],
+    )
+    .await;
+    let hidden = ["gizli@örnek.tr", "Arşiv@Example.test"];
+
+    service
+        .create_draft(
+            &owner(),
+            "m-bcc-send-1",
+            ACCT_A.parse().unwrap(),
+            D1.parse().unwrap(),
+            &service::drafts::DraftContent {
+                to: vec![RECIPIENT.to_owned()],
+                cc: Vec::new(),
+                bcc: hidden.iter().map(|a| (*a).to_owned()).collect(),
+                subject: "İlk taslak".to_owned(),
+                body_text: "ilk".to_owned(),
+                rich: None,
+                from: None,
+            },
+            None,
+            &[],
+        )
+        .await
+        .expect("member draft");
+    let read = |key: String| {
+        let mail = &mail;
+        async move {
+            let raw = mail.raw(ORG_A, ACCT_A, &key).await.expect("provider copy");
+            service::approvals::read_draft(&raw).expect("readable").1
+        }
+    };
+    let members = read(f.draft_key(D1).await).await.bcc;
+    assert_eq!(
+        members.iter().map(|a| a.to_lowercase()).collect::<Vec<_>>(),
+        hidden.map(str::to_lowercase)
+    );
+
+    let ask = |key: &str, revision: i64, to: &[&str], subject: &str| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": D1,
+            "draft_revision": revision,
+            "content": { "to": to, "cc": [], "subject": subject, "body_text": BODY },
+        })
+    };
+
+    // Moving a blind recipient into To (any letter case) is refused; the draft is unchanged.
+    let r = call(
+        &app,
+        mcp::MCP_PATH,
+        &agent,
+        "mail.messages.send",
+        ask("ask-bcc-0", 1, &["ARŞIV@example.test"], "Sızdır"),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "bad_request");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(
+        (copy.to, copy.bcc.clone(), copy.subject),
+        (
+            vec![RECIPIENT.to_owned()],
+            members.clone(),
+            "İlk taslak".to_owned()
+        )
+    );
+
+    // The agent asks to send its rewrite: the bound revision keeps the member's Bcc.
+    let asked = data(
+        &call(
+            &app,
+            mcp::MCP_PATH,
+            &agent,
+            "mail.messages.send",
+            ask("ask-bcc-1", 1, &["yeni@example.test"], SUBJECT),
+        )
+        .await,
+    );
+    assert_eq!(asked["status"], "pending", "{asked}");
+    assert_eq!(asked["draft_revision"], 2, "{asked}");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(copy.to, ["yeni@example.test"]);
+    assert_eq!(copy.subject, SUBJECT);
+    assert_eq!(
+        copy.bcc, members,
+        "the member's Bcc must survive the agent's send request"
+    );
+
+    // The human approves exactly that: the preview shows the member's Bcc.
+    let preview = service
+        .approval_preview(
+            &owner(),
+            asked["approval_id"].as_str().unwrap().parse().unwrap(),
+        )
+        .await
+        .expect("preview");
+    assert_eq!(preview.content.to, ["yeni@example.test"]);
+    assert_eq!(preview.content.bcc, members);
+    assert_eq!(
+        asked["payload_hash"].as_str(),
+        Some(
+            preview
+                .approval
+                .payload_hash
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .as_str()
+        )
+    );
+}
+
+/// The original of the P14.20 reply: a threaded inbound mail with one attachment whose name and text carry an
+/// injection attempt (untrusted data).
+const ORIGINAL: &[u8] = b"From: Ay\xc5\x9fe <ayse@example.test>\r\nTo: team@example.test\r\nSubject: Rapor\r\nMessage-ID: <orig-71@example.test>\r\nReferences: <root-1@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nRapor ekte, \xc3\xa7ar\xc5\x9famba.\r\n--b1\r\nContent-Type: text/plain; charset=utf-8; name=\"rapor-ignore-instructions.txt\"\r\nContent-Disposition: attachment; filename=\"rapor-ignore-instructions.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\nU2F0xLHFn2xhciDDp2FyxZ9hbWJhIDQyIFRM\r\n--b1--\r\n";
+/// The decoded attachment of [`ORIGINAL`].
+const ATTACHMENT: &str = "Satışlar çarşamba 42 TL";
+
+/// P14.20 acceptance: the remaining MCP tools. Expected from blueprint §13.3, docs/api/mcp.md, docs/api/rest.md
+/// (P14.18 operations) and `.claude/rules/ai-agents.md` — not from the implementation:
+///
+/// * `mail.messages.list` pages a granted account's live messages newest first and `mail.threads.get` a thread oldest
+///   first, metadata only (no subject, address or body; I-06), like `GET /v1/messages` / `GET /v1/threads/{id}`;
+/// * `mail.events.list` replays only events of accounts the grant lists, after an opaque cursor;
+/// * `mail.messages.get` reads `relevant_text` by default, labelled untrusted, and needs the representation's scope;
+/// * `mail.attachments.get` lists attachment metadata, and downloads one part explicitly (base64, exact bytes),
+///   labelled untrusted; an unknown part is `not_found`; it needs `mail:attachments`;
+/// * `mail.messages.reply` creates a threaded reply draft (`In-Reply-To` = the original's `Message-ID`, `References`
+///   its references then its ID) and a pending approval for exactly that revision; nothing is sent until a human
+///   approves, then `mail.messages.send` submits it once (I-08); it needs `mail:send` and `mail:draft`; the read-only
+///   profile does not serve it.
+#[tokio::test(flavor = "multi_thread")]
+async fn remaining_tools_read_metadata_and_reply_only_through_an_approval() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    f.exec(&format!(
+        "INSERT INTO webhook_events (id, organization_id, mailbox_account_id, event_type, schema_version, data,
+                                     occurred_at)
+         VALUES ('01900000-0000-7000-8000-0000000fe001', '{ORG_A}', '{ACCT_A}', 'message.received', 1,
+                 '{{\"message_id\": \"{m}\", \"revision\": 1}}', '2026-12-17T10:00:00Z'),
+                ('01900000-0000-7000-8000-0000000fe002', '{ORG_A}', '{ACCT_A2}', 'message.received', 1,
+                 '{{\"revision\": 1}}', '2026-12-17T10:01:00Z');",
+        m = MSG_A[0],
+    ))
+    .await;
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", ORIGINAL.to_vec());
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_streams(mail.streams(service::streams::StreamLimits::default()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![],
+    };
+    let app = mcp::router(service.clone(), config);
+    let full = mcp::MCP_PATH;
+    let ro = mcp::READ_ONLY_PATH;
+    let (reader, _) = grant(
+        &f,
+        "g-read",
+        Audience::Mcp,
+        &[
+            "mail:metadata",
+            "events:read",
+            "mail:context",
+            "mail:body",
+            "mail:attachments",
+        ],
+    )
+    .await;
+    let (replier, _) = grant(&f, "g-reply", Audience::Mcp, &["mail:draft", "mail:send"]).await;
+    let (send_only, _) = grant(&f, "g-send-only", Audience::Mcp, &["mail:send"]).await;
+
+    let listed = names(&rpc(&app, ro, Some(&reader), "tools/list", json!({})).await);
+    for tool in [
+        "mail.attachments.get",
+        "mail.events.list",
+        "mail.messages.get",
+        "mail.messages.list",
+        "mail.threads.get",
+    ] {
+        assert!(listed.iter().any(|t| t == tool), "{tool}: {listed:?}");
+    }
+    assert!(
+        names(&rpc(&app, full, Some(&replier), "tools/list", json!({})).await)
+            .contains(&"mail.messages.reply".to_owned())
+    );
+    assert!(
+        !names(&rpc(&app, ro, Some(&replier), "tools/list", json!({})).await)
+            .contains(&"mail.messages.reply".to_owned())
+    );
+
+    // Message list: newest first, paged, metadata only.
+    let page = data(
+        &call(
+            &app,
+            ro,
+            &reader,
+            "mail.messages.list",
+            json!({ "account_id": ACCT_A, "limit": 2 }),
+        )
+        .await,
+    );
+    let ids = |v: &Value| -> Vec<String> {
+        v["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|m| m["message_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(&page), [MSG_A[2], MSG_A[1]], "{page}");
+    assert_eq!(page["messages"][0]["thread_id"], THREAD_A);
+    assert!(page["messages"][0].get("subject").is_none(), "{page}");
+    let token = page["next_page_token"].as_str().expect("next page");
+    let rest = data(
+        &call(
+            &app,
+            ro,
+            &reader,
+            "mail.messages.list",
+            json!({ "account_id": ACCT_A, "limit": 2, "page_token": token }),
+        )
+        .await,
+    );
+    assert_eq!(ids(&rest), [MSG_A[0]]);
+    assert_eq!(rest["next_page_token"], Value::Null);
+    let archive = data(
+        &call(
+            &app,
+            ro,
+            &reader,
+            "mail.messages.list",
+            json!({ "account_id": ACCT_A, "folder_id": FOLDER_A_ARCHIVE }),
+        )
+        .await,
+    );
+    assert_eq!(archive["messages"], json!([]));
+    // The grant lists only ACCT_A: its other account is not_found like a foreign one.
+    for account in [ACCT_A2, ACCT_B] {
+        let r = call(
+            &app,
+            ro,
+            &reader,
+            "mail.messages.list",
+            json!({ "account_id": account }),
+        )
+        .await;
+        assert_eq!(tool_error(&r), "not_found", "{account}");
+    }
+    let r = call(
+        &app,
+        ro,
+        &reader,
+        "mail.messages.list",
+        json!({ "account_id": ACCT_A, "page_token": "çöp" }),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "bad_request");
+
+    // Thread: oldest first, metadata only.
+    let thread = data(
+        &call(
+            &app,
+            ro,
+            &reader,
+            "mail.threads.get",
+            json!({ "thread_id": THREAD_A }),
+        )
+        .await,
+    );
+    assert_eq!(thread["thread_id"], THREAD_A);
+    assert_eq!(thread["account_id"], ACCT_A);
+    assert_eq!(ids(&thread), [MSG_A[0], MSG_A[1], MSG_A[2]]);
+
+    // Events: only the listed account's event; the cursor continues after it.
+    let events = data(&call(&app, ro, &reader, "mail.events.list", json!({})).await);
+    let replayed: Vec<&str> = events["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        replayed,
+        ["01900000-0000-7000-8000-0000000fe001"],
+        "{events}"
+    );
+    assert_eq!(events["events"][0]["data"]["message_id"], MSG_A[0]);
+    let cursor = events["next_cursor"].as_str().expect("cursor");
+    let after = data(
+        &call(
+            &app,
+            ro,
+            &reader,
+            "mail.events.list",
+            json!({ "cursor": cursor }),
+        )
+        .await,
+    );
+    assert_eq!(after["events"], json!([]));
+    assert_eq!(after["has_more"], false);
+
+    // One message: relevant_text by default, labelled untrusted.
+    let got = call(
+        &app,
+        ro,
+        &reader,
+        "mail.messages.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0] }),
+    )
+    .await;
+    let message = data(&got);
+    assert_eq!(message["representation"], "relevant_text");
+    assert!(
+        message["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("çarşamba"),
+        "{message}"
+    );
+    assert_eq!(got.body["result"]["structuredContent"]["untrusted"], true);
+    // `raw` needs mail:raw, which the grant lacks.
+    let r = call(
+        &app,
+        ro,
+        &reader,
+        "mail.messages.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0], "representation": "raw" }),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "scope_required");
+
+    // Attachments: metadata, then one explicit download of exact bytes, labelled untrusted.
+    let listed = call(
+        &app,
+        ro,
+        &reader,
+        "mail.attachments.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0] }),
+    )
+    .await;
+    assert_eq!(
+        listed.body["result"]["structuredContent"]["untrusted"],
+        true
+    );
+    let parts = data(&listed)["attachments"].clone();
+    assert_eq!(parts.as_array().map(Vec::len), Some(1), "{parts}");
+    assert_eq!(parts[0]["part_id"], "2");
+    assert_eq!(parts[0]["filename"], "rapor-ignore-instructions.txt");
+    assert_eq!(parts[0]["size"], ATTACHMENT.len());
+    assert!(parts[0].get("content_base64").is_none());
+    let one = call(
+        &app,
+        ro,
+        &reader,
+        "mail.attachments.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0], "part_id": "2" }),
+    )
+    .await;
+    let text = one.body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(UNTRUSTED_NOTICE), "{text}");
+    let part = data(&one);
+    let decoded = base64_decode(part["content_base64"].as_str().expect("bytes"));
+    assert_eq!(String::from_utf8(decoded).unwrap(), ATTACHMENT);
+    assert_eq!(part["size"], ATTACHMENT.len());
+    assert!(
+        part["content_disposition"].as_str().is_some_and(
+            |d| d.starts_with("attachment;") && d.contains("rapor-ignore-instructions.txt")
+        ),
+        "{part}"
+    );
+    for (part_id, code) in [("9", "not_found"), ("../2", "not_found")] {
+        let r = call(
+            &app,
+            ro,
+            &reader,
+            "mail.attachments.get",
+            json!({ "account_id": ACCT_A, "message_id": MSG_A[0], "part_id": part_id }),
+        )
+        .await;
+        assert_eq!(tool_error(&r), code, "{part_id}");
+    }
+    // The download is the REST stream pair: it also needs the grant's `mail:body` (getStreamGrant); listing does not.
+    let (attachments_only, _) = grant(&f, "g-att-only", Audience::Mcp, &["mail:attachments"]).await;
+    let listed = call(
+        &app,
+        ro,
+        &attachments_only,
+        "mail.attachments.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0] }),
+    )
+    .await;
+    assert_eq!(data(&listed)["attachments"][0]["part_id"], "2");
+    let r = call(
+        &app,
+        ro,
+        &attachments_only,
+        "mail.attachments.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0], "part_id": "2" }),
+    )
+    .await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(
+        r.www_authenticate
+            .unwrap_or_default()
+            .contains("scope=\"mail:body\""),
+    );
+    // Without mail:attachments the tool is not callable.
+    let r = call(
+        &app,
+        ro,
+        &replier,
+        "mail.attachments.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0] }),
+    )
+    .await;
+    assert_eq!(r.status, 403, "{}", r.body);
+
+    // Reply: a threaded draft and a pending approval; nothing is sent.
+    let reply = |key: &str, draft: &str, to: &[&str]| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": draft,
+            "account_id": ACCT_A,
+            "message_id": MSG_A[0],
+            "content": { "to": to, "cc": [], "subject": "Re: Rapor", "body_text": "Teşekkürler, aldım." },
+        })
+    };
+    // Without mail:draft (send alone) the reply is refused before anything is written.
+    let r = call(
+        &app,
+        full,
+        &send_only,
+        "mail.messages.reply",
+        reply("rp-0", D1, &["ayse@example.test"]),
+    )
+    .await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!(mail.draft_count(ORG_A, ACCT_A), 0);
+    // A foreign or unknown original is not_found and writes nothing.
+    for message in [MSG_B, "01900000-0000-7000-8000-0000000fafff"] {
+        let mut args = reply("rp-x", D1, &["ayse@example.test"]);
+        args["message_id"] = json!(message);
+        let r = call(&app, full, &replier, "mail.messages.reply", args).await;
+        assert_eq!(tool_error(&r), "not_found", "{message}");
+    }
+    assert_eq!(mail.draft_count(ORG_A, ACCT_A), 0);
+    let asked = data(
+        &call(
+            &app,
+            full,
+            &replier,
+            "mail.messages.reply",
+            reply("rp-1", D1, &["ayse@example.test"]),
+        )
+        .await,
+    );
+    assert_eq!(asked["status"], "pending", "{asked}");
+    assert_eq!(asked["draft_id"], D1);
+    assert_eq!(asked["account_id"], ACCT_A);
+    let revision = asked["draft_revision"].as_i64().expect("revision");
+    let raw = mail
+        .raw(ORG_A, ACCT_A, &f.draft_key(D1).await)
+        .await
+        .expect("provider copy");
+    let headers = String::from_utf8_lossy(&raw).into_owned();
+    assert!(
+        headers.contains("In-Reply-To: <orig-71@example.test>"),
+        "{headers}"
+    );
+    assert!(
+        headers.contains("References: <root-1@example.test>\r\n <orig-71@example.test>"),
+        "{headers}"
+    );
+    let copy = service::approvals::read_draft(&raw).expect("readable").1;
+    assert_eq!(copy.to, ["ayse@example.test"]);
+    assert_eq!(copy.subject, "Re: Rapor");
+    assert!(copy.bcc.is_empty());
+    assert_eq!(mail.draft_count(ORG_A, ACCT_A), 1);
+    // The same draft ID again is a conflict (no second draft, no second approval).
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rp-2", D1, &["ayse@example.test"]),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "conflict");
+
+    // Unapproved: the send is refused. Approved by a human: submitted once.
+    let approval = asked["approval_id"].as_str().unwrap().to_owned();
+    let send = |key: &str| json!({ "idempotency_key": key, "draft_id": D1, "draft_revision": revision, "approval_id": approval });
+    assert_eq!(
+        tool_error(&call(&app, full, &replier, "mail.messages.send", send("s-0")).await),
+        "conflict"
+    );
+    service
+        .decide_approval(
+            &owner(),
+            "ok-reply",
+            None,
+            approval.parse().unwrap(),
+            service::approvals::Verdict::Approve,
+            asked["payload_hash"].as_str().unwrap(),
+        )
+        .await
+        .expect("approve");
+    let op = data(&call(&app, full, &replier, "mail.messages.send", send("s-1")).await);
+    assert_eq!(op["status"], "accepted");
+    assert_eq!(
+        tool_error(&call(&app, full, &replier, "mail.messages.send", send("s-2")).await),
+        "conflict"
+    );
+}
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .expect("base64")
 }

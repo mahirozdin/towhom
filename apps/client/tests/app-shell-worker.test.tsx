@@ -247,6 +247,30 @@ describe('app-shell worker', () => {
     expect(w.caches.store.get(appShellCacheName(MANIFEST.version))?.size).toBe(MANIFEST.urls.length);
   });
 
+  // P16.15: the backend's whole API surface (backend web.rs `is_api_path`), not only /api, passes through, so a
+  // navigation to it shows the server's real error instead of the cached shell.
+  it('passes every backend path through, also as a page load that fails or errors', async () => {
+    for (const network of [offline, async () => new Response('bad gateway', { status: 502 })]) {
+      const w = worker(MANIFEST, network);
+      await w.lifecycle('install');
+      for (const path of [
+        '/v1', '/v1/messages', '/mcp', '/mcp/sse', '/api', '/api/x', '/health', '/.well-known/oauth-authorization-server',
+      ]) {
+        expect(await w.request(path, { mode: 'navigate' }), path).toBe('browser');
+        expect(await w.request(path), path).toBe('browser');
+      }
+      expect(w.fetched).toEqual([]);
+    }
+  });
+
+  it('client routes that only share a prefix with a backend path still get the shell', async () => {
+    const w = worker(MANIFEST, offline);
+    await w.lifecycle('install');
+    for (const path of ['/v1x', '/mcpanel', '/healthy', '/health/x', '/apis', '/.well-known']) {
+      expect(await ((await w.request(path, { mode: 'navigate' })) as Response).text(), path).toBe('cached /');
+    }
+  });
+
   it('without a manifest (dev server) installs no cache or fetch handling', () => {
     const w = worker(null, online);
     expect([...w.handlers.keys()]).toEqual([]);

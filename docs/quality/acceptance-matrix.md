@@ -1,6 +1,6 @@
 # End-to-end acceptance matrix
 
-> Last updated: 2026-12-16 — P12.09, P10.13
+> Last updated: 2026-12-18 — P17.02
 > Source: blueprint §17.2 · Owner of: the E01…E20 end-to-end acceptance scenarios and their pass conditions
 
 Early coverage so far: E04's restart-and-reconcile part runs in `verify:smoke` on web and Electron since P6.10
@@ -16,7 +16,7 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 
 | ID | Scenario | Pass condition | Guards invariant |
 |---|---|---|---|
-| E01 | Six-surface fresh start | Sign-in, connect, read, compose and send work on web, iOS, Android, macOS, Windows, Linux from the same build of the client codebase. Machine part (P12.09, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)): sign-in + connect in the shipped app and read → compose → send on the mail harness in Chromium, Firefox, WebKit and Electron in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`); Android P12.14, devices MV-03 | — |
+| E01 | Six-surface fresh start | Sign-in, connect, read, compose and send work on web, iOS, Android, macOS, Windows, Linux from the same build of the client codebase. Machine part (P12.09, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)): sign-in + connect in the shipped app and read → compose → send on the mail harness in Chromium, Firefox, WebKit and Electron in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`); the same journeys on Android in the app's WebView in the optional `verify:smoke -- mobile` (`journeys-android.spec.ts`, P12.14); mail session P8.33, devices MV-03 | — |
 | E02 | Provider presets | Inbox/read/reply/send/archive/draft on Gmail, Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail (JMAP), Stalwart, generic IMAP; capability-aware errors | — |
 | E03 | Custom server address | Any surface pointed at a self-hosted backend works with no call to official endpoints; address persists; switching creates a separate local profile | I-12 |
 | E04 | Offline + reconnect | Cached body opens, pending action survives restart, reconciles exactly once | — |
@@ -34,7 +34,7 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 | E16 | API / MCP / webhooks | Available on all plans within limits; cross-tenant denied; retries and replay work | I-11 |
 | E17 | Tenancy | Personal organization path equals team path; shared-mailbox grant via API enforces scopes; audit events recorded | I-09 |
 | E18 | Billing limits | Plan entitlements, upgrade/downgrade, grace behavior, verified receipts | — · on the fake vendor since P15.06: `backend/crates/billing/tests/limits.rs`, `apps/client/tests/plan-panel.test.tsx` (store receipts P15.05) |
-| E19 | Performance | Budgets measured reproducibly; mobile scroll/start gate passed | — |
+| E19 | Performance | Budgets measured reproducibly; mobile scroll/start gate passed. Coverage of every §16.1 target and the release gate (P17.02): [E19 coverage](../benchmarks/performance-budget.md#e19-coverage-and-release-gate) — `release.py assemble` refuses without a passing `perf_budget.py release` report; E19 pass needs `--final` (no unmeasured metric); open: P17.12–P17.14, MV-07, P17.09 | — |
 | E20 | Store and signing | Store approvals, disclosures, signing and notarization complete for all packaged surfaces | — |
 
 <sub>Blueprint §17.2</sub>

@@ -6,8 +6,9 @@
 //   * a precached file is served from the cache (hashed names are immutable);
 //   * a page load goes to the network first, so a new release takes effect on the next load (index.html is
 //     `no-cache`), and starts from the cached shell only when the network fails or the server errors;
-//   * the backend (/api), other origins, writes and anything outside the build pass through untouched: the cache only
-//     ever holds the build, never mail data or an API response (I-03, I-06).
+//   * the backend (/v1, /mcp, /api, /health, /.well-known/), other origins, writes and anything outside the build
+//     pass through untouched: the cache only ever holds the build, never mail data or an API response (I-03, I-06),
+//     and a page load of a backend path shows the server's real error, never the shell (P16.15).
 // Without a manifest (the dev server's worker) nothing is installed.
 
 export interface AppShellManifest {
@@ -20,8 +21,15 @@ export interface AppShellManifest {
 export const APP_SHELL_CACHE_PREFIX = 'towhom-shell-';
 export const appShellCacheName = (version: string) => `${APP_SHELL_CACHE_PREFIX}${version}`;
 
-/** The same-origin prefix of the backend (vite.config.ts proxy, backend web.rs): never cached. */
-const BACKEND_PREFIX = '/api/';
+/** Path prefixes of the backend's API surface (backend web.rs `is_api_path`), each itself or followed by `/`. */
+const BACKEND_PREFIXES = ['/v1', '/mcp', '/api'] as const;
+
+/** Whether `path` belongs to the backend (never answered or cached by the worker; P16.15). */
+export function isBackendPath(path: string): boolean {
+  return BACKEND_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))
+    || path === '/health'
+    || path.startsWith('/.well-known/');
+}
 
 export interface BuiltFile {
   readonly fileName: string;
@@ -103,7 +111,7 @@ export function handleAppShell(scope: AppShellScopeLike, manifest: AppShellManif
     const req = e.request;
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
-    if (url.origin !== scope.location.origin || url.pathname.startsWith(BACKEND_PREFIX)) return;
+    if (url.origin !== scope.location.origin || isBackendPath(url.pathname)) return;
     if (req.mode === 'navigate') {
       e.respondWith((async () => {
         try {

@@ -133,6 +133,19 @@
       "default": "",
       "pattern": "^(|[0-9]+/[1-9][0-9]{0,4})$"
     },
+    "TOWHOM_EGRESS_PRIVATE_ALLOW": {
+      "type": "string",
+      "description": "Private networks (CIDRs such as 172.16.0.0/12 or fd12:3456::/48, host bits zero, spaces or commas) provider hosts may sit on, read by api and worker; empty = public addresses only.",
+      "default": "",
+      "pattern": "^[0-9A-Fa-f:./, ]*$",
+      "x-towhom-format": "cidr-list"
+    },
+    "TOWHOM_CORS_ORIGINS": {
+      "type": "string",
+      "description": "Origins granted cross-origin REST access, read by api: `none` or comma-separated exact origins (https://host[:port]; plain http only on localhost, 127.0.0.1 or [::1]; app://towhom = the desktop app). Empty = the official web origins.",
+      "default": "",
+      "x-towhom-format": "cors-origins"
+    },
     "TOWHOM_TRUSTED_AUTHSERV_IDS": {
       "type": "string",
       "description": "authserv-ids whose topmost Authentication-Results the one-click unsubscribe trusts (spaces or commas); empty = none.",

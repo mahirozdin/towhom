@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P17.01 load suite of the API process (blueprint §16.1 "Backend metadata API ≤ 150 ms p95, same region, excludes
+//! provider calls"; §16.2 long-lived connections; docs/benchmarks/load-and-chaos.md). Built as the `load_api`
+//! integration test of `backend/bin/api` (`[[test]]` there), so it drives the real `towhom-api` binary.
+//!
+//! Expected behaviour comes from the blueprint budgets, not from the implementation:
+//!
+//! * **Metadata API under concurrency:** `TOWHOM_LOAD_CLIENTS` clients (default 8) call the metadata endpoints a
+//!   client uses (`/v1/me`, folders, a 50-message page, the change feed, a snapshot page) for `TOWHOM_LOAD_SECONDS`
+//!   (default 5) against a seeded corpus (`TOWHOM_LOAD_MESSAGES`, default 10 000 messages; 300 changes). Every
+//!   answer is `200` (no 5xx, no `429` with quotas unset) and each endpoint's p95 is within the §16.1 budget.
+//! * **Long-lived connections:** `TOWHOM_LOAD_LIVE` (default 200) `WS /v1/live` subscribers stay open together; one
+//!   committed change wakes every one of them (`changed`). The process RSS growth per held connection is measured
+//!   and printed (the §16.2 `memory = connections × measured bytes` input), not asserted: there is no budget for it.
+//!
+//! Each test prints one `LOAD_RECORD {json}` line with the setup (CPU count, OS, build profile, corpus, clients,
+//! duration) and the results; docs/benchmarks/load-and-chaos.md records them. Same host, loopback: no network cost.
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+#[path = "process.rs"]
+mod process;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use process::*;
+use service::harness::*;
+
+/// §16.1 "Backend metadata API" proposed p95 target.
+const METADATA_P95_BUDGET: Duration = Duration::from_millis(150);
+
+/// The checkout as the release gate (`perf_budget.py release`) matches it against the release commit:
+/// `<short sha>[ + local changes]`. Any uncommitted tracked change in the repository marks it.
+fn checkout() -> String {
+    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let sha = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let dirty = match git(&["status", "--porcelain", "--untracked-files=no"]) {
+        Some(s) if s.is_empty() => "",
+        _ => " + local changes",
+    };
+    format!("{sha}{dirty}")
+}
+
+/// Whether `exe` may not be the build of the checkout's sources: one of its sources (cargo's dep-info `<exe>.d`
+/// next to it) is newer than the binary or gone, or the dep-info is missing or unreadable (provenance unproven). A
+/// checkout switched after the build rewrites the sources it changes, so they are newer than the binary.
+fn older_than_its_sources(exe: &std::path::Path) -> bool {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = modified(exe) else {
+        return true;
+    };
+    let Ok(dep_info) = std::fs::read_to_string(exe.with_extension("d")) else {
+        return true;
+    };
+    // The first rule is `<exe>: <source> <source> …`; a space inside a path is escaped as `\ `.
+    let Some((_, deps)) = dep_info.lines().next().and_then(|l| l.split_once(": ")) else {
+        return true;
+    };
+    let deps = deps.replace("\\ ", "\u{0}");
+    let sources: Vec<String> = deps
+        .split_whitespace()
+        .map(|d| d.replace('\u{0}', " "))
+        .collect();
+    sources.is_empty()
+        || sources
+            .iter()
+            .any(|d| modified(std::path::Path::new(d)).is_none_or(|t| t > built))
+}
+
+/// The build label of a record: `<checkout> (cargo test, <profile>)` when the checkout at the start of the run
+/// (`start`, read before the API process starts) is still the checkout when the record is written (`end`) and the
+/// binary is not older than its sources (`stale`); otherwise `unknown (…)`, which the release gate never matches
+/// (P17 review r2: a checkout switched while the API process ran must not label the record with the new commit).
+fn measured_build(start: &str, end: &str, stale: bool) -> String {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let build = if stale {
+        "unknown (towhom-api is older than its sources)".to_owned()
+    } else if start != end {
+        format!("unknown (the checkout changed during the run: {start} -> {end})")
+    } else {
+        start.to_owned()
+    };
+    format!("{build} (cargo test, {profile})")
+}
+
+/// The build a run measures, captured before the API process starts.
+struct Build {
+    start: String,
+    stale: bool,
+}
+
+impl Build {
+    fn capture() -> Self {
+        Self {
+            start: checkout(),
+            stale: older_than_its_sources(std::path::Path::new(env!("CARGO_BIN_EXE_towhom-api"))),
+        }
+    }
+
+    fn label(&self) -> String {
+        measured_build(&self.start, &checkout(), self.stale)
+    }
+}
+
+fn setup_json(build: &Build) -> serde_json::Value {
+    serde_json::json!({
+        "build": build.label(),
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "network": "loopback, same host",
+    })
+}
+
+/// P17 review r2: the record names the build the API process ran, not the checkout at the time it is written.
+#[test]
+fn a_record_names_the_measured_build_not_a_later_checkout() {
+    let ok = measured_build("abc1234", "abc1234", false);
+    assert!(ok.starts_with("abc1234 (cargo test, "), "{ok}");
+    for (start, end, stale) in [
+        ("abc1234", "def5678", false),
+        ("abc1234", "abc1234 + local changes", false),
+        ("abc1234", "abc1234", true),
+    ] {
+        let label = measured_build(start, end, stale);
+        assert!(
+            label.starts_with("unknown ("),
+            "{start} -> {end}, stale {stale}: {label}"
+        );
+    }
+}
+
+/// P17 review r2: a binary built before the checkout changed its sources is not the checkout's build.
+#[test]
+fn a_binary_older_than_one_of_its_sources_is_stale() {
+    let dir = std::env::temp_dir().join(format!("towhom-load-build-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("with space")).unwrap();
+    let (exe, src, spaced) = (
+        dir.join("towhom-api"),
+        dir.join("main.rs"),
+        dir.join("with space/lib.rs"),
+    );
+    let at = |p: &std::path::Path, secs: u64| {
+        std::fs::write(p, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    at(&src, 1_000);
+    at(&spaced, 1_000);
+    at(&exe, 2_000);
+    assert!(
+        older_than_its_sources(&exe),
+        "no dep-info: provenance unproven"
+    );
+    std::fs::write(
+        exe.with_extension("d"),
+        format!(
+            "{}: {} {}\n\n{}:\n",
+            exe.display(),
+            src.display(),
+            spaced.display().to_string().replace(' ', "\\ "),
+            src.display()
+        ),
+    )
+    .unwrap();
+    assert!(!older_than_its_sources(&exe), "built after its sources");
+    at(&spaced, 3_000);
+    assert!(
+        older_than_its_sources(&exe),
+        "a source changed after the build"
+    );
+    at(&spaced, 1_000);
+    std::fs::remove_file(&src).unwrap();
+    assert!(older_than_its_sources(&exe), "a source is gone");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
+    let build = Build::capture();
+    let clients = knob("TOWHOM_LOAD_CLIENTS", 8) as usize;
+    let seconds = knob("TOWHOM_LOAD_SECONDS", 5);
+    let messages = knob("TOWHOM_LOAD_MESSAGES", 10_000);
+    let changes = 300;
+
+    let f = ApiFixture::start().await.expect("fixture");
+    seed_corpus(&f, messages, changes).await;
+    let db_login = login(&f, "load_api", None).await;
+    let files = ApiFiles::write("load", &db_login.url);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let api = Api::start(&files, &addr, clients.max(4) as u32);
+
+    let cursor = keyring().issue(ORG_A.parse().unwrap(), ACCT_A.parse().unwrap(), 0);
+    let paths = metadata_paths(&cursor);
+    // The corpus is what the endpoints serve: a full message page and a full change page.
+    let page = get(&addr, &paths[2].1, U_OWNER_A).expect("messages page");
+    assert_eq!(page.status, 200, "{}", page.raw);
+    assert_eq!(
+        page.body["messages"].as_array().map(Vec::len),
+        Some(50),
+        "{}",
+        page.body
+    );
+    let feed = get(&addr, &paths[3].1, U_OWNER_A).expect("changes page");
+    assert_eq!(feed.status, 200, "{}", feed.raw);
+    assert!(
+        feed.body["changes"].as_array().map(Vec::len).unwrap_or(0) as u64 >= changes,
+        "{}",
+        feed.body
+    );
+    // Warm-up: every endpoint once per pooled connection (connection setup is not the steady state).
+    for _ in 0..clients.max(4) {
+        for (_, p) in &paths {
+            assert_eq!(get(&addr, p, U_OWNER_A).expect("warm-up").status, 200);
+        }
+    }
+
+    let samples: Arc<Mutex<Vec<(usize, Duration, u16)>>> = Arc::default();
+    let failures: Arc<Mutex<Vec<String>>> = Arc::default();
+    let until = Instant::now() + Duration::from_secs(seconds);
+    let t0 = Instant::now();
+    std::thread::scope(|s| {
+        for c in 0..clients {
+            let (samples, failures, paths, addr) = (&samples, &failures, &paths, &addr);
+            s.spawn(move || {
+                let mut mine = Vec::new();
+                let mut i = c;
+                while Instant::now() < until {
+                    let k = i % paths.len();
+                    let start = Instant::now();
+                    let reply = get(addr, &paths[k].1, U_OWNER_A);
+                    let took = start.elapsed();
+                    match reply {
+                        Some(r) => {
+                            if r.status != 200 {
+                                failures
+                                    .lock()
+                                    .unwrap()
+                                    .push(format!("{} → {}: {}", paths[k].0, r.status, r.body));
+                            }
+                            mine.push((k, took, r.status));
+                        }
+                        None => failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{} → no answer", paths[k].0)),
+                    }
+                    i += 1;
+                }
+                samples.lock().unwrap().extend(mine);
+            });
+        }
+    });
+    let wall = t0.elapsed();
+    let samples = samples.lock().unwrap().clone();
+    let failures = failures.lock().unwrap().clone();
+    drop(api);
+
+    let mut endpoints = Vec::new();
+    let mut over = Vec::new();
+    for (k, (name, _)) in paths.iter().enumerate() {
+        let mut v: Vec<Duration> = samples
+            .iter()
+            .filter(|(i, _, _)| *i == k)
+            .map(|(_, d, _)| *d)
+            .collect();
+        v.sort();
+        let (p50, p95, p99) = (
+            percentile(&v, 50.0),
+            percentile(&v, 95.0),
+            percentile(&v, 99.0),
+        );
+        if v.is_empty() || p95 > METADATA_P95_BUDGET {
+            over.push(format!("{name}: {} samples, p95 {} ms", v.len(), ms(p95)));
+        }
+        endpoints.push(serde_json::json!({
+            "endpoint": name, "requests": v.len(),
+            "p50_ms": ms(p50), "p95_ms": ms(p95), "p99_ms": ms(p99),
+            "max_ms": ms(v.last().copied().unwrap_or_default()),
+        }));
+    }
+    let record = serde_json::json!({
+        "suite": "load_api.metadata", "metric": "metadata-api", "setup": setup_json(&build),
+        "corpus": {"messages": messages, "changes": changes},
+        "clients": clients, "seconds": ms(wall) / 1000.0,
+        "requests": samples.len(),
+        "throughput_per_s": (samples.len() as f64 / wall.as_secs_f64()).round(),
+        "budget_p95_ms": ms(METADATA_P95_BUDGET),
+        "endpoints": endpoints,
+    });
+    println!("LOAD_RECORD {record}");
+
+    assert!(
+        failures.is_empty(),
+        "{} failed requests, first: {:?}",
+        failures.len(),
+        &failures[..failures.len().min(5)]
+    );
+    assert!(
+        samples.len() >= clients * paths.len(),
+        "too few requests to measure: {}",
+        samples.len()
+    );
+    assert!(over.is_empty(), "§16.1 p95 budget exceeded: {over:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_live_connections_stay_open_and_each_one_is_woken() {
+    let build = Build::capture();
+    let n = knob("TOWHOM_LOAD_LIVE", 200) as usize;
+    let f = ApiFixture::start().await.expect("fixture");
+    let db_login = login(&f, "load_live", None).await;
+    let files = ApiFiles::write("live", &db_login.url);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let api = Api::start(&files, &addr, 4);
+    let cursor = keyring().issue(ORG_A.parse().unwrap(), ACCT_A.parse().unwrap(), 0);
+
+    // A first subscriber proves the LISTEN session is up before the baseline is taken.
+    let mut probe = subscribe(&addr, &cursor).await;
+    let mut ready = false;
+    for _ in 0..10 {
+        f.append_change(ORG_A, ACCT_A, MSG_A[0]).await;
+        if let Some(frame) = next_frame(&mut probe, Duration::from_secs(2)).await {
+            assert_eq!(frame["type"], "changed", "{frame}");
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "the live listener never woke the probe");
+    let fresh = get(
+        &addr,
+        &format!("/v1/accounts/{ACCT_A}/changes?cursor={cursor}"),
+        U_OWNER_A,
+    )
+    .expect("changes");
+    let cursor = fresh.body["next_cursor"]
+        .as_str()
+        .expect("next_cursor")
+        .to_owned();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rss_before = api.rss_bytes();
+    let t_open = Instant::now();
+    let mut subs = Vec::with_capacity(n);
+    for _ in 0..n {
+        subs.push(subscribe(&addr, &cursor).await);
+    }
+    let open_took = t_open.elapsed();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rss_after = api.rss_bytes();
+
+    let t_wake = Instant::now();
+    f.append_change(ORG_A, ACCT_A, MSG_A[0]).await;
+    let waits = futures_util::future::join_all(subs.iter_mut().map(|ws| async move {
+        let frame = next_frame(ws, Duration::from_secs(10)).await;
+        (frame, t_wake.elapsed())
+    }))
+    .await;
+    let mut woken = Vec::new();
+    let mut missed = 0usize;
+    for (frame, at) in waits {
+        match frame {
+            Some(f) if f["type"] == "changed" => woken.push(at),
+            _ => missed += 1,
+        }
+    }
+    woken.sort();
+    let per_conn = match (rss_before, rss_after) {
+        (Some(b), Some(a)) => Some(a.saturating_sub(b) / n as u64),
+        _ => None,
+    };
+    let record = serde_json::json!({
+        "suite": "load_api.live", "setup": setup_json(&build),
+        "connections": n, "open_ms": ms(open_took),
+        "rss_before_bytes": rss_before, "rss_after_bytes": rss_after,
+        "rss_bytes_per_connection": per_conn,
+        "woken": woken.len(), "wake_p50_ms": ms(percentile(&woken, 50.0)),
+        "wake_p95_ms": ms(percentile(&woken, 95.0)), "wake_max_ms": ms(woken.last().copied().unwrap_or_default()),
+    });
+    println!("LOAD_RECORD {record}");
+    drop(api);
+    assert_eq!(missed, 0, "{missed} of {n} live subscribers were not woken");
+}
+
+/// P17 review r1: a suite login is a cluster-wide role, so it must never carry a password from the source and must
+/// not outlive the suite (a persistent `TOWHOM_TEST_DATABASE_URL` server would otherwise keep a usable member of
+/// `towhom_app`). Every login gets a fresh random password, an expiry, and is dropped with its guard.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suite_login_has_a_fresh_password_and_is_dropped_with_its_guard() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let a = login(&f, "probe_a", None).await;
+    let b = login(&f, "probe_b", None).await;
+    assert_ne!(a.password, b.password, "two logins share a password");
+    assert!(
+        a.password.len() >= 32,
+        "a short password: {}",
+        a.password.len()
+    );
+    let source = include_str!("process.rs");
+    assert!(
+        !source.contains(&a.password),
+        "the password is written in the source"
+    );
+    assert!(a.url.contains(&a.password) && a.url.contains(&a.role));
+    let role = a.role.clone();
+    let alive = format!(
+        "SELECT count(*) FROM pg_roles WHERE rolname = '{role}' AND rolcanlogin \
+         AND rolvaliduntil IS NOT NULL AND rolvaliduntil < now() + interval '1 day'"
+    );
+    assert_eq!(f.count(&alive).await, 1, "the login exists with an expiry");
+    drop(a);
+    let gone = format!("SELECT count(*) FROM pg_roles WHERE rolname = '{role}'");
+    assert_eq!(f.count(&gone).await, 0, "the login outlived its guard");
+    drop(b);
+}

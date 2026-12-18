@@ -286,6 +286,18 @@ describe('Your data', () => {
     // The member can try again after signing in.
     expect(v.q('[data-action="data-delete"]')).not.toBeNull();
   });
+
+  it('tells the owner of a team with other members to remove them first and does not sign out (KR44)', async () => {
+    const api = dataApi();
+    api.requestAccountDeletion.mockImplementationOnce(() => Promise.reject(apiError(409, 'owner_of_team')));
+    const onDeleted = vi.fn();
+    const v = await mount(<AccountData source={createAccountDataSource(api)} save={vi.fn()} onDeleted={onDeleted} />);
+    await v.click('[data-action="data-delete"]');
+    await v.click('input[name="delete-understood"]');
+    await v.click('[data-action="data-delete-confirm"]');
+    expect(v.q('[data-deletion="owner_of_team"]')?.textContent).toBe(t('settings.data.delete.problem.owner_of_team'));
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
 });
 
 describe('Settings integration', () => {

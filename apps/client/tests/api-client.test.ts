@@ -135,4 +135,20 @@ describe('generated API client (P4.06)', () => {
     expect(header(calls[0], 'Content-Type')).toBe('application/json');
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual(body);
   });
+
+  it('POST /v1/drafts/{id}/attachments streams the raw bytes as application/octet-stream (P12.19)', async () => {
+    const draft = { draft_id: 'd1', account_id: 'acc', revision: 2, held: false };
+    const { calls, fetchFn } = stubFetch(200, draft);
+    const bytes = new Uint8Array([0, 255, 10, 13, 123]);
+    const r = await createApiClient({ baseUrl: '', fetch: fetchFn, token: () => 't' }).addDraftAttachment({
+      draftId: 'd1', baseRevision: 1, idempotencyKey: 'k1', attachmentName: 'Rapor%20%C5%9Fubat.pdf', attachmentType: 'application/pdf', body: bytes,
+    });
+    expect(r).toEqual(draft);
+    expect(calls[0]?.url).toBe('/v1/drafts/d1/attachments?base_revision=1');
+    expect(header(calls[0], 'Content-Type')).toBe('application/octet-stream');
+    expect(header(calls[0], 'X-Attachment-Name')).toBe('Rapor%20%C5%9Fubat.pdf');
+    expect(header(calls[0], 'X-Attachment-Type')).toBe('application/pdf');
+    expect(header(calls[0], 'Authorization')).toBe('Bearer t');
+    expect(calls[0]?.init.body).toBe(bytes);
+  });
 });

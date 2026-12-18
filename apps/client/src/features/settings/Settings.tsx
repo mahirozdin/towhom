@@ -4,6 +4,9 @@
 //     one — switching signs out here and signs in there; each server keeps its own local data (ADR-0002, E03);
 //   - mailboxes: every connected mailbox with its state and Disconnect, confirmed first; the backend runs the §9.2
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
+//   - sender addresses (P12.21, SenderAliases.tsx): per mailbox the From addresses — a JMAP mailbox's provider
+//     identities, an IMAP/SMTP mailbox's aliases, added and verified once by a test message (shown with a
+//     SenderAliasSource);
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
 //   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
 //     P16.05, notificationMode.ts), a switch for background push on this device (P10.13: the permission prompt comes
@@ -38,6 +41,8 @@ import { errorMessage } from '../signin/SignInScreen';
 import type { PlatformCapabilities } from '../../platform/adapter';
 import { notificationMode } from './notificationMode';
 import { AccountData, ByokKeys } from './AccountData';
+import { SenderAliases } from './SenderAliases';
+import type { SenderAliasSource } from './senderAliases';
 import type { AccountDataSource, ByokSource } from './accountData';
 import type { AccountDeletion } from '../../generated/api';
 import type { PushEnableOutcome, PushRegistrar } from '../../sync/push';
@@ -67,6 +72,8 @@ export interface SettingsProps {
   developer?: DeveloperSource;
   /** Plan and credits (`createPlanSource`); omitted = no plan section. */
   plan?: PlanSource;
+  /** P12.21: the mailboxes' sender addresses (`createSenderAliasSource`); omitted = no sender address section. */
+  senders?: SenderAliasSource;
   /** The member's own model keys (`createByokSource`, P12.11); omitted = no key management. */
   byok?: ByokSource;
   /** Export and account deletion (`createAccountDataSource`, P12.11); omitted = no "Your data" section. */
@@ -119,6 +126,7 @@ export function Settings(props: SettingsProps) {
   const sections: { id: string; title: MessageKey }[] = [
     { id: 'server', title: 'settings.server.title' },
     { id: 'mailboxes', title: 'settings.mailboxes.title' },
+    ...(props.senders ? [{ id: 'senders', title: 'settings.senders.title' as MessageKey }] : []),
     { id: 'offline', title: 'settings.offline.title' },
     { id: 'notifications', title: 'settings.notifications.title' },
     { id: 'ai', title: 'settings.ai.title' },
@@ -145,6 +153,14 @@ export function Settings(props: SettingsProps) {
           <MailboxSettings store={store} accounts={accounts} label={label} disconnect={props.disconnect} onChanged={changed} />
         ) : null}
       </Section>
+      {props.senders ? (
+        <Section id="senders" title={t('settings.senders.title')}>
+          {accounts ? (
+            <SenderAliases source={props.senders}
+              accounts={accounts.filter((a) => a.connectionState !== 'disabled').map((a) => ({ accountId: a.accountId, label: label(a.accountId) }))} />
+          ) : null}
+        </Section>
+      ) : null}
       <Section id="offline" title={t('settings.offline.title')}>
         <p>{t('mail.health.scopeNote')}</p>
         {scopes ? <OfflineScopeList store={store} scopes={scopes} label={label} {...(props.now ? { now: props.now } : {})} onChanged={changed} /> : null}
