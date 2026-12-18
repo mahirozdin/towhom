@@ -14,6 +14,8 @@
 //! opaque cursor, ascending `sequence`, filtered by the same rule as a webhook delivery's scope re-check
 //! (`service::webhooks`): an account event only while the caller holds a live grant on its account (an agent: also
 //! listed in the grant); an account-less event only when it names no member or names the caller's membership.
+//! Events exist only while the organization has an enabled webhook endpoint or a live `events:read` agent grant
+//! (P14.22, owner decision KR43, `storage::webhook_outbox::emit`): a member session without either sees none.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

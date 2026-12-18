@@ -4072,7 +4072,10 @@ paths:
         caller holds a live grant on the account (an agent: also listed in its grant), an account-less event only
         when it is organization-wide or for the caller's own membership. The same IDs and metadata as the webhook
         envelope (never a body, subject or address, I-06). Sequences have gaps: continue from `next_cursor`. A
-        malformed cursor is bad_request.
+        malformed cursor is bad_request. Events are recorded only while the organization has an enabled webhook
+        endpoint or a live agent grant holding `events:read` (P14.22, owner decision KR43): a signed-in member of an
+        organization with neither gets 200 with no new events, the same as when nothing happened; to replay, create
+        an agent grant with `events:read` or a webhook endpoint first. Kept 30 days.
       tags: [webhooks]
       x-scope: events:read
       parameters:
