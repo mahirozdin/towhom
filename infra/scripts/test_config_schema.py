@@ -9,7 +9,8 @@ and `infra/compose/check-config.py` checks them before start:
   compose's own defaults, and lists exactly the secret files the compose mounts and init-secrets.sh writes;
 * the shipped `.env.example` with fresh secrets is valid; a complete sign-in configuration is valid;
 * refused, exit 2, naming the variable but never echoing its value: an unknown `TOWHOM_*` name (typo), a malformed
-  host name, port, pool size, quota, image reference, non-HTTPS identity-provider URL, a non-boolean flag, a partial
+  host name, port, pool size, quota, image reference, a private-allow entry the api/worker would refuse at start
+  (prefix over 32/128, host bits set, netmask form, IPv4-mapped prefix under /96), non-HTTPS identity-provider URL, a non-boolean flag, a partial
   sign-in or MCP configuration, a malformed env line, a missing or empty secret file;
 * the process environment overrides the env file (Compose precedence); an empty value is unset;
 * a schema keyword the checker does not implement is refused rather than silently ignored (exit 1).
@@ -103,6 +104,7 @@ def main():
                    'TOWHOM_BACKEND_IMAGE=registry.example/towhom-backend@sha256:' + 'ab' * 32,
                    'COMPOSE_PROJECT_NAME=towhom',  # not ours: ignored
                    'TOWHOM_INSTANCE_NAME=',  # empty = unset
+                   'TOWHOM_EGRESS_PRIVATE_ALLOW="10.0.0.0/8, fd12:3456::/48 172.20.0.5,::ffff:10.0.0.0/104 0.0.0.0/0"',
                    ]
         code, out = run(sign_in, secrets)
         expect(code == 0, f'a complete sign-in configuration is valid: {out}')
@@ -133,6 +135,21 @@ def main():
             (['TOWHOM_SIGNIN_DATA_REGION=' + 'r' * 65] + [l for l in sign_in if 'DATA_REGION' not in l],
              'TOWHOM_SIGNIN_DATA_REGION', 'data region too long'),
             ([f'this is not a setting {MARK}'], 'line 1', 'malformed env line'),
+        ] + [
+            # Each entry must parse as the api/worker parse it (egress `IpCidr`), or both refuse to start.
+            ([f'TOWHOM_EGRESS_PRIVATE_ALLOW="172.16.0.0/12 {cidr}"'], 'TOWHOM_EGRESS_PRIVATE_ALLOW', case)
+            for cidr, case in [
+                ('10.0.0.0/33', 'IPv4 prefix over 32'),
+                ('fd00::/129', 'IPv6 prefix over 128'),
+                ('10.0.0.1/8', 'host bits set'),
+                ('10.0.0.0/255.0.0.0', 'netmask instead of prefix'),
+                ('10.0.0.0/', 'empty prefix'),
+                ('10.0.0.0/0008', 'prefix longer than 3 digits'),
+                ('10.0.0/8', 'truncated address'),
+                ('::ffff:10.0.0.0/8', 'IPv4-mapped prefix under /96'),
+                ('10.0.0.0/8/8', 'two prefixes'),
+                ('1.2.3.4.5', 'five octets'),
+            ]
         ]
         for lines, needle, case in bad:
             code, out = run(lines, secrets)
@@ -167,6 +184,11 @@ def main():
         json.dump(drift, open(drift_path, 'w'))
         code, out = run(example_lines, secrets, schema=drift_path)
         expect(code == 1 and 'unsupported' in out, f'unknown schema keyword: exit {code}: {out}')
+        drift = json.loads(json.dumps(schema))
+        drift['properties']['TOWHOM_DOMAIN']['x-towhom-format'] = 'hostname'
+        json.dump(drift, open(drift_path, 'w'))
+        code, out = run(example_lines, secrets, schema=drift_path)
+        expect(code == 1 and 'unsupported' in out, f'unknown x-towhom-format: exit {code}: {out}')
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

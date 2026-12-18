@@ -114,7 +114,9 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 [`infra/compose/config.schema.json`](../../infra/compose/config.schema.json) (JSON Schema 2020-12) is the
 machine-readable schema of every setting the production compose reads from `infra/compose/.env` (the `TOWHOM_*`
 variables of `compose.yaml`, with the compose defaults), including which sign-in and MCP settings need each other,
-plus the secret files that must exist (`x-towhom-secret-files`). `python3 infra/compose/check-config.py [--env-file
+plus the secret files that must exist (`x-towhom-secret-files`); `TOWHOM_EGRESS_PRIVATE_ALLOW` is parsed entry by
+entry exactly as the api and worker parse it (`x-towhom-format: cidr-list`: prefix at most 32/128, host bits zero), so
+a list they would refuse at start is refused here. `python3 infra/compose/check-config.py [--env-file
 FILE]` checks the env file overridden by the shell environment (Compose's precedence; an empty value is unset)
 before start: an unknown `TOWHOM_*` name (typo), a malformed value, a partial sign-in/MCP configuration or a missing
 or empty secret file exits 2 with one line per problem, naming the variable or file, never its value. The boot test

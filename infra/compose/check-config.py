@@ -7,7 +7,10 @@
 The settings are the `TOWHOM_*` values of the env file, overridden by the process environment (Docker Compose's
 precedence); an empty value counts as unset. They are checked against `config.schema.json` (JSON Schema 2020-12,
 the subset this script implements: `type: string`, `pattern`, `enum`, `maxLength`, `propertyNames.pattern`,
-`additionalProperties: false`, `dependentRequired`, plus `x-towhom-secret-files`): unknown `TOWHOM_*` names are refused
+`additionalProperties: false`, `dependentRequired`, plus `x-towhom-secret-files` and `x-towhom-format: cidr-list`,
+a list of CIDRs separated by commas or whitespace, each parsed exactly as the api/worker parse it (egress `IpCidr`):
+`addr/prefix` with 1-3 digits or a bare address, prefix at most 32/128, host bits zero, an IPv4-mapped network at
+least /96 — so a list the backend would refuse at start is refused here first): unknown `TOWHOM_*` names are refused
 (typos), other names ignored. Then every secret file the schema lists must exist in `TOWHOM_SECRETS_DIR` (relative
 paths are relative to the compose directory, like Compose resolves them) and be non-empty: there are no default
 passwords, so a missing secret is an error, never a fallback.
@@ -16,6 +19,7 @@ Exit 0 = valid, 2 = invalid (one line per problem), 1 = the schema or env file c
 variable or file, never a value.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -25,7 +29,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = os.path.join(HERE, 'config.schema.json')
 SUPPORTED_ROOT = {'$schema', '$id', 'title', 'description', 'type', 'propertyNames', 'additionalProperties',
                   'properties', 'dependentRequired', 'x-towhom-secret-files'}
-SUPPORTED_PROPERTY = {'type', 'description', 'default', 'pattern', 'enum', 'maxLength'}
+SUPPORTED_PROPERTY = {'type', 'description', 'default', 'pattern', 'enum', 'maxLength', 'x-towhom-format'}
+FORMATS = {'cidr-list'}
 LINE = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
 
 
@@ -39,7 +44,34 @@ def load_schema(path):
         extra = set(prop) - SUPPORTED_PROPERTY
         if extra or prop.get('type') != 'string':
             raise ValueError(f'{name}: unsupported property keywords {sorted(extra)}')
+        if 'x-towhom-format' in prop and prop['x-towhom-format'] not in FORMATS:
+            raise ValueError(f'{name}: unsupported x-towhom-format')
     return schema
+
+
+def valid_cidr(entry):
+    """Mirrors `egress::IpCidr::from_str` (backend/crates/egress/src/addr.rs)."""
+    addr, slash, prefix = entry.partition('/')
+    if slash and (not prefix or len(prefix) > 3 or not all(c in '0123456789' for c in prefix)):
+        return False
+    if not addr or not all(c in '0123456789abcdefABCDEF:.' for c in addr):
+        return False  # no zone ids or other forms the backend's address parser refuses
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    bits = 32 if ip.version == 4 else 128
+    length = int(prefix) if slash else bits
+    if length > bits:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None and length < 96:
+        return False
+    host_mask = (1 << (bits - length)) - 1
+    return int(ip) & host_mask == 0
+
+
+def valid_cidr_list(value):
+    return all(valid_cidr(e) for e in re.split(r'[,\s]+', value) if e)
 
 
 def read_env_file(path):
@@ -85,6 +117,8 @@ def check(settings, schema, compose_dir=HERE):
             problems.append(f'{name}: must be one of {", ".join(repr(e) for e in prop["enum"] if e)}')
         if 'pattern' in prop and not re.search(prop['pattern'], value):
             problems.append(f'{name}: has the wrong format ({prop["description"]})')
+        if prop.get('x-towhom-format') == 'cidr-list' and not valid_cidr_list(value):
+            problems.append(f'{name}: an entry is not a CIDR the backend accepts ({prop["description"]})')
         if 'maxLength' in prop and len(value) > prop['maxLength']:
             problems.append(f'{name}: longer than {prop["maxLength"]} characters')
     for name, required in schema.get('dependentRequired', {}).items():

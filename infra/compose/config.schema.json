@@ -135,9 +135,10 @@
     },
     "TOWHOM_EGRESS_PRIVATE_ALLOW": {
       "type": "string",
-      "description": "Private networks (CIDRs, spaces or commas) provider hosts may sit on, read by api and worker; empty = public addresses only.",
+      "description": "Private networks (CIDRs such as 172.16.0.0/12 or fd12:3456::/48, host bits zero, spaces or commas) provider hosts may sit on, read by api and worker; empty = public addresses only.",
       "default": "",
-      "pattern": "^[0-9A-Fa-f:./, ]*$"
+      "pattern": "^[0-9A-Fa-f:./, ]*$",
+      "x-towhom-format": "cidr-list"
     },
     "TOWHOM_TRUSTED_AUTHSERV_IDS": {
       "type": "string",
