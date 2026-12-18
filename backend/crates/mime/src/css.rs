@@ -618,7 +618,9 @@ fn classify_value(prop: &str, value: &str) -> Applied {
     if !is_valid_value(prop, value) {
         return Applied::Invalid;
     }
-    if is_zero_number(value) {
+    // A negative opacity is valid and clamped to zero at computed-value time (`opacity:-1` hides like `calc(-1)`);
+    // a negative length was already rejected as invalid above.
+    if is_zero_number(value) || (prop == "opacity" && value.starts_with('-')) {
         Applied::Zero
     } else {
         Applied::NonZero
