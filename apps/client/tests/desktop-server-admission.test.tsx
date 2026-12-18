@@ -28,6 +28,8 @@ import { SERVER_ADDRESS_KEY, ServerAddressStore } from '../src/session/serverAdd
 
 const PAGE = 'app://towhom';
 const SERVER = 'https://mail.selfhost.example:8443';
+const OFFICIAL_ORIGIN = 'https://official.towhom.example';
+const OFFICIAL = `${OFFICIAL_ORIGIN}/api`;
 const caps = {
   instance: { name: 'Selfhost Mail', official: false },
   api: { current: API_VERSION, supported: [apiMinor(API_VERSION) ?? ''] },
@@ -41,6 +43,7 @@ function recordingFetch() {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     seen.push(url);
     if (url.endsWith('/v1/capabilities')) return new Response(JSON.stringify(caps), { status: 200 });
+    if (url.endsWith('/health')) return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
     return new Response('{}', { status: 200 });
   }) as typeof fetch;
   return { seen, fetchFn };
@@ -200,6 +203,35 @@ describe('the desktop app on a server address the user enters', () => {
     expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBe(`${SERVER}/api`);
     expect(sessionStorage.getItem(CONNECT_RESUME_KEY)).toBeNull();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('a build with an official https backend: the reloaded page never asks it (I-12), it probes the chosen server', async () => {
+    vi.stubEnv('VITE_TOWHOM_BACKEND', OFFICIAL);
+    try {
+      const state = { loaded: null as string | null, admitted: null as string | null };
+      const { seen, fetchFn } = recordingFetch();
+      const reload = vi.fn();
+      const a = await mount(desktop(state), fetchFn, reload);
+      await a.settle();
+      expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBeNull(); // nothing chosen yet: the official one is asked
+      seen.splice(0);
+      await a.type(`${SERVER}/api`);
+      await a.click('Connect');
+      await a.settle();
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(seen.filter((u) => u.startsWith(OFFICIAL_ORIGIN))).toEqual([]);
+      await unmount();
+
+      state.loaded = state.admitted;
+      const b = await mount(desktop(state), fetchFn, reload);
+      await b.settle();
+      expect(seen.filter((u) => u.startsWith(OFFICIAL_ORIGIN))).toEqual([]);
+      expect(seen).toContain(`${SERVER}/api/health`);
+      expect(b.el.querySelector('#app-root')?.getAttribute('data-backend')).toBe('ok');
+      expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBe(`${SERVER}/api`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('a page that still cannot reach the address after the reload shows an error, never reloads again', async () => {

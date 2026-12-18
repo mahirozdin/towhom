@@ -36,6 +36,7 @@
 // ID and public computer choice for the push switch, a refresh after Settings changed the store, and the sign-out
 // (store wiped) once an account deletion was requested. The store Settings uses is the one the runtimes opened with
 // `openSessionStore(…, { publicComputer })`.
+// P16 review r2: the startup probe of a page reloaded for a chosen server goes to that server (I-12).
 // P16.13 (store checklist S-04): the public account-deletion link (ACCOUNT_DELETION_PATH, given in the Play listing)
 // shows what deleting does and its steps above the sign-in while nobody is signed in; deleting is Settings' flow.
 // P14.19: the MCP consent screen (MCP_CONSENT_PATH = the operator's TOWHOM_MCP_CONSENT_URL): the `request` ID is kept in
@@ -59,7 +60,9 @@ import { type PlatformAdapter, platform } from '../platform';
 import { PageReloadRequired, connectToServer } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
-import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
+import {
+  type KeyValueStorage, type ServerAddress, ServerAddressStore, addressText, endpointFor, parseServerAddress,
+} from '../session/serverAddress';
 import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
@@ -224,15 +227,24 @@ export function App({
   useEffect(() => {
     const ctrl = new AbortController();
     // I-12: the saved server address decides which backend is asked; a custom one means never the official backend.
-    void checkConfiguredBackend(addresses.load(), {
-      pageOrigin,
-      signal: ctrl.signal,
-      ...(fetchFn ? { fetch: fetchFn } : {}),
-    }).then((s) => {
+    // P16 review r2: a page reloaded for a server the user just chose asks that server, never the saved (possibly
+    // official) one; an address that does not parse reads as down without sending anything.
+    let target: ServerAddress | null = addresses.load();
+    if (resumeAddress !== null) {
+      try {
+        target = parseServerAddress(resumeAddress);
+      } catch {
+        target = null;
+      }
+    }
+    const probe = target === null
+      ? Promise.resolve('down' as const)
+      : checkConfiguredBackend(target, { pageOrigin, signal: ctrl.signal, ...(fetchFn ? { fetch: fetchFn } : {}) });
+    void probe.then((s) => {
       if (!ctrl.signal.aborted) setBackend(s);
     });
     return () => ctrl.abort();
-  }, [addresses, pageOrigin, fetchFn]);
+  }, [addresses, pageOrigin, fetchFn, resumeAddress]);
 
   // The redirect back from the system browser: redeem the code once, keep the tokens in memory.
   useEffect(() => {
