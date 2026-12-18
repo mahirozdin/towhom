@@ -231,6 +231,14 @@ def test_task_mode_runs_the_security_suite():
         r = subprocess.run(cmd + ['backend/crates/a/src/lib.rs'], capture_output=True, text=True, env=env, cwd=d,
                            timeout=60)
         assert 'npm run -s security:check' in open(os.path.join(d, 'calls.log')).read(), r.stdout
+        # the documented K1 command names the directory itself (`verify:task -- tests/security`, with or without
+        # a trailing slash): it must run security:check and the suite, not print PASS for the cheap gates alone
+        for arg in ['tests/security', 'tests/security/']:
+            os.remove(os.path.join(d, 'calls.log'))
+            r = subprocess.run(cmd + [arg], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+            assert r.returncode == 0 and 'PASS security:suite (' in r.stdout, arg + '\n' + r.stdout + r.stderr
+            calls = open(os.path.join(d, 'calls.log')).read()
+            assert calls.count('npm run -s security:suite') == 1 and 'npm run -s security:check' in calls, calls
 
 
 def test_task_mode_runs_the_shell_package_tests():
