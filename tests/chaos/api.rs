@@ -60,8 +60,8 @@ fn drain_changes(addr: &str, cursor: &str) -> (Vec<i64>, String) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_api_restarts_and_its_cursors_lose_no_change() {
     let f = ApiFixture::start().await.expect("fixture");
-    let url = login_url(&f, "chaos_restart", None).await;
-    let files = ApiFiles::write("restart", &url);
+    let db_login = login(&f, "chaos_restart", None).await;
+    let files = ApiFiles::write("restart", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
     let api = Api::start(&files, &addr, 4);
 
@@ -168,8 +168,8 @@ async fn a_crashed_api_restarts_and_its_cursors_lose_no_change() {
 async fn a_database_outage_fails_requests_cleanly_and_the_api_recovers_without_restart() {
     let f = ApiFixture::start().await.expect("fixture");
     let proxy = Proxy::start(db_addr(&f)).await;
-    let url = login_url(&f, "chaos_db", Some(proxy.port)).await;
-    let files = ApiFiles::write("db", &url);
+    let db_login = login(&f, "chaos_db", Some(proxy.port)).await;
+    let files = ApiFiles::write("db", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
     let mut api = Api::start(&files, &addr, 4);
     let start = keyring().issue(ORG_A.parse().unwrap(), ACCT_A.parse().unwrap(), 0);
@@ -207,7 +207,7 @@ async fn a_database_outage_fails_requests_cleanly_and_the_api_recovers_without_r
         outage.push((path, r.status, t.elapsed(), r.body.clone()));
         let raw = r.raw.to_ascii_lowercase();
         for secret in [
-            PASSWORD.to_ascii_lowercase(),
+            db_login.password.to_ascii_lowercase(),
             "postgres://".into(),
             "chaos_db".into(),
         ] {

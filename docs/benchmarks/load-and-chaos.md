@@ -15,7 +15,9 @@ decision model's own `r` still needs a selected model (M15) on reference hardwar
 | [`tests/load/inference.rs`](../../tests/load/inference.rs) | `cargo test -p decision-engine --test load_inference` | Serving runtime with a test-double backend (constant scores, synthetic pass cost — never a model benchmark): the pool's own cost per message ≤ 1 % of the 250 ms decision budget; under a background flood that keeps the queue full, new mail is never refused, its p95 (queue + batch) is within 250 ms, and every background request settles exactly once (classified or `Overloaded` → visibly `pending`). |
 | [`tests/chaos/api.rs`](../../tests/chaos/api.rs) | `cargo test -p api --test chaos_api` | **API crash:** SIGKILL under client load, restart on the same address: clients only fail to connect while it is down (never a wrong answer); a cursor of the dead process continues on the new one with exactly the changes committed meanwhile, in order, no duplicate. **Database outage** (an in-test TCP proxy cuts PostgreSQL): the process stays up, each metadata request answers fast with a typed `5xx` that leaks no URL, role or password, `/health` still answers; after the database returns requests succeed and the `LISTEN` session reconnects without a restart. |
 
-Shared support (process, corpus, HTTP client, proxy): [`tests/load/process.rs`](../../tests/load/process.rs).
+Shared support (process, corpus, HTTP client, proxy): [`tests/load/process.rs`](../../tests/load/process.rs). The API process logs
+in as a per-test `towhom_app` member with a random password and a one-hour expiry, dropped when the test ends, so
+a persistent `TOWHOM_TEST_DATABASE_URL` server keeps no usable suite login.
 Provider outages, worker crashes, lease takeover and stale cursors are the [sync chaos
 suite](../quality/testing.md#sync-chaos-and-property-tests) (P8.11); a crashing or absent model is `decision-engine`'s
 availability test (P9.05). The suites run in K2 (`cargo test` of their packages) with the short defaults above;

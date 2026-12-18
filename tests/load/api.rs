@@ -48,8 +48,8 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
 
     let f = ApiFixture::start().await.expect("fixture");
     seed_corpus(&f, messages, changes).await;
-    let url = login_url(&f, "load_api", None).await;
-    let files = ApiFiles::write("load", &url);
+    let db_login = login(&f, "load_api", None).await;
+    let files = ApiFiles::write("load", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
     let api = Api::start(&files, &addr, clients.max(4) as u32);
 
@@ -171,8 +171,8 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
 async fn many_live_connections_stay_open_and_each_one_is_woken() {
     let n = knob("TOWHOM_LOAD_LIVE", 200) as usize;
     let f = ApiFixture::start().await.expect("fixture");
-    let url = login_url(&f, "load_live", None).await;
-    let files = ApiFiles::write("live", &url);
+    let db_login = login(&f, "load_live", None).await;
+    let files = ApiFiles::write("live", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
     let api = Api::start(&files, &addr, 4);
     let cursor = keyring().issue(ORG_A.parse().unwrap(), ACCT_A.parse().unwrap(), 0);
@@ -242,4 +242,36 @@ async fn many_live_connections_stay_open_and_each_one_is_woken() {
     println!("LOAD_RECORD {record}");
     drop(api);
     assert_eq!(missed, 0, "{missed} of {n} live subscribers were not woken");
+}
+
+/// P17 review r1: a suite login is a cluster-wide role, so it must never carry a password from the source and must
+/// not outlive the suite (a persistent `TOWHOM_TEST_DATABASE_URL` server would otherwise keep a usable member of
+/// `towhom_app`). Every login gets a fresh random password, an expiry, and is dropped with its guard.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suite_login_has_a_fresh_password_and_is_dropped_with_its_guard() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let a = login(&f, "probe_a", None).await;
+    let b = login(&f, "probe_b", None).await;
+    assert_ne!(a.password, b.password, "two logins share a password");
+    assert!(
+        a.password.len() >= 32,
+        "a short password: {}",
+        a.password.len()
+    );
+    let source = include_str!("process.rs");
+    assert!(
+        !source.contains(&a.password),
+        "the password is written in the source"
+    );
+    assert!(a.url.contains(&a.password) && a.url.contains(&a.role));
+    let role = a.role.clone();
+    let alive = format!(
+        "SELECT count(*) FROM pg_roles WHERE rolname = '{role}' AND rolcanlogin \
+         AND rolvaliduntil IS NOT NULL AND rolvaliduntil < now() + interval '1 day'"
+    );
+    assert_eq!(f.count(&alive).await, 1, "the login exists with an expiry");
+    drop(a);
+    let gone = format!("SELECT count(*) FROM pg_roles WHERE rolname = '{role}'");
+    assert_eq!(f.count(&gone).await, 0, "the login outlived its guard");
+    drop(b);
 }

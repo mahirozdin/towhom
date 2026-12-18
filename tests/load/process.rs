@@ -19,7 +19,6 @@ use service::harness::*;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-pub const PASSWORD: &str = "p1701-load-password-canary";
 /// The fixture keyring (id 1, `[7; 32]`): cursors the fixture and every process issue verify under it.
 pub const KEYS: &str = "1:0707070707070707070707070707070707070707070707070707070707070707\n";
 
@@ -77,13 +76,43 @@ pub async fn seed_corpus(f: &ApiFixture, messages: u64, changes: u64) {
     }
 }
 
-/// A production-shaped login: NOINHERIT member of towhom_app only, password auth. Returns its URL on `host:port`.
-pub async fn login_url(f: &ApiFixture, suffix: &str, via: Option<u16>) -> String {
+/// A production-shaped login: NOINHERIT member of towhom_app only, password auth, reached on `host:port`.
+///
+/// The role is cluster-wide, so it carries a fresh random password (never one from the source), expires after an
+/// hour even if the suite process is killed, and is dropped (its sessions ended first) when the guard drops. Keep
+/// the guard alive for as long as the API process that logs in with it.
+pub struct Login {
+    pub url: String,
+    pub role: String,
+    pub password: String,
+    admin: sqlx::postgres::PgConnectOptions,
+}
+
+/// Lifetime of a suite login in PostgreSQL even when its guard never drops (a killed test process).
+const LOGIN_TTL: &str = "1 hour";
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .expect("/dev/urandom");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub async fn login(f: &ApiFixture, suffix: &str, via: Option<u16>) -> Login {
     let opts = f.admin_pool().connect_options();
     let database = opts.get_database().expect("database").to_owned();
     let role = format!("{database}_{suffix}");
+    let password = random_hex(24);
+    let until: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT (now() + interval '{LOGIN_TTL}')::text"
+    )))
+    .fetch_one(f.admin_pool())
+    .await
+    .expect("expiry");
     f.exec(&format!(
-        "CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{PASSWORD}' IN ROLE {}",
+        "CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{password}' \
+         VALID UNTIL '{until}' IN ROLE {}",
         storage::APP_ROLE
     ))
     .await;
@@ -91,7 +120,58 @@ pub async fn login_url(f: &ApiFixture, suffix: &str, via: Option<u16>) -> String
         Some(p) => ("127.0.0.1".to_owned(), p),
         None => (opts.get_host().to_owned(), opts.get_port()),
     };
-    format!("postgres://{role}:{PASSWORD}@{host}:{port}/{database}")
+    Login {
+        url: format!("postgres://{role}:{password}@{host}:{port}/{database}"),
+        role,
+        password,
+        admin: (*opts).clone(),
+    }
+}
+
+impl Drop for Login {
+    /// Ends the role's sessions and drops it. Runs on its own thread and runtime: `Drop` cannot await, and it also
+    /// runs while a failing assertion unwinds.
+    fn drop(&mut self) {
+        let (admin, role) = (self.admin.clone(), self.role.clone());
+        let done = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            rt.block_on(async move {
+                use sqlx::{ConnectOptions, Connection, Executor};
+                let mut conn = admin.connect().await.map_err(|e| e.to_string())?;
+                // Refuse new sessions first so a reconnecting process cannot race the drop.
+                conn.execute(sqlx::AssertSqlSafe(format!(
+                    "ALTER ROLE \"{role}\" NOLOGIN"
+                )))
+                .await
+                .map_err(|e| e.to_string())?;
+                sqlx::query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1",
+                )
+                .bind(&role)
+                .execute(&mut conn)
+                .await
+                .map_err(|e| e.to_string())?;
+                conn.execute(sqlx::AssertSqlSafe(format!(
+                    "DROP ROLE IF EXISTS \"{role}\""
+                )))
+                .await
+                .map_err(|e| e.to_string())?;
+                conn.close().await.map_err(|e| e.to_string())
+            })
+        })
+        .join();
+        match done {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("suite login {} was not dropped: {e}", self.role),
+            Err(_) => eprintln!(
+                "suite login {} was not dropped: cleanup panicked",
+                self.role
+            ),
+        }
+    }
 }
 
 /// The fixture database's address (host, port) as the admin pool reaches it.
