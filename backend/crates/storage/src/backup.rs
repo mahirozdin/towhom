@@ -18,8 +18,9 @@
 //!   backup is refused: its live sets would delete rows created in between.
 //! * **Deletion requests (P17.04).** The replay set also carries every `deletion_jobs` row: a request made after
 //!   the backup is inserted again (its original `requested_at`, so the 30-day deadline keeps counting) and a
-//!   restored open request takes the newer state, so a restore never loses an erase a user asked for. The erase
-//!   itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
+//!   restored open request takes the newer state, so a restore never loses an erase a user asked for. A user's
+//!   request in an organization the restore lacks moves into one the user still belongs to (personal first). The
+//!   erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
 //!   sets above.
 //! * **Encryption.** A 256-bit operator key that never enters the database ([`BackupKey`], hex in a 0600 file).
 //!   The file is a 48-byte header (magic, format version, kind, key ID = HMAC of the key, random 16-byte nonce
@@ -1596,9 +1597,27 @@ async fn apply_replay(
     apply_requests(conn, &r.requests, report).await
 }
 
+/// SQL of the organization a carried deletion request is recorded in (`v.id`, `v.org`, `v.kind`, `v.target` in scope):
+/// its own organization when the restore has it; for a user erase whose organization the restore lacks (created
+/// after the backup) an organization the restored user still belongs to — their personal organization first, else
+/// their oldest membership — so the erase they asked for is never dropped with that organization (P17 review r1).
+/// `NULL` only when the restore holds nothing the request could apply to.
+macro_rules! request_home {
+    () => {
+        "CASE WHEN EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org) THEN v.org
+                WHEN v.kind = 'user' THEN (
+                    SELECT m.organization_id FROM memberships m JOIN organizations o ON o.id = m.organization_id
+                     WHERE m.user_id = v.target AND m.status <> 'removed' AND m.deleted_at IS NULL
+                       AND o.deleted_at IS NULL
+                     ORDER BY (o.kind = 'personal' AND m.role = 'owner') DESC, m.created_at, m.organization_id
+                     LIMIT 1)
+           END"
+    };
+}
+
 /// Carries deletion requests over (P17.04): a request the restored database lacks is inserted with its original
-/// times (skipped only when its organization is not in the restore either), and a restored open request takes
-/// the newer state. A requester the restore lacks is recorded as none.
+/// ID and times (into the organization `request_home!` picks; skipped only when there is none), and a restored
+/// open request takes the newer state. A requester the restore lacks is recorded as none.
 async fn apply_requests(
     conn: &mut PgConnection,
     requests: &[DeletionRequest],
@@ -1624,16 +1643,18 @@ async fn apply_requests(
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    report.requests_restored += sqlx::query(
+    report.requests_restored += sqlx::query(concat!(
         "INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, state,
                                     requested_at, completed_at)
-         SELECT v.id, v.org, u.id, v.kind, v.target, v.state, v.at::timestamptz, nullif(v.done, '')::timestamptz
+         SELECT v.id, h.org, u.id, v.kind, v.target, v.state, v.at::timestamptz, nullif(v.done, '')::timestamptz
            FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[], $5::text[]::uuid[],
                        $6::text[], $7::text[], $8::text[]) AS v(id, org, by, kind, target, state, at, done)
-           JOIN organizations o ON o.id = v.org
+           CROSS JOIN LATERAL (SELECT ",
+        request_home!(),
+        " AS org) h
            LEFT JOIN users u ON u.id = nullif(v.by, '')::uuid
-          WHERE NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)",
-    )
+          WHERE h.org IS NOT NULL AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)"
+    ))
     .bind(&ids)
     .bind(col(|r| &r.organization_id))
     .bind(col(|r| &r.requested_by))
@@ -1732,18 +1753,23 @@ pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupE
     }
     if !r.requests.is_empty() {
         let ids: Vec<String> = r.requests.iter().map(|q| q.id.clone()).collect();
-        let orgs: Vec<String> = r
-            .requests
-            .iter()
-            .map(|q| q.organization_id.clone())
-            .collect();
-        let lost: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM unnest($1::text[]::uuid[], $2::text[]::uuid[]) AS v(id, org)
-              WHERE EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org)
-                AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)",
-        )
+        let col = |f: fn(&DeletionRequest) -> &String| -> Vec<String> {
+            r.requests.iter().map(|q| f(q).clone()).collect()
+        };
+        // The same home rule as the restore: a request is lost when the restore holds something it applies to.
+        let lost: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*)
+               FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]::uuid[])
+                    AS v(id, org, kind, target)
+              WHERE (",
+            request_home!(),
+            ") IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)"
+        ))
         .bind(&ids)
-        .bind(&orgs)
+        .bind(col(|q| &q.organization_id))
+        .bind(col(|q| &q.target_kind))
+        .bind(col(|q| &q.target_id))
         .fetch_one(&mut *tx)
         .await?;
         if lost > 0 {

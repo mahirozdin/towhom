@@ -37,6 +37,9 @@ const USER_A: &str = "01900000-0000-7000-8000-00000000a001";
 const PERSONAL_ORG: &str = "01900000-0000-7000-8000-00000000b001";
 const SEEDED_JOB: &str = "01900000-0000-7000-8000-0000000b001c";
 const NEW_JOB: &str = "01900000-0000-7000-8000-0000001b0005";
+const NEW_TEAM_ORG: &str = "01900000-0000-7000-8000-0000001b0006";
+const TEAM_JOB_A: &str = "01900000-0000-7000-8000-0000001b0007";
+const TEAM_JOB_B: &str = "01900000-0000-7000-8000-0000001b0008";
 
 async fn seeded(server: &TestServer) -> PgPool {
     let seeds =
@@ -481,6 +484,101 @@ async fn deletion_requests_survive_a_restore() {
         at(&source).await,
         "the 30-day deadline keeps counting from the original request"
     );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
+/// P17 review r1: a user who asks for deletion in the context of an organization created after the backup still
+/// exists after the restore, but that organization does not. The erase request must not be dropped with it: it is
+/// carried into an organization the restored user belongs to (their personal organization first, else their oldest
+/// membership) with its original ID and time, and `verify` counts such a request as lost when it is missing.
+#[tokio::test]
+async fn a_deletion_request_of_an_organization_the_backup_lacks_is_not_lost() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+
+    // After the backup: a new team with users A and B in it; both ask for deletion in that team's context.
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO organizations (id, kind, name, data_region) VALUES ('{NEW_TEAM_ORG}', 'company', 'New', 'eu');
+             INSERT INTO memberships (id, organization_id, user_id, role) VALUES
+                 ('01900000-0000-7000-8000-0000001b0009', '{NEW_TEAM_ORG}', '{USER_A}', 'owner'),
+                 ('01900000-0000-7000-8000-0000001b000a', '{NEW_TEAM_ORG}', '{USER_B}', 'member');
+             INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, requested_at)
+             VALUES ('{TEAM_JOB_A}', '{NEW_TEAM_ORG}', '{USER_A}', 'user', '{USER_A}', now() - interval '3 days'),
+                    ('{TEAM_JOB_B}', '{NEW_TEAM_ORG}', '{USER_B}', 'user', '{USER_B}', now() - interval '2 days');"
+        )))
+        .await
+        .expect("team and requests after the backup");
+    let replay =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+
+    let bare = server.fresh_db().await.expect("bare");
+    backup::restore(&bare, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    let failures = backup::verify(&bare, &replay).await.expect("verify");
+    assert!(
+        failures
+            .iter()
+            .any(|f| f == "deletion_jobs: 2 deletion requests are lost"),
+        "verify counts both requests of the missing organization as lost: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM organizations WHERE id = '{NEW_TEAM_ORG}'")
+        )
+        .await,
+        "the new organization is not in the restore"
+    );
+    assert_eq!(report.requests_restored, 2, "{report}");
+    for (job, user, org) in [
+        (TEAM_JOB_A, USER_A, PERSONAL_ORG),
+        (TEAM_JOB_B, USER_B, ORG),
+    ] {
+        assert!(
+            exists(
+                &restored,
+                &format!(
+                    "SELECT 1 FROM deletion_jobs WHERE id = '{job}' AND state = 'requested'
+                        AND organization_id = '{org}' AND requested_by = '{user}'
+                        AND target_kind = 'user' AND target_id = '{user}'"
+                )
+            )
+            .await,
+            "the request of {user} is carried into an organization they belong to"
+        );
+        let at = format!("SELECT requested_at::text FROM deletion_jobs WHERE id = '{job}'");
+        let (before, after): (String, String) = (
+            sqlx::query_scalar(AssertSqlSafe(at.clone()))
+                .fetch_one(&source)
+                .await
+                .expect("source requested_at"),
+            sqlx::query_scalar(AssertSqlSafe(at))
+                .fetch_one(&restored)
+                .await
+                .expect("restored requested_at"),
+        );
+        assert_eq!(
+            before, after,
+            "the deadline keeps counting from the original request"
+        );
+    }
     assert_eq!(
         backup::verify(&restored, &replay).await.expect("verify"),
         Vec::<String>::new()
