@@ -13,7 +13,11 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
 * the test identity provider (`idp.mjs`, run here with Node) behaves as an OpenID Connect provider the backend accepts:
   a wrong client or redirect URI is refused without a redirect; the code is single-use and bound to the PKCE S256
   verifier; the ID token is ES256 over the JWKS key with iss, aud, nonce, sub, exp and iat;
-* verify:smoke runs the e2e (infra/smoke/run.sh calls e2e/run.sh) and the default Playwright run leaves its spec out.
+* verify:smoke runs the e2e (infra/smoke/run.sh calls e2e/run.sh) and the default Playwright run leaves its spec out;
+* the teardown never reaches an existing deployment (P16.23): run.sh, driven here with a recording fake `docker`,
+  refuses a SELFHOST_PROJECT that is not the smoke's own name (e.g. `towhom`) and a project that already has
+  containers, volumes or networks, both before it starts anything and without running `down`; its own fresh
+  project is still torn down with `down -v`.
 """
 
 import base64
@@ -233,6 +237,67 @@ def test_smoke_runs_the_e2e_and_the_default_run_skips_it():
     assert 0 <= export < run.find('python3 "$COMPOSE_DIR/check-config.py"'), 'run.sh must export TOWHOM_CORS_ORIGINS before check-config.py'
 
 
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+# records every call; answers the ownership probes (`--filter label=com.docker.compose.project=…`) from FAKE_EXISTING
+echo "$*" >>"$FAKE_DOCKER_LOG"
+case " $* " in
+  *" --filter "*) [ -n "${FAKE_EXISTING:-}" ] && echo "$FAKE_EXISTING" ;;
+esac
+exit 0
+"""
+
+
+def run_with_fake_docker(tmp, project, existing=''):
+    bindir = os.path.join(tmp, 'bin')
+    os.makedirs(bindir, exist_ok=True)
+    fake = os.path.join(bindir, 'docker')
+    with open(fake, 'w') as f:
+        f.write(FAKE_DOCKER)
+    os.chmod(fake, 0o755)
+    log = os.path.join(tmp, 'docker.log')
+    open(log, 'w').close()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('TOWHOM_', 'SELFHOST_'))}
+    env.update({'PATH': bindir + os.pathsep + env.get('PATH', ''), 'FAKE_DOCKER_LOG': log, 'FAKE_EXISTING': existing,
+                'SELFHOST_SKIP_BUILD': '1', 'TMPDIR': tmp})
+    if project is not None:
+        env['SELFHOST_PROJECT'] = project
+    r = subprocess.run(['bash', os.path.join(E2E, 'run.sh')], env=env, capture_output=True, text=True, timeout=180)
+    calls = open(log).read().splitlines()
+    return r, calls
+
+
+def downs(calls):
+    return [c for c in calls if re.search(r'(^| )down( |$)', c)]
+
+
+def test_teardown_never_deletes_an_existing_deployment():
+    # a live deployment's project name: refused before any docker call, and nothing is taken down
+    for name in ('towhom', 'prod', 'towhom-selfhost-e2e-../x', 'towhom-selfhost-e2e-X'):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = run_with_fake_docker(tmp, name)
+            out = r.stdout + r.stderr
+            assert r.returncode != 0, (name, out)
+            assert 'SELFHOST_PROJECT' in out, (name, out)
+            assert calls == [], (name, calls)
+    # the smoke's own name, but the project already exists (a leftover or a concurrent run): refused, no down
+    for project in (None, 'towhom-selfhost-e2e-ci2'):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = run_with_fake_docker(tmp, project, existing='0123456789ab')
+            out = r.stdout + r.stderr
+            assert r.returncode != 0, out
+            assert 'already exists' in out, out
+            assert downs(calls) == [], calls
+            assert not [c for c in calls if ' up ' in f' {c} '], calls
+    # a fresh project of its own: the run (failing here at the fake bootstrap code) still tears it down with down -v
+    with tempfile.TemporaryDirectory() as tmp:
+        r, calls = run_with_fake_docker(tmp, None)
+        out = r.stdout + r.stderr
+        assert r.returncode != 0, out
+        d = downs(calls)
+        assert len(d) == 1 and '-p towhom-selfhost-e2e ' in f'{d[0]} ' and ' down -v' in d[0], calls
+        assert set(os.listdir(tmp)) == {'bin', 'docker.log'}, os.listdir(tmp)  # its scratch directory is removed
+
+
 def main():
     if subprocess.run(['docker', 'compose', 'version'], capture_output=True).returncode != 0:
         print('FAIL test_selfhost_e2e: Docker Compose is required (docker compose version failed)')
@@ -240,6 +305,7 @@ def main():
     test_overlay_configures_the_production_services()
     test_identity_provider_issues_verifiable_tokens()
     test_smoke_runs_the_e2e_and_the_default_run_skips_it()
+    test_teardown_never_deletes_an_existing_deployment()
     print('self-host e2e wiring tests passed')
 
 

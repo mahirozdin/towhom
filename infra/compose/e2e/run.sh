@@ -7,6 +7,12 @@
 #   SELFHOST_SKIP_BUILD=1 bash infra/compose/e2e/run.sh  # reuse towhom-*:local (or TOWHOM_*_IMAGE)
 #   SELFHOST_KEEP_IMAGES=1 …                           # keep the images it built
 #   SELFHOST_ARTIFACTS=<dir> …                         # keep Playwright output and service logs of a failed run
+#   SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix> …    # another compose project name (default towhom-selfhost-e2e)
+#
+# The teardown is `down -v` (containers and volumes), so it only ever touches a project this run created (P16.23):
+# SELFHOST_PROJECT must be the smoke's own name (towhom-selfhost-e2e or towhom-selfhost-e2e-<lowercase suffix>), and a
+# project that already has containers, volumes or networks (a live deployment, a leftover, a concurrent run) is refused
+# before anything starts and is never taken down.
 #
 # Flow: a throwaway test CA with leaf certificates for the identity provider (idp.towhom.test, localhost) and the mail server
 # (mail.towhom.test) → fresh secrets (init-secrets.sh) → settings checked (check-config.py) → `compose up --wait` of
@@ -14,7 +20,7 @@
 # (provision.py: certificate, users alice and bob, one seeded message) → the one-time admin bootstrap code read from
 # the migrate log (P16.10) → Playwright (apps/client/playwright.selfhost.config.ts, e2e/selfhost.spec.ts): the official
 # web client the api serves and the Electron shell sign in, connect Stalwart, read the seeded message and send one each
-# → both sent messages are found in alice's INBOX over IMAPS (provision.py find). Always `down -v`. Exit 0 = passed.
+# → both sent messages are found in alice's INBOX over IMAPS (provision.py find). Always `down -v` of its own project. Exit 0 = passed.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -22,6 +28,21 @@ COMPOSE_DIR=$(cd "$HERE/.." && pwd)
 ROOT=$(cd "$COMPOSE_DIR/../.." && pwd)
 CLIENT="$ROOT/apps/client"
 PROJECT=${SELFHOST_PROJECT:-towhom-selfhost-e2e}
+if ! [[ "$PROJECT" =~ ^towhom-selfhost-e2e(-[a-z0-9][a-z0-9_-]*)?$ ]]; then
+  echo "FAIL selfhost-e2e — SELFHOST_PROJECT=$PROJECT is not the smoke's own project name" \
+    "(towhom-selfhost-e2e or towhom-selfhost-e2e-<suffix>); refusing, its teardown would delete that project's volumes" >&2
+  exit 2
+fi
+for kind in ps volume network; do
+  case $kind in ps) probe=(ps -aq) ;; *) probe=("$kind" ls -q) ;; esac
+  found=$(docker "${probe[@]}" --filter "label=com.docker.compose.project=$PROJECT") ||
+    { echo "FAIL selfhost-e2e — could not list Docker ${kind/ps/container}s (is Docker running?)" >&2; exit 2; }
+  if [ -n "$found" ]; then
+    echo "FAIL selfhost-e2e — compose project $PROJECT already exists (${kind/ps/container}s found); refusing to run" \
+      "and tear it down. If it is a leftover of an earlier run: docker compose -p $PROJECT down -v" >&2
+    exit 2
+  fi
+done
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/towhom-selfhost.XXXXXX")
 export TOWHOM_SECRETS_DIR="$scratch/secrets"
 export TOWHOM_E2E_DIR="$scratch/pki"

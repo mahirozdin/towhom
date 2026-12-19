@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-19 — P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-19 — P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -101,7 +101,9 @@ list, open, search and scroll frame on the four surfaces, one worker; a median o
 calibration) or a missing baseline fails, the p95 against the [TARGET] budget is recorded (enforced only with `PERF_ENFORCE_BUDGET=1`); this step
 takes about 17 minutes (seeding 100k messages per surface). Since P16.04 it ends with the fresh self-host e2e
 ([infra/compose/e2e/run.sh](../../infra/compose/e2e/run.sh), Docker; builds the three images unless
-`SELFHOST_SKIP_BUILD=1`, removes what it built, always `down -v`): the production compose from scratch plus a test
+`SELFHOST_SKIP_BUILD=1`, removes what it built, always `down -v` of its own compose project only: since P16.23 a
+`SELFHOST_PROJECT` other than `towhom-selfhost-e2e[-<suffix>]` or a project that already has containers, volumes or
+networks is refused before anything starts, so the teardown never reaches an existing deployment): the production compose from scratch plus a test
 identity provider and a provisioned Stalwart; the official web client (Chromium) and the Electron shell
 (`apps/client/playwright.selfhost.config.ts`, [e2e/selfhost.spec.ts](../../apps/client/e2e/selfhost.spec.ts)) sign in —
 the first with the `TOWHOM_BOOTSTRAP_CODE` migrate printed, Electron through the `towhom://auth/callback` deep link
