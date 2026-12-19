@@ -6,7 +6,8 @@
 // send (sync/drafts.ts) brings the provider copy up to date later.
 //   * The first save creates the provider draft under the local draft ID; later saves update it from the revision this
 //     composer last saw. A create that finds the draft already at the backend (a reopened draft) continues from the
-//     backend's revision.
+//     backend's revision; a conflict on the first attachment upload after this composer's own create is reported as
+//     `conflict`, never written over (P12.30).
 //   * An update refused as stale means the draft changed elsewhere (another device): autosave stops and reports
 //     `conflict`, it never overwrites that copy (sync-send rule: draft conflicts keep both and ask). A draft held by a
 //     send reports `held`.
@@ -100,17 +101,28 @@ export async function autosaveProviderDraft(
   };
   try {
     if (revision === null) {
+      let created: Draft | null = null;
       try {
-        const created = await api.createDraft({
+        created = await api.createDraft({
           ...org, idempotencyKey: key(),
           body: {
             draft_id: draft.draftId, account_id: draft.accountId, content: content(draft), ...original(draft),
             ...attachmentsField(draft, null),
           },
         });
-        return await saved(null, created);
       } catch (e) {
         if (!conflict(e)) throw e;
+      }
+      if (created) {
+        // Only a create refused because the draft already exists continues from the backend's revision. A 409 from the
+        // first attachment upload means another editor saved after this create: report it, never write over it (P12.30).
+        try {
+          return await saved(null, created);
+        } catch (e) {
+          if (!conflict(e)) throw e;
+          const now = await api.getDraft({ ...org, draftId: draft.draftId });
+          return { ...reached, outcome: now.held ? 'held' : 'conflict' };
+        }
       }
       const existing = await api.getDraft({ ...org, draftId: draft.draftId });
       if (existing.held) return { outcome: 'held', revision: existing.revision };
