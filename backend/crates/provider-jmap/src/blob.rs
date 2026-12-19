@@ -33,16 +33,23 @@ fn valid_media_type(t: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
+/// The end (exclusive, through the empty line) of the header block in `bytes`, searching from `from`.
+fn header_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let tail = &bytes[from..];
+    let crlf = tail
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4);
+    let lf = tail.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
+    match (crlf, lf) {
+        (Some(a), Some(b)) => Some(from + a.min(b)),
+        (a, b) => a.or(b).map(|i| from + i),
+    }
+}
+
 impl<R: Resolve> JmapClient<R> {
-    /// Streams blob `blob_id` into `sink`, refusing more than `max_bytes` ([`JmapError::ResponseTooLarge`];
-    /// the sink then holds a prefix the caller must discard). Returns the number of bytes written.
-    pub async fn download_blob<W: AsyncWrite + Unpin>(
-        &self,
-        blob_id: &str,
-        media_type: &str,
-        max_bytes: u64,
-        sink: &mut W,
-    ) -> Result<u64> {
+    /// Starts the download of blob `blob_id` (status 200 checked; the body is not read yet).
+    async fn open_download(&self, blob_id: &str, media_type: &str) -> Result<http::Response> {
         if !valid_id(blob_id) || !valid_media_type(media_type) {
             return Err(JmapError::InvalidRequest);
         }
@@ -56,7 +63,7 @@ impl<R: Resolve> JmapClient<R> {
             ],
         );
         let url = self.guarded(&url).await?;
-        let mut resp = {
+        let resp = {
             let _permit = self
                 .requests
                 .acquire()
@@ -75,6 +82,19 @@ impl<R: Resolve> JmapClient<R> {
         if resp.status != 200 {
             return Err(http::status_error(&resp));
         }
+        Ok(resp)
+    }
+
+    /// Streams blob `blob_id` into `sink`, refusing more than `max_bytes` ([`JmapError::ResponseTooLarge`];
+    /// the sink then holds a prefix the caller must discard). Returns the number of bytes written.
+    pub async fn download_blob<W: AsyncWrite + Unpin>(
+        &self,
+        blob_id: &str,
+        media_type: &str,
+        max_bytes: u64,
+        sink: &mut W,
+    ) -> Result<u64> {
+        let mut resp = self.open_download(blob_id, media_type).await?;
         if resp.declared_over(max_bytes) {
             return Err(JmapError::ResponseTooLarge);
         }
@@ -88,6 +108,33 @@ impl<R: Resolve> JmapClient<R> {
         }
         sink.flush().await.map_err(|_| JmapError::Io)?;
         Ok(written)
+    }
+
+    /// The header block of message blob `blob_id` (P16 review r1): reads only until the first empty line (CRLF or
+    /// bare LF) and returns the bytes through it; the rest of the blob is never read. A blob that ends first is
+    /// returned whole; a header block longer than `max_header_bytes` is [`JmapError::ResponseTooLarge`].
+    pub async fn download_blob_head(
+        &self,
+        blob_id: &str,
+        media_type: &str,
+        max_header_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        let mut resp = self.open_download(blob_id, media_type).await?;
+        let max = usize::try_from(max_header_bytes).unwrap_or(usize::MAX);
+        let mut head: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp.chunk(self.limits.stream_idle_timeout).await? {
+            // a terminator may straddle the chunk boundary
+            let from = head.len().saturating_sub(3);
+            head.extend_from_slice(&chunk);
+            if let Some(end) = header_end(&head, from) {
+                head.truncate(end);
+                return Ok(head);
+            }
+            if head.len() > max {
+                return Err(JmapError::ResponseTooLarge);
+            }
+        }
+        Ok(head)
     }
 
     /// Uploads `data` as one blob of `media_type`.
@@ -138,5 +185,19 @@ impl<R: Resolve> JmapClient<R> {
                 .unwrap_or(media_type)
                 .to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_end;
+
+    #[test]
+    fn the_header_block_ends_at_the_first_empty_line() {
+        assert_eq!(header_end(b"A: 1\r\n\r\nbody", 0), Some(8));
+        assert_eq!(header_end(b"A: 1\n\nbody\r\n\r\n", 0), Some(6));
+        assert_eq!(header_end(b"A: 1\r\nB: 2\r\n", 0), None);
+        // a terminator straddling chunks: searched from the end of the earlier chunk ("A: 1\r\n\r") minus three
+        assert_eq!(header_end(b"A: 1\r\n\r\n", 7 - 3), Some(8));
     }
 }

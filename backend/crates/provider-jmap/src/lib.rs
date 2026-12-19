@@ -37,7 +37,7 @@ pub mod mail;
 pub mod push;
 pub mod session;
 
-pub use adapter::{JmapAdapter, ListedMailbox};
+pub use adapter::{JmapAdapter, ListedMailbox, MAX_HEADER_BYTES, MAX_MESSAGE_BYTES};
 pub use blob::UploadedBlob;
 pub use client::{Invocation, JmapClient, MethodResponse, response_for};
 pub use error::{JmapError, MethodErrorType, Result};

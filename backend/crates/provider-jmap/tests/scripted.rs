@@ -1233,3 +1233,72 @@ async fn a_retried_submission_after_a_lost_response_delivers_once() {
         );
     }
 }
+
+// P16 review r1 (P16-R3-4): a header-only fetch reads the blob only up to the end of its header block. A message
+// larger than the whole-message bound (`MAX_MESSAGE_BYTES`) still yields its headers, so one oversized message never
+// fails the envelope batch of its mailbox; a header block that never ends within the header bound is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn a_header_fetch_of_a_message_over_the_size_bound_reads_only_its_header_block() {
+    use provider_core::{AccountRef, FetchFields, ProviderAdapter, ProviderKey, ProviderRef};
+    use provider_jmap::{JmapAdapter, MAX_HEADER_BYTES, MAX_MESSAGE_BYTES};
+
+    let org: domain::id::OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let cert = cert();
+    let mib = vec![b'x'; 1 << 20];
+    let body_chunks = usize::try_from(MAX_MESSAGE_BYTES >> 20).unwrap() + 1;
+    let server = jmap_server(cert, json!({}), move |req| {
+        if req.path().starts_with("/jmap/download/") {
+            let head: &[u8] = if req.path().contains("/b-big/") {
+                b"From: Ali <ali@example.test>\r\nSubject: Big\r\n\r\n"
+            } else {
+                b"From: Ali <ali@example.test>\r\n"
+            };
+            let mut chunks = vec![(Duration::ZERO, head.to_vec())];
+            chunks.extend((0..body_chunks).map(|_| (Duration::ZERO, mib.clone())));
+            return Reply {
+                status: 200,
+                headers: vec![("Content-Type".into(), "message/rfc822".into())],
+                body: Body::Chunks { chunks, hold: false },
+                delay: Duration::ZERO,
+            };
+        }
+        let mut out = Vec::new();
+        for c in calls(req) {
+            let (name, args, id) = (c[0].as_str().unwrap(), &c[1], c[2].clone());
+            assert_eq!(name, "Email/get");
+            let e = args["ids"][0].as_str().unwrap().to_owned();
+            out.push(json!([name, {"accountId": "a1", "state": "s1", "notFound": [], "list": [{
+                "id": e, "blobId": format!("b-{e}"), "threadId": "t1", "mailboxIds": {"mb-in": true},
+                "keywords": {}, "size": MAX_MESSAGE_BYTES + 1024}]}, id]));
+        }
+        responses(out)
+    })
+    .await;
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    let at = |e: &str| {
+        ProviderRef::new(
+            acct,
+            ProviderKey::Jmap(domain::provider::JmapKey {
+                account: acct.account(),
+                email_id: domain::provider::OpaqueId::new(e).unwrap(),
+            }),
+        )
+    };
+    let head = adapter
+        .fetch_message(&at("big"), FetchFields::Headers)
+        .await
+        .expect("the header block of an oversized message");
+    assert_eq!(
+        head.raw(),
+        b"From: Ali <ali@example.test>\r\nSubject: Big\r\n\r\n"
+    );
+    // a header block without its end within the header bound is refused, not read to the message bound
+    const { assert!(MAX_HEADER_BYTES < MAX_MESSAGE_BYTES) };
+    assert!(
+        adapter
+            .fetch_message(&at("endless"), FetchFields::Headers)
+            .await
+            .is_err()
+    );
+}
