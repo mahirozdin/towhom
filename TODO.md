@@ -25,7 +25,7 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.21–P10.23, P10.12–P10.14 bilinen sorun |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.25–P12.27 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.25, P12.28, P12.29 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.25–P14.29 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
@@ -424,6 +424,8 @@ P11 surfaces Important and boxes.
 - [ ] **P12.25 — Keep the provider revision after a failed attachment upload.** `apps/client/src/composer/autosave.ts:117`: `updateDraft` advances the server to revision 2, then `addDraftAttachment` fails (503/network) and the catch returns revision 1, so the next autosave sends base_revision 1, gets 409 and `Composer.tsx:825` stops provider autosave with a false conflict notice; return the advanced revision, with a test. Kaynak: P12 faz review.
 - [x] **P12.26 — Show and allow removing kept original attachments on a reopened forward draft.** `apps/client/src/features/mail/Composer.tsx:189`: a reopened draft (draft set, reply undefined) has no `originalFiles`, so `AttachmentControls` hides entries with `x.original` while they stay in `attachments` and are sent; list them with a remove control, with a test. Kaynak: P12 faz review.
 - [x] **P12.27 — Align the draft body cap with the inline-image limits.** `backend/crates/server-api/src/http.rs:118`: `MAX_DRAFT_BODY` is 4 MiB while `service::drafts` and `store/drafts.ts` allow about 12.8-17.5 MiB of base64 inline parts, so 16 inline PNGs (~250 KiB each) get 400 and the pending send fails permanently; raise the cap for draft routes or lower the inline limits, with a test. Kaynak: P12 faz review.
+- [ ] **P12.28 — Make the draft body cap tolerate JSON escaping of in-limit content.** `backend/crates/server-api/src/http.rs:122`: 50 inline images at 256 KiB plus 800 KiB of U+0001 in `body_text` fit the service's 1 MiB limit but expand to six bytes each in JSON and exceed the cap (400 malformed JSON); size the cap for worst-case escaping, with a test. Kaynak: P12 faz review.
+- [ ] **P12.29 — Update the REST transport summary's draft body cap.** `docs/api/rest.md:353` still gives the old 4 MiB draft cap while the Drafts and send section admits about 20.7 MiB; align it. Kaynak: P12 faz review.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
