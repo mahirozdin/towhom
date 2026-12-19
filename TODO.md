@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.32–P12.34 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.30–P14.32 |
+| P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.29–P16.31 |
 | P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.11–P17.21 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
