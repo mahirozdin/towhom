@@ -23,7 +23,7 @@
 | P7 | DONE | Providers: MIME, IMAP/SMTP | — |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.38 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.21–P10.23, P10.12–P10.14 bilinen sorun |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.28–P12.31 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
