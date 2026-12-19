@@ -7,8 +7,8 @@
 //! * **Opaque by default** ([`WakeUp`]): `{"v":1,"e":<event id>,"t":<kind>}` — `e` is 128 random bits (22
 //!   characters base64url) with no structure: not a message, thread or account ID; `t` is a [`PushKind`]. Nothing
 //!   else unless the user opted in to **previews** (consent purpose [`PREVIEWS_PURPOSE`], newest record wins) and
-//!   no enabled organization policy `notification_previews` refuses (`{"allowed": true}` or no policy; anything
-//!   else fails closed): then the sender's display name (or address) and the subject, cleaned of control characters
+//!   no enabled `notification_previews` policy that applies to the user refuses — organization-wide, aimed at the
+//!   user's membership or at a team they are in (`{"allowed": true}` or no policy; anything else fails closed): then the sender's display name (or address) and the subject, cleaned of control characters
 //!   and cut to
 //!   [`PREVIEW_SENDER_CHARS`] / [`PREVIEW_SUBJECT_CHARS`], ride along as `"p":{"f":…,"s":…}` so the lock screen can
 //!   show them. A preview that cannot be decrypted is left out (fail closed: opaque).
@@ -569,19 +569,34 @@ pub async fn previews_granted(
     Ok(status.as_deref() == Some("granted"))
 }
 
-/// Whether the organization lets previews through: no enabled organization policy of kind
-/// `notification_previews`, or every such policy says `{"allowed": true}` (anything else fails closed).
+/// Whether the policies that apply to `user` let previews through: no enabled `notification_previews` policy aimed
+/// at the whole organization, at `user`'s membership (scope `user`) or at a team that membership is in (scope
+/// `team`), or every such policy says `{"allowed": true}` (anything else fails closed; a narrower `true` never lifts
+/// a wider refusal).
 pub async fn previews_allowed_by_policy(
     conn: &mut PgConnection,
     organization: OrganizationId,
+    user: UserId,
 ) -> Result<bool, PushError> {
     let blocked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM policies
-                         WHERE organization_id = $1::uuid AND scope = 'organization'
-                           AND kind = 'notification_previews' AND enabled AND deleted_at IS NULL
-                           AND document -> 'allowed' IS DISTINCT FROM 'true'::jsonb)",
+        "SELECT EXISTS (SELECT 1 FROM policies p
+                         WHERE p.organization_id = $1::uuid
+                           AND p.kind = 'notification_previews' AND p.enabled AND p.deleted_at IS NULL
+                           AND p.document -> 'allowed' IS DISTINCT FROM 'true'::jsonb
+                           AND (p.scope = 'organization'
+                                OR (p.scope = 'user' AND EXISTS (
+                                        SELECT 1 FROM memberships m
+                                         WHERE m.id = p.membership_id AND m.organization_id = $1::uuid
+                                           AND m.user_id = $2::uuid))
+                                OR (p.scope = 'team' AND EXISTS (
+                                        SELECT 1 FROM team_members tm
+                                          JOIN memberships m ON m.id = tm.membership_id
+                                                            AND m.organization_id = tm.organization_id
+                                         WHERE tm.team_id = p.team_id AND tm.organization_id = $1::uuid
+                                           AND m.user_id = $2::uuid))))",
     )
     .bind(organization.to_string())
+    .bind(user.to_string())
     .fetch_one(&mut *conn)
     .await?;
     Ok(!blocked)
@@ -899,7 +914,7 @@ async fn still_current(
     let mut tx = tenancy::scoped(pool, organization, None).await?;
     let live = still_deliverable(&mut tx, organization, user, device, enc).await?;
     let previews = preview
-        && previews_allowed_by_policy(&mut tx, organization).await?
+        && previews_allowed_by_policy(&mut tx, organization, user).await?
         && previews_granted(&mut tx, organization, user).await?;
     tx.commit().await?;
     Ok((live, previews))
@@ -934,7 +949,6 @@ pub async fn dispatch(
         .bind(account.to_string())
         .fetch_all(&mut *tx)
         .await?;
-        let policy_allows = previews_allowed_by_policy(&mut tx, organization).await?;
         for (user, membership) in recipients {
             let user: UserId = parse(&user)?;
             let membership: MembershipId = parse(&membership)?;
@@ -962,7 +976,9 @@ pub async fn dispatch(
                 report.already_pushed += 1;
                 continue;
             }
-            let preview = if policy_allows && previews_granted(&mut tx, organization, user).await? {
+            let preview = if previews_allowed_by_policy(&mut tx, organization, user).await?
+                && previews_granted(&mut tx, organization, user).await?
+            {
                 load_preview(&mut tx, keys, message).await?
             } else {
                 None

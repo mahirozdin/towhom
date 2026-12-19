@@ -279,7 +279,8 @@ converge on one row: the later one reseals for the winner's row ID and replaces 
 per member whose own decision is `important` and who still holds a grant, to every live device of that member, with
 no client online (E07): `{"v":1,"e":<22-char base64url random ID>,"t":"mail"}` — the same `e` on every device of the
 user, at most once per user and message (`push_events`). With the user's `notification_previews` consent, unless an enabled
-organization policy `notification_previews` is not `{"allowed": true}`, the sender
+`notification_previews` policy that applies to the user (organization-wide, their membership or one of their teams;
+P14.31) is not `{"allowed": true}`, the sender
 (display name, else address) and subject, control characters removed and cut to 100 / 200 characters, are added
 (`"p":{"f","s"}`; APNs: `aps.alert` title/body). Envelopes: Web Push = that JSON (encrypted per RFC 8291 by the
 sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
