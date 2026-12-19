@@ -275,16 +275,49 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
     ))
 }
 
-/// The draft copy `a` already says what `b` asks for: the same To and Cc addresses (case-insensitive, in order), subject and
-/// plain text (line endings and trailing white space aside). Bcc is not compared: an approval keeps the copy's own.
+/// The draft copy `a` already says what `b` asks for: the same To and Cc addresses (case-insensitive, in order), subject
+/// (as the saved copy reads back, [`subject_text`]) and plain text (line endings and trailing white space aside). Bcc
+/// is not compared: an approval keeps the copy's own.
 pub(crate) fn same_text(a: &DraftContent, b: &DraftContent) -> bool {
     let list =
         |l: &[String]| -> Vec<String> { l.iter().map(|s| s.trim().to_lowercase()).collect() };
     let text = |t: &str| t.replace("\r\n", "\n").trim_end().to_owned();
     list(&a.to) == list(&b.to)
         && list(&a.cc) == list(&b.cc)
-        && a.subject == b.subject
+        && subject_text(&a.subject) == subject_text(&b.subject)
         && text(&a.body_text) == text(&b.body_text)
+}
+
+/// A subject as [`read_draft`] reads it back from a saved copy (P14 review r1, P14-R0-5): the composer turns control
+/// characters into spaces, and the parser keeps an unstructured header as single-spaced text without leading or
+/// trailing white space or byte-order marks, cut to [`mime::Limits::max_header_chars`] characters. The same request
+/// therefore compares equal to its own saved copy; idempotent on an already read subject.
+fn subject_text(subject: &str) -> String {
+    let max = mime::Limits::default().max_header_chars;
+    let mut out = String::with_capacity(subject.len());
+    let mut count = 0;
+    let mut pending_space = false;
+    for c in subject.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if c == '\u{feff}' {
+            continue;
+        }
+        let needed = usize::from(pending_space) + 1;
+        if count + needed > max {
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(c);
+        count += needed;
+    }
+    out
 }
 
 fn audit_err(_: audit::AuditError) -> ServiceError {
@@ -1103,5 +1136,32 @@ mod tests {
         let read = read_draft(&raw).expect("read").1;
         assert_eq!(read.bcc, vec!["gizli@örnek.test"]);
         assert_eq!(read.to, vec!["a@example.test"]);
+    }
+
+    /// P14 review r1 (P14-R0-5): a request is the same text as its own saved copy whatever white space, control
+    /// characters or byte-order marks its subject has, while a subject that differs in a visible character is not.
+    #[test]
+    fn a_request_matches_its_own_saved_copy_whatever_its_subject_spacing() {
+        for subject in [
+            "Re:  Rapor   ve  fatura",
+            "  Toplantı\tyarın  ",
+            "a\u{feff}b\u{7}c",
+            "Satır\r\nkırığı",
+            "",
+            &"ş ".repeat(1500),
+        ] {
+            let mut c = content();
+            c.subject = subject.to_owned();
+            let raw = crate::drafts::compose("a@example.test", &c, 0, "id3@example.test");
+            let read = read_draft(&raw).expect("read").1;
+            assert!(
+                same_text(&read, &c),
+                "{subject:?} read back as {:?}",
+                read.subject
+            );
+            let mut other = c.clone();
+            other.subject = format!("!{subject}");
+            assert!(!same_text(&read, &other), "{subject:?}");
+        }
     }
 }

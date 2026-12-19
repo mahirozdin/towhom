@@ -1443,14 +1443,17 @@ async fn a_retried_reply_resumes_at_the_approval_and_answers_the_same_result() {
     assert_eq!(f.count(approvals).await, 1);
 }
 
-/// P14 review r1 (P14-R0-4): a `mail.messages.reply` retry answers the earlier result only for the same
+/// P14 review r1 (P14-R0-4, P14-R0-5): a `mail.messages.reply` retry answers the earlier result only for the same
 /// arguments. Expected from docs/api/mcp.md (idempotency keys: changed arguments under a used key are `conflict`)
 /// — not from the implementation:
 ///
 /// * the same key, draft, account and content naming another readable message is `conflict`: no second approval,
-///   and the draft stays threaded to the first original.
+///   and the draft stays threaded to the first original;
+/// * an identical retry of a reply whose subject has runs of white space (which the saved MIME copy reads back
+///   collapsed) answers the same approval again, no second one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reply_retry_answers_only_the_same_arguments() {
+    const D2: &str = "01900000-0000-7000-8000-0000000fa005";
     const ANOTHER: &[u8] = b"From: Ali <ali@example.test>\r\nTo: team@example.test\r\nSubject: Fatura\r\nMessage-ID: <other-72@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFatura ekte.\r\n";
     let f = ApiFixture::start().await.expect("fixture");
     f.store_email(ORG_A, ACCT_A, FROM).await;
@@ -1524,4 +1527,48 @@ async fn a_reply_retry_answers_only_the_same_arguments() {
         .await,
     );
     assert_eq!(again["approval_id"], first["approval_id"], "{again}");
+
+    // P14-R0-5: an identical retry of a reply whose subject has runs of white space.
+    let spaced = "Re:  Rapor   ve  fatura";
+    let first = data(
+        &call(
+            &app,
+            full,
+            &replier,
+            "mail.messages.reply",
+            reply("rs-1", D2, MSG_A[0], spaced),
+        )
+        .await,
+    );
+    assert_eq!(first["status"], "pending", "{first}");
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rs-1", D2, MSG_A[0], spaced),
+    )
+    .await;
+    assert_ne!(r.body["result"]["isError"], true, "{}", r.body);
+    let again = data(&r);
+    for field in [
+        "approval_id",
+        "draft_revision",
+        "payload_hash",
+        "expires_at",
+    ] {
+        assert_eq!(again[field], first[field], "{field}: {again} vs {first}");
+    }
+    assert_eq!(f.count(approvals).await, 2);
+    // A retry with another subject is still not the same request.
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rs-1", D2, MSG_A[0], "Re: Rapor ve fatura?"),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "conflict", "{}", r.body);
+    assert_eq!(f.count(approvals).await, 2);
 }
