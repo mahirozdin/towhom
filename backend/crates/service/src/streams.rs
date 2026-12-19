@@ -83,6 +83,9 @@ pub trait StreamSource: Send + Sync {
         message: &'a ProviderRef,
         limits: &'a StreamLimits,
     ) -> StreamFuture<'a, Vec<u8>>;
+
+    /// The header block of `message`, transiently (P16.22: the envelope of a message too large to fetch whole).
+    fn open_headers<'a>(&'a self, message: &'a ProviderRef) -> StreamFuture<'a, Vec<u8>>;
 }
 
 /// The raw message, transiently, after the same size checks as the streams.
@@ -161,6 +164,16 @@ impl<A: ProviderAdapter + Send + Sync> StreamSource for AdapterStreams<A> {
         limits: &'a StreamLimits,
     ) -> StreamFuture<'a, Vec<u8>> {
         Box::pin(fetch_raw(&*self.adapter, message, limits))
+    }
+
+    fn open_headers<'a>(&'a self, message: &'a ProviderRef) -> StreamFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            let payload = self
+                .adapter
+                .fetch_message(message, FetchFields::Headers)
+                .await?;
+            Ok(payload.raw().to_vec())
+        })
     }
 }
 

@@ -1347,6 +1347,59 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/envelopes:
+    post:
+      operationId: getMessageEnvelopes
+      summary: The envelopes of up to 50 messages of one account, read transiently from the provider.
+      description: >-
+        P16.22 (ADR-0028). The production source of the message list's sender, subject, snippet and attachment
+        metadata: for each named live message of a granted account the backend fetches the message through the
+        account's adapter (the whole message when its stored size is at most 4 MiB, else the header block only) and
+        answers its decoded top-level headers (subject, Date, From, Sender, To, Cc, Bcc, Reply-To), a snippet of the
+        author's own text (quoted history and signature left out, whitespace collapsed, at most 200 characters) and
+        the attachment descriptors (as listAttachments). A header-only envelope has no snippet and no attachments
+        (not known). Nothing is stored, queued, logged or cached (I-06): the client seals the envelope into its own
+        store. 1 to 50 distinct message IDs per request; an unknown, deleted, foreign or unparseable message is
+        listed in `missing` (existence is never revealed). A provider failure fails the whole request (503,
+        retryable). Building envelopes changes nothing, so the Idempotency-Key is only checked for presence. An
+        ungranted or foreign account is not_found.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvelopeRequest'
+      responses:
+        '200':
+          description: The envelopes (never cached by the server).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}:
     get:
       operationId: getAttachment
@@ -7621,6 +7674,83 @@ components:
         inline:
           type: boolean
           description: 'Marked `Content-Disposition: inline`.'
+    EnvelopeRequest:
+      type: object
+      description: The messages whose envelopes are wanted (P16.22).
+      required: [message_ids]
+      properties:
+        message_ids:
+          type: array
+          description: 1 to 50 distinct message IDs of the account.
+          items:
+            type: string
+            format: uuid
+    MessageEnvelope:
+      type: object
+      description: >-
+        The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors,
+        transient (never stored by the backend, I-06). Email-derived and untrusted.
+      required: [message_id, from, sender, to, cc, bcc, reply_to]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+          description: Decoded subject; absent when the message has none.
+        sent_at:
+          type: string
+          format: date-time
+          description: The `Date` header, RFC 3339 UTC; absent when missing or out of range.
+        from:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        sender:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        cc:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        bcc:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        reply_to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        snippet:
+          type: string
+          description: >-
+            The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a
+            header-only envelope.
+        attachments:
+          type: array
+          description: Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).
+          items:
+            $ref: '#/components/schemas/AttachmentPart'
+    EnvelopeList:
+      type: object
+      description: Envelopes of the requested messages that could be built, and the IDs that could not (P16.22).
+      required: [envelopes, missing]
+      properties:
+        envelopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageEnvelope'
+        missing:
+          type: array
+          description: Requested IDs with no envelope (unknown, deleted, foreign, gone at the provider or unparseable).
+          items:
+            type: string
+            format: uuid
     AttachmentList:
       type: object
       description: The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).

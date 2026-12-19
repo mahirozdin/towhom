@@ -65,7 +65,8 @@
 
 ## P16.22
 
-- [ ] **P16.22 — Production source of message envelopes.** No production path fills sender, subject, snippet and attachment metadata of synced messages: snapshot/changes carry none (I-06) and only e2e harnesses call `putEnvelope` (`apps/client/src/store/host.ts:12`), so the shipped app lists every message as "(unknown sender)" / "(no subject)" and search/explorer have nothing to index (seen in the P16.04 e2e); choose the source (transient provider header fetch through the backend vs. the field-encrypted `subject_enc` / participants) in an ADR and wire it, with tests. Kaynak: P16.04 (2026-12-18). Kritik yol.
+- [x] **P16.22 — Production source of message envelopes.** No production path fills sender, subject, snippet and attachment metadata of synced messages: snapshot/changes carry none (I-06) and only e2e harnesses call `putEnvelope` (`apps/client/src/store/host.ts:12`), so the shipped app lists every message as "(unknown sender)" / "(no subject)" and search/explorer have nothing to index (seen in the P16.04 e2e); choose the source (transient provider header fetch through the backend vs. the field-encrypted `subject_enc` / participants) in an ADR and wire it, with tests. Kaynak: P16.04 (2026-12-18). Kritik yol.
+- Done (2026-12-19): [ADR-0028](../adr/0028-message-envelopes-transient-fetch.md) — transient provider fetch, nothing stored. `POST /v1/accounts/{id}/envelopes` (`getMessageEnvelopes`, `service::envelopes`: 1–50 IDs, whole message ≤ 4 MiB else header block, snippet of the author's own text ≤ 200 chars, attachment descriptors, `missing` for invisible IDs, agents `mail:body`); client `src/sync/envelopes.ts` fills missing envelopes newest first after every successful runtime run (`LocalStore.listMissingEnvelopes`, `putEnvelope`). Tests: `backend/crates/server-api/tests/envelopes.rs`, `apps/client/tests/envelopes.test.ts`; `apps/client/e2e/selfhost.spec.ts` now asserts real subjects.
 
 ## P16.04
 

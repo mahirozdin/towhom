@@ -2927,6 +2927,53 @@ pub struct AttachmentPart {
     pub inline: bool,
 }
 
+/// The messages whose envelopes are wanted (P16.22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvelopeRequest {
+    /// 1 to 50 distinct message IDs of the account.
+    pub message_ids: Vec<String>,
+}
+
+/// The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageEnvelope {
+    /// `message_id`
+    pub message_id: String,
+    /// Decoded subject; absent when the message has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The `Date` header, RFC 3339 UTC; absent when missing or out of range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
+    /// `from`
+    pub from: Vec<ContextParticipant>,
+    /// `sender`
+    pub sender: Vec<ContextParticipant>,
+    /// `to`
+    pub to: Vec<ContextParticipant>,
+    /// `cc`
+    pub cc: Vec<ContextParticipant>,
+    /// `bcc`
+    pub bcc: Vec<ContextParticipant>,
+    /// `reply_to`
+    pub reply_to: Vec<ContextParticipant>,
+    /// The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<AttachmentPart>>,
+}
+
+/// Envelopes of the requested messages that could be built, and the IDs that could not (P16.22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvelopeList {
+    /// `envelopes`
+    pub envelopes: Vec<MessageEnvelope>,
+    /// Requested IDs with no envelope (unknown, deleted, foreign, gone at the provider or unparseable).
+    pub missing: Vec<String>,
+}
+
 /// The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttachmentList {
@@ -5108,6 +5155,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "getMessageEnvelopes",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/envelopes",
+        scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
         id: "getAttachment",
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
@@ -6638,6 +6692,37 @@ pub fn list_attachments_request(
 
 /// Decodes the response of [`list_attachments_request`].
 pub fn list_attachments_decode(response: &Response<'_>) -> Result<AttachmentList, ClientError> {
+    decode(response)
+}
+
+/// The envelopes of up to 50 messages of one account, read transiently from the provider. `POST /v1/accounts/{account_id}/envelopes` · scope `mail:body`.
+pub fn get_message_envelopes_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &EnvelopeRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/accounts/{}/envelopes", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_message_envelopes_request`].
+pub fn get_message_envelopes_decode(response: &Response<'_>) -> Result<EnvelopeList, ClientError> {
     decode(response)
 }
 

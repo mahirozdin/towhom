@@ -341,6 +341,25 @@ export class LocalStore {
   }
 
   /**
+   * Messages of `accountId` that have no envelope yet, newest first (P16.22: the envelope filler asks the backend for
+   * them after each sync), skipping `exclude` (IDs the backend already said it has no envelope for).
+   */
+  listMissingEnvelopes(accountId: string, limit = 50, exclude: readonly string[] = []): Promise<string[]> {
+    return this.serial(() => {
+      const skip = new Set(exclude);
+      const out: string[] = [];
+      const rows = this.db.selectArrays(
+        'SELECT message_id FROM messages WHERE account_id = ? AND envelope IS NULL ORDER BY received_at DESC, id DESC LIMIT ?',
+        [accountId, Math.max(0, limit) + skip.size]);
+      for (const [mid] of rows) {
+        const id = String(mid);
+        if (!skip.has(id) && out.length < limit) out.push(id);
+      }
+      return out;
+    });
+  }
+
+  /**
    * Caches a message body (plain text for search and offline reading); re-indexes the message. A message outside its
    * mailbox's offline scope (P11.09) is not kept: the body was shown, but this device does not hold it (returns false).
    */

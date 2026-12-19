@@ -3369,6 +3369,74 @@ async fn list_attachments(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `POST /v1/accounts/{account_id}/envelopes` (P16.22, ADR-0028): envelopes of up to 50 messages, read transiently.
+async fn message_envelopes(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::EnvelopeRequest>, JsonRejection>,
+) -> Reply<Json<wire::EnvelopeList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let messages = body
+            .message_ids
+            .iter()
+            .map(|m| {
+                m.parse::<MessageId>()
+                    .map_err(|_| ServiceError::BadRequest("message_ids must hold IDs"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let found = state
+            .service
+            .message_envelopes(&c, account, &messages)
+            .await?;
+        let people = |list: Vec<service::envelopes::EnvelopeAddress>| {
+            list.into_iter()
+                .map(|a| wire::ContextParticipant {
+                    name: a.name,
+                    address: a.address,
+                })
+                .collect()
+        };
+        Ok::<_, ServiceError>(wire::EnvelopeList {
+            envelopes: found
+                .envelopes
+                .into_iter()
+                .map(|e| wire::MessageEnvelope {
+                    message_id: e.message.to_string(),
+                    subject: e.subject,
+                    sent_at: e.sent_at,
+                    from: people(e.from),
+                    sender: people(e.sender),
+                    to: people(e.to),
+                    cc: people(e.cc),
+                    bcc: people(e.bcc),
+                    reply_to: people(e.reply_to),
+                    snippet: e.snippet,
+                    attachments: e.attachments.map(|parts| {
+                        parts
+                            .into_iter()
+                            .map(|p| wire::AttachmentPart {
+                                part_id: p.part_id,
+                                filename: p.filename,
+                                content_type: p.content_type,
+                                size: i64::try_from(p.size).unwrap_or(i64::MAX),
+                                inline: p.inline,
+                            })
+                            .collect()
+                    }),
+                })
+                .collect(),
+            missing: found.missing.iter().map(ToString::to_string).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn remote_image(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -4598,6 +4666,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/attachments",
             get(list_attachments),
+        )
+        .route(
+            "/v1/accounts/{account_id}/envelopes",
+            post(message_envelopes),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}",

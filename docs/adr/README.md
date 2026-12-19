@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-13 — P12.09
+> Last updated: 2026-12-19 — P16.22
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -39,6 +39,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0025 | [The Smart box group follows the decision model's taxonomy v1](0025-smart-group-follows-taxonomy-v1.md) | Accepted | Smart boxes = the eleven taxonomy v1 categories (incident, support, legal included; no Travel / Automated Notifications box), categories only from a measured `category_at` cut-off, the user's category correction final (owner decision KR41) | — |
 | 0026 | [Membership invitations by product user ID](0026-membership-invitations-by-product-user-id.md) | Accepted | Owners/admins invite by product user ID; the membership stays `invited` (grants nothing) until the invitee accepts through a check on their own rows; role change and removal by status; every step audited (owner decision KR40) | — |
 | 0027 | [From aliases — JMAP identities live, IMAP/SMTP aliases declared and verified once](0027-from-aliases-store-and-verification.md) | Accepted | JMAP `Identity/get` read live and usable at once; IMAP/SMTP aliases stored field-encrypted in `sender_aliases` and verified by one human-triggered test submission; a draft's `from` must be a usable address (owner decision KR39) | — |
+| 0028 | [Message envelopes — fetched transiently through the backend, sealed on the client](0028-message-envelopes-transient-fetch.md) | Accepted | `POST /v1/accounts/{id}/envelopes` reads headers, a snippet and attachment descriptors from the provider transiently (whole message ≤ 4 MiB, else headers); nothing stored; the client fills missing envelopes after each sync and seals them (P16.22) | — |
 
 ## Blueprint numbering
 

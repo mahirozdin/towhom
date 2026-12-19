@@ -489,6 +489,16 @@ fn request_for(
         }
         // P14.20: the attachment descriptors of a message.
         "listAttachments" => wire::list_attachments_request(account, MSG_A[0], None, org),
+        // P16.22: the envelopes of messages of the account.
+        "getMessageEnvelopes" => wire::get_message_envelopes_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::EnvelopeRequest {
+                message_ids: vec![MSG_A[0].to_owned()],
+            },
+        ),
         "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),
         "unsubscribeMessage" => {
             wire::unsubscribe_message_request(account, MSG_A[0], key, None, org)
@@ -1839,6 +1849,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getMessageBody"
                 | "getAttachment"
                 | "listAttachments"
+                | "getMessageEnvelopes"
                 | "getRemoteImage"
                 | "unsubscribeMessage"
                 | "createDraft"

@@ -34,6 +34,7 @@ import { profileKey } from '../store/profile';
 import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import type { DraftApi } from '../sync/drafts';
+import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
 import type { OutboxApi } from '../sync/outbox';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
@@ -45,7 +46,7 @@ export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOu
   call(method: 'upsertAccount', account: AccountSummary): Promise<void>;
 };
 
-export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
+export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
 
 export interface MailRuntimesOptions {
   api: MailRuntimeApi;

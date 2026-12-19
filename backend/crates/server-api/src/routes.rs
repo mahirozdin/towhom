@@ -120,6 +120,12 @@ pub const ROUTES: &[Declared] = &[
         id: "listAttachments",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P16.22: envelopes read mail like a stream (any scope on the account; agents need `mail:body`, the contract
+    // scope).
+    Declared {
+        id: "getMessageEnvelopes",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P8.20: the image proxy reads mail like a stream (any scope); one-click unsubscribe acts for the mailbox
     // owner at the list, so the service also needs a live `manage` grant on the account.
     Declared {

@@ -1186,6 +1186,38 @@ export interface AttachmentPart {
   inline: boolean;
 }
 
+/** The messages whose envelopes are wanted (P16.22). */
+export interface EnvelopeRequest {
+  /** 1 to 50 distinct message IDs of the account. */
+  message_ids: string[];
+}
+
+/** The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted. */
+export interface MessageEnvelope {
+  message_id: string;
+  /** Decoded subject; absent when the message has none. */
+  subject?: string;
+  /** The `Date` header, RFC 3339 UTC; absent when missing or out of range. */
+  sent_at?: string;
+  from: ContextParticipant[];
+  sender: ContextParticipant[];
+  to: ContextParticipant[];
+  cc: ContextParticipant[];
+  bcc: ContextParticipant[];
+  reply_to: ContextParticipant[];
+  /** The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope. */
+  snippet?: string;
+  /** Attachment descriptors (as listAttachments); absent for a header-only envelope (not known). */
+  attachments?: AttachmentPart[];
+}
+
+/** Envelopes of the requested messages that could be built, and the IDs that could not (P16.22). */
+export interface EnvelopeList {
+  envelopes: MessageEnvelope[];
+  /** Requested IDs with no envelope (unknown, deleted, foreign, gone at the provider or unparseable). */
+  missing: string[];
+}
+
 /** The attachment parts of one message (P14.20), transient (never stored by the backend, I-06). */
 export interface AttachmentList {
   attachments: AttachmentPart[];
@@ -2429,6 +2461,22 @@ export interface ListAttachmentsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getMessageEnvelopes. */
+export interface GetMessageEnvelopesOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: EnvelopeRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getAttachment. */
 export interface GetAttachmentOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -3574,6 +3622,8 @@ export interface ApiClient {
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
   /** List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`. */
   listAttachments(options: ListAttachmentsOptions): Promise<AttachmentList>;
+  /** The envelopes of up to 50 messages of one account, read transiently from the provider. `POST /v1/accounts/{account_id}/envelopes` · scope `mail:body`. */
+  getMessageEnvelopes(options: GetMessageEnvelopesOptions): Promise<EnvelopeList>;
   /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
   getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
   /** Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`. */
@@ -3966,6 +4016,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AttachmentList>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments`, headers, true, opts.signal, undefined);
+    },
+    getMessageEnvelopes(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<EnvelopeList>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/envelopes`, headers, true, opts.signal, opts.body);
     },
     getAttachment(opts) {
       const headers: Record<string, string> = {

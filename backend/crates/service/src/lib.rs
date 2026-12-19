@@ -58,6 +58,7 @@ pub mod discovery;
 pub mod draft_parts;
 pub mod drafts;
 pub mod entitlements;
+pub mod envelopes;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mail_read;

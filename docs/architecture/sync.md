@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-17 — P12.20
+> Last updated: 2026-12-19 — P16.22
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -279,6 +279,20 @@ Implemented in P12.04 ([`service::reminders`](../../backend/crates/service/src/r
 - **Proof:** `backend/crates/service/tests/reminders.rs`, `backend/crates/server-api/tests/reminders.rs`, the reminder cases of `backend/crates/server-api/tests/http.rs`.
 
 ## Cache, search, threading and attachments
+
+### Message envelopes (P16.22)
+
+The feed never carries sender, subject, snippet or attachment metadata (I-06), so the client fills them separately
+([ADR-0028](../adr/0028-message-envelopes-transient-fetch.md)): after every successful run the mail runtime
+([`sync/runtime.ts`](../../apps/client/src/sync/runtime.ts)) runs the envelope filler
+([`sync/envelopes.ts`](../../apps/client/src/sync/envelopes.ts)), which takes the account's messages without an
+envelope newest first (`LocalStore.listMissingEnvelopes`), asks `POST /v1/accounts/{id}/envelopes` for at most 50 per
+request and 4 requests per run, and seals each answer with `putEnvelope` (sender `"Name" <address>` from From, else
+Sender; participants per role; attachment metadata, absent for a header-only envelope so the attachment flag stays
+unknown). IDs the backend lists as missing are not asked again by that runtime; a failed request changes nothing and
+never fails the run. Backend: [`service::envelopes`](../../backend/crates/service/src/envelopes.rs) fetches each
+message transiently through the stream source (whole up to 4 MiB stored size, else `FetchFields::Headers`) and parses
+it with `mime` in RAM; nothing is stored ([REST](../api/rest.md#body-and-attachment-streams)).
 
 ### Local full-text search
 
