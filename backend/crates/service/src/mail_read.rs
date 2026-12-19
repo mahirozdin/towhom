@@ -15,7 +15,9 @@
 //! (`service::webhooks`): an account event only while the caller holds a live grant on its account (an agent: also
 //! listed in the grant); an account-less event only when it names no member or names the caller's membership.
 //! Events exist only while the organization has an enabled webhook endpoint or a live `events:read` agent grant
-//! (P14.22, owner decision KR43, `storage::webhook_outbox::emit`): a member session without either sees none.
+//! (P14.22, owner decision KR43, `storage::webhook_outbox::emit`): a member session without either sees no new ones.
+//! That limits recording only: the replay never asks whether a reader still exists, so retained events stay
+//! replayable after the last endpoint or `events:read` grant is gone (P14.29).
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

@@ -4078,9 +4078,11 @@ paths:
         when it is organization-wide or for the caller's own membership. The same IDs and metadata as the webhook
         envelope (never a body, subject or address, I-06). Sequences have gaps: continue from `next_cursor`. A
         malformed cursor is bad_request. Events are recorded only while the organization has an enabled webhook
-        endpoint or a live agent grant holding `events:read` (P14.22, owner decision KR43): a signed-in member of an
-        organization with neither gets 200 with no new events, the same as when nothing happened; to replay, create
-        an agent grant with `events:read` or a webhook endpoint first. Kept 30 days.
+        endpoint or a live agent grant holding `events:read` (P14.22, owner decision KR43): a change made while the
+        organization has neither is never recorded, so it never appears (200 with no new events, the same as when
+        nothing happened). That rule limits recording, not replay (P14.29): every event already recorded and kept
+        (30 days) replays to any member it is visible to, from any earlier cursor, also after the last endpoint is
+        deleted or disabled and the last `events:read` grant is revoked or expired.
       tags: [webhooks]
       x-scope: events:read
       parameters:

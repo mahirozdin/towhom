@@ -320,8 +320,9 @@ the representation's scope. Organizations, teams, mailbox grants and policies ar
   that member, an organization-wide event for every member. `next_cursor` is always answered (the same cursor when
   nothing is new), `has_more` until the end; malformed cursor `400`. An agent needs `events:read`. Recorded only
   while the organization has an enabled webhook endpoint or a live `events:read` agent grant (P14.22, KR43): a
-  member's session in an organization with neither sees no new events, so replay starts once such a reader exists
-  ([webhooks](webhooks.md)); events are kept 30 days.
+  change made while the organization has neither is never recorded, so replay of new events starts once such a reader
+  exists ([webhooks](webhooks.md)). Recording is limited, replay is not (P14.29): every event already recorded and
+  kept (30 days) replays to a member it is visible to, from any earlier cursor, also after the last reader is gone.
 - Tests: `backend/crates/server-api/tests/mail_read.rs`, the `tests/http.rs` sweep, unit tests in `service::mail_read`.
 
 ### Agent grants and scopes

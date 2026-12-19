@@ -1175,3 +1175,137 @@ async fn a_corrupt_endpoint_row_fails_alone_and_the_batch_goes_on() {
     );
     assert!(rx.take().is_empty());
 }
+
+// ---------------------------------------------------------------- P14.29: retained events replay without a reader
+
+/// Makes one smart-box change (`box.updated` for its owner) and answers the box ID.
+async fn box_change(app: &Router, who: &str, key: &str) -> String {
+    let def = serde_json::json!({
+        "name": "Receipts — Makbuzlar",
+        "version": 1,
+        "semantic": [{"label": "a store sends a purchase receipt", "min_score": 0.8}],
+        "action": "view_only"
+    })
+    .to_string();
+    call(
+        app,
+        wire::create_smart_box_request(
+            key,
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxCreate { definition: def },
+        ),
+        who,
+    )
+    .await
+    .ok(wire::create_smart_box_decode)
+    .id
+}
+
+async fn replay(app: &Router, who: &str, cursor: Option<&str>) -> wire::EventPage {
+    call(
+        app,
+        wire::list_events_request(cursor, None, None, Some(ORG_A)),
+        who,
+    )
+    .await
+    .ok(wire::list_events_decode)
+}
+
+/// P14.29 (KARAR review KARAR-R1-1, contract `listEvents`): the owner decision KR43 limits which events are
+/// *recorded* (only while the organization has an enabled webhook endpoint or a live `events:read` grant), never
+/// which recorded events are *replayed*. Once the only reader is gone (the endpoint deleted, no grant), a signed-in
+/// member still replays every retained event they may receive — from the start and from an earlier cursor — with
+/// the same IDs and order; only changes made while nobody reads are not recorded, so they never appear.
+#[tokio::test(flavor = "multi_thread")]
+async fn retained_events_replay_after_the_last_reader_is_gone() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let service = f.service.clone().with_webhooks(loopback_webhooks());
+    let app = router(service.clone(), InstanceConfig::default());
+    let (_rx, base) = start_receiver().await;
+    let owner = token(U_OWNER_A);
+    // No agent grant at all in A: the endpoint is the only reader.
+    assert_eq!(f.count("SELECT count(*) FROM agent_grants").await, 0);
+    let hook_ = create(
+        &app,
+        &owner,
+        ORG_A,
+        "r-1",
+        &hook(&format!("{base}/owner"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    let first = box_change(&app, &owner, "r-box-1").await;
+    let second = box_change(&app, &owner, "r-box-2").await;
+    let before = replay(&app, &owner, None).await;
+    let retained: Vec<(String, i64)> = before
+        .events
+        .iter()
+        .map(|e| (e.id.clone(), e.sequence))
+        .collect();
+    assert_eq!(retained.len(), 2, "two box.updated events recorded");
+    let boxes: Vec<serde_json::Value> = before
+        .events
+        .iter()
+        .map(|e| {
+            serde_json::from_str::<serde_json::Value>(&e.data).expect("data")["box_id"].clone()
+        })
+        .collect();
+    assert_eq!(
+        boxes,
+        vec![serde_json::json!(first), serde_json::json!(second)]
+    );
+    // An earlier cursor: the one after the first event.
+    let after_first = call(
+        &app,
+        wire::list_events_request(None, Some(1), None, Some(ORG_A)),
+        &owner,
+    )
+    .await
+    .ok(wire::list_events_decode)
+    .next_cursor;
+
+    // The last reader goes away: the endpoint is deleted and no events:read grant exists.
+    call(
+        &app,
+        wire::delete_webhook_request(&hook_.webhook.webhook_id, "r-del", None, Some(ORG_A)),
+        &owner,
+    )
+    .await
+    .ok(wire::delete_webhook_decode);
+    // A change made while nobody reads is not recorded (KR43).
+    box_change(&app, &owner, "r-box-3").await;
+    assert_eq!(f.count("SELECT count(*) FROM webhook_events").await, 2);
+
+    // The retained events still replay, from the start and from the earlier cursor, same IDs and order.
+    let from_start = replay(&app, &owner, None).await;
+    assert_eq!(
+        from_start
+            .events
+            .iter()
+            .map(|e| (e.id.clone(), e.sequence))
+            .collect::<Vec<_>>(),
+        retained
+    );
+    assert!(!from_start.has_more);
+    let from_cursor = replay(&app, &owner, Some(&after_first)).await;
+    assert_eq!(
+        from_cursor
+            .events
+            .iter()
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>(),
+        vec![retained[1].0.clone()]
+    );
+    // The end of the replay repeats the cursor with nothing new.
+    let end = replay(&app, &owner, Some(&from_start.next_cursor)).await;
+    assert!(end.events.is_empty());
+    assert_eq!(end.next_cursor, from_start.next_cursor);
+    // Still only what the caller may receive: another member gets none of the owner's box events.
+    assert!(
+        replay(&app, &token(U_READER_A), None)
+            .await
+            .events
+            .is_empty()
+    );
+}
