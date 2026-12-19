@@ -39,10 +39,22 @@ benchmark running. Command: `cargo test --manifest-path backend/Cargo.toml -p <p
 |---|---|---|---:|---|
 | K2 default | 10 000 messages | 8 · 5 · 8 | 785 | 4.7 · 4.4 · 17.4 · 19.6 · 14.2 |
 | Scale | 100 000 messages | 32 · 15 · 32 | 669 | 24.4 · 22.9 · **172.3** · 55.1 · 44.8 |
+| Scale, release (before P17.11) | 100 000 messages | 32 · 15 · 32 | 878 | 14.6 · 14.9 · **176.5** · 22.4 · 24.7 |
+| Scale, release (P17.11) | 100 000 messages | 32 · 15 · 32 | 4 061 | 7.7 · 7.6 · 11.1 · 12.2 · 13.1 |
+| Scale, debug (P17.11) | 100 000 messages | 32 · 15 · 32 | 1 821 | 13.1 · 12.9 · 21.1 · 36.6 · 27.9 |
 
 At 100 000 messages and 32 clients the folder-filtered message page (`GET /v1/messages?folder_id=…`, p50 130 ms)
-exceeds the 150 ms §16.1 target on this host; every other endpoint stays far below it. Follow-up: task P17.11
-(release build first, then the list query's plan).
+exceeded the 150 ms §16.1 target on this host, in a release build too (p95 176 ms); every other endpoint stayed far
+below it. Cause (P17.11): the list was one statement with `($n IS NULL OR …)` for the folder and the page position.
+A pooled connection soon runs PostgreSQL's cached generic plan, where such a disjunction is neither a semi-join nor
+an index condition: every request hashed all of the folder's locations (and filtered every newer row on a later
+page), and the plan's cost crossed the JIT threshold. Fix: one statement per shape (folder × position), no new
+index; a page now walks `messages_account_received_idx` from its position and probes each candidate's locations.
+The P17.11 rows use the same setup at base `89f1f15` with the change applied; the build check labelled the
+release records `unknown (towhom-api is older than its sources)`, so they do not feed the release gate. `a_message_page_reads_rows_in_proportion_to_the_page_not_the_folder`
+(`load_api`, K2 default) guards it without timing: under custom and generic plans, each of the four shapes reads at
+most 10 rows per returned message from `messages` and `message_locations` on a 20 000-message corpus (before: 20 106
+and 35 110 rows for one 50-message page).
 
 ### Long-lived connections (load_api)
 

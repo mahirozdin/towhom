@@ -158,6 +158,60 @@ macro_rules! message_columns {
     };
 }
 
+/// One `GET /v1/messages` statement: `$1` account, then `$2` folder when `$folder` is given, then the keyset position
+/// (`timestamptz`, `uuid`) when `$after` is given, then the limit.
+macro_rules! list_messages_statement {
+    ($folder:literal, $after:literal, $limit:literal) => {
+        concat!(
+            "SELECT ",
+            message_columns!(),
+            "
+               FROM messages m
+              WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL",
+            $folder,
+            $after,
+            "
+              ORDER BY m.received_at DESC, m.id DESC
+              LIMIT ",
+            $limit
+        )
+    };
+}
+
+/// The statement of one `GET /v1/messages` page (P17.11; parameters in [`list_messages_statement!`]'s order).
+///
+/// One statement per shape, never `($n IS NULL OR …)`: in a plan made for any parameter value (PostgreSQL's cached
+/// generic plan of a pooled connection) such a disjunction cannot become a semi-join or an index condition, so the
+/// folder filter hashed every location of the folder and the keyset position filtered every newer row on each
+/// request (172 ms p95 at 100 000 messages, docs/benchmarks/load-and-chaos.md). With the shapes split, a page walks
+/// `messages_account_received_idx` from its position and probes each candidate's locations: rows in proportion to
+/// the page, not to the account or folder.
+#[doc(hidden)]
+pub fn list_messages_sql(folder: bool, after: bool) -> &'static str {
+    match (folder, after) {
+        (false, false) => list_messages_statement!("", "", "$2"),
+        (false, true) => list_messages_statement!(
+            "",
+            "
+                AND (m.received_at, m.id) < ($2::timestamptz, $3::uuid)",
+            "$4"
+        ),
+        (true, false) => list_messages_statement!(
+            "
+                AND EXISTS (SELECT 1 FROM message_locations l WHERE l.message_id = m.id AND l.folder_id = $2::uuid)",
+            "",
+            "$3"
+        ),
+        (true, true) => list_messages_statement!(
+            "
+                AND EXISTS (SELECT 1 FROM message_locations l WHERE l.message_id = m.id AND l.folder_id = $2::uuid)",
+            "
+                AND (m.received_at, m.id) < ($3::timestamptz, $4::uuid)",
+            "$5"
+        ),
+    }
+}
+
 /// Rows of `message_columns!` as messages with the caller's classifications, plus the last row's era (P5.20).
 async fn read_messages(
     conn: &mut PgConnection,
@@ -250,29 +304,18 @@ impl Service {
                 return Err(ServiceError::NotFound);
             }
         }
-        let (after_at, after_id) = match after {
-            Some((at, id)) => (Some(at), Some(id.to_string())),
-            None => (None, None),
-        };
-        let rows = sqlx::query(concat!(
-            "SELECT ",
-            message_columns!(),
-            "
-               FROM messages m
-              WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL
-                AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM message_locations l
-                                                  WHERE l.message_id = m.id AND l.folder_id = $2::uuid))
-                AND ($3::timestamptz IS NULL OR (m.received_at, m.id) < ($3::timestamptz, $4::uuid))
-              ORDER BY m.received_at DESC, m.id DESC
-              LIMIT $5"
-        ))
-        .bind(account.to_string())
-        .bind(folder.map(|f| f.to_string()))
-        .bind(after_at)
-        .bind(after_id)
-        .bind(i64::from(limit) + 1)
-        .fetch_all(&mut *auth.tx)
-        .await?;
+        let mut query = sqlx::query(list_messages_sql(folder.is_some(), after.is_some()))
+            .bind(account.to_string());
+        if let Some(f) = folder {
+            query = query.bind(f.to_string());
+        }
+        if let Some((at, id)) = after {
+            query = query.bind(at).bind(id.to_string());
+        }
+        let rows = query
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&mut *auth.tx)
+            .await?;
         let more = rows.len() > limit as usize;
         let user = auth.context.user;
         let (messages, last_bc) = read_messages(&mut auth.tx, user, rows, limit).await?;
