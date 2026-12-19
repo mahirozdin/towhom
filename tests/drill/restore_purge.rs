@@ -89,6 +89,56 @@ fn measured(o: &Output) -> (u64, u64) {
     (field("rpo_ms="), field("rto_ms="))
 }
 
+/// Snapshot time text → ms since the epoch, through the drill script's own parser (sourced, not run).
+fn ts_ms(ts: &str) -> String {
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg("source \"$1\" && ts_ms \"$2\"")
+        .arg("drill-test")
+        .arg(repo().join("infra/deployment/backup_drill.sh"))
+        .arg(ts)
+        .output()
+        .expect("bash runs");
+    assert!(o.status.success(), "{ts}: {}", text(&o));
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+/// PostgreSQL drops trailing zeros of the fraction, never leading ones: `.05` is 50 ms, `.012345` is 12 ms. A
+/// `date` that reads the fraction as a number (uutils) turned `.05` into 500 ms and made the RPO negative.
+#[test]
+fn snapshot_time_keeps_leading_zeros_of_the_fraction() {
+    for (ts, ms) in [
+        ("2026-12-19 10:00:00+00", "1797674400000"),
+        ("2026-12-19 10:00:00.5+00", "1797674400500"),
+        ("2026-12-19 10:00:00.05+00", "1797674400050"),
+        ("2026-12-19 10:00:00.012345+00", "1797674400012"),
+        ("2026-12-19 10:00:00.000999+00", "1797674400000"),
+        ("2026-12-19 10:00:00.999999+00", "1797674400999"),
+        ("2026-12-19 13:00:00.07+03", "1797674400070"),
+    ] {
+        assert_eq!(ts_ms(ts), ms, "{ts}");
+    }
+}
+
+/// The RTO clock never runs backwards: a `date +%s%3N` that reads the seconds and the fraction at different
+/// instants (uutils) stepped back by up to a second across a second boundary and made the RTO negative.
+#[test]
+fn drill_clock_never_runs_backwards() {
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg(
+            "source \"$1\" || exit 9; prev=0
+             for _ in $(seq 1 3000); do
+               t=$(now_ms); [ \"$t\" -ge \"$prev\" ] || { echo \"back $prev -> $t\"; exit 1; }; prev=$t
+             done",
+        )
+        .arg("drill-test")
+        .arg(repo().join("infra/deployment/backup_drill.sh"))
+        .output()
+        .expect("bash runs");
+    assert!(o.status.success(), "{}", text(&o));
+}
+
 async fn holds(db: &PgPool, sql: &str) -> bool {
     sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS ({sql})")))
         .fetch_one(db)

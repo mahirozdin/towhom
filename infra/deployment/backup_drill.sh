@@ -22,6 +22,30 @@
 # Exit: 0 PASS, 1 a step failed (the failing step is named) or a target was missed, 2 missing configuration.
 set -euo pipefail
 
+# PostgreSQL timestamp text ("2026-12-19 10:00:00.012345+00", fraction optional) → ms since the epoch.
+# `date` reads whole seconds only: some implementations (uutils) parse the fraction as a number and drop its
+# leading zeros (".05" → 500 ms), so the milliseconds are cut from the digits here.
+ts_ms() {
+  local re='^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(\.([0-9]+))?([+-][0-9]{2}(:?[0-9]{2})?)$'
+  local s frac
+  [[ $1 =~ $re ]] || return 1
+  s=$(date -u -d "${BASH_REMATCH[1]}${BASH_REMATCH[4]}" +%s) || return 1
+  frac=${BASH_REMATCH[3]}000
+  echo $((s * 1000 + 10#${frac:0:3}))
+}
+
+# Wall clock in ms since the epoch, from bash itself: `date +%s%3N` reads the seconds and the fraction at
+# different instants in some implementations (uutils) and steps back by up to a second.
+now_ms() {
+  local t=${EPOCHREALTIME/[.,]/}
+  echo $((10#$t / 1000))
+}
+
+# Sourced (the drill test checks the parser and the clock): define the functions only.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return 0
+fi
+
 bin=${TOWHOM_BACKUP_BIN:-towhom-backup}
 for v in SOURCE_DATABASE_URL SCRATCH_DATABASE_URL TOWHOM_BACKUP_KEY_FILE; do
   if [ -z "${!v:-}" ]; then
@@ -52,13 +76,12 @@ step() {  # name, command…
   cat "$work/out"
 }
 
-now_ms() { date -u +%s%3N; }
 
 # Snapshot time of the last step's summary ("…, captured <timestamp>: …") in ms since the epoch.
 captured_ms() {
   local ts
   ts=$(sed -n 's/.*, captured \(.*\): [0-9]* tables.*/\1/p' "$work/out" | head -n 1)
-  if [ -z "$ts" ] || ! date -u -d "$ts" +%s%3N; then
+  if [ -z "$ts" ] || ! ts_ms "$ts"; then
     echo "FAIL backup drill — no snapshot time in the summary" >&2
     exit 1
   fi
