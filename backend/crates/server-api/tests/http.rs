@@ -2619,3 +2619,36 @@ async fn accounts_over_http() {
     let hits = f.canary_hits(&[APP_SECRET, "new.box@icloud.com"]).await;
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+/// P12.29: the REST page's transport summary gives the request body caps the router applies, in the units the
+/// Drafts and send section uses (drafts about 23.2 MiB, attachment uploads 25 MiB, AI requests 512 KiB, every
+/// other body 64 KiB), not a stale draft cap.
+#[test]
+fn the_transport_summary_gives_the_applied_body_caps() {
+    use server_api::http::{MAX_AI_REQUEST_BODY, MAX_BODY, MAX_DRAFT_BODY, MAX_UPLOAD_BODY};
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/api/rest.md");
+    let rest = std::fs::read_to_string(path).expect("docs/api/rest.md");
+    let transport = rest
+        .lines()
+        .find(|l| l.starts_with("- **Transport:**"))
+        .expect("transport summary in docs/api/rest.md");
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * 1024;
+    let draft = format!("drafts about {:.1} MiB", MAX_DRAFT_BODY as f64 / MIB as f64);
+    assert_eq!(draft, "drafts about 23.2 MiB");
+    for expected in [
+        format!("limited to {} KiB", MAX_BODY / KIB),
+        draft,
+        format!("draft attachment uploads {} MiB", MAX_UPLOAD_BODY / MIB),
+        format!("`POST /v1/ai/requests` {} KiB", MAX_AI_REQUEST_BODY / KIB),
+    ] {
+        assert!(
+            transport.contains(&expected),
+            "missing {expected:?} in: {transport}"
+        );
+    }
+    assert!(
+        !transport.contains("drafts 4 MiB"),
+        "stale draft cap: {transport}"
+    );
+}
