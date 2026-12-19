@@ -108,7 +108,7 @@ client benches against `apps/client/e2e/startup-baseline.json` (memory: baseline
 `SELFHOST_SKIP_BUILD=1`, removes what it built, always `down -v` of its own compose project only: since P16.23 a
 `SELFHOST_PROJECT` other than `towhom-selfhost-e2e[-<suffix>]` or a project that already has containers, volumes or
 networks is refused before anything starts, so the teardown never reaches an existing deployment; since P16.29 a run
-reserves its project name with an exclusive `flock` on `$SELFHOST_LOCK_DIR/<project>.lock` (default `/tmp`) held for
+reserves its project name with an exclusive `flock` on `/tmp/<project>.lock` (a fixed, not configurable path) held for
 the whole run, so a concurrent run on the same name is refused before any docker call and never tears the live one down): the production compose from scratch plus a test
 identity provider and a provisioned Stalwart; the official web client (Chromium) and the Electron shell
 (`apps/client/playwright.selfhost.config.ts`, [e2e/selfhost.spec.ts](../../apps/client/e2e/selfhost.spec.ts)) sign in —

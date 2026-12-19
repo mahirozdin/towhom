@@ -20,7 +20,8 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
   project is still torn down with `down -v`;
 * a concurrent run never tears down another run's project (P16.29): while one run holds the project, a second run on
   the same name is refused before any docker call (it never probes, starts or takes anything down), and the first
-  run's teardown is its own single `down -v`;
+  run's teardown is its own single `down -v`; the reservation is the fixed /tmp/<project>.lock, so runs that ask for
+  different lock directories still share it (P16 review r1);
 * the overlay pins TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED to `false` (P16.24): the test identity provider's callback
   carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in.
 """
@@ -267,6 +268,19 @@ exit 0
 """
 
 
+def own_project():
+    # a fresh smoke project name per test run: the reservation lives in the fixed machine-wide /tmp, so a test never
+    # contends with (or blocks) a real smoke run on the default name
+    return 'towhom-selfhost-e2e-t' + os.urandom(6).hex()
+
+
+def drop_reservation(project):
+    try:
+        os.remove(os.path.join('/tmp', project + '.lock'))
+    except FileNotFoundError:
+        pass
+
+
 def fake_docker_env(tmp, project, existing='', name='docker', hold=None):
     bindir = os.path.join(tmp, 'bin')
     os.makedirs(bindir, exist_ok=True)
@@ -280,8 +294,10 @@ def fake_docker_env(tmp, project, existing='', name='docker', hold=None):
     os.makedirs(scratch, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('TOWHOM_', 'SELFHOST_'))}
     env.update({'PATH': bindir + os.pathsep + env.get('PATH', ''), 'FAKE_DOCKER_LOG': log, 'FAKE_EXISTING': existing,
-                'SELFHOST_SKIP_BUILD': '1', 'TMPDIR': scratch, 'SELFHOST_LOCK_DIR': os.path.join(tmp, 'locks'),
-                'FAKE_HOLD': hold or ''})
+                'SELFHOST_SKIP_BUILD': '1', 'TMPDIR': scratch, 'FAKE_HOLD': hold or ''})
+    # P16 review r1: each run names its own lock directory (the removed SELFHOST_LOCK_DIR); the reservation must not
+    # follow it, or two runs on one project lock different files and the second one's teardown hits the live one
+    env['SELFHOST_LOCK_DIR'] = os.path.join(tmp, name + '-locks')
     os.makedirs(env['SELFHOST_LOCK_DIR'], exist_ok=True)
     if project is not None:
         env['SELFHOST_PROJECT'] = project
@@ -310,7 +326,8 @@ def test_teardown_never_deletes_an_existing_deployment():
             assert 'SELFHOST_PROJECT' in out, (name, out)
             assert calls == [], (name, calls)
     # the smoke's own name, but the project already exists (a leftover or a concurrent run): refused, no down
-    for project in (None, 'towhom-selfhost-e2e-ci2'):
+    project = own_project()
+    try:
         with tempfile.TemporaryDirectory() as tmp:
             r, calls = run_with_fake_docker(tmp, project, existing='0123456789ab')
             out = r.stdout + r.stderr
@@ -318,20 +335,27 @@ def test_teardown_never_deletes_an_existing_deployment():
             assert 'already exists' in out, out
             assert downs(calls) == [], calls
             assert not [c for c in calls if ' up ' in f' {c} '], calls
-    # a fresh project of its own: the run (failing here at the fake bootstrap code) still tears it down with down -v
-    with tempfile.TemporaryDirectory() as tmp:
-        r, calls = run_with_fake_docker(tmp, None)
-        out = r.stdout + r.stderr
-        assert r.returncode != 0, out
-        d = downs(calls)
-        assert len(d) == 1 and '-p towhom-selfhost-e2e ' in f'{d[0]} ' and ' down -v' in d[0], calls
+        # a fresh project of its own: the run (failing here at the fake bootstrap code) still tears it down with down -v
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = run_with_fake_docker(tmp, project)
+            out = r.stdout + r.stderr
+            assert r.returncode != 0, out
+            d = downs(calls)
+            assert len(d) == 1 and f'-p {project} ' in f'{d[0]} ' and ' down -v' in d[0], calls
+    finally:
+        drop_reservation(project)
+    # the default project is the smoke's own name (not run here: its reservation is the real smoke's)
+    run = open(os.path.join(E2E, 'run.sh')).read()
+    assert 'PROJECT=${SELFHOST_PROJECT:-towhom-selfhost-e2e}' in run, 'run.sh default project name changed'
 
 
 def test_concurrent_run_never_tears_down_the_live_one():
     # P16.29: run A owns the default project and is inside `compose up`; its containers do not exist yet as far as
     # the probes can see, so only the reservation stops run B. B must refuse without any docker call (no down -v that
-    # would delete A's containers and Postgres volume); A's teardown stays its own single down -v.
-    for project in (None, 'towhom-selfhost-e2e-ci2'):
+    # would delete A's containers and Postgres volume); A's teardown stays its own single down -v. A and B ask for
+    # different lock directories (P16 review r1): the reservation is still the same one.
+    project = own_project()
+    try:
         with tempfile.TemporaryDirectory() as tmp:
             hold = os.path.join(tmp, 'hold')
             open(hold, 'w').close()
@@ -366,6 +390,8 @@ def test_concurrent_run_never_tears_down_the_live_one():
             r2, c2 = run_with_fake_docker(tmp, project)
             assert r1.returncode == r2.returncode == 1, (r1.stdout + r1.stderr, r2.stdout + r2.stderr)
             assert len(downs(c1)) == 1 and len(downs(c2)) == 1, (c1, c2)
+    finally:
+        drop_reservation(project)
 
 
 def main():
