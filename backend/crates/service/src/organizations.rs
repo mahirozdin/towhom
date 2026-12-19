@@ -25,6 +25,7 @@
 //! is first-party only: an agent token is refused (`403`, none of these scopes is grantable).
 
 use domain::id::{MailboxAccountId, OrganizationId, Uuid};
+use sha2::{Digest, Sha256};
 use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::{OrgKind, OrgRole, Permission};
 
@@ -257,6 +258,27 @@ pub struct NewMailboxGrant {
     pub expires_at_ms: Option<i64>,
 }
 
+impl NewMailboxGrant {
+    /// SHA-256 over the request, length-prefixed fields (no ambiguity between fields): what an `Idempotency-Key`
+    /// is bound to.
+    fn digest(&self) -> Vec<u8> {
+        let mut h = Sha256::new();
+        let mut field = |b: &[u8]| {
+            h.update((b.len() as u64).to_be_bytes());
+            h.update(b);
+        };
+        field(self.account.to_string().as_bytes());
+        field(self.grantee_type.as_bytes());
+        field(self.grantee.to_string().as_bytes());
+        field(self.scope.as_bytes());
+        match self.expires_at_ms {
+            Some(e) => field(&e.to_be_bytes()),
+            None => field(&[]),
+        }
+        h.finalize().to_vec()
+    }
+}
+
 /// One mailbox grant as listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxGrantView {
@@ -336,6 +358,22 @@ fn grant_view(r: GrantRow) -> Result<MailboxGrantView, ServiceError> {
         created_at_ms: r.8,
         revision: r.9,
     })
+}
+
+/// Binds the recorded `Idempotency-Key` row `request` to the grant it answered.
+async fn answer_grant_request(
+    tx: &mut sqlx::PgConnection,
+    request: &str,
+    grant: Uuid,
+) -> Result<(), ServiceError> {
+    sqlx::query(
+        "UPDATE mailbox_grant_requests SET mailbox_grant_id = $2::uuid WHERE id = $1::uuid",
+    )
+    .bind(request)
+    .bind(grant.to_string())
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------- policies
@@ -828,7 +866,12 @@ impl Service {
         rows.into_iter().map(grant_view).collect()
     }
 
-    /// `POST /v1/mailbox-grants`: grants a member or team access to an account (idempotent by state).
+    /// `POST /v1/mailbox-grants`: grants a member or team access to an account (idempotent by state and by key).
+    ///
+    /// The `Idempotency-Key` is recorded per membership (P14.30, `mailbox_grant_requests`, hashes only) with the
+    /// grant it answered — the one inserted or the live grant matched. A retry with the same key and request replays
+    /// that grant in its current state, so a delayed retry after a revocation answers the revoked grant and never
+    /// restores the access; the same key with another request is `409`.
     pub async fn create_mailbox_grant(
         &self,
         caller: &Caller,
@@ -854,6 +897,50 @@ impl Service {
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         Self::require_grant_manager(&mut auth, new.account).await?;
         self.charge(&auth, Some(new.account))?;
+        // Record the key first: a concurrent request with the same key waits here for this one's outcome; an
+        // error below rolls the record back with everything else.
+        let organization = auth.context.organization;
+        let membership = auth.context.membership;
+        let key_hash = Sha256::digest(key.as_bytes()).to_vec();
+        let digest = new.digest();
+        let request: Option<String> = sqlx::query_scalar(
+            "INSERT INTO mailbox_grant_requests (id, organization_id, membership_id, key_hash, request_digest)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)
+             ON CONFLICT ON CONSTRAINT mailbox_grant_requests_key_key DO NOTHING
+             RETURNING id::text",
+        )
+        .bind(new_id()?.to_string())
+        .bind(organization.to_string())
+        .bind(membership.to_string())
+        .bind(&key_hash)
+        .bind(&digest)
+        .fetch_optional(&mut *auth.tx)
+        .await?;
+        let Some(request) = request else {
+            let (earlier, answered): (Vec<u8>, Option<String>) = sqlx::query_as(
+                "SELECT request_digest, mailbox_grant_id::text FROM mailbox_grant_requests
+                  WHERE organization_id = $1::uuid AND membership_id = $2::uuid AND key_hash = $3",
+            )
+            .bind(organization.to_string())
+            .bind(membership.to_string())
+            .bind(&key_hash)
+            .fetch_one(&mut *auth.tx)
+            .await?;
+            if earlier != digest {
+                return Err(ServiceError::Conflict);
+            }
+            let row: GrantRow = sqlx::query_as(concat!(
+                "SELECT ",
+                grant_columns!(),
+                " FROM mailbox_grants g WHERE g.id = $1::uuid"
+            ))
+            .bind(answered.ok_or(ServiceError::Internal("unanswered_grant_request"))?)
+            .fetch_one(&mut *auth.tx)
+            .await?;
+            let view = grant_view(row)?;
+            auth.tx.commit().await?;
+            return Ok(view);
+        };
         let grantee_live = if new.grantee_type == "member" {
             live_membership(&mut auth.tx, new.grantee).await?
         } else {
@@ -879,11 +966,12 @@ impl Service {
         .await?;
         if let Some(row) = existing {
             let view = grant_view(row)?;
-            return if view.expires_at_ms == new.expires_at_ms {
-                Ok(view)
-            } else {
-                Err(ServiceError::Conflict)
-            };
+            if view.expires_at_ms != new.expires_at_ms {
+                return Err(ServiceError::Conflict);
+            }
+            answer_grant_request(&mut auth.tx, &request, view.id).await?;
+            auth.tx.commit().await?;
+            return Ok(view);
         }
         let (member, team) = if new.grantee_type == "member" {
             (Some(new.grantee.to_string()), None)
@@ -915,7 +1003,7 @@ impl Service {
             Err(e) => return Err(e.into()),
         };
         let view = grant_view(row)?;
-        let organization = auth.context.organization;
+        answer_grant_request(&mut auth.tx, &request, view.id).await?;
         record(
             &mut auth.tx,
             organization,

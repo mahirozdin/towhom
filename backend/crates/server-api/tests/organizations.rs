@@ -723,6 +723,106 @@ async fn teams_and_mailbox_grants_reach_accounts_and_are_revoked() {
     );
 }
 
+/// P14.30: a delayed retry of a grant creation (same `Idempotency-Key`, same body) after another manager revoked
+/// the grant replays the original grant, revoked, and never restores the access; the key with another body is a
+/// conflict; a new key grants again. A key whose request was answered by an already live grant is held to that grant
+/// too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delayed_grant_retry_never_restores_revoked_access() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let owner = token(U_OWNER_A);
+    let manager = token(U_TEAM_A);
+    let create = |key: &str, g: &wire::MailboxGrantCreate| {
+        wire::create_mailbox_grant_request(key, None, Some(ORG_A), g)
+    };
+    let revoke =
+        |grant: &str, key: &str| wire::revoke_mailbox_grant_request(grant, key, None, Some(ORG_A));
+    let read = grant(
+        ACCT_A,
+        wire::GranteeType::Member,
+        M_NOGRANT_A,
+        wire::MailboxGrantScope::Read,
+        None,
+    );
+    let live_of_grantee = |app: Router| async move {
+        grants(&app, U_OWNER_A, Some(ACCT_A))
+            .await
+            .ok(wire::list_mailbox_grants_decode)
+            .grants
+            .into_iter()
+            .filter(|g| g.grantee_id == M_NOGRANT_A)
+            .count()
+    };
+
+    // The owner grants; the `manage` grantee revokes; the owner's delayed retry replays the revoked grant.
+    let first = call(&app, create("k-1", &read), &owner)
+        .await
+        .ok(wire::create_mailbox_grant_decode);
+    assert!(first.revoked_at.is_none());
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 200);
+    call(&app, revoke(&first.grant_id, "rv-1"), &manager)
+        .await
+        .ok(wire::revoke_mailbox_grant_decode);
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 404);
+    let retry = call(&app, create("k-1", &read), &owner)
+        .await
+        .ok(wire::create_mailbox_grant_decode);
+    assert_eq!(
+        retry.grant_id, first.grant_id,
+        "the original grant replayed"
+    );
+    assert!(retry.revoked_at.is_some(), "replayed as revoked");
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 404);
+    assert_eq!(live_of_grantee(app.clone()).await, 0);
+    // The same key with another body is a conflict.
+    let mut draft = read.clone();
+    draft.scope = wire::MailboxGrantScope::Draft;
+    is(
+        &call(&app, create("k-1", &draft), &owner).await,
+        CONFLICT,
+        "same key, other grant",
+    );
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 404);
+
+    // A key answered by an already live grant (made by another manager) is held to that grant.
+    let second = call(&app, create("k-2", &read), &manager)
+        .await
+        .ok(wire::create_mailbox_grant_decode);
+    assert_ne!(second.grant_id, first.grant_id, "a new key grants again");
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 200);
+    let matched = call(&app, create("k-3", &read), &owner)
+        .await
+        .ok(wire::create_mailbox_grant_decode);
+    assert_eq!(matched.grant_id, second.grant_id);
+    call(&app, revoke(&second.grant_id, "rv-2"), &manager)
+        .await
+        .ok(wire::revoke_mailbox_grant_decode);
+    let late = call(&app, create("k-3", &read), &owner)
+        .await
+        .ok(wire::create_mailbox_grant_decode);
+    assert_eq!(late.grant_id, second.grant_id);
+    assert!(late.revoked_at.is_some());
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 404);
+    assert_eq!(live_of_grantee(app.clone()).await, 0);
+    // The manager's own key "k-1" is not the owner's.
+    let mine = call(&app, create("k-1", &read), &manager)
+        .await
+        .ok(wire::create_mailbox_grant_decode);
+    assert!(mine.revoked_at.is_none());
+    assert_eq!(folders_status(&app, U_NOGRANT_A, ACCT_A).await, 200);
+
+    // Replays are not audited again: three grants were created, two revoked.
+    let actions: Vec<String> = audit_actions(&app, U_OWNER_A, ORG_A)
+        .await
+        .into_iter()
+        .map(|a| a.0)
+        .collect();
+    let n = |a: &str| actions.iter().filter(|x| *x == a).count();
+    assert_eq!(n("mailbox_grant.create"), 3, "{actions:?}");
+    assert_eq!(n("mailbox_grant.revoke"), 2, "{actions:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn policies_are_versioned_checked_and_scoped() {
     let f = ApiFixture::start().await.expect("fixture");

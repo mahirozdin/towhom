@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-19 — P17.15, P14.25, P17.03, P14.20, P16.22
+> Last updated: 2026-12-19 — P14.30, P17.15, P14.25, P17.03, P14.20
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -289,8 +289,11 @@ organization is inserted in a transaction scoped to its own ID, so RLS admits ex
 - **Mailbox grants**: owners and admins manage every grant of the organization; any other member only the grants of
   accounts they hold a live `manage` grant on (directly or through a team). Every other account, grant or foreign
   grantee is `404`. `POST {account_id, grantee_type, grantee_id, scope, expires_at?}`: the same live grant again
-  answers it, another expiry → `409` (revoke first), an expiry in the past → `400`. `DELETE` sets `revoked_at`; the
-  grantee is refused from the next request. Nothing at the provider changes (I-07).
+  answers it, another expiry → `409` (revoke first), an expiry in the past → `400`. The `Idempotency-Key` is
+  recorded per member with the grant it answered (P14.30, `mailbox_grant_requests`, hashes only): the same key and
+  request replay that grant in its current state — a delayed retry after a revocation answers the revoked grant and
+  never restores the access —, the same key with another request is `409`; granting again needs a new key.
+  `DELETE` sets `revoked_at`; the grantee is refused from the next request. Nothing at the provider changes (I-07).
 - **Policies**: one live policy per target (`organization`, `team` + `team_id`, `user` + `membership_id`) and kind;
   `PUT` creates or replaces document and `enabled` and raises `revision` (= policy version); the same document and
   flag again change nothing; `expected_revision` is a conditional write (`409`). Documents are JSON objects (≤ 16 KiB,
