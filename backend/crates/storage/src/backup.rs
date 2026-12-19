@@ -26,7 +26,9 @@
 //! * **Consent records (P17 review r1).** The replay set also carries every `consent_records` row (append-only;
 //!   the newest record of a user and purpose wins): a record made after the backup — a telemetry withdrawal, say —
 //!   is inserted again with its ID, time and idempotency digest, so a restore never re-enables a consent the user
-//!   withdrew. A record whose organization or user the restore lacks has nothing to apply to and is skipped.
+//!   withdrew. A record whose organization or user the restore lacks has nothing to apply to and is skipped. The
+//!   set lists every record, so a restored record it no longer lists — deleted by an account erase after the
+//!   backup or an older replay set — is deleted again (P17 review r2).
 //! * **Encryption.** A 256-bit operator key that never enters the database ([`BackupKey`], hex in a 0600 file).
 //!   The file is a 48-byte header (magic, format version, kind, key ID = HMAC of the key, random 16-byte nonce
 //!   prefix) followed by XChaCha20-Poly1305 chunks of at most 1 MiB: nonce = prefix ‖ chunk counter, associated
@@ -665,6 +667,10 @@ pub struct ReplaySet {
     pub requests: Vec<DeletionRequest>,
     /// Every `consent_records` row, by ID.
     pub consents: Vec<ConsentRecord>,
+    /// Whether [`Self::consents`] is the complete set of the snapshot (P17 review r2): then a restored consent
+    /// record it does not list was deleted after the backup (an account erase) and the restore deletes it too. A
+    /// replay set written before consent records were carried does not list them and deletes nothing.
+    pub consents_listed: bool,
 }
 
 impl ReplaySet {
@@ -724,6 +730,9 @@ impl ReplaySet {
                 r.completed_at
             ));
         }
+        if self.consents_listed {
+            s.push_str("consents\n");
+        }
         for c in &self.consents {
             s.push_str(&format!(
                 "consent\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -762,6 +771,7 @@ impl ReplaySet {
                         .or_default()
                         .push(((*id).to_owned(), (*at).to_owned(), (*val).to_owned()))
                 }
+                ["consents"] => self.consents_listed = true,
                 ["live", t] if HARD_DELETE_TABLES.contains(t) => {
                     self.live.entry((*t).to_owned()).or_default();
                 }
@@ -1143,6 +1153,7 @@ async fn collect_replay(
             "table consent_records is missing".into(),
         ));
     }
+    set.consents_listed = true;
     let rows = sqlx::query(
         "SELECT id::text, organization_id::text, user_id::text, purpose, policy_version, status, recorded_at::text,
                 coalesce(encode(idempotency_digest, 'hex'), '')
@@ -1418,6 +1429,8 @@ pub struct RestoreReport {
     pub requests_advanced: u64,
     /// Consent records made after the backup, inserted again.
     pub consents_restored: u64,
+    /// Restored consent records a newer replay set no longer lists (deleted by an account erase), deleted again.
+    pub consents_deleted: u64,
 }
 
 impl fmt::Display for RestoreReport {
@@ -1426,7 +1439,7 @@ impl fmt::Display for RestoreReport {
             f,
             "restored {} tables, {} rows; {} replay sets: {} tombstones and {} revocations re-applied, \
              {} mailbox accounts, {} credentials, {} BYOK keys and {} webhook endpoints deleted again; \
-             {} deletion requests carried over, {} moved on; {} consent records carried over",
+             {} deletion requests carried over, {} moved on; {} consent records carried over, {} deleted again",
             self.tables,
             self.rows,
             self.replays,
@@ -1438,7 +1451,8 @@ impl fmt::Display for RestoreReport {
             self.webhooks_deleted,
             self.requests_restored,
             self.requests_advanced,
-            self.consents_restored
+            self.consents_restored,
+            self.consents_deleted
         )
     }
 }
@@ -1696,7 +1710,7 @@ async fn apply_replay(
                 .rows_affected();
     }
     apply_requests(conn, &r.requests, report).await?;
-    apply_consents(conn, &r.consents, report).await
+    apply_consents(conn, r, report).await
 }
 
 /// SQL filter of a carried consent record (`v.id`, `v.org`, `v.usr` in scope) the restore can hold but lacks: its
@@ -1712,12 +1726,23 @@ macro_rules! consent_missing {
 /// Carries consent records over (P17 review r1): a record the restored database lacks is inserted with its
 /// original ID, time and idempotency digest, so the newest record of a user and purpose is the newest one the
 /// replay set saw (a withdrawal after the backup stays a withdrawal). Skipped when its organization or user is not
-/// restored.
+/// restored. A replay set that lists every record first deletes the restored records it no longer lists: the
+/// account erase deleted them after the backup or after an older replay set (P17 review r2).
 async fn apply_consents(
     conn: &mut PgConnection,
-    consents: &[ConsentRecord],
+    r: &ReplaySet,
     report: &mut RestoreReport,
 ) -> Result<(), BackupError> {
+    let consents = &r.consents;
+    if r.consents_listed {
+        let ids: Vec<String> = consents.iter().map(|c| c.id.clone()).collect();
+        report.consents_deleted +=
+            sqlx::query("DELETE FROM consent_records WHERE NOT (id = ANY ($1::text[]::uuid[]))")
+                .bind(&ids)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+    }
     if consents.is_empty() {
         return Ok(());
     }
@@ -1885,7 +1910,8 @@ async fn disconnect_cascade(conn: &mut PgConnection, account: &str) -> Result<()
 }
 
 /// Checks a restored database against a replay set (the drill's last step): every tombstone and revocation is in
-/// place (or its row is gone), and no hard-delete table holds an ID the live set does not list. Returns readable
+/// place (or its row is gone), no hard-delete table holds an ID the live set does not list, no deletion request or
+/// consent record it carries is lost and no consent record it no longer lists is back. Returns readable
 /// failures with counts only; empty = pass.
 pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupError> {
     let mut conn = pool.acquire().await?;
@@ -1974,6 +2000,19 @@ pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupE
             failures.push(format!("consent_records: {lost} consent records are lost"));
         }
     }
+    if r.consents_listed {
+        let listed: BTreeSet<&String> = r.consents.iter().map(|c| &c.id).collect();
+        let back = current
+            .consents
+            .iter()
+            .filter(|c| !listed.contains(&c.id))
+            .count();
+        if back > 0 {
+            failures.push(format!(
+                "consent_records: {back} consent records the replay set no longer lists came back"
+            ));
+        }
+    }
     tx.rollback().await?;
     Ok(failures)
 }
@@ -2037,6 +2076,7 @@ mod tests {
                 },
             })
             .collect();
+        set.consents_listed = true;
         set.consents = (0..2)
             .map(|n| ConsentRecord {
                 id: uuid(n + 4_000_000),
@@ -2092,6 +2132,10 @@ mod tests {
         assert_eq!(
             back.consents, set.consents,
             "consent records round-trip, a missing digest included"
+        );
+        assert!(
+            back.consents_listed,
+            "a complete consent list stays complete"
         );
     }
 }

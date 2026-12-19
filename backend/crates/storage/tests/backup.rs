@@ -16,7 +16,8 @@
 //!   P17.17: also for a user the backup holds without any membership row;
 //! * P17 review r1: a consent choice made after the backup (a telemetry withdrawal) is carried over by the replay
 //!   set with its time and idempotency digest, so a restore never re-enables a withdrawn consent; `verify` reports
-//!   a lost one.
+//!   a lost one; P17 review r2: a consent record the account erase deleted after an older replay set does not
+//!   come back when a newer replay set no longer lists it, and `verify` reports one that did.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -586,6 +587,86 @@ async fn a_consent_withdrawn_after_the_backup_stays_withdrawn() {
     );
     assert_eq!(
         backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
+/// P17 review r2: a member opts in after the backup (captured by one replay set), then erases the account (the
+/// erase deletes their consent records; a second replay set). A restore with both replay sets must not bring the
+/// erased consent back: every replay set lists every consent record, so a restored record it no longer lists is
+/// deleted, and `verify` reports such a record when it is back.
+#[tokio::test]
+async fn a_consent_erased_after_a_replay_set_does_not_come_back() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status)
+             VALUES ('{GRANT_CONSENT}', '{PERSONAL_ORG}', '{USER_A}', 'product_telemetry', 'product-telemetry/1',
+                     'granted')"
+        )))
+        .await
+        .expect("opt in");
+    let granted =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+    // The erase's last step: the user's consent records go, the user becomes a tombstone.
+    source
+        .execute(AssertSqlSafe(format!(
+            "DELETE FROM consent_records WHERE user_id = '{USER_A}';
+             UPDATE users SET status = 'deleting', deleted_at = now() WHERE id = '{USER_A}'"
+        )))
+        .await
+        .expect("erase");
+    let erased =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+    let consents_of_a = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+                "SELECT count(*) FROM consent_records WHERE user_id = '{USER_A}'"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("consents of the erased user")
+        }
+    };
+    assert_eq!(consents_of_a(&source).await, 0);
+
+    // Only the older replay set: the grant is back, and verify against the newer one says so.
+    let partial = server.fresh_db().await.expect("partial");
+    backup::restore(
+        &partial,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&granted),
+    )
+    .await
+    .expect("restore with the older replay set");
+    assert!(consents_of_a(&partial).await > 0);
+    let failures = backup::verify(&partial, &erased).await.expect("verify");
+    assert!(
+        failures.iter().any(|f| f.starts_with("consent_records:")),
+        "verify catches an erased consent record that came back: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    backup::restore(&restored, &key, file.as_slice(), &[granted, erased.clone()])
+        .await
+        .expect("restore with both replay sets");
+    assert_eq!(
+        consents_of_a(&restored).await,
+        0,
+        "an erased consent record does not come back"
+    );
+    assert_eq!(
+        fingerprint(&restored).await.get("consent_records"),
+        fingerprint(&source).await.get("consent_records"),
+        "every other consent record is kept"
+    );
+    assert_eq!(
+        backup::verify(&restored, &erased).await.expect("verify"),
         Vec::<String>::new()
     );
 }
