@@ -188,6 +188,43 @@ fn cost_limits_take_every_key_exactly_once() {
     }
 }
 
+/// P17 review r1: the operator docs name the keys the parser takes. The deployment table's example and the
+/// observability page's key list, with a value for every key, configure the guard.
+#[test]
+fn the_documented_cost_limit_keys_parse() {
+    let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs");
+    let read = |rel: &str| std::fs::read_to_string(format!("{docs}/{rel}")).expect(rel);
+    let deployment = read("self-hosting/deployment.md");
+    let row = deployment
+        .lines()
+        .find(|l| l.starts_with("| `TOWHOM_AI_COST_LIMITS`"))
+        .expect("TOWHOM_AI_COST_LIMITS row");
+    // The example is the first code span holding `=…,`.
+    let example = row
+        .split('`')
+        .find(|span| span.contains("=…,"))
+        .expect("example in the row");
+    let documented = example.replace('…', "7");
+    assert!(
+        parse_cost_limits(&documented).is_ok(),
+        "deployment.md example does not parse: {documented}"
+    );
+    let observability = read("operations/observability.md");
+    let at = observability
+        .find("Limits come from `TOWHOM_AI_COST_LIMITS`")
+        .expect("observability key list");
+    let list = &observability[at..];
+    let list = &list[list.find('(').expect("(") + 1..list.find(", all required)").expect(")")];
+    let keys: Vec<String> = list
+        .split(',')
+        .map(|k| format!("{}=7", k.trim().trim_matches('`')))
+        .collect();
+    assert!(
+        parse_cost_limits(&keys.join(",")).is_ok(),
+        "observability.md keys do not parse: {keys:?}"
+    );
+}
+
 #[test]
 fn an_error_records_only_codes() {
     let obs = Observability::unconfigured().expect("obs");

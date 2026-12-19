@@ -91,7 +91,7 @@ One shared `Recorder` per process (a refused write — label or series cap — i
   (`backend/crates/server-api/tests/observability.rs`).
 - **Kill switches:** every managed reservation (`ai.request`, `ai.search`) checks `CostGuard` first; a trip answers
   `ai_unavailable` and reserves nothing; BYOK is never checked. Limits come from `TOWHOM_AI_COST_LIMITS`
-  (`org_hourly_cap`, `deployment_hourly_cap`, `spike_factor`, `spike_floor`, `baseline_hours`, all required).
+  (`organization_per_hour`, `deployment_per_hour`, `spike_factor`, `spike_floor`, `baseline_hours`, all required).
   `GET`/`POST /v1/operator/ai/kill-switches` list, kill and reset. State is per API process: with several
   processes the operator changes each one.
 - **Telemetry:** `GET`/`PUT /v1/telemetry/consent` (default off, audited) and `POST /v1/telemetry/events`
