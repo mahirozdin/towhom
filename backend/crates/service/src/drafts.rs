@@ -1309,6 +1309,7 @@ impl Service {
                     draft,
                     membership,
                     content,
+                    &threading,
                     attachments,
                 )
                 .await
@@ -1320,8 +1321,9 @@ impl Service {
     /// P14.27: the retry of a create whose answer was lost, or whose follow-up step failed (MCP
     /// `mail.messages.reply`: draft, then approval), answers the draft as it stands instead of `conflict` — only
     /// for an agent caller and only when it is the same request: a plain-text draft the same member created, not
-    /// held by a send, whose current copy says exactly `content` (recipients Bcc included, subject, text), and that
-    /// carries no approval request other than one the calling agent made under this same `key`. Anything else (a reused draft ID, an edited draft) stays
+    /// held by a send, whose current copy says exactly `content` (recipients Bcc included, subject, text) with the
+    /// threading headers of the same original, and that carries no approval request other than one the calling
+    /// agent made under this same `key`. Anything else (a reused draft ID, an edited draft, another original) stays
     /// `DraftConflict`, and nothing is written.
     #[allow(clippy::too_many_arguments)]
     async fn replayed_create(
@@ -1333,6 +1335,7 @@ impl Service {
         draft: DraftId,
         membership: domain::id::MembershipId,
         content: &DraftContent,
+        threading: &Threading,
         attachments: &[AttachmentRef],
     ) -> Result<DraftView, ServiceError> {
         // P14 review r1 (P14-R0-1): only an agent's create (REST or MCP, whose composite reply resumes here) is
@@ -1374,6 +1377,16 @@ impl Service {
             |l: &[String]| -> Vec<String> { l.iter().map(|s| s.trim().to_lowercase()).collect() };
         if !crate::approvals::same_text(&existing, content)
             || bcc(&existing.bcc) != bcc(&content.bcc)
+        {
+            return Err(ServiceError::DraftConflict);
+        }
+        // P14 review r1 (P14-R0-4): the same original too — the copy carries the threading headers this request
+        // would write (a reply naming another message is another request).
+        let headers = mime::parse(&current, &mime::Limits::default())
+            .map_err(|_| ServiceError::Internal("draft_unreadable"))?
+            .headers;
+        if headers.in_reply_to != threading.in_reply_to.iter().cloned().collect::<Vec<_>>()
+            || headers.references != threading.references
         {
             return Err(ServiceError::DraftConflict);
         }

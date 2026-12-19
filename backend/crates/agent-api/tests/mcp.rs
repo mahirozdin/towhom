@@ -1442,3 +1442,86 @@ async fn a_retried_reply_resumes_at_the_approval_and_answers_the_same_result() {
     assert_eq!(mail.raw(ORG_A, ACCT_A, &key).await, Some(before));
     assert_eq!(f.count(approvals).await, 1);
 }
+
+/// P14 review r1 (P14-R0-4): a `mail.messages.reply` retry answers the earlier result only for the same
+/// arguments. Expected from docs/api/mcp.md (idempotency keys: changed arguments under a used key are `conflict`)
+/// — not from the implementation:
+///
+/// * the same key, draft, account and content naming another readable message is `conflict`: no second approval,
+///   and the draft stays threaded to the first original.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_retry_answers_only_the_same_arguments() {
+    const ANOTHER: &[u8] = b"From: Ali <ali@example.test>\r\nTo: team@example.test\r\nSubject: Fatura\r\nMessage-ID: <other-72@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFatura ekte.\r\n";
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", ORIGINAL.to_vec());
+    mail.deliver(ORG_A, ACCT_A, "M1", ANOTHER.to_vec());
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_streams(mail.streams(service::streams::StreamLimits::default()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![],
+    };
+    let app = mcp::router(service.clone(), config);
+    let full = mcp::MCP_PATH;
+    let (replier, _) = grant(&f, "g-args", Audience::Mcp, &["mail:draft", "mail:send"]).await;
+    let reply = |key: &str, draft: &str, message: &str, subject: &str| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": draft,
+            "account_id": ACCT_A,
+            "message_id": message,
+            "content": { "to": ["ayse@example.test"], "cc": [], "subject": subject, "body_text": "Aldım." },
+        })
+    };
+    let approvals = "SELECT count(*) FROM approvals";
+
+    // P14-R0-4: a reply to message A, then the same arguments naming message B.
+    let first = data(
+        &call(
+            &app,
+            full,
+            &replier,
+            "mail.messages.reply",
+            reply("ra-1", D1, MSG_A[0], "Re: Rapor"),
+        )
+        .await,
+    );
+    assert_eq!(first["status"], "pending", "{first}");
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("ra-1", D1, MSG_A[1], "Re: Rapor"),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "conflict", "{}", r.body);
+    assert_eq!(f.count(approvals).await, 1);
+    let raw = mail
+        .raw(ORG_A, ACCT_A, &f.draft_key(D1).await)
+        .await
+        .expect("provider copy");
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    assert!(
+        text.contains("In-Reply-To: <orig-71@example.test>"),
+        "{text}"
+    );
+    // The same arguments (message A) still answer the same approval.
+    let again = data(
+        &call(
+            &app,
+            full,
+            &replier,
+            "mail.messages.reply",
+            reply("ra-1", D1, MSG_A[0], "Re: Rapor"),
+        )
+        .await,
+    );
+    assert_eq!(again["approval_id"], first["approval_id"], "{again}");
+}
