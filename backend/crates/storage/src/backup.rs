@@ -1701,9 +1701,13 @@ async fn apply_replay(
 
 /// SQL filter of a carried consent record (`v.id`, `v.org`, `v.usr` in scope) the restore can hold but lacks: its
 /// organization and user exist, and no record has its ID.
-const CONSENT_MISSING: &str = "EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org)
+macro_rules! consent_missing {
+    () => {
+        "EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org)
             AND EXISTS (SELECT 1 FROM users u WHERE u.id = v.usr)
-            AND NOT EXISTS (SELECT 1 FROM consent_records c WHERE c.id = v.id)";
+            AND NOT EXISTS (SELECT 1 FROM consent_records c WHERE c.id = v.id)"
+    };
+}
 
 /// Carries consent records over (P17 review r1): a record the restored database lacks is inserted with its
 /// original ID, time and idempotency digest, so the newest record of a user and purpose is the newest one the
@@ -1720,16 +1724,17 @@ async fn apply_consents(
     let col = |f: fn(&ConsentRecord) -> &String| -> Vec<String> {
         consents.iter().map(|c| f(c).clone()).collect()
     };
-    report.consents_restored += sqlx::query(AssertSqlSafe(format!(
+    report.consents_restored += sqlx::query(concat!(
         "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status, recorded_at,
                                       idempotency_digest)
          SELECT v.id, v.org, v.usr, v.purpose, v.version, v.status, v.at::timestamptz,
                 decode(nullif(v.digest, ''), 'hex')
            FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]::uuid[], $4::text[], $5::text[],
                        $6::text[], $7::text[], $8::text[]) AS v(id, org, usr, purpose, version, status, at, digest)
-          WHERE {CONSENT_MISSING}
-         ON CONFLICT DO NOTHING"
-    )))
+          WHERE ",
+        consent_missing!(),
+        " ON CONFLICT DO NOTHING"
+    ))
     .bind(col(|c| &c.id))
     .bind(col(|c| &c.organization_id))
     .bind(col(|c| &c.user_id))
@@ -1954,11 +1959,12 @@ pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupE
         let col = |f: fn(&ConsentRecord) -> &String| -> Vec<String> {
             r.consents.iter().map(|c| f(c).clone()).collect()
         };
-        let lost: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        let lost: i64 = sqlx::query_scalar(concat!(
             "SELECT count(*)
                FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]::uuid[]) AS v(id, org, usr)
-              WHERE {CONSENT_MISSING}"
-        )))
+              WHERE ",
+            consent_missing!()
+        ))
         .bind(col(|c| &c.id))
         .bind(col(|c| &c.organization_id))
         .bind(col(|c| &c.user_id))
