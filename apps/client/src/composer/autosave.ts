@@ -11,6 +11,8 @@
 //     `conflict`, it never overwrites that copy (sync-send rule: draft conflicts keep both and ask). A draft held by a
 //     send reports `held`.
 //   * Network failures and retryable errors report `failed`; the next edit tries again. Nothing here sends (I-08).
+//     A save the provider accepted whose attachment upload then fails still reports the revision the provider draft
+//     reached (and where it holds the files placed so far), so the next save is not refused as stale (P12.25).
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -73,11 +75,19 @@ export async function autosaveProviderDraft(
   if (!isOnline(o)) return { outcome: 'offline', revision };
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const key = () => `autosave-${draft.draftId}-${(o.newKey ?? (() => crypto.randomUUID()))()}`;
+  // What the provider draft has reached during this attempt, kept when a later step fails (P12.25).
+  let reached: AutosaveResult = { outcome: 'failed', revision };
   // The files the new copy does not hold yet are streamed in after the save (P12.19).
   const saved = async (base: number | null, d: Draft): Promise<AutosaveResult> => {
+    reached = { outcome: 'failed', revision: d.revision };
     const parts = await uploadMissing(
       { addDraftAttachment: (x) => (api.addDraftAttachment ? api.addDraftAttachment(x) : Promise.reject(new Error('no upload'))) },
-      draft, base, d, { ...org, key: () => key() },
+      draft, base, d, {
+        ...org, key: () => key(),
+        reached: (r) => {
+          reached = { outcome: 'failed', revision: r.revision, ...(r.attachments ? { attachments: r.attachments } : {}) };
+        },
+      },
     );
     return { outcome: 'saved', revision: parts.revision, ...(parts.attachments ? { attachments: parts.attachments } : {}) };
   };
@@ -114,6 +124,6 @@ export async function autosaveProviderDraft(
       return { outcome: existing.held ? 'held' : 'conflict', revision };
     }
   } catch {
-    return { outcome: 'failed', revision };
+    return reached;
   }
 }

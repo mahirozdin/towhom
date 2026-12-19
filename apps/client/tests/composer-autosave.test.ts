@@ -7,6 +7,8 @@
 //   * a stale update (changed on another device) stops with `conflict` and is never retried over the other copy;
 //     a draft held by a send reports `held`; a network failure keeps the revision for the next try;
 //   * nothing is ever sent (no sendDraft).
+//   * P12.25: a save the provider accepted whose attachment upload then fails reports `failed` with the revision the
+//     provider reached (and where it holds the files placed so far), so the next save is not refused as stale.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -99,5 +101,42 @@ describe('provider draft autosave', () => {
     const { api } = fakeApi({ fail: true });
     expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'failed', revision: null });
     expect(await autosaveProviderDraft(api, draft(), 2, { online: true, newKey: keys })).toEqual({ outcome: 'failed', revision: 2 });
+  });
+
+  it('an attachment upload that fails after the save keeps the revision the provider reached (P12.25)', async () => {
+    const { api: base, calls } = fakeApi();
+    const uploads: { baseRevision: number }[] = [];
+    let backendRevision = 1;
+    let failUploads = true;
+    const api: AutosaveApi = {
+      ...base,
+      updateDraft: async (arg) => {
+        calls.push({ op: 'update', arg: arg as never });
+        const b = (arg as { body: { base_revision: number } }).body.base_revision;
+        if (b !== backendRevision) throw conflictError();
+        backendRevision += 1;
+        return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false, attachments: [] };
+      },
+      addDraftAttachment: async (arg) => {
+        uploads.push({ baseRevision: arg.baseRevision });
+        if (failUploads) throw new ApiError({ status: 503, code: 'unavailable', message: 'unavailable', retryable: true } as never);
+        if (arg.baseRevision !== backendRevision) throw conflictError();
+        backendRevision += 1;
+        return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false, attachments: [{ part_id: '2', filename: 'a.txt', content_type: 'text/plain', size: 2 }] } as never;
+      },
+    };
+    const withFile: DraftInput = { ...draft(), attachments: [{ key: 'a', name: 'a.txt', type: 'text/plain', size: 2, data: 'aGk=' }] };
+    // The update advances the provider draft to revision 2, then the upload fails: the composer must know revision 2.
+    const first = await autosaveProviderDraft(api, withFile, 1, { online: true, newKey: keys });
+    expect(first.outcome).toBe('failed');
+    expect(first.revision).toBe(2);
+    expect(uploads).toEqual([{ baseRevision: 2 }]);
+    // The next autosave continues from revision 2 and is not refused as stale.
+    failUploads = false;
+    const second = await autosaveProviderDraft(api, withFile, first.revision, { online: true, newKey: keys });
+    expect(second.outcome).toBe('saved');
+    expect(second.revision).toBe(4);
+    expect(calls.filter((c) => c.op === 'update').map((c) => (c.arg as { body: { base_revision: number } }).body.base_revision)).toEqual([1, 2]);
+    expect(second.attachments?.[0]?.part).toEqual({ id: '2', revision: 4 });
   });
 });
