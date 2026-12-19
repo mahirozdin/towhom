@@ -30,7 +30,7 @@
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.32 |
-| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.11–P17.21 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.14, P17.22 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -682,6 +682,7 @@ P17 hardens the packaged builds.
 - [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** `backend/crates/service/src/privacy.rs:585`: in the KR44 branch `unmark_deleting` runs in its own transaction after the jobs are committed as `failed`, so a transient failure between the commits leaves the user locked in `deleting` with nothing to retry; do both in one per-org transaction, with a test. Kaynak: KARAR faz review (KARAR-R1-1).
 - [x] **P17.20 — Web warm-start bench requires the app-shell worker.** `apps/client/e2e/startup.spec.ts:135`: a run whose tabs are all uncontrolled by the service worker only logs it and can still emit a passing verdict; fail the run when control is missing. Kaynak: P17 faz review (P17-R0-7).
 - [x] **P17.21 — Provider connection gauge never publishes an older count.** `backend/bin/worker/src/metrics.rs:113`: two concurrent connects compute 1 and 2, and the older value can be published last, leaving the scrape at 1 with two open; compute and publish under one lock or from the live count. Kaynak: P17 faz review (P17-R0-8).
+- [ ] **P17.22 — Warm-start gate requires app-shell cache hits.** `apps/client/e2e/startup.spec.ts:105`: a service worker with a missing or empty precache manifest still registers and controls tabs, so the gate passes without the worker serving any asset; also assert the worker served the app-shell from its cache. Kaynak: P17 faz review (P17-R0-1).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
