@@ -363,7 +363,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.20 — Do not leave deferred messages queued in the model pool.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** `backend/bin/worker/src/decide.rs:691`: `wait == config.wait` skips cancellation, so a ticket that times out still queued at the deadline runs for nobody and is resubmitted next pass; cancel on every timeout (P10-R2-1, minor). Kaynak: P10 faz review.
 - [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** `backend/bin/worker/tests/decide.rs:1088`: the closed gate does not prove the first request was dequeued, so the queue-depth-zero assertion can fail on a delayed thread; wait until it is dequeued before the deferred wait (P10-R2-2, minor). Kaynak: P10 faz review.
-- [ ] **P10.23 — The serving regression test must not hang after its timeout.** `backend/crates/decision-engine/tests/serving.rs:386`: on a panic with the gate closed, `ModelPool::drop` joins a worker blocked on the gate; open the gate in a drop guard (P10-R2-3, minor). Kaynak: P10 faz review.
+- [x] **P10.23 — The serving regression test must not hang after its timeout.** `backend/crates/decision-engine/tests/serving.rs:386`: on a panic with the gate closed, `ModelPool::drop` joins a worker blocked on the gate; open the gate in a drop guard (P10-R2-3, minor). Kaynak: P10 faz review.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
