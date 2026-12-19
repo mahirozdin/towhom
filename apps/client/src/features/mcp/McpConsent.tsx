@@ -6,11 +6,13 @@
 // the member), the grant's expiry and when this request expires. Approve or Deny sends the browser back to the client
 // (`redirect_to`); a used or expired request says so and offers to continue to ToWhom. An approval refused with
 // not_found while the request still loads was a mailbox the member can no longer read (the server keeps the request
-// pending): the form stays with the mailboxes reloaded (P14 review r1). Logic: mcpConsent.ts.
+// pending): the form stays with the mailboxes reloaded (P14 review r1). P14.28: a member of several organizations
+// chooses the one the grant is issued in (opening on the first holding a mailbox, personal first); the mailboxes and
+// the decision are that organization's. Logic: mcpConsent.ts.
 import { type FormEvent, useEffect, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
-import type { AccountSummary, McpAuthorization } from '../../generated/api';
+import type { AccountSummary, McpAuthorization, OrganizationMembership } from '../../generated/api';
 import { GRANT_EXPIRY_DAYS, type GrantExpiry, expiryFrom } from '../developer/developerSettings';
 import {
   type ConsentProblem, type McpConsentSource, approveInvalid, consentProblem, initialScopes, isHighRisk, mailboxLabels,
@@ -29,8 +31,19 @@ export interface McpConsentProps {
 type Screen =
   | { readonly step: 'loading' }
   | { readonly step: 'failed'; readonly problem: ConsentProblem }
-  | { readonly step: 'ready'; readonly auth: McpAuthorization; readonly accounts: AccountSummary[] }
+  | { readonly step: 'ready'; readonly auth: McpAuthorization; readonly orgs: OrgMailboxes[] }
   | { readonly step: 'leaving' };
+
+/** One organization of the member with its mailboxes a grant there can use. */
+interface OrgMailboxes {
+  readonly org: OrganizationMembership;
+  readonly accounts: AccountSummary[];
+}
+
+async function loadOrgs(source: McpConsentSource, signal: AbortSignal): Promise<OrgMailboxes[]> {
+  const orgs = await source.organizations(signal);
+  return Promise.all(orgs.map(async (org) => ({ org, accounts: await source.accounts(org.organization_id, signal) })));
+}
 
 const PROBLEM: Record<ConsentProblem, MessageKey> = {
   gone: 'mcpConsent.problem.gone',
@@ -47,8 +60,8 @@ export function McpConsent({ source, navigate, onClose, now = () => new Date() }
 
   useEffect(() => {
     const ctl = new AbortController();
-    Promise.all([source.load(ctl.signal), source.accounts(ctl.signal)]).then(
-      ([auth, accounts]) => !ctl.signal.aborted && setScreen({ step: 'ready', auth, accounts }),
+    Promise.all([source.load(ctl.signal), loadOrgs(source, ctl.signal)]).then(
+      ([auth, orgs]) => !ctl.signal.aborted && setScreen({ step: 'ready', auth, orgs }),
       (e: unknown) => !ctl.signal.aborted && setScreen({ step: 'failed', problem: consentProblem(e) }),
     );
     return () => ctl.abort();
@@ -71,7 +84,7 @@ export function McpConsent({ source, navigate, onClose, now = () => new Date() }
         </div>
       ) : null}
       {screen.step === 'ready' ? (
-        <ConsentForm auth={screen.auth} accounts={screen.accounts} source={source} now={now}
+        <ConsentForm auth={screen.auth} orgs={screen.orgs} source={source} now={now}
           onDecided={(url) => { setScreen({ step: 'leaving' }); navigate(url); }}
           onGone={(problem) => setScreen({ step: 'failed', problem })} />
       ) : null}
@@ -79,9 +92,12 @@ export function McpConsent({ source, navigate, onClose, now = () => new Date() }
   );
 }
 
-function ConsentForm({ auth, accounts: initialAccounts, source, now, onDecided, onGone }: {
+const onlyOne = (accounts: readonly AccountSummary[]): readonly string[] =>
+  (accounts.length === 1 ? accounts.map((a) => a.account_id) : []);
+
+function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
   auth: McpAuthorization;
-  accounts: AccountSummary[];
+  orgs: OrgMailboxes[];
   source: McpConsentSource;
   now: () => Date;
   onDecided(url: string): void;
@@ -91,8 +107,14 @@ function ConsentForm({ auth, accounts: initialAccounts, source, now, onDecided, 
   const locale = useLocale();
   const when = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
   const [scopes, setScopes] = useState<readonly string[]>(() => initialScopes(auth));
-  const [accounts, setAccounts] = useState<AccountSummary[]>(initialAccounts);
-  const [chosen, setChosen] = useState<readonly string[]>(() => (initialAccounts.length === 1 ? initialAccounts.map((a) => a.account_id) : []));
+  // The organization the grant is issued in: the first one holding a mailbox (personal first), else the first.
+  const first = orgs.find((o) => o.accounts.length > 0) ?? orgs[0];
+  const [orgId, setOrgId] = useState<string | undefined>(first?.org.organization_id);
+  const [lists, setLists] = useState<ReadonlyMap<string, AccountSummary[]>>(
+    () => new Map(orgs.map((o) => [o.org.organization_id, o.accounts])),
+  );
+  const accounts = (orgId === undefined ? undefined : lists.get(orgId)) ?? [];
+  const [chosen, setChosen] = useState<readonly string[]>(() => onlyOne(first?.accounts ?? []));
   const [expiry, setExpiry] = useState<GrantExpiry>(30);
   const [invalid, setInvalid] = useState<MessageKey | null>(null);
   const [problem, setProblem] = useState<ConsentProblem | null>(null);
@@ -107,8 +129,8 @@ function ConsentForm({ auth, accounts: initialAccounts, source, now, onDecided, 
   // not_found on an approval is either the request (used or expired) or a chosen mailbox the member lost meanwhile,
   // which leaves the request pending: whether the request still loads tells them apart.
   const recheck = (): Promise<void> =>
-    Promise.all([source.load(), source.accounts()]).then(([, fresh]) => {
-      setAccounts(fresh);
+    Promise.all([source.load(), source.accounts(orgId)]).then(([, fresh]) => {
+      if (orgId !== undefined) setLists((m) => new Map(m).set(orgId, fresh));
       setChosen((c) => c.filter((id) => fresh.some((a) => a.account_id === id)));
       setProblem('mailbox');
     }, (e: unknown) => {
@@ -131,7 +153,7 @@ function ConsentForm({ auth, accounts: initialAccounts, source, now, onDecided, 
 
   const approve = (e: FormEvent) => {
     e.preventDefault();
-    const input = { scopes, accountIds: chosen, ...(expiry === null ? {} : { expiresAt: expiryFrom(now(), expiry) as string }) };
+    const input = { ...(orgId === undefined ? {} : { organizationId: orgId }), scopes, accountIds: chosen, ...(expiry === null ? {} : { expiresAt: expiryFrom(now(), expiry) as string }) };
     const bad = approveInvalid(input);
     setInvalid(bad ? (`mcpConsent.invalid.${bad}` as MessageKey) : null);
     if (bad) return;
@@ -177,6 +199,24 @@ function ConsentForm({ auth, accounts: initialAccounts, source, now, onDecided, 
           <p>{t('developer.tokens.highRiskNote')}</p>
           {highRisk.map(scopeBox)}
         </fieldset>
+      ) : null}
+      {orgs.length > 1 ? (
+        <>
+          <label htmlFor="mcp-consent-organization">{t('mcpConsent.organization')}</label>
+          <select id="mcp-consent-organization" data-mcp-consent="organization" value={orgId} disabled={busy}
+            onChange={(e) => {
+              const id = e.target.value;
+              setOrgId(id);
+              setChosen(onlyOne(lists.get(id) ?? []));
+              setProblem(null);
+              setInvalid(null);
+            }}>
+            {orgs.map(({ org }) => (
+              <option key={org.organization_id} value={org.organization_id} dir="auto">{org.name}</option>
+            ))}
+          </select>
+          <p>{t('mcpConsent.organizationNote')}</p>
+        </>
       ) : null}
       <fieldset data-mcp-consent="accounts">
         <legend>{t('mcpConsent.mailboxes')}</legend>

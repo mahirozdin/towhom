@@ -1285,6 +1285,8 @@
   "mcpConsent.scopes": "What the app may do",
   "mcpConsent.highRiskMark": "High risk",
   "mcpConsent.mailboxes": "Mailboxes it may use",
+  "mcpConsent.organization": "Organization",
+  "mcpConsent.organizationNote": "The access is given in this organization and can use only its mailboxes.",
   "mcpConsent.expiry": "Access expires after",
   "mcpConsent.revokeNote": "You can see and revoke this access any time in Settings, Agent access.",
   "mcpConsent.approve": "Allow",

@@ -8,9 +8,12 @@
 //     for, the scopes the member may approve and when the request expires;
 //   - `POST /v1/mcp-authorizations/{id}/decide`: approve (scopes, 1-50 mailboxes, optional expiry → an `mcp` agent
 //     grant) or deny; the answer is the client redirect the browser goes to.
+//   - P14.28: the grant belongs to one organization (ADR-0010), so `GET /v1/organizations` lists the member's
+//     organizations and the mailboxes (`GET /v1/accounts`) and the decision are asked for the chosen one
+//     (`X-Organization-Id`); a member whose only mailbox is a company one can authorize it.
 // High-risk scopes are approvable only when the client asked for them by name; they are never preselected and every
 // action under one still waits for a per-action approval (I-08).
-import type { AccountSummary, ApiClient, McpAuthorization } from '../../generated/api';
+import type { AccountSummary, ApiClient, McpAuthorization, OrganizationMembership } from '../../generated/api';
 import type { KeyValueStorage } from '../../session/serverAddress';
 import { HIGH_RISK_SCOPES, MAX_GRANT_ACCOUNTS } from '../developer/developerSettings';
 
@@ -63,9 +66,11 @@ export function forgetConsentRequest(storage: KeyValueStorage | undefined): void
   }
 }
 
-export type McpConsentApi = Pick<ApiClient, 'getMcpAuthorization' | 'decideMcpAuthorization' | 'listAccounts'>;
+export type McpConsentApi = Pick<ApiClient, 'getMcpAuthorization' | 'decideMcpAuthorization' | 'listAccounts' | 'listOrganizations'>;
 
 export interface ApproveInput {
+  /** The organization the grant is issued in (`X-Organization-Id`); absent = the personal organization. */
+  organizationId?: string;
   scopes: readonly string[];
   accountIds: readonly string[];
   /** RFC 3339 grant expiry in the future; absent = no expiry. */
@@ -75,8 +80,10 @@ export interface ApproveInput {
 export interface McpConsentSource {
   /** The pending authorization. */
   load(signal?: AbortSignal): Promise<McpAuthorization>;
-  /** The member's mailboxes a grant can be limited to (disabled ones left out). */
-  accounts(signal?: AbortSignal): Promise<AccountSummary[]>;
+  /** The organizations the member is an active member of, personal first (at least one). */
+  organizations(signal?: AbortSignal): Promise<OrganizationMembership[]>;
+  /** The member's mailboxes in an organization (absent = personal) a grant can be limited to (disabled ones left out). */
+  accounts(organizationId?: string, signal?: AbortSignal): Promise<AccountSummary[]>;
   /** Approves; resolves to the client redirect (with `code`). */
   approve(input: ApproveInput): Promise<string>;
   /** Denies; resolves to the client redirect (with `error=access_denied`). */
@@ -86,6 +93,7 @@ export interface McpConsentSource {
 export function createMcpConsentSource(api: McpConsentApi, requestId: string, o: { newKey?: () => string } = {}): McpConsentSource {
   const newKey = o.newKey ?? (() => crypto.randomUUID());
   const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
+  const org = (organizationId?: string) => (organizationId === undefined ? {} : { organizationId });
   const redirect = (r: { redirect_to?: unknown } | null | undefined): string => {
     if (typeof r?.redirect_to !== 'string' || !isWebUrl(r.redirect_to)) throw new Error('malformed redirect');
     return r.redirect_to;
@@ -98,14 +106,22 @@ export function createMcpConsentSource(api: McpConsentApi, requestId: string, o:
       }
       return a;
     },
-    accounts: async (signal) => {
-      const l = (await api.listAccounts(sig(signal)))?.accounts;
+    organizations: async (signal) => {
+      const l = (await api.listOrganizations(sig(signal)))?.organizations;
+      if (!Array.isArray(l) || l.length === 0 || !l.every((o) => typeof o?.organization_id === 'string' && typeof o.name === 'string')) {
+        throw new Error('malformed organization list');
+      }
+      return l;
+    },
+    accounts: async (organizationId, signal) => {
+      const l = (await api.listAccounts({ ...org(organizationId), ...sig(signal) }))?.accounts;
       if (!Array.isArray(l)) throw new Error('malformed account list');
       return l.filter((a) => a.connection_state !== 'disabled');
     },
     approve: async (i) => redirect(await api.decideMcpAuthorization({
       authorizationId: requestId,
       idempotencyKey: newKey(),
+      ...org(i.organizationId),
       body: {
         decision: 'approve',
         scopes: [...new Set(i.scopes)],

@@ -225,6 +225,10 @@ const consent: McpConsentSource = {
     requested_scopes: ['mail:search', 'mail:draft', 'mail:send'], grantable_scopes: ['mail:search', 'mail:draft', 'mail:send'],
     resource: 'https://mail.example.org/mcp', expires_at: '2026-12-18T10:10:00.000Z',
   }),
+  organizations: async () => [
+    { organization_id: '01900000-0000-7000-8000-0000000000e1', kind: 'personal', name: 'Ayşe Yılmaz', role: 'owner' },
+    { organization_id: '01900000-0000-7000-8000-0000000000c1', kind: 'company', name: 'Örnek Lojistik A.Ş.', role: 'member' },
+  ],
   accounts: async () => [ACC('01900000-0000-7000-8000-00000001a001', 'gmail'), ACC('01900000-0000-7000-8000-00000001a002', 'fastmail')],
   approve: async () => 'http://127.0.0.1:43117/callback?code=c',
   deny: async () => 'http://127.0.0.1:43117/callback?error=access_denied',

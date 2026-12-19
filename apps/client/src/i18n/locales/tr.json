@@ -1285,6 +1285,8 @@
   "mcpConsent.scopes": "Uygulamanın yapabilecekleri",
   "mcpConsent.highRiskMark": "Yüksek risk",
   "mcpConsent.mailboxes": "Kullanabileceği posta kutuları",
+  "mcpConsent.organization": "Kuruluş",
+  "mcpConsent.organizationNote": "Erişim bu kuruluşta verilir ve yalnızca onun posta kutularını kullanabilir.",
   "mcpConsent.expiry": "Erişimin süresi",
   "mcpConsent.revokeNote": "Bu erişimi istediğiniz zaman Ayarlar > Ajan erişimi bölümünde görebilir ve iptal edebilirsiniz.",
   "mcpConsent.approve": "İzin ver",
