@@ -12,6 +12,10 @@
 //     Idempotency-Key; Deny sends only the decision; either way the browser goes to the answered `redirect_to` and the
 //     kept request is forgotten; a used or expired request (not_found) says so and offers to continue to ToWhom;
 //   * a malformed answer is a failure, never an empty screen; EN + TR strings.
+// P14.28 (P14 review P14-R0-6): the grant belongs to one organization (`X-Organization-Id` of the decision, ADR-0010),
+// so the screen lists the member's organizations (`listOrganizations`) and their mailboxes, opens on the first one
+// holding a mailbox (personal first), and lists and decides for the chosen organization: a member whose only mailbox
+// is a company one can authorize it.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +26,7 @@ import {
   captureConsentRequest, consentProblem, consentRequestFromUrl, createMcpConsentSource, initialScopes, mailboxLabels,
   redirectHost,
 } from '../src/features/mcp/mcpConsent';
-import { API_VERSION, ApiError, type AccountSummary, type McpAuthorization } from '../src/generated/api';
+import { API_VERSION, ApiError, type AccountSummary, type McpAuthorization, type OrganizationMembership } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import { type Locale, catalogues } from '../src/i18n';
 import { type CapacitorPlugins, CAPACITOR_AUTH_REDIRECT_URI, createCapacitorAdapter } from '../src/platform/capacitor';
@@ -37,6 +41,11 @@ const REQ = 'Zq3_kP9-xY2vB7nL0mW4tR8sD1fG6hJ5aC';
 const ACC_A = '01900000-0000-7000-8000-00000001a001';
 const ACC_B = '01900000-0000-7000-8000-00000001a002';
 const ACC_OFF = '01900000-0000-7000-8000-00000001a0ff';
+const ORG_ME = '01900000-0000-7000-8000-0000000000e1';
+const ORG_CO = '01900000-0000-7000-8000-0000000000c1';
+const ACC_CO = '01900000-0000-7000-8000-00000001c001';
+const PERSONAL: OrganizationMembership = { organization_id: ORG_ME, kind: 'personal', name: 'Ayşe Yılmaz', role: 'owner' };
+const COMPANY: OrganizationMembership = { organization_id: ORG_CO, kind: 'company', name: 'Örnek Lojistik A.Ş.', role: 'member' };
 const CLIENT_BACK = 'http://127.0.0.1:43117/callback?code=twm_one&state=s-1&iss=https%3A%2F%2Fmail.example.org';
 const apiError = (status: number, code: ApiError['code']) =>
   new ApiError({ status, code, message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined });
@@ -145,15 +154,42 @@ describe('consent logic', () => {
     expect(calls[3]).toEqual(['decide', { authorizationId: REQ, idempotencyKey: 'key-2', body: { decision: 'deny' } }]);
   });
 
+  it('lists the organizations, and lists and decides for the chosen one (P14.28)', async () => {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const rec = <T,>(name: string, answer: T) => vi.fn(async (o: Record<string, unknown> = {}) => {
+      calls.push([name, o]);
+      return answer;
+    });
+    const api = {
+      getMcpAuthorization: rec('get', AUTH),
+      listOrganizations: rec('orgs', { organizations: [PERSONAL, COMPANY] }),
+      listAccounts: rec('accounts', { accounts: [acc(ACC_CO, 'workspace')] }),
+      decideMcpAuthorization: rec('decide', { redirect_to: CLIENT_BACK }),
+    } as unknown as McpConsentApi;
+    const src = createMcpConsentSource(api, REQ, { newKey: () => 'key-1' });
+    expect(await src.organizations()).toEqual([PERSONAL, COMPANY]);
+    expect((await src.accounts(ORG_CO)).map((a) => a.account_id)).toEqual([ACC_CO]);
+    expect(await src.approve({ organizationId: ORG_CO, scopes: ['mail:search'], accountIds: [ACC_CO] })).toBe(CLIENT_BACK);
+    expect(calls[1]).toEqual(['accounts', { organizationId: ORG_CO }]);
+    expect(calls[2]).toEqual(['decide', {
+      authorizationId: REQ, idempotencyKey: 'key-1', organizationId: ORG_CO,
+      body: { decision: 'approve', scopes: ['mail:search'], account_ids: [ACC_CO] },
+    }]);
+  });
+
   it('treats malformed answers as failures, and never navigates to a non-web redirect', async () => {
     const bad = (over: Partial<Record<keyof McpConsentApi, unknown>>) => createMcpConsentSource({
       getMcpAuthorization: async () => AUTH,
       listAccounts: async () => ({ accounts: [] }),
+      listOrganizations: async () => ({ organizations: [PERSONAL] }),
       decideMcpAuthorization: async () => ({ redirect_to: CLIENT_BACK }),
       ...over,
     } as unknown as McpConsentApi, REQ);
     await expect(bad({ getMcpAuthorization: async () => ({}) }).load()).rejects.toThrow();
     await expect(bad({ listAccounts: async () => ({}) }).accounts()).rejects.toThrow();
+    await expect(bad({ listOrganizations: async () => ({}) }).organizations()).rejects.toThrow();
+    await expect(bad({ listOrganizations: async () => ({ organizations: [] }) }).organizations()).rejects.toThrow();
+    await expect(bad({ listOrganizations: async () => ({ organizations: [{ name: 'x' }] }) }).organizations()).rejects.toThrow();
     await expect(bad({ decideMcpAuthorization: async () => ({ redirect_to: 'javascript:alert(1)' }) }).deny()).rejects.toThrow();
     await expect(bad({ decideMcpAuthorization: async () => ({}) }).deny()).rejects.toThrow();
   });
@@ -175,6 +211,7 @@ const settle = async () => {
 function fakeSource(over: Partial<McpConsentSource> = {}): McpConsentSource {
   return {
     load: vi.fn(async () => AUTH),
+    organizations: vi.fn(async () => [PERSONAL]),
     accounts: vi.fn(async () => [acc(ACC_A, 'gmail'), acc(ACC_B, 'outlook')]),
     approve: vi.fn(async () => CLIENT_BACK),
     deny: vi.fn(async () => 'http://127.0.0.1:43117/callback?error=access_denied&state=s-1'),
@@ -352,6 +389,47 @@ describe('the consent screen', () => {
     expect(s.q('[data-mcp-consent="form"]')).not.toBeNull();
   });
 
+  it('a member whose only mailbox is a company one authorizes it for that organization (P14.28)', async () => {
+    const accounts = vi.fn(async (org?: string) => (org === ORG_CO ? [acc(ACC_CO, 'workspace')] : []));
+    const source = fakeSource({ organizations: vi.fn(async () => [PERSONAL, COMPANY]), accounts });
+    const s = await mountScreen(source);
+    const org = must(s.q<HTMLSelectElement>('#mcp-consent-organization'), 'organization choice');
+    expect(org.value).toBe(ORG_CO);
+    expect([...org.options].map((o) => o.textContent)).toEqual(['Ayşe Yılmaz', 'Örnek Lojistik A.Ş.']);
+    // The only mailbox of the organization is ticked, and the decision acts in that organization.
+    expect(must(s.q<HTMLInputElement>(`input[name="consent-account"][value="${ACC_CO}"]`), 'company mailbox').checked).toBe(true);
+    await s.press('[data-action="consent-approve"]');
+    expect(vi.mocked(source.approve).mock.calls[0]?.[0]).toMatchObject({ organizationId: ORG_CO, accountIds: [ACC_CO] });
+    expect(s.navigate).toHaveBeenCalledWith(CLIENT_BACK);
+  });
+
+  it('switching the organization shows its mailboxes and drops the other one\'s choice (P14.28)', async () => {
+    const accounts = vi.fn(async (org?: string) => (org === ORG_CO ? [acc(ACC_CO, 'workspace')] : [acc(ACC_A, 'gmail'), acc(ACC_B, 'outlook')]));
+    const source = fakeSource({ organizations: vi.fn(async () => [PERSONAL, COMPANY]), accounts });
+    const s = await mountScreen(source);
+    const org = must(s.q<HTMLSelectElement>('#mcp-consent-organization'), 'organization choice');
+    expect(org.value).toBe(ORG_ME);
+    await s.press(`input[name="consent-account"][value="${ACC_A}"]`);
+    await act(async () => {
+      org.value = ORG_CO;
+      org.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(settle);
+    expect(s.q(`input[name="consent-account"][value="${ACC_A}"]`)).toBeNull();
+    expect(s.q('[data-mcp-consent="accounts"]')?.textContent).toContain('workspace');
+    await s.press('[data-action="consent-approve"]');
+    expect(vi.mocked(source.approve).mock.calls[0]?.[0]).toMatchObject({ organizationId: ORG_CO, accountIds: [ACC_CO] });
+  });
+
+  it('with one organization there is no choice and the decision names it', async () => {
+    const source = fakeSource();
+    const s = await mountScreen(source);
+    expect(s.q('#mcp-consent-organization')).toBeNull();
+    await s.press(`input[name="consent-account"][value="${ACC_A}"]`);
+    await s.press('[data-action="consent-approve"]');
+    expect(vi.mocked(source.approve).mock.calls[0]?.[0]).toMatchObject({ organizationId: ORG_ME, accountIds: [ACC_A] });
+  });
+
   it('is localized in Turkish', async () => {
     const s = await mountScreen(fakeSource(), 'tr');
     expect(s.q('#mcp-consent-title')?.textContent).toBe(catalogues.tr['mcpConsent.title']);
@@ -400,6 +478,7 @@ describe('the app keeps the request across the sign-in', { timeout: 30_000 }, ()
       if (path === `/v1/mcp-authorizations/${REQ}/decide` && method === 'POST') {
         return json({ redirect_to: 'http://127.0.0.1:43117/callback?error=access_denied&state=s-1' });
       }
+      if (path === '/v1/organizations' && method === 'GET') return json({ organizations: [PERSONAL] });
       if (path === '/v1/accounts' && method === 'GET') return json({ accounts: [acc(ACC_A, 'gmail')] });
       return new Response('{}', { status: 404 });
     }) as typeof fetch;

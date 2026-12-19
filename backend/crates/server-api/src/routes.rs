@@ -120,6 +120,12 @@ pub const ROUTES: &[Declared] = &[
         id: "listAttachments",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P16.22: envelopes read mail like a stream (any scope on the account; agents need `mail:body`, the contract
+    // scope).
+    Declared {
+        id: "getMessageEnvelopes",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P8.20: the image proxy reads mail like a stream (any scope); one-click unsubscribe acts for the mailbox
     // owner at the list, so the service also needs a live `manage` grant on the account.
     Declared {
@@ -288,6 +294,56 @@ pub const ROUTES: &[Declared] = &[
     Declared {
         id: "listAuditEvents",
         access: Access::Member(Permission::AuditReadOwn),
+    },
+    // P14.25: organizations, teams, mailbox grants and policies (all first-party only). Listing and creating
+    // organizations runs in the request organization like getMe (the new company organization is written in a
+    // transaction scoped to itself, the caller its owner). Teams: any member reads, owners and admins manage. Mailbox
+    // grants: every role holds MailboxRead; the service then requires mailbox_grants.manage (owner, admin) or a live
+    // `manage` grant on the account, else 404. Policies: members read those that apply to them, owners and admins
+    // write them.
+    Declared {
+        id: "listOrganizations",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "createOrganization",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "listTeams",
+        access: Access::Member(Permission::MembersRead),
+    },
+    Declared {
+        id: "createTeam",
+        access: Access::Member(Permission::TeamsManage),
+    },
+    Declared {
+        id: "putTeamMember",
+        access: Access::Member(Permission::TeamsManage),
+    },
+    Declared {
+        id: "removeTeamMember",
+        access: Access::Member(Permission::TeamsManage),
+    },
+    Declared {
+        id: "listMailboxGrants",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createMailboxGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "revokeMailboxGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listPolicies",
+        access: Access::Member(Permission::PoliciesRead),
+    },
+    Declared {
+        id: "putPolicy",
+        access: Access::Member(Permission::PoliciesManage),
     },
     Declared {
         id: "listAgentGrants",
@@ -475,6 +531,33 @@ pub const ROUTES: &[Declared] = &[
     Declared {
         id: "getCredits",
         access: Access::Member(Permission::MailboxRead),
+    },
+    // P17.15: the member's own product telemetry choice and events (every role); an agent is refused in the
+    // service (consent is the member's own act).
+    Declared {
+        id: "getTelemetryConsent",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "setTelemetryConsent",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "recordTelemetryEvent",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P17.15: the deployment operator's endpoints: the operator token only, no tenant data.
+    Declared {
+        id: "getOperatorMetrics",
+        access: Access::Operator,
+    },
+    Declared {
+        id: "listAiKillSwitches",
+        access: Access::Operator,
+    },
+    Declared {
+        id: "changeAiKillSwitch",
+        access: Access::Operator,
     },
 ];
 

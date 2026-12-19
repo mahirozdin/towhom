@@ -1186,6 +1186,38 @@ export interface AttachmentPart {
   inline: boolean;
 }
 
+/** The messages whose envelopes are wanted (P16.22). */
+export interface EnvelopeRequest {
+  /** 1 to 50 distinct message IDs of the account. */
+  message_ids: string[];
+}
+
+/** The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted. */
+export interface MessageEnvelope {
+  message_id: string;
+  /** Decoded subject; absent when the message has none. */
+  subject?: string;
+  /** The `Date` header, RFC 3339 UTC; absent when missing or out of range. */
+  sent_at?: string;
+  from: ContextParticipant[];
+  sender: ContextParticipant[];
+  to: ContextParticipant[];
+  cc: ContextParticipant[];
+  bcc: ContextParticipant[];
+  reply_to: ContextParticipant[];
+  /** The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope. */
+  snippet?: string;
+  /** Attachment descriptors (as listAttachments); absent for a header-only envelope (not known). */
+  attachments?: AttachmentPart[];
+}
+
+/** Envelopes of the requested messages that could be built, and the IDs that could not (P16.22). */
+export interface EnvelopeList {
+  envelopes: MessageEnvelope[];
+  /** Requested IDs with no envelope (unknown, deleted, foreign, gone at the provider or unparseable). */
+  missing: string[];
+}
+
 /** The attachment parts of one message (P14.20), transient (never stored by the backend, I-06). */
 export interface AttachmentList {
   attachments: AttachmentPart[];
@@ -1352,6 +1384,53 @@ export interface AiConsent {
 export interface AiConsentChange {
   /** true grants, false withdraws. */
   granted: boolean;
+}
+
+/** The member's product telemetry choice (default off). */
+export interface TelemetryConsent {
+  opted_in: boolean;
+  /** Version of the telemetry consent text the choice refers to. */
+  version: string;
+}
+
+export interface TelemetryConsentChange {
+  /** true opts in, false declines. */
+  opted_in: boolean;
+}
+
+/** One §1.6 product event. Exactly the fields the event takes, all required (activation.completed: surface, app_version; session.started: surface, app_version, days_since_install; session.crashed: surface, app_version; inbox.scan, search.latency, message.open_latency, sync.lag: surface, duration_ms; important.missed_reported: surface; override.applied: surface, count; plan.converted, plan.churned: plan). Any other key refuses the event. */
+export interface TelemetryEvent {
+  /** One of activation.completed, session.started, session.crashed, inbox.scan, search.latency, message.open_latency, sync.lag, important.missed_reported, override.applied, plan.converted, plan.churned. */
+  event: string;
+  surface?: 'web' | 'ios' | 'android' | 'macos' | 'windows' | 'linux';
+  /** major.minor.patch, digits only. */
+  app_version?: string;
+  days_since_install?: number;
+  duration_ms?: number;
+  count?: number;
+  plan?: 'free' | 'pro' | 'ai' | 'team' | 'self_hosted';
+}
+
+export interface TelemetryAccepted {
+  /** The accepted event code. */
+  event: string;
+}
+
+export interface AiKillSwitch {
+  scope: 'deployment' | 'organization';
+  organization_id?: string;
+  reason: 'cap' | 'spike' | 'operator';
+}
+
+export interface AiKillSwitchList {
+  tripped: AiKillSwitch[];
+}
+
+/** organization_id is required for scope organization and refused for scope deployment. */
+export interface AiKillSwitchChange {
+  action: 'kill' | 'reset';
+  scope: 'deployment' | 'organization';
+  organization_id?: string;
 }
 
 /** The member's explicit consent to send selected mail context to the provider of their own key. */
@@ -1646,6 +1725,121 @@ export interface ScheduledSend {
 
 export interface ScheduledSendList {
   sends: ScheduledSend[];
+}
+
+/** The caller's organizations (P14.25), personal organization first. */
+export interface OrganizationList {
+  organizations: OrganizationMembership[];
+}
+
+/** A new company organization (P14.25). */
+export interface OrganizationCreate {
+  /** Display name; surrounding whitespace is trimmed and it must not be empty after that. */
+  name: string;
+}
+
+/** A member's role inside a team. */
+export type TeamRole = 'lead' | 'member';
+
+export interface TeamMember {
+  membership_id: string;
+  role: TeamRole;
+}
+
+/** One team of the organization (P14.25) with its members, product IDs only. */
+export interface Team {
+  team_id: string;
+  name: string;
+  members: TeamMember[];
+  created_at: string;
+  revision: number;
+}
+
+export interface TeamList {
+  teams: Team[];
+}
+
+export interface TeamCreate {
+  /** Team name, unique among the organization's live teams; surrounding whitespace is trimmed. */
+  name: string;
+}
+
+export interface TeamMemberPut {
+  role: TeamRole;
+}
+
+/** What a grant allows on the account: read; draft (and read); send_as / send_on_behalf (send, draft and read); manage (everything, including granting others and changing account state). */
+export type MailboxGrantScope = 'read' | 'draft' | 'send_as' | 'send_on_behalf' | 'manage';
+
+export type GranteeType = 'member' | 'team';
+
+/** One mailbox grant (P14.25); product IDs only, never an address. */
+export interface MailboxGrant {
+  grant_id: string;
+  account_id: string;
+  grantee_type: GranteeType;
+  /** The grantee membership ID or team ID, per `grantee_type`. */
+  grantee_id: string;
+  scope: MailboxGrantScope;
+  granted_by_membership_id: string;
+  /** The grant stops working at this time; absent = no expiry. */
+  expires_at?: string;
+  /** Present once the grant is revoked. */
+  revoked_at?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface MailboxGrantList {
+  grants: MailboxGrant[];
+}
+
+export interface MailboxGrantCreate {
+  account_id: string;
+  grantee_type: GranteeType;
+  /** A membership ID (`member`) or team ID (`team`) of the organization. */
+  grantee_id: string;
+  scope: MailboxGrantScope;
+  /** Optional RFC 3339 expiry in the future. */
+  expires_at?: string;
+}
+
+export type PolicyScope = 'organization' | 'team' | 'user';
+
+export type PolicyKind = 'ai_models' | 'byok' | 'agent_access' | 'auto_send' | 'external_sharing' | 'retention' | 'notification_previews';
+
+/** One live policy document (P14.25); `revision` is its policy version. */
+export interface Policy {
+  policy_id: string;
+  scope: PolicyScope;
+  /** The team, for `scope: team`. */
+  team_id?: string;
+  /** The membership, for `scope: user`. */
+  membership_id?: string;
+  kind: PolicyKind;
+  /** JSON text of the policy document (an object). */
+  document: string;
+  enabled: boolean;
+  updated_at: string;
+  revision: number;
+}
+
+export interface PolicyList {
+  policies: Policy[];
+}
+
+export interface PolicyPut {
+  scope: PolicyScope;
+  /** Required for `scope: team`, absent otherwise. */
+  team_id?: string;
+  /** Required for `scope: user`, absent otherwise. */
+  membership_id?: string;
+  kind: PolicyKind;
+  /** JSON text of the policy document (an object). */
+  document: string;
+  enabled: boolean;
+  /** The stored revision this change is based on; a mismatch is conflict. */
+  expected_revision?: number;
 }
 
 /** HTTP status of every error code (blueprint §13.2 status map). */
@@ -2314,6 +2508,22 @@ export interface ListAttachmentsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getMessageEnvelopes. */
+export interface GetMessageEnvelopesOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: EnvelopeRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getAttachment. */
 export interface GetAttachmentOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -2896,6 +3106,72 @@ export interface ListModelsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getTelemetryConsent. */
+export interface GetTelemetryConsentOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setTelemetryConsent. */
+export interface SetTelemetryConsentOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TelemetryConsentChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of recordTelemetryEvent. */
+export interface RecordTelemetryEventOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TelemetryEvent;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getOperatorMetrics. */
+export interface GetOperatorMetricsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAiKillSwitches. */
+export interface ListAiKillSwitchesOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of changeAiKillSwitch. */
+export interface ChangeAiKillSwitchOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** JSON request body. */
+  body: AiKillSwitchChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getCredits. */
 export interface GetCreditsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -3234,6 +3510,152 @@ export interface ListEventsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listOrganizations. */
+export interface ListOrganizationsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createOrganization. */
+export interface CreateOrganizationOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: OrganizationCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listTeams. */
+export interface ListTeamsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createTeam. */
+export interface CreateTeamOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TeamCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of putTeamMember. */
+export interface PutTeamMemberOptions {
+  /** Team ID (UUID) from listTeams. Another tenant's or a deleted team is not_found. */
+  teamId: string;
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TeamMemberPut;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of removeTeamMember. */
+export interface RemoveTeamMemberOptions {
+  /** Team ID (UUID) from listTeams. Another tenant's or a deleted team is not_found. */
+  teamId: string;
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listMailboxGrants. */
+export interface ListMailboxGrantsOptions {
+  /** Only the grants of this mailbox account (UUID); one the caller does not manage is not_found. */
+  accountId?: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createMailboxGrant. */
+export interface CreateMailboxGrantOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MailboxGrantCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeMailboxGrant. */
+export interface RevokeMailboxGrantOptions {
+  /** Mailbox grant ID (UUID) from listMailboxGrants. Another tenant's is not_found. */
+  grantId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listPolicies. */
+export interface ListPoliciesOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of putPolicy. */
+export interface PutPolicyOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: PolicyPut;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -3313,6 +3735,8 @@ export interface ApiClient {
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
   /** List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`. */
   listAttachments(options: ListAttachmentsOptions): Promise<AttachmentList>;
+  /** The envelopes of up to 50 messages of one account, read transiently from the provider. `POST /v1/accounts/{account_id}/envelopes` · scope `mail:body`. */
+  getMessageEnvelopes(options: GetMessageEnvelopesOptions): Promise<EnvelopeList>;
   /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
   getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
   /** Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`. */
@@ -3393,6 +3817,18 @@ export interface ApiClient {
   replayWebhookDelivery(options: ReplayWebhookDeliveryOptions): Promise<WebhookDelivery>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
+  /** The caller's product telemetry choice. `GET /v1/telemetry/consent` · scope `profile:read`. */
+  getTelemetryConsent(options?: GetTelemetryConsentOptions): Promise<TelemetryConsent>;
+  /** Record the caller's product telemetry choice. `PUT /v1/telemetry/consent` · scope `profile:write`. */
+  setTelemetryConsent(options: SetTelemetryConsentOptions): Promise<TelemetryConsent>;
+  /** Submit one product telemetry event (opted-in members only). `POST /v1/telemetry/events` · scope `profile:write`. */
+  recordTelemetryEvent(options: RecordTelemetryEventOptions): Promise<TelemetryAccepted>;
+  /** Scrape this process's redacted metrics (operator only). `GET /v1/operator/metrics` · scope `operator`. */
+  getOperatorMetrics(options?: GetOperatorMetricsOptions): Promise<BinaryResponse>;
+  /** The tripped managed-AI cost kill switches of this process (operator only). `GET /v1/operator/ai/kill-switches` · scope `operator`. */
+  listAiKillSwitches(options?: ListAiKillSwitchesOptions): Promise<AiKillSwitchList>;
+  /** Trip or reset a managed-AI cost kill switch (operator only). `POST /v1/operator/ai/kill-switches` · scope `operator`. */
+  changeAiKillSwitch(options: ChangeAiKillSwitchOptions): Promise<AiKillSwitchList>;
   /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
   getCredits(options?: GetCreditsOptions): Promise<CreditBalance>;
   /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
@@ -3445,6 +3881,28 @@ export interface ApiClient {
   getThread(options: GetThreadOptions): Promise<ThreadPage>;
   /** Cursor-based replay of safe metadata events. `GET /v1/events` · scope `events:read`. */
   listEvents(options?: ListEventsOptions): Promise<EventPage>;
+  /** The organizations the caller is an active member of. `GET /v1/organizations` · scope `org:read`. */
+  listOrganizations(options?: ListOrganizationsOptions): Promise<OrganizationList>;
+  /** Create a company organization. `POST /v1/organizations` · scope `org:manage`. */
+  createOrganization(options: CreateOrganizationOptions): Promise<OrganizationMembership>;
+  /** The teams of the request organization. `GET /v1/teams` · scope `org:read`. */
+  listTeams(options?: ListTeamsOptions): Promise<TeamList>;
+  /** Create a team. `POST /v1/teams` · scope `org:manage`. */
+  createTeam(options: CreateTeamOptions): Promise<Team>;
+  /** Add a member to a team or change their team role. `PUT /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`. */
+  putTeamMember(options: PutTeamMemberOptions): Promise<Team>;
+  /** Remove a member from a team. `DELETE /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`. */
+  removeTeamMember(options: RemoveTeamMemberOptions): Promise<Team>;
+  /** Shared and delegated mailbox access. `GET /v1/mailbox-grants` · scope `org:manage`. */
+  listMailboxGrants(options?: ListMailboxGrantsOptions): Promise<MailboxGrantList>;
+  /** Grant a member or team access to a mailbox account. `POST /v1/mailbox-grants` · scope `org:manage`. */
+  createMailboxGrant(options: CreateMailboxGrantOptions): Promise<MailboxGrant>;
+  /** Revoke a mailbox grant. `DELETE /v1/mailbox-grants/{grant_id}` · scope `org:manage`. */
+  revokeMailboxGrant(options: RevokeMailboxGrantOptions): Promise<MailboxGrant>;
+  /** The policies of the request organization. `GET /v1/policies` · scope `policy:read`. */
+  listPolicies(options?: ListPoliciesOptions): Promise<PolicyList>;
+  /** Set one organization, team or user policy. `PUT /v1/policies` · scope `policy:manage`. */
+  putPolicy(options: PutPolicyOptions): Promise<Policy>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -3683,6 +4141,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AttachmentList>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments`, headers, true, opts.signal, undefined);
+    },
+    getMessageEnvelopes(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<EnvelopeList>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/envelopes`, headers, true, opts.signal, opts.body);
     },
     getAttachment(opts) {
       const headers: Record<string, string> = {
@@ -3986,6 +4452,48 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ModelList>(options, 'GET', `/v1/models`, headers, true, opts.signal, undefined);
     },
+    getTelemetryConsent(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TelemetryConsent>(options, 'GET', `/v1/telemetry/consent`, headers, true, opts.signal, undefined);
+    },
+    setTelemetryConsent(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TelemetryConsent>(options, 'PUT', `/v1/telemetry/consent`, headers, true, opts.signal, opts.body);
+    },
+    recordTelemetryEvent(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TelemetryAccepted>(options, 'POST', `/v1/telemetry/events`, headers, true, opts.signal, opts.body);
+    },
+    getOperatorMetrics(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      return callBinary(options, 'GET', `/v1/operator/metrics`, headers, true, opts.signal);
+    },
+    listAiKillSwitches(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      return call<AiKillSwitchList>(options, 'GET', `/v1/operator/ai/kill-switches`, headers, true, opts.signal, undefined);
+    },
+    changeAiKillSwitch(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      return call<AiKillSwitchList>(options, 'POST', `/v1/operator/ai/kill-switches`, headers, true, opts.signal, opts.body);
+    },
     getCredits(opts = {}) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
@@ -4180,6 +4688,90 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<EventPage>(options, 'GET', `/v1/events` + query([['cursor', opts.cursor], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    listOrganizations(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<OrganizationList>(options, 'GET', `/v1/organizations`, headers, true, opts.signal, undefined);
+    },
+    createOrganization(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<OrganizationMembership>(options, 'POST', `/v1/organizations`, headers, true, opts.signal, opts.body);
+    },
+    listTeams(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TeamList>(options, 'GET', `/v1/teams`, headers, true, opts.signal, undefined);
+    },
+    createTeam(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Team>(options, 'POST', `/v1/teams`, headers, true, opts.signal, opts.body);
+    },
+    putTeamMember(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Team>(options, 'PUT', `/v1/teams/${encodeURIComponent(opts.teamId)}/members/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, opts.body);
+    },
+    removeTeamMember(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Team>(options, 'DELETE', `/v1/teams/${encodeURIComponent(opts.teamId)}/members/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, undefined);
+    },
+    listMailboxGrants(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MailboxGrantList>(options, 'GET', `/v1/mailbox-grants` + query([['account_id', opts.accountId]]), headers, true, opts.signal, undefined);
+    },
+    createMailboxGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MailboxGrant>(options, 'POST', `/v1/mailbox-grants`, headers, true, opts.signal, opts.body);
+    },
+    revokeMailboxGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MailboxGrant>(options, 'DELETE', `/v1/mailbox-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
+    },
+    listPolicies(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<PolicyList>(options, 'GET', `/v1/policies`, headers, true, opts.signal, undefined);
+    },
+    putPolicy(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Policy>(options, 'PUT', `/v1/policies`, headers, true, opts.signal, opts.body);
     },
   };
 }

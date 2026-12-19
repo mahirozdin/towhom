@@ -18,6 +18,8 @@
 use crate::log::{contains_canary, is_code};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The kind of instrument a metric is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -229,6 +231,8 @@ metrics! {
     AiKillSwitch = "towhom.ai.kill_switch": Gauge, "1", [Scope];
     /// Product telemetry events refused by the §1.6 allowlist.
     TelemetryRejected = "towhom.telemetry.rejected": Counter, "1", [Outcome];
+    /// Product telemetry events accepted from opted-in users, by event code (aggregate only, P17.15).
+    TelemetryEvents = "towhom.telemetry.events": Counter, "1", [Operation];
 }
 
 impl Metric {
@@ -474,6 +478,75 @@ impl Registry {
         }
         out.push_str("# EOF\n");
         out
+    }
+}
+
+/// A [`Registry`] shared by the tasks of one process (P17.15: the API and the worker record into one each).
+///
+/// A refused write (a label outside the allowlist, a free-text or identifier-shaped value, the series cap) is a bug
+/// at the recording site: it never reaches the export and is counted in [`Recorder::refused`], which the wiring
+/// tests hold at zero. Recording never fails the caller's work.
+#[derive(Debug, Default)]
+pub struct Recorder {
+    registry: Mutex<Registry>,
+    refused: AtomicU64,
+}
+
+impl Recorder {
+    /// An empty recorder with [`DEFAULT_SERIES_CAP`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with(&self, f: impl FnOnce(&mut Registry) -> Result<(), MetricViolation>) {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if f(&mut registry).is_err() {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Adds `by` to a counter ([`Registry::add`]).
+    pub fn add(&self, metric: Metric, labels: &[(Label, LabelValue)], by: u64) {
+        self.with(|r| r.add(metric, labels, by));
+    }
+
+    /// Sets a gauge ([`Registry::set`]).
+    pub fn set(&self, metric: Metric, labels: &[(Label, LabelValue)], value: u64) {
+        self.with(|r| r.set(metric, labels, value));
+    }
+
+    /// Records one histogram observation ([`Registry::observe`]).
+    pub fn observe(&self, metric: Metric, labels: &[(Label, LabelValue)], value: u64) {
+        self.with(|r| r.observe(metric, labels, value));
+    }
+
+    /// Runs `f` on the registry (e.g. [`crate::cost_guard::CostGuard::export_to`]); a violation counts as refused.
+    pub fn update(&self, f: impl FnOnce(&mut Registry) -> Result<(), MetricViolation>) {
+        self.with(f);
+    }
+
+    /// [`Registry::value`].
+    pub fn value(&self, metric: Metric, labels: &[(Label, LabelValue)]) -> Option<u64> {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .value(metric, labels)
+    }
+
+    /// [`Registry::export`].
+    pub fn export(&self) -> String {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .export()
+    }
+
+    /// Writes refused so far.
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
     }
 }
 

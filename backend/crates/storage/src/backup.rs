@@ -20,8 +20,15 @@
 //!   the backup is inserted again (its original `requested_at`, so the 30-day deadline keeps counting) and a
 //!   restored open request takes the newer state, so a restore never loses an erase a user asked for. A user's
 //!   request in an organization the restore lacks moves into one the user still belongs to (personal first; a
-//!   removed membership when the user has no live one). The erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
+//!   removed membership when the user has no live one; a user without any membership row keeps the request's own
+//!   organization as a tombstoned placeholder, P17.17). The erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
 //!   sets above.
+//! * **Consent records (P17 review r1).** The replay set also carries every `consent_records` row (append-only;
+//!   the newest record of a user and purpose wins): a record made after the backup — a telemetry withdrawal, say —
+//!   is inserted again with its ID, time and idempotency digest, so a restore never re-enables a consent the user
+//!   withdrew. A record whose organization or user the restore lacks has nothing to apply to and is skipped. The
+//!   set lists every record, so a restored record it no longer lists — deleted by an account erase after the
+//!   backup or an older replay set — is deleted again (P17 review r2).
 //! * **Encryption.** A 256-bit operator key that never enters the database ([`BackupKey`], hex in a 0600 file).
 //!   The file is a 48-byte header (magic, format version, kind, key ID = HMAC of the key, random 16-byte nonce
 //!   prefix) followed by XChaCha20-Poly1305 chunks of at most 1 MiB: nonce = prefix ‖ chunk counter, associated
@@ -621,7 +628,29 @@ pub struct DeletionRequest {
     pub completed_at: String,
 }
 
-/// Tombstones, revocations, live ID sets and deletion requests captured at one snapshot (see the module docs).
+/// A `consent_records` row carried by a replay set (P17 review r1): text forms, `""` for SQL NULL.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsentRecord {
+    /// Record ID.
+    pub id: String,
+    /// Organization of the record.
+    pub organization_id: String,
+    /// The user whose choice it is.
+    pub user_id: String,
+    /// Consent purpose (e.g. `product_telemetry`).
+    pub purpose: String,
+    /// Version of the consent text.
+    pub policy_version: String,
+    /// `granted` or `withdrawn`.
+    pub status: String,
+    /// When it was recorded (the newest record wins).
+    pub recorded_at: String,
+    /// Hex SHA-256 of the request's idempotency key (`""` = none).
+    pub idempotency_digest: String,
+}
+
+/// Tombstones, revocations, live ID sets, deletion requests and consent records captured at one snapshot (see the
+/// module docs).
 #[derive(Clone, Debug, Default)]
 pub struct ReplaySet {
     /// Snapshot time in microseconds since the Unix epoch.
@@ -636,6 +665,12 @@ pub struct ReplaySet {
     pub live: BTreeMap<String, BTreeSet<String>>,
     /// Every `deletion_jobs` row, by ID.
     pub requests: Vec<DeletionRequest>,
+    /// Every `consent_records` row, by ID.
+    pub consents: Vec<ConsentRecord>,
+    /// Whether [`Self::consents`] is the complete set of the snapshot (P17 review r2): then a restored consent
+    /// record it does not list was deleted after the backup (an account erase) and the restore deletes it too. A
+    /// replay set written before consent records were carried does not list them and deletes nothing.
+    pub consents_listed: bool,
 }
 
 impl ReplaySet {
@@ -657,6 +692,11 @@ impl ReplaySet {
     /// Number of deletion requests.
     pub fn requests(&self) -> usize {
         self.requests.len()
+    }
+
+    /// Number of consent records.
+    pub fn consents(&self) -> usize {
+        self.consents.len()
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -690,6 +730,22 @@ impl ReplaySet {
                 r.completed_at
             ));
         }
+        if self.consents_listed {
+            s.push_str("consents\n");
+        }
+        for c in &self.consents {
+            s.push_str(&format!(
+                "consent\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                c.id,
+                c.organization_id,
+                c.user_id,
+                c.purpose,
+                c.policy_version,
+                c.status,
+                c.recorded_at,
+                c.idempotency_digest
+            ));
+        }
         s.into_bytes()
     }
 
@@ -715,6 +771,7 @@ impl ReplaySet {
                         .or_default()
                         .push(((*id).to_owned(), (*at).to_owned(), (*val).to_owned()))
                 }
+                ["consents"] => self.consents_listed = true,
                 ["live", t] if HARD_DELETE_TABLES.contains(t) => {
                     self.live.entry((*t).to_owned()).or_default();
                 }
@@ -737,6 +794,26 @@ impl ReplaySet {
                         completed_at: (*done).to_owned(),
                     })
                 }
+                [
+                    "consent",
+                    id,
+                    org,
+                    user,
+                    purpose,
+                    version,
+                    status,
+                    at,
+                    digest,
+                ] => self.consents.push(ConsentRecord {
+                    id: (*id).to_owned(),
+                    organization_id: (*org).to_owned(),
+                    user_id: (*user).to_owned(),
+                    purpose: (*purpose).to_owned(),
+                    policy_version: (*version).to_owned(),
+                    status: (*status).to_owned(),
+                    recorded_at: (*at).to_owned(),
+                    idempotency_digest: (*digest).to_owned(),
+                }),
                 _ => return Err(bad()),
             }
         }
@@ -759,6 +836,8 @@ pub struct Summary {
     pub live_ids: usize,
     /// Deletion requests in the replay set.
     pub requests: usize,
+    /// Consent records in the replay set.
+    pub consents: usize,
 }
 
 impl Summary {
@@ -773,7 +852,7 @@ impl fmt::Display for Summary {
         write!(
             f,
             "{} backup, schema {}, captured {}: {} tables, {} rows; replay set: {} tombstones, {} revocations, {} live IDs, \
-             {} deletion requests",
+             {} deletion requests, {} consent records",
             self.manifest.kind.as_str(),
             self.manifest.schema_version,
             self.manifest.captured_at,
@@ -782,7 +861,8 @@ impl fmt::Display for Summary {
             self.tombstones,
             self.revocations,
             self.live_ids,
-            self.requests
+            self.requests,
+            self.consents
         )
     }
 }
@@ -1068,6 +1148,33 @@ async fn collect_replay(
             completed_at: field(7)?,
         });
     }
+    if !tables.iter().any(|(n, _)| n == "consent_records") {
+        return Err(BackupError::Unsupported(
+            "table consent_records is missing".into(),
+        ));
+    }
+    set.consents_listed = true;
+    let rows = sqlx::query(
+        "SELECT id::text, organization_id::text, user_id::text, purpose, policy_version, status, recorded_at::text,
+                coalesce(encode(idempotency_digest, 'hex'), '')
+           FROM consent_records ORDER BY id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        let field =
+            |i: usize| -> Result<String, BackupError> { clean(row.try_get::<String, _>(i)?) };
+        set.consents.push(ConsentRecord {
+            id: field(0)?,
+            organization_id: field(1)?,
+            user_id: field(2)?,
+            purpose: field(3)?,
+            policy_version: field(4)?,
+            status: field(5)?,
+            recorded_at: field(6)?,
+            idempotency_digest: field(7)?,
+        });
+    }
     Ok(set)
 }
 
@@ -1176,6 +1283,7 @@ async fn write_file<W: Write>(
         revocations: replay.revocations(),
         live_ids: replay.live_ids(),
         requests: replay.requests(),
+        consents: replay.consents(),
     })
 }
 
@@ -1253,6 +1361,7 @@ pub fn inspect<R: Read>(key: &BackupKey, input: R) -> Result<Summary, BackupErro
         revocations: replay.revocations(),
         live_ids: replay.live_ids(),
         requests: replay.requests(),
+        consents: replay.consents(),
     })
 }
 
@@ -1318,6 +1427,10 @@ pub struct RestoreReport {
     pub requests_restored: u64,
     /// Restored open deletion requests moved on to their newer state.
     pub requests_advanced: u64,
+    /// Consent records made after the backup, inserted again.
+    pub consents_restored: u64,
+    /// Restored consent records a newer replay set no longer lists (deleted by an account erase), deleted again.
+    pub consents_deleted: u64,
 }
 
 impl fmt::Display for RestoreReport {
@@ -1326,7 +1439,7 @@ impl fmt::Display for RestoreReport {
             f,
             "restored {} tables, {} rows; {} replay sets: {} tombstones and {} revocations re-applied, \
              {} mailbox accounts, {} credentials, {} BYOK keys and {} webhook endpoints deleted again; \
-             {} deletion requests carried over, {} moved on",
+             {} deletion requests carried over, {} moved on; {} consent records carried over, {} deleted again",
             self.tables,
             self.rows,
             self.replays,
@@ -1337,7 +1450,9 @@ impl fmt::Display for RestoreReport {
             self.byok_deleted,
             self.webhooks_deleted,
             self.requests_restored,
-            self.requests_advanced
+            self.requests_advanced,
+            self.consents_restored,
+            self.consents_deleted
         )
     }
 }
@@ -1594,7 +1709,69 @@ async fn apply_replay(
                 .await?
                 .rows_affected();
     }
-    apply_requests(conn, &r.requests, report).await
+    apply_requests(conn, &r.requests, report).await?;
+    apply_consents(conn, r, report).await
+}
+
+/// SQL filter of a carried consent record (`v.id`, `v.org`, `v.usr` in scope) the restore can hold but lacks: its
+/// organization and user exist, and no record has its ID.
+macro_rules! consent_missing {
+    () => {
+        "EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org)
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = v.usr)
+            AND NOT EXISTS (SELECT 1 FROM consent_records c WHERE c.id = v.id)"
+    };
+}
+
+/// Carries consent records over (P17 review r1): a record the restored database lacks is inserted with its
+/// original ID, time and idempotency digest, so the newest record of a user and purpose is the newest one the
+/// replay set saw (a withdrawal after the backup stays a withdrawal). Skipped when its organization or user is not
+/// restored. A replay set that lists every record first deletes the restored records it no longer lists: the
+/// account erase deleted them after the backup or after an older replay set (P17 review r2).
+async fn apply_consents(
+    conn: &mut PgConnection,
+    r: &ReplaySet,
+    report: &mut RestoreReport,
+) -> Result<(), BackupError> {
+    let consents = &r.consents;
+    if r.consents_listed {
+        let ids: Vec<String> = consents.iter().map(|c| c.id.clone()).collect();
+        report.consents_deleted +=
+            sqlx::query("DELETE FROM consent_records WHERE NOT (id = ANY ($1::text[]::uuid[]))")
+                .bind(&ids)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+    }
+    if consents.is_empty() {
+        return Ok(());
+    }
+    let col = |f: fn(&ConsentRecord) -> &String| -> Vec<String> {
+        consents.iter().map(|c| f(c).clone()).collect()
+    };
+    report.consents_restored += sqlx::query(concat!(
+        "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status, recorded_at,
+                                      idempotency_digest)
+         SELECT v.id, v.org, v.usr, v.purpose, v.version, v.status, v.at::timestamptz,
+                decode(nullif(v.digest, ''), 'hex')
+           FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]::uuid[], $4::text[], $5::text[],
+                       $6::text[], $7::text[], $8::text[]) AS v(id, org, usr, purpose, version, status, at, digest)
+          WHERE ",
+        consent_missing!(),
+        " ON CONFLICT DO NOTHING"
+    ))
+    .bind(col(|c| &c.id))
+    .bind(col(|c| &c.organization_id))
+    .bind(col(|c| &c.user_id))
+    .bind(col(|c| &c.purpose))
+    .bind(col(|c| &c.policy_version))
+    .bind(col(|c| &c.status))
+    .bind(col(|c| &c.recorded_at))
+    .bind(col(|c| &c.idempotency_digest))
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(())
 }
 
 /// SQL of the organization a carried deletion request is recorded in (`v.id`, `v.org`, `v.kind`, `v.target` in scope):
@@ -1603,16 +1780,18 @@ async fn apply_replay(
 /// their oldest membership — so the erase they asked for is never dropped with that organization (P17 review r1).
 /// A live membership wins; a user the restore holds only through removed or deleted memberships (left every
 /// organization before the backup, joined a new one after it) still gets the request, in the organization of such a
-/// membership (P17 review r2). `NULL` only when the restore holds nothing the request could apply to.
+/// membership (P17 review r2). A restored user without any membership row keeps the request's own organization:
+/// [`apply_requests`] puts a tombstoned placeholder of it in place first (P17.17). `NULL` only when the restore
+/// holds nothing the request could apply to (an organization or a user erase whose user the restore lacks).
 macro_rules! request_home {
     () => {
         "CASE WHEN EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org) THEN v.org
-                WHEN v.kind = 'user' THEN (
+                WHEN v.kind = 'user' AND EXISTS (SELECT 1 FROM users u WHERE u.id = v.target) THEN coalesce((
                     SELECT m.organization_id FROM memberships m JOIN organizations o ON o.id = m.organization_id
                      WHERE m.user_id = v.target
                      ORDER BY (m.status <> 'removed' AND m.deleted_at IS NULL AND o.deleted_at IS NULL) DESC,
                               (o.kind = 'personal' AND m.role = 'owner') DESC, m.created_at, m.organization_id
-                     LIMIT 1)
+                     LIMIT 1), v.org)
            END"
     };
 }
@@ -1645,6 +1824,29 @@ async fn apply_requests(
     .execute(&mut *conn)
     .await?
     .rows_affected();
+    // A user erase whose user the restore holds without any membership row (nothing links them to an organization
+    // the restore has) keeps its own organization: a tombstoned placeholder (same ID, `deleting`, no members, the
+    // deployment's region) that only carries the request, so the erase runner still claims and completes it
+    // (P17.17). It is never live: no membership, tombstoned, and a tombstone is final.
+    sqlx::query(
+        "INSERT INTO organizations (id, kind, name, data_region, status, deleted_at)
+         SELECT DISTINCT v.org, 'personal', 'Restored deletion request',
+                coalesce((SELECT o.data_region FROM organizations o ORDER BY o.created_at, o.id LIMIT 1), 'unknown'),
+                'deleting', now()
+           FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]::uuid[])
+                AS v(id, org, kind, target)
+          WHERE v.kind = 'user'
+            AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org)
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = v.target)
+            AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = v.target)
+            AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)",
+    )
+    .bind(&ids)
+    .bind(col(|r| &r.organization_id))
+    .bind(col(|r| &r.target_kind))
+    .bind(col(|r| &r.target_id))
+    .execute(&mut *conn)
+    .await?;
     report.requests_restored += sqlx::query(concat!(
         "INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, state,
                                     requested_at, completed_at)
@@ -1708,7 +1910,8 @@ async fn disconnect_cascade(conn: &mut PgConnection, account: &str) -> Result<()
 }
 
 /// Checks a restored database against a replay set (the drill's last step): every tombstone and revocation is in
-/// place (or its row is gone), and no hard-delete table holds an ID the live set does not list. Returns readable
+/// place (or its row is gone), no hard-delete table holds an ID the live set does not list, no deletion request or
+/// consent record it carries is lost and no consent record it no longer lists is back. Returns readable
 /// failures with counts only; empty = pass.
 pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupError> {
     let mut conn = pool.acquire().await?;
@@ -1778,6 +1981,38 @@ pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupE
             failures.push(format!("deletion_jobs: {lost} deletion requests are lost"));
         }
     }
+    if !r.consents.is_empty() {
+        let col = |f: fn(&ConsentRecord) -> &String| -> Vec<String> {
+            r.consents.iter().map(|c| f(c).clone()).collect()
+        };
+        let lost: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*)
+               FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]::uuid[]) AS v(id, org, usr)
+              WHERE ",
+            consent_missing!()
+        ))
+        .bind(col(|c| &c.id))
+        .bind(col(|c| &c.organization_id))
+        .bind(col(|c| &c.user_id))
+        .fetch_one(&mut *tx)
+        .await?;
+        if lost > 0 {
+            failures.push(format!("consent_records: {lost} consent records are lost"));
+        }
+    }
+    if r.consents_listed {
+        let listed: BTreeSet<&String> = r.consents.iter().map(|c| &c.id).collect();
+        let back = current
+            .consents
+            .iter()
+            .filter(|c| !listed.contains(&c.id))
+            .count();
+        if back > 0 {
+            failures.push(format!(
+                "consent_records: {back} consent records the replay set no longer lists came back"
+            ));
+        }
+    }
     tx.rollback().await?;
     Ok(failures)
 }
@@ -1841,6 +2076,23 @@ mod tests {
                 },
             })
             .collect();
+        set.consents_listed = true;
+        set.consents = (0..2)
+            .map(|n| ConsentRecord {
+                id: uuid(n + 4_000_000),
+                organization_id: uuid(1),
+                user_id: uuid(2),
+                purpose: "product_telemetry".into(),
+                policy_version: "product-telemetry/1".into(),
+                status: if n == 0 { "granted" } else { "withdrawn" }.into(),
+                recorded_at: "2026-12-14 10:00:00+00".into(),
+                idempotency_digest: if n == 0 {
+                    String::new()
+                } else {
+                    "ab".repeat(32)
+                },
+            })
+            .collect();
         let encoded = set.encode();
         assert!(encoded.len() > 2 * CHUNK, "the set spans several frames");
 
@@ -1876,6 +2128,14 @@ mod tests {
         assert_eq!(
             back.requests, set.requests,
             "deletion requests round-trip, NULLs included"
+        );
+        assert_eq!(
+            back.consents, set.consents,
+            "consent records round-trip, a missing digest included"
+        );
+        assert!(
+            back.consents_listed,
+            "a complete consent list stays complete"
         );
     }
 }

@@ -20,7 +20,7 @@ import { API_VERSION } from '../src/generated/api';
 import type { PlatformAdapter } from '../src/platform/adapter';
 import { createElectronAdapter, electronBridge, type ShellBridge } from '../src/platform/electron';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
-import { PageReloadRequired, connectToServer } from '../src/session/connect';
+import { PageReloadRequired, ServerNotRemembered, connectToServer } from '../src/session/connect';
 import { apiMinor } from '../src/session/handshake';
 import { SERVER_ADDRESS_KEY, ServerAddressStore } from '../src/session/serverAddress';
 
@@ -96,6 +96,28 @@ describe('connectToServer admits the chosen origin before the handshake', () => 
     admit.mockClear();
     await connectToServer('', { ...deps, fetch: (async () => new Response(JSON.stringify({ ...caps, instance: { name: 'ToWhom', official: true } }))) as typeof fetch });
     expect(admit).toHaveBeenCalledWith(null);
+  });
+});
+
+describe('P16.28: the surface could not keep the chosen server', () => {
+  // Expected: when the surface cannot remember the origin (Electron: server-origin.json cannot be replaced, e.g. a
+  // locked file on Windows), the check fails with ServerNotRemembered and the address is not saved: after a restart
+  // the page CSP admits the previously saved server, so the saved address must still be that one.
+  it('fails the check and keeps the previously saved address', async () => {
+    const storage = new MemoryStorage();
+    const store = new ServerAddressStore(storage);
+    const { fetchFn } = recordingFetch();
+    const admit = async (): Promise<'ready' | 'reload'> => 'ready';
+    const ok = { store, pageOrigin: PAGE, official: 'https://official.example', fetch: fetchFn, admit, remembered: async () => undefined };
+    await connectToServer('https://a.selfhost.example/api', ok);
+    expect(storage.getItem(SERVER_ADDRESS_KEY)).toBe('https://a.selfhost.example/api');
+
+    const remembered = vi.fn(async () => {
+      throw new Error('EPERM: operation not permitted, rename server-origin.json.tmp -> server-origin.json');
+    });
+    await expect(connectToServer(`${SERVER}/api`, { ...ok, remembered })).rejects.toBeInstanceOf(ServerNotRemembered);
+    expect(remembered).toHaveBeenCalledWith(SERVER);
+    expect(storage.getItem(SERVER_ADDRESS_KEY)).toBe('https://a.selfhost.example/api');
   });
 });
 
@@ -255,6 +277,63 @@ describe('the desktop app on a server address the user enters', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('a denied sign-in on the reloaded page keeps its error: the resumed check runs once (P16.26)', async () => {
+    // Expected: the reloaded page checks the address it was reloaded for once. A denied sign-in arriving later by deep
+    // link remounts the sign-in form with the error; the form must not check the server again and hide the error.
+    const state = { loaded: SERVER as string | null, admitted: null as string | null };
+    const { seen, fetchFn } = recordingFetch();
+    const reload = vi.fn();
+    const opened: string[] = [];
+    const listeners = new Set<(url: string) => void>();
+    const adapter: PlatformAdapter = {
+      ...desktop(state),
+      async openSystemBrowser(url: string) {
+        opened.push(url);
+      },
+      onAuthCallback(listener: (url: string) => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    sessionStorage.setItem(CONNECT_RESUME_KEY, `${SERVER}/api`);
+    const a = await mount(adapter, fetchFn, reload);
+    await a.settle();
+    expect(a.el.textContent).toContain('Selfhost Mail');
+    await a.click('Continue in your browser');
+    await a.settle();
+    expect(opened).toHaveLength(1);
+    const st = new URL(opened[0] ?? '').searchParams.get('state') ?? '';
+    const checks = seen.filter((u) => u === `${SERVER}/api/v1/capabilities`).length;
+    await act(async () => {
+      for (const l of listeners) l(`${PAGE}/auth/callback?error=access_denied&state=${encodeURIComponent(st)}`);
+    });
+    await a.settle();
+    expect(a.el.querySelector('[role="alert"]')?.textContent).toBe("Sign-in was cancelled or refused on your server's page. Try again.");
+    // finishing the sign-in verifies the server once (productSession.finishSignIn); the form never checks again
+    expect(seen.filter((u) => u === `${SERVER}/api/v1/capabilities`).length).toBe(checks + 1);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('P16.28: a server the shell cannot keep is reported on the screen and never shown as verified or saved', async () => {
+    const state = { loaded: SERVER as string | null, admitted: null as string | null };
+    const { fetchFn } = recordingFetch();
+    const adapter: PlatformAdapter = {
+      ...desktop(state),
+      async rememberBackend() {
+        throw new Error('EPERM: server-origin.json is locked');
+      },
+    };
+    sessionStorage.setItem(CONNECT_RESUME_KEY, `${SERVER}/api`);
+    const a = await mount(adapter, fetchFn, vi.fn());
+    await a.settle();
+    expect(a.el.querySelector('[role="alert"]')?.textContent).toBe(
+      'This app could not keep this server on this device, so it was not saved. Try again.',
+    );
+    expect(a.el.querySelector('[data-instance-official]')).toBeNull();
+    expect(a.el.textContent).not.toContain('Continue in your browser');
+    expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBeNull();
   });
 
   it('a page that still cannot reach the address after the reload shows an error, never reloads again', async () => {

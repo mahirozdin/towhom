@@ -33,6 +33,12 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     /// Waits at most `max` for a provider change notice (IDLE / EventSource). `true`: a notice came; `false`: the
     /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it.
     fn wait_for_change(&self, max: Duration) -> impl Future<Output = bool> + Send;
+
+    /// The account's preset key (`provider_presets::PresetId::key`), the `preset` label of the worker's metrics
+    /// (P17.15); `other` when the adapter does not know it.
+    fn preset_key(&self) -> &'static str {
+        "other"
+    }
 }
 
 /// Why an account could not be opened.

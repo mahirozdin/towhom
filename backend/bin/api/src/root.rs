@@ -38,6 +38,7 @@
 //! | `TOWHOM_MCP_CONSENT_URL` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (e.g. `https://<app>/mcp/consent`); set → the OAuth authorization-code flow for MCP clients is served (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin, P14.12); unset → MCP clients use tokens issued in Developer settings |
 //! | `TOWHOM_TRUSTED_PROXIES` | with `TOWHOM_MCP_CONSENT_URL`: the reverse proxies in front of the API (addresses or CIDR blocks, spaces or commas) whose `X-Forwarded-For` names the source of `/oauth/authorize` for its per-source cap; default loopback only, any other peer is its own source |
 //! | `TOWHOM_WEBHOOK_ROOT_KEY_FILE`, `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | webhook delivery (P14.13, [`crate::webhooks`]): the root key the endpoint secrets derive from, the self-hosted private-network and `http` opt-ins; needs the mailbox services. Set → `/v1/webhooks` is served and the delivery loop runs until shutdown; unset → registering answers `503` |
+//! | `TOWHOM_TENANT_HASH_KEY_FILE`, `TOWHOM_OPERATOR_TOKEN_FILE`, `TOWHOM_AI_COST_LIMITS`, `TOWHOM_TELEMETRY` | observability (P17.15, `service::observability::parse_config`): the environment's tenant-hash key, the operator token of `GET /v1/operator/metrics` and the AI kill switches, the managed-AI cost limits and whether opted-in product telemetry is collected |
 //! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
 //!
 //! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
@@ -105,6 +106,8 @@ pub struct RootConfig {
     pub web_push: Option<service::webpush::WebPushSettings>,
     /// Webhook delivery (P14.13); `None` = not configured (registering answers `503`).
     pub webhooks: Option<crate::webhooks::WebhookSettings>,
+    /// Metrics, tenant hash, operator token, cost kill switches and telemetry (P17.15).
+    pub observability: Arc<service::observability::Observability>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -269,6 +272,7 @@ impl std::fmt::Debug for RootConfig {
                 &self.web_push.as_ref().map(|w| w.key.public_key()),
             )
             .field("webhooks", &self.webhooks)
+            .field("observability", &self.observability)
             .finish()
     }
 }
@@ -324,6 +328,11 @@ impl RootConfig {
         let cors_origins = parse_cors(var)?;
         let web_push = parse_web_push(var)?;
         let webhooks = crate::webhooks::parse_webhooks(var, mail.is_some())?;
+        let observability = service::observability::Observability::new(
+            service::observability::parse_config(var, read_secret)?,
+        )
+        .map(Arc::new)
+        .map_err(|e| format!("observability: {e}"))?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -340,6 +349,7 @@ impl RootConfig {
             cors_origins,
             web_push,
             webhooks,
+            observability,
         }))
     }
 
@@ -637,7 +647,9 @@ async fn wire(config: &RootConfig, provider: ProviderMode) -> Result<Wired, Root
             quota: config.quota,
         },
     );
-    service = service.with_entitlements(config.entitlements.clone());
+    service = service
+        .with_entitlements(config.entitlements.clone())
+        .with_observability(config.observability.clone());
     if !config.abuse.is_off() {
         // `parse_abuse` admits controls only on the official cloud; the local provider means self-hosted.
         let deployment = if config.entitlements.is_local() {

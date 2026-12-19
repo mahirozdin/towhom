@@ -7,14 +7,18 @@
       target and scope), each metric has a known status (gated · asserted · pending), its bench files exist, a
       gated metric names its record source, a pending one an open follow-up, every follow-up is an open task or
       manual row of TODO.md, client budgets equal apps/client/e2e/perf-gate.ts and the recording fields follow
-      the doc's recording rules.
+      the doc's recording rules; a start-up metric (P17.12, `record.startup`) has the budget and the surfaces of
+      the gate's STARTUP_BUDGET / STARTUP_SURFACES (a metric with `budgets` compares per measurement, e.g. MB).
   perf_budget.py release --client-results DIR --load-log FILE [--load-log FILE]… --out FILE [--final]
       the release gate ("regressions block release"): the client bench records (perf-<surface>.json anywhere
       under DIR, one per registry surface) and the backend LOAD_RECORD lines of the load logs, all of the release
       commit on a clean tree, with the gate corpus and every recording-rule field; any regression or budget
       verdict that failed, any backend p95 over its budget, a backend record of another build (`setup.build`)
       or of another metric (its `metric` is not the registry entry's id), or a missing record fails; `check` also
-      fails a load suite or client metric that is the record of two metrics. Writes the report (kind towhom-perf-report/1) that `release.py assemble
+      fails a load suite or client metric that is the record of two metrics. The start-up records (P17.12:
+      startup-<surface>.json under DIR, one per surface the registry's `startup.surfaces` names) are judged the
+      same way: the gate's cached-inbox size, every recording field, the release commit, every verdict passed,
+      and a verdict of each start-up metric on each of its surfaces. Writes the report (kind towhom-perf-report/1) that `release.py assemble
       --perf-report` requires, pass or fail. The report lists every pending §16.1 metric under `unmeasured`; a
       beta release may pass with some, the E19 verdict may not: `--final` (P17.10, general availability) fails
       while any metric is pending or only asserted (a K2 test, no release record of the commit).
@@ -96,9 +100,23 @@ def open_items(todo: str) -> set[str]:
     return tasks | rows
 
 
-def gate_budgets(text: str) -> dict[str, float]:
-    m = re.search(r'BUDGET_MS[^=]*=\s*\{([^}]*)\}', text)
+def gate_budgets(text: str, name: str = 'BUDGET_MS') -> dict[str, float]:
+    m = re.search(rf'\b{name}\b[^=]*=\s*\{{([^}}]*)\}}', text)
     return {k: float(v) for k, v in re.findall(r'(\w+):\s*([\d.]+)', m.group(1))} if m else {}
+
+
+def gate_surfaces(text: str) -> dict[str, list[str]]:
+    """STARTUP_SURFACES of the client gate (P17.12): start-up metric → the surfaces it is measured on."""
+    m = re.search(r'\bSTARTUP_SURFACES\b[^=]*=\s*\{(.*?)\n\};', text, re.S)
+    if not m:
+        return {}
+    return {k: re.findall(r"'([^']+)'", v) for k, v in re.findall(r'(\w+):\s*\[([^\]]*)\]', m.group(1))}
+
+
+def budget_of(e: dict, metric: str) -> float:
+    """The registry budget of one measurement: `budgets[metric]` when the entry has per-measurement budgets."""
+    per = e.get('budgets') or {}
+    return float(per[metric]) if metric in per else float(e.get('budgetMs') if e.get('budgetMs') is not None else -1)
 
 
 def check(root: str) -> list[str]:
@@ -126,7 +144,11 @@ def check(root: str) -> list[str]:
     if len(reg.get('recordingFields') or []) != len(fields):
         problems.append(f'recordingFields: {len(reg.get("recordingFields") or [])} fields, the recording rules list {len(fields)}')
     client = reg.get('client') or {}
-    budgets = gate_budgets(read(root, client['gate'])) if client.get('gate') else {}
+    gate_text = read(root, client['gate']) if client.get('gate') else ''
+    budgets = gate_budgets(gate_text)
+    startup_budgets = gate_budgets(gate_text, 'STARTUP_BUDGET')
+    startup_surfaces = gate_surfaces(gate_text)
+    reg_surfaces = (reg.get('startup') or {}).get('surfaces') or {}
     live = open_items(todo)
     owners: dict[tuple[str, str], str] = {}
     for name, e in entries.items():
@@ -134,6 +156,7 @@ def check(root: str) -> list[str]:
         record = e.get('record') or {}
         sources = [('load suite', record['load'])] if record.get('load') else []
         sources += [('client metric', m) for m in record.get('client') or []]
+        sources += [('start-up metric', m) for m in record.get('startup') or []]
         for src in sources:
             if src in owners:
                 problems.append(f'{name}: {src[0]} {src[1]} is already the record of {owners[src]}')
@@ -151,7 +174,7 @@ def check(root: str) -> list[str]:
         if status == 'gated':
             if not e.get('bench'):
                 problems.append(f'{name}: status gated needs a bench file')
-            if not (record.get('client') or record.get('load')):
+            if not (record.get('client') or record.get('load') or record.get('startup')):
                 problems.append(f'{name}: status gated needs a record source')
         if status == 'pending' and not e.get('open'):
             problems.append(f'{name}: status pending needs an open follow-up')
@@ -164,6 +187,17 @@ def check(root: str) -> list[str]:
             elif budgets[metric] != float(e.get('budgetMs', -1)):
                 problems.append(f'{name}: perf-gate.ts budget for {metric} is {budgets[metric]:g} ms, '
                                 f'registry {float(e.get("budgetMs", -1)):g} ms')
+        for metric in record.get('startup') or []:
+            if metric not in startup_budgets:
+                problems.append(f'{name}: start-up metric {metric} is not in {client.get("gate")} STARTUP_BUDGET')
+            elif startup_budgets[metric] != budget_of(e, metric):
+                problems.append(f'{name}: perf-gate.ts STARTUP_BUDGET for {metric} is {startup_budgets[metric]:g}, '
+                                f'registry {budget_of(e, metric):g}')
+            if not reg_surfaces.get(metric):
+                problems.append(f'{name}: start-up metric {metric} has no surfaces in the registry startup.surfaces')
+            elif reg_surfaces.get(metric) != startup_surfaces.get(metric):
+                problems.append(f'{name}: start-up metric {metric} is measured on {startup_surfaces.get(metric) or "no surface"} '
+                                f'in perf-gate.ts, the registry says {reg_surfaces.get(metric)}')
     return problems
 
 
@@ -183,6 +217,22 @@ def client_records(results: str) -> dict[str, dict]:
     for d, _, files in os.walk(results):
         for f in files:
             m = re.match(r'^perf-([a-z0-9-]+)\.json$', f)
+            if not m:
+                continue
+            try:
+                with open(os.path.join(d, f), encoding='utf-8') as fh:
+                    found[m.group(1)] = json.load(fh)
+            except (OSError, ValueError) as e:
+                raise InputError(f'{os.path.join(d, f)}: {e}') from e
+    return found
+
+
+def startup_records(results: str) -> dict[str, dict]:
+    """startup-<surface>.json anywhere under the results directory (P17.12)."""
+    found: dict[str, dict] = {}
+    for d, _, files in os.walk(results):
+        for f in files:
+            m = re.match(r'^startup-([a-z0-9-]+)\.json$', f)
             if not m:
                 continue
             try:
@@ -246,6 +296,26 @@ def release(root: str, results: str, logs: list[str], final: bool = False) -> di
         for v in rec.get('verdicts') or []:
             if not v.get('ok'):
                 problems.append(f'{s} {v.get("metric")}: {v.get("reason")}')
+    startup = reg.get('startup') or {}
+    srecs = startup_records(results)
+    ssurfaces = startup.get('surfaces') or {}
+    if any((e.get('record') or {}).get('startup') for e in reg['metrics']):
+        for s in sorted({x for v in ssurfaces.values() for x in v}):
+            rec = srecs.get(s)
+            if rec is None:
+                problems.append(f'start-up surface {s}: no startup-{s}.json under {results}')
+                continue
+            env = rec.get('env') or {}
+            if rec.get('messages') != startup.get('messages'):
+                problems.append(f'{s} start-up: cached inbox of {rec.get("messages")} messages, '
+                                f'the gate needs {startup.get("messages")}')
+            for fld in fields:
+                if not str(env.get(fld, '')).strip():
+                    problems.append(f'{s} start-up: recorded setup lacks {fld}')
+            problems += same_build(f'{s} start-up', env.get('build'), head)
+            for v in rec.get('verdicts') or []:
+                if not v.get('ok'):
+                    problems.append(f'{s} {v.get("metric")}: {v.get("reason")}')
     metrics, unmeasured = [], []
     for e in reg['metrics']:
         if e.get('status') == 'pending':
@@ -269,6 +339,16 @@ def release(root: str, results: str, logs: list[str], final: bool = False) -> di
                     entry['records'].append({'surface': s, 'metric': m, 'median': v.get('median'), 'p95': v.get('p95'),
                                              'regressionLimit': v.get('regressionLimit'), 'ok': v.get('ok'),
                                              'setup': rec.get('env')})
+        for m in record.get('startup') or []:
+            for s in ssurfaces.get(m) or []:
+                rec = srecs.get(s)
+                v = next((v for v in (rec or {}).get('verdicts') or [] if v.get('metric') == m), None)
+                if rec is not None and v is None:
+                    problems.append(f'{s} {m}: no verdict in startup-{s}.json')
+                if v is not None:
+                    entry['records'].append({'surface': s, 'metric': m, 'unit': v.get('unit'), 'median': v.get('median'),
+                                             'p95': v.get('p95'), 'regressionLimit': v.get('regressionLimit'),
+                                             'ok': v.get('ok'), 'setup': rec.get('env')})
         suite = record.get('load')
         if suite:
             rec = lrecs.get(suite)

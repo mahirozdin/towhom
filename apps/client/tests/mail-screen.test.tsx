@@ -31,7 +31,8 @@ const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId
 const ACC = 'acc-1';
 const T0 = Date.parse('2026-12-01T00:00:00Z');
 const iso = (i: number) => new Date(T0 + i * 60_000).toISOString();
-const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+// UUIDv7 draft IDs: a local draft under a version 4 UUID is re-keyed when the store reopens (P16.25).
+const uuid = (n: number) => `00000000-0000-7000-8000-${n.toString(16).padStart(12, '0')}`;
 
 /** The store as feature code reaches it: the Worker protocol (host ↔ client) over an in-memory database. */
 async function storeWithMessages(n: number) {

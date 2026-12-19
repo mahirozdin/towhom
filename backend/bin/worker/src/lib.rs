@@ -27,6 +27,9 @@
 //!
 //! P10.12: [`decide`] — the decision engine client: classification of new mail (then push dispatch) and the
 //! low-priority `box.rescore` jobs, run by each account worker given a [`decide::Decisions`].
+//!
+//! P17.15: [`metrics`] — the worker's metric producers (provider connections, sync, queue, errors) and its operator
+//! scrape listener.
 
 use std::fmt;
 
@@ -38,6 +41,7 @@ pub mod connector;
 pub mod decide;
 pub mod jobs;
 pub mod keys;
+pub mod metrics;
 mod offline;
 pub mod process;
 pub mod production;

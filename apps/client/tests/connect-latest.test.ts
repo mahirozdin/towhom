@@ -5,7 +5,7 @@
 // (`remember: false`) never saves and never supersedes the user's check.
 import { describe, expect, it } from 'vitest';
 import { API_VERSION } from '../src/generated/api';
-import { connectToServer } from '../src/session/connect';
+import { ServerNotRemembered, connectToServer } from '../src/session/connect';
 import { HandshakeError, apiMinor } from '../src/session/handshake';
 import { SERVER_ADDRESS_KEY, ServerAddressStore, type KeyValueStorage } from '../src/session/serverAddress';
 
@@ -52,7 +52,7 @@ function setup() {
   const { fetchFn, release } = gatedServer();
   const connect = (input: string, remember?: boolean) =>
     connectToServer(input, { store, pageOrigin: PAGE, official: 'https://official.example', fetch: fetchFn, ...(remember === undefined ? {} : { remember }) });
-  return { storage, connect, release, saved: () => storage.getItem(SERVER_ADDRESS_KEY) };
+  return { storage, store, connect, release, fetchFn, saved: () => storage.getItem(SERVER_ADDRESS_KEY) };
 }
 
 describe('connectToServer remembers only the latest handshake (P6.13)', () => {
@@ -122,5 +122,85 @@ describe('connectToServer remembers only the latest handshake (P6.13)', () => {
     await t.release('a.example.org');
     await a;
     expect(t.saved()).toBe('https://a.example.org');
+  });
+});
+
+/**
+ * P16 review r1 (P16-R3-2): the surface keeps the origin (Electron: the page CSP file) before the address is saved.
+ * Whatever the surface kept last must be the saved address, also when a newer check starts while that commit is
+ * pending: otherwise a restart loads one server while the shell admits another.
+ */
+describe('the saved address follows the server the surface kept last (P16 review r1)', () => {
+  function shellSetup() {
+    const t = setup();
+    const kept: (string | null)[] = [];
+    const pending: { origin: string | null; finish: (ok: boolean) => void }[] = [];
+    const remembered = (origin: string | null) =>
+      new Promise<void>((resolve, reject) => {
+        pending.push({
+          origin,
+          finish: (ok) => {
+            if (ok) {
+              kept.push(origin);
+              resolve();
+            } else reject(new Error('locked'));
+          },
+        });
+      });
+    const connect = (input: string) =>
+      connectToServer(input, { store: t.store, pageOrigin: PAGE, official: 'https://official.example', fetch: t.fetchFn, remembered });
+    const settle = async (origin: string, ok = true) => {
+      for (let i = 0; i < 50 && !pending.some((p) => p.origin === origin); i++) await Promise.resolve();
+      const i = pending.findIndex((p) => p.origin === origin);
+      if (i < 0) throw new Error(`no commit for ${origin}`);
+      pending.splice(i, 1).forEach((p) => p.finish(ok));
+    };
+    return { ...t, connect, kept, pending, settle };
+  }
+
+  it('a newer check that fails while the shell commit of B is pending: B is saved, as the shell kept it', async () => {
+    const t = shellSetup();
+    t.storage.setItem(SERVER_ADDRESS_KEY, 'https://a.example.org');
+    const b = t.connect('b.example.org');
+    await t.release('b.example.org');
+    for (let i = 0; i < 50 && t.pending.length === 0; i++) await Promise.resolve();
+    expect(t.pending.map((p) => p.origin)).toEqual(['https://b.example.org']);
+    const c = t.connect('c.example.org');
+    await t.release('c.example.org', false);
+    await expect(c).rejects.toBeInstanceOf(HandshakeError);
+    await t.settle('https://b.example.org');
+    await b;
+    expect(t.kept).toEqual(['https://b.example.org']);
+    expect(t.saved()).toBe('https://b.example.org');
+  });
+
+  it('a newer check that passes while B is being kept: the shell keeps C after B and C is saved', async () => {
+    const t = shellSetup();
+    const b = t.connect('b.example.org');
+    await t.release('b.example.org');
+    for (let i = 0; i < 50 && t.pending.length === 0; i++) await Promise.resolve();
+    const c = t.connect('c.example.org');
+    await t.release('c.example.org');
+    await t.settle('https://b.example.org');
+    await b;
+    await t.settle('https://c.example.org');
+    await c;
+    expect(t.kept.at(-1)).toBe('https://c.example.org');
+    expect(t.saved()).toBe('https://c.example.org');
+  });
+
+  it('a shell that cannot keep the newer server: the saved address stays the one the shell kept', async () => {
+    const t = shellSetup();
+    const b = t.connect('b.example.org');
+    await t.release('b.example.org');
+    for (let i = 0; i < 50 && t.pending.length === 0; i++) await Promise.resolve();
+    const c = t.connect('c.example.org');
+    await t.release('c.example.org');
+    await t.settle('https://b.example.org');
+    await b;
+    await t.settle('https://c.example.org', false);
+    await expect(c).rejects.toBeInstanceOf(ServerNotRemembered);
+    expect(t.kept).toEqual(['https://b.example.org']);
+    expect(t.saved()).toBe('https://b.example.org');
   });
 });

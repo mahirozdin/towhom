@@ -21,25 +21,32 @@
 // never learned its organization (offline after a reload) wipes on sign-out every profile recorded for its server, each
 // opened by its stored key, so cached mail and keys never outlive the sign-out. A "public computer" session neither
 // records nor wipes persistent profiles.
+// P8.36: a profile opened before that record existed is named nowhere, and its file name is a hash, so it cannot be
+// tied to a server; the same offline sign-out therefore also wipes every persistent profile on the device that no
+// record names (keys dropped, file deleted, `wipeProfiles`) — a recorded profile of another server stays. The local
+// store is a rebuildable cache (ADR-0002), so an unrecorded cache of another server is wiped rather than kept; a
+// profile still holding a draft, a queued send or an outbox action is kept (P8 review r1: that work exists only here).
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
 import { openSessionStore, type LocalStoreClient } from '../store/client';
+import { profileKey } from '../store/profile';
 import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import type { DraftApi } from '../sync/drafts';
+import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
 import type { OutboxApi } from '../sync/outbox';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
 import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type RuntimeStoreCaller } from '../sync/runtime';
 
 /** The store the app's runtimes use (the store Worker client, or a test double). */
-export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & RuntimeStoreCaller & {
+export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
   call(method: 'upsertAccount', account: AccountSummary): Promise<void>;
 };
 
-export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
+export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
 
 export interface MailRuntimesOptions {
   api: MailRuntimeApi;
@@ -214,6 +221,11 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
               } catch {
                 // This one stays recorded; the others are still wiped.
               }
+            }
+            // P8.36: profiles opened before the record existed (no record names them) are wiped by their file.
+            if (o.store.wipeProfiles) {
+              const keep = await Promise.all(o.profiles.all().map((p) => profileKey(p)));
+              await o.store.wipeProfiles(keep).catch(() => undefined);
             }
           }
         } else if (opened) {

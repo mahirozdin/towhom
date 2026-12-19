@@ -48,6 +48,10 @@ use crate::push::{EventSource, PushEvent};
 /// Largest message fetched whole (engineering bound; providers accept 25–50 MB).
 pub const MAX_MESSAGE_BYTES: u64 = 50 << 20;
 
+/// Largest header block a header-only fetch reads (P16 review r1; engineering bound): the fetch stops at the end of
+/// the header block, so a message over [`MAX_MESSAGE_BYTES`] still yields its headers.
+pub const MAX_HEADER_BYTES: u64 = 1 << 20;
+
 /// One mailbox as the adapter lists it: id, display name, RFC 8621 role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedMailbox {
@@ -515,15 +519,18 @@ impl<R: Resolve> JmapAdapter<R> {
         self.check(message.account())?;
         let id = self.email_id(message.key())?;
         let (_, e) = self.one(id).await?;
-        let mut raw: Vec<u8> = Vec::new();
-        self.client
-            .download_blob(&e.blob_id, "message/rfc822", MAX_MESSAGE_BYTES, &mut raw)
-            .await?;
-        if fields == FetchFields::Headers
-            && let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            raw.truncate(end + 4);
-        }
+        // a header-only fetch reads the blob only through its header block (P16 review r1): never bound by the size
+        let raw = if fields == FetchFields::Headers {
+            self.client
+                .download_blob_head(&e.blob_id, "message/rfc822", MAX_HEADER_BYTES)
+                .await?
+        } else {
+            let mut raw: Vec<u8> = Vec::new();
+            self.client
+                .download_blob(&e.blob_id, "message/rfc822", MAX_MESSAGE_BYTES, &mut raw)
+                .await?;
+            raw
+        };
         Ok(MessagePayload::new(
             message.key().clone(),
             flags_of(&e.keywords),

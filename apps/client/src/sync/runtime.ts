@@ -12,15 +12,18 @@
 // P8 review r1: every run also dispatches the account's queued sends (src/sync/drafts.ts) right after the outbox flush,
 // so a Send pressed offline reaches the backend on the first run with a connection; a queued send that is not
 // accepted stays queued with its key for the next run, and `sendResults` keeps the last run's outcomes for the UI.
+// P16.22 (ADR-0028): after a successful sync the run fills the envelopes (sender, subject, snippet, attachment
+// metadata) of the messages the store holds without one (src/sync/envelopes.ts); a failure there never fails the run.
 import { ApiError } from '../generated/api';
 import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
 import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type DraftApi, type DraftQueueCaller } from './drafts';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
+import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
-export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & {
+export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & EnvelopeStoreCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
@@ -62,6 +65,8 @@ export interface RunReport {
   settled: number;
   /** Queued sends the backend accepted in this run (the local draft left the queue). */
   dispatched: number;
+  /** Message envelopes filled in this run (P16.22). */
+  envelopes: number;
 }
 
 /** Minimal event target for connectivity hints (`window` in the app). */
@@ -71,7 +76,8 @@ export interface ConnectivityEvents {
 }
 
 export interface MailRuntimeOptions {
-  api: SyncApi & OutboxApi & DraftApi;
+  /** Without `getMessageEnvelopes` no envelope is filled (test doubles); the app's API client always has it. */
+  api: SyncApi & OutboxApi & DraftApi & Partial<EnvelopeApi>;
   store: RuntimeStoreCaller;
   accountId: string;
   organizationId?: string;
@@ -93,6 +99,7 @@ const DEFAULT_INTERVAL_MS = 30_000;
 export class MailRuntime {
   private readonly engine: SyncEngine;
   private readonly outbox: OutboxDispatcher;
+  private readonly envelopes: EnvelopeFiller | null;
   private running: Promise<RunReport> | null = null;
   private again = false;
   private timer: unknown = null;
@@ -107,6 +114,10 @@ export class MailRuntime {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
     this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org });
     this.outbox = new OutboxDispatcher({ ...opts.outbox, api: opts.api, store: storeClientOutboxStore(opts.store), ...org });
+    const envelopeApi = opts.api.getMessageEnvelopes?.bind(opts.api);
+    this.envelopes = envelopeApi
+      ? new EnvelopeFiller({ api: { getMessageEnvelopes: envelopeApi }, store: storeClientEnvelopeStore(opts.store), accountId: opts.accountId, ...org })
+      : null;
   }
 
   get status(): RuntimeStatus {
@@ -163,7 +174,7 @@ export class MailRuntime {
       return this.running;
     }
     const run = (async () => {
-      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 };
+      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0, envelopes: 0 };
       try {
         do {
           this.again = false;
@@ -178,12 +189,13 @@ export class MailRuntime {
           total.snapshotPages += r.snapshotPages;
           total.settled += r.settled;
           total.dispatched += r.dispatched;
+          total.envelopes += r.envelopes;
           this.setState(r.online ? 'online' : 'offline');
         } while (this.again);
       } finally {
         this.running = null;
       }
-      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled + total.dispatched > 0) this.opts.onChange?.();
+      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled + total.dispatched + total.envelopes > 0) this.opts.onChange?.();
       return total;
     })();
     this.running = run;
@@ -191,7 +203,7 @@ export class MailRuntime {
   }
 
   private async runOnce(): Promise<RunReport> {
-    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 };
+    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0, envelopes: 0 };
     try {
       Object.assign(r, await this.outbox.flush());
       const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
@@ -216,6 +228,8 @@ export class MailRuntime {
     await this.opts.store.call('recordSyncResult', this.opts.accountId, r.online ? { ok: true, at } : { ok: false, at, problem: this.problem ?? 'error' })
       .catch(() => undefined);
     if (r.online) await this.opts.store.call('enforceOfflineScopes', at).catch(() => undefined);
+    // Envelopes after the scope upkeep: a message that just aged out is not fetched for nothing.
+    if (r.online && this.envelopes) r.envelopes = await this.envelopes.fill().catch(() => 0);
     return r;
   }
 }

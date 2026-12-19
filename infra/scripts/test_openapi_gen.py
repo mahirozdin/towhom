@@ -273,6 +273,19 @@ class ContractLint(unittest.TestCase):
             moved['parameters'].append({'$ref': '#/components/parameters/IdempotencyKey'})
             s['paths'][path]['post'] = moved
         self.assertTrue(has(lint(on_post), 'binary response'))
+        # P17.15: the operator scrape is the one text download — OpenMetrics with a plain string schema, on a GET.
+        def openmetrics(s):
+            op(s)['responses']['200']['content'] = {'application/openmetrics-text': {'schema': {'type': 'string'}}}
+        self.assertEqual(lint(openmetrics), [])
+        def openmetrics_binary(s):
+            op(s)['responses']['200']['content'] = {
+                'application/openmetrics-text': {'schema': {'type': 'string', 'format': 'binary'}}}
+        self.assertTrue(has(lint(openmetrics_binary), 'binary response'))
+        def openmetrics_and_json(s):
+            openmetrics(s)
+            op(s)['responses']['200']['content']['application/json'] = {
+                'schema': {'$ref': '#/components/schemas/Operation'}}
+        self.assertTrue(has(lint(openmetrics_and_json), 'binary response'))
 
     def test_binary_downloads_return_bytes(self):
         ops = {o['id']: o for o in openapi_gen.operations(SPEC)}

@@ -66,6 +66,10 @@ tags:
     description: Organization memberships and invitations (API only in MVP, ADR-0010, ADR-0026).
   - name: audit
     description: The immutable audit trail (metadata only).
+  - name: operator
+    description: >-
+      Deployment operator endpoints (P17.15): the redacted metrics scrape and the managed-AI cost kill switches.
+      Authorized by the operator token only, never by a member or agent token.
 paths:
   /health:
     get:
@@ -1341,6 +1345,59 @@ paths:
           $ref: '#/components/responses/NotFound'
         '413':
           $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/envelopes:
+    post:
+      operationId: getMessageEnvelopes
+      summary: The envelopes of up to 50 messages of one account, read transiently from the provider.
+      description: >-
+        P16.22 (ADR-0028). The production source of the message list's sender, subject, snippet and attachment
+        metadata: for each named live message of a granted account the backend fetches the message through the
+        account's adapter (the whole message when its stored size is at most 4 MiB, else the header block only) and
+        answers its decoded top-level headers (subject, Date, From, Sender, To, Cc, Bcc, Reply-To), a snippet of the
+        author's own text (quoted history and signature left out, whitespace collapsed, at most 200 characters) and
+        the attachment descriptors (as listAttachments). A header-only envelope has no snippet and no attachments
+        (not known). Nothing is stored, queued, logged or cached (I-06): the client seals the envelope into its own
+        store. 1 to 50 distinct message IDs per request; an unknown, deleted, foreign or unparseable message is
+        listed in `missing` (existence is never revealed). A provider failure fails the whole request (503,
+        retryable). Building envelopes changes nothing, so the Idempotency-Key is only checked for presence. An
+        ungranted or foreign account is not_found.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvelopeRequest'
+      responses:
+        '200':
+          description: The envelopes (never cached by the server).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -3080,6 +3137,243 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/telemetry/consent:
+    get:
+      operationId: getTelemetryConsent
+      summary: The caller's product telemetry choice.
+      description: >-
+        Whether the signed-in member opted in to product telemetry (purpose `product_telemetry`; the newest recorded
+        choice counts; default off, blueprint §1.6). Telemetry is aggregate counts of a closed event set and never
+        carries mail content, subject, sender or an identifier (I-15).
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's current choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryConsent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setTelemetryConsent
+      summary: Record the caller's product telemetry choice.
+      description: >-
+        Appends the member's own choice (opt in or decline) to the append-only consent record and audits it
+        (`telemetry.consent.grant` / `telemetry.consent.withdraw`). Only the member records their own choice; an
+        agent token is 403 scope_required. Declining takes effect for the next event. Idempotent per
+        Idempotency-Key: a retry (even one delayed past a newer choice) replays its first attempt's choice and
+        appends nothing, so it never reverses a newer choice; the same key with the other choice is 409 conflict.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryConsentChange'
+      responses:
+        '200':
+          description: The recorded choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryConsent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/telemetry/events:
+    post:
+      operationId: recordTelemetryEvent
+      summary: Submit one product telemetry event (opted-in members only).
+      description: >-
+        One event of the closed §1.6 set, checked by the allowlist (`domain::telemetry::accept`): the caller must
+        have opted in, the event must be known and carry exactly its fields, each from its value set. Any violation
+        refuses the whole event (400 bad_request; nothing is stripped and kept) and is counted by reason. An accepted
+        event is only counted (`towhom.telemetry.events`), never stored with an identity. 404 not_found where the
+        deployment collects no telemetry (development, staging, self-hosted without it). An agent token is 403
+        scope_required.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryEvent'
+      responses:
+        '200':
+          description: The event was accepted and counted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/operator/metrics:
+    get:
+      operationId: getOperatorMetrics
+      summary: Scrape this process's redacted metrics (operator only).
+      description: >-
+        The §18.3 metric catalogue of this API process as OpenMetrics text (counters `_total`, histograms in fixed
+        millisecond buckets, `# EOF`), for the OpenTelemetry Collector's Prometheus receiver. Labels are closed codes;
+        a tenant appears only as a keyed hash (HMAC-SHA256 with the environment's tenant-hash key, first 8 bytes), and
+        no body, subject, sender, address, key or prompt is ever a label (I-06, I-10, I-15). Authorized by the
+        deployment's operator token (`TOWHOM_OPERATOR_TOKEN_FILE`), never by a member or agent token: a wrong token is
+        401, and 404 not_found where no operator token is configured. Each process exposes its own series; the worker
+        serves the same path on its own operator listener.
+      tags: [operator]
+      security:
+        - operator: []
+      x-scope: operator
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: OpenMetrics text exposition.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/openmetrics-text:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/operator/ai/kill-switches:
+    get:
+      operationId: listAiKillSwitches
+      summary: The tripped managed-AI cost kill switches of this process (operator only).
+      description: >-
+        Every tripped switch (deployment first, then organizations) with its reason (`cap`, `spike`, `operator`). A
+        tripped switch refuses every managed-AI reservation in its scope (403 ai_unavailable) until an operator resets
+        it; BYOK requests are not affected. Operator token only (see getOperatorMetrics).
+      tags: [operator]
+      security:
+        - operator: []
+      x-scope: operator
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The tripped switches.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiKillSwitchList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: changeAiKillSwitch
+      summary: Trip or reset a managed-AI cost kill switch (operator only).
+      description: >-
+        `kill` trips the deployment switch or one organization's (reason `operator`); `reset` clears it, the only way
+        a tripped switch (cap, spike or operator) clears. The state is this process's: with several API processes the
+        operator sends the change to each. Answers the tripped switches after the change. Operator token only.
+      tags: [operator]
+      security:
+        - operator: []
+      x-scope: operator
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiKillSwitchChange'
+      responses:
+        '200':
+          description: The tripped switches after the change.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiKillSwitchList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/credits:
     get:
       operationId: getCredits
@@ -4078,9 +4372,11 @@ paths:
         when it is organization-wide or for the caller's own membership. The same IDs and metadata as the webhook
         envelope (never a body, subject or address, I-06). Sequences have gaps: continue from `next_cursor`. A
         malformed cursor is bad_request. Events are recorded only while the organization has an enabled webhook
-        endpoint or a live agent grant holding `events:read` (P14.22, owner decision KR43): a signed-in member of an
-        organization with neither gets 200 with no new events, the same as when nothing happened; to replay, create
-        an agent grant with `events:read` or a webhook endpoint first. Kept 30 days.
+        endpoint or a live agent grant holding `events:read` (P14.22, owner decision KR43): a change made while the
+        organization has neither is never recorded, so it never appears (200 with no new events, the same as when
+        nothing happened). That rule limits recording, not replay (P14.29): every event already recorded and kept
+        (30 days) replays to any member it is visible to, from any earlier cursor, also after the last endpoint is
+        deleted or disabled and the last `events:read` grant is revoked or expired.
       tags: [webhooks]
       x-scope: events:read
       parameters:
@@ -4110,12 +4406,461 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/organizations:
+    get:
+      operationId: listOrganizations
+      summary: The organizations the caller is an active member of.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). Every organization the caller is an active member of, personal
+        organization first, with the caller's role there (the same list as getMe). Any active member of the request
+        organization may call it. First-party only (`org:read` is never grantable).
+      tags: [tenancy]
+      x-scope: org:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's organizations.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createOrganization
+      summary: Create a company organization.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010, D-23). Creates a `company` organization whose only member is the caller,
+        as its active owner; it inherits the data region of the request organization (by default the caller's
+        personal organization). Members join it by invitation (inviteMember). Idempotent by state: while the caller
+        already owns a company organization with exactly this name, that organization is answered and nothing new
+        is created. Audited `organization.create` in the new organization's trail. First-party only (`org:manage`
+        is never grantable).
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationCreate'
+      responses:
+        '200':
+          description: The new (or the caller's existing, same-named) company organization.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/teams:
+    get:
+      operationId: listTeams
+      summary: The teams of the request organization.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). Every live team of the request organization with its members (membership
+        IDs and team roles), ordered by name, at most 500. Any active member may read it. First-party only.
+      tags: [tenancy]
+      x-scope: org:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The teams.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTeam
+      summary: Create a team.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). An owner or admin creates a team (a grantee of mailbox grants). Team names
+        are unique among the organization's live teams: the same name again answers the existing team (idempotent by
+        state). Audited `team.create`. First-party only.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamCreate'
+      responses:
+        '200':
+          description: The team.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/teams/{team_id}/members/{membership_id}:
+    put:
+      operationId: putTeamMember
+      summary: Add a member to a team or change their team role.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). An owner or admin puts an active or invited membership of the
+        organization into the team with the team role `lead` or `member` (a desired state: the same role again
+        changes nothing). The member reaches every account the team holds a live grant on. An unknown, deleted or
+        other tenant's team, and a removed, unknown or other tenant's membership, are not_found. Audited
+        `team.member_put`. First-party only.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/TeamIdPath'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamMemberPut'
+      responses:
+        '200':
+          description: The team with its members.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeTeamMember
+      summary: Remove a member from a team.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). An owner or admin removes a membership from the team; from the next
+        request on the member no longer reaches the team's accounts through it. A membership that is not in the
+        team, an unknown or other tenant's team or membership are not_found. Audited `team.member_remove`.
+        First-party only.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/TeamIdPath'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      responses:
+        '200':
+          description: The team with its remaining members.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/mailbox-grants:
+    get:
+      operationId: listMailboxGrants
+      summary: Shared and delegated mailbox access.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). The live (not revoked) mailbox grants of the request organization that
+        the caller manages: an owner or admin sees every grant, any other member the grants of the accounts they
+        hold a live `manage` grant on (directly or through a team). `account_id` narrows the list to one account; an
+        account the caller does not manage (or a foreign, unknown or malformed ID) is not_found, so the existence of
+        ungranted accounts is never revealed. First-party only (`org:manage` is never grantable).
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/GrantAccountQuery'
+      responses:
+        '200':
+          description: The grants, ordered by account, then creation.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailboxGrantList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createMailboxGrant
+      summary: Grant a member or team access to a mailbox account.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). Grants `scope` (read, draft, send_as, send_on_behalf or manage) on one
+        mailbox account to an active or invited membership or a live team of the organization. Needs an owner or
+        admin, or a live `manage` grant on the account; any other caller, and a foreign or unknown account, gets
+        not_found. An unknown, removed or other tenant's grantee is not_found; `expires_at` must lie in the future
+        (bad_request). Idempotent by state: the same live grant again answers it; the same grant with another expiry
+        is conflict (revoke it first). Nothing at the provider changes (I-07). Audited `mailbox_grant.create`.
+        First-party only.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailboxGrantCreate'
+      responses:
+        '200':
+          description: The live grant.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailboxGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/mailbox-grants/{grant_id}:
+    delete:
+      operationId: revokeMailboxGrant
+      summary: Revoke a mailbox grant.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). Revokes a live grant (it stays as history with `revoked_at`); the grantee
+        is refused from the next request on. Needs an owner or admin, or a live `manage` grant on the grant's
+        account. A revoked, unknown, other tenant's grant, or one of an account the caller does not manage, is
+        not_found. Audited `mailbox_grant.revoke`. First-party only.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/GrantIdPath'
+      responses:
+        '200':
+          description: The revoked grant.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailboxGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/policies:
+    get:
+      operationId: listPolicies
+      summary: The policies of the request organization.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). Live policy documents: an owner or admin sees every policy of the
+        organization, any other member the ones that apply to them (organization scope, their teams, their own
+        membership). Ordered by kind, scope and ID. `revision` is the policy version audit events record.
+        First-party only (`policy:read` is never grantable).
+      tags: [tenancy]
+      x-scope: policy:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The policies.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: putPolicy
+      summary: Set one organization, team or user policy.
+      description: >-
+        P14.25 (blueprint §13.2, ADR-0010). An owner or admin sets the policy of `kind` for one target: the
+        organization (`scope: organization`), a live team (`team_id`) or an active or invited membership
+        (`membership_id`). There is one live policy per target and kind: the first PUT creates it, later ones
+        replace its document and `enabled` flag and raise its `revision` (the policy version). `expected_revision`,
+        when given, must equal the stored revision (a stale one, or one given for a policy that does not exist yet,
+        is conflict). The document is the JSON text of an object: `ai_models` is `{ai_enabled, allowed_providers,
+        allowed_models, allowed_sources}`, `byok` and `notification_previews` are `{"allowed": bool}`; the other
+        kinds hold a JSON object of at most 16 KiB and 4 levels of nesting that nothing evaluates yet. A document
+        that is not such an object, or does not match its kind, is invalid_policy (no code, regex or SQL is ever
+        evaluated). A target in the wrong place for the scope is bad_request; an unknown, deleted or foreign team or
+        membership is not_found. Audited `policy.put` with the new revision as policy version. First-party only
+        (`policy:manage` is never grantable).
+      tags: [tenancy]
+      x-scope: policy:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyPut'
+      responses:
+        '200':
+          description: The stored policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
       description: Audience-bound ToWhom product token. Provider credentials are never exposed to any client (I-10).
+    operator:
+      type: http
+      scheme: bearer
+      description: >-
+        The deployment's operator token (`TOWHOM_OPERATOR_TOKEN_FILE`, P17.15). It reaches only the `operator`
+        endpoints and carries no member identity; a product or agent token never reaches them.
   parameters:
     XRequestId:
       name: X-Request-Id
@@ -4373,6 +5118,30 @@ components:
         type: string
         minLength: 1
         maxLength: 512
+    TeamIdPath:
+      name: team_id
+      in: path
+      required: true
+      description: Team ID (UUID) from listTeams. Another tenant's or a deleted team is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    GrantIdPath:
+      name: grant_id
+      in: path
+      required: true
+      description: Mailbox grant ID (UUID) from listMailboxGrants. Another tenant's is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    GrantAccountQuery:
+      name: account_id
+      in: query
+      required: false
+      description: Only the grants of this mailbox account (UUID); one the caller does not manage is not_found.
+      schema:
+        type: string
+        maxLength: 64
     AccountIdQuery:
       name: account_id
       in: query
@@ -7152,6 +7921,83 @@ components:
         inline:
           type: boolean
           description: 'Marked `Content-Disposition: inline`.'
+    EnvelopeRequest:
+      type: object
+      description: The messages whose envelopes are wanted (P16.22).
+      required: [message_ids]
+      properties:
+        message_ids:
+          type: array
+          description: 1 to 50 distinct message IDs of the account.
+          items:
+            type: string
+            format: uuid
+    MessageEnvelope:
+      type: object
+      description: >-
+        The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors,
+        transient (never stored by the backend, I-06). Email-derived and untrusted.
+      required: [message_id, from, sender, to, cc, bcc, reply_to]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+          description: Decoded subject; absent when the message has none.
+        sent_at:
+          type: string
+          format: date-time
+          description: The `Date` header, RFC 3339 UTC; absent when missing or out of range.
+        from:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        sender:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        cc:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        bcc:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        reply_to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        snippet:
+          type: string
+          description: >-
+            The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a
+            header-only envelope.
+        attachments:
+          type: array
+          description: Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).
+          items:
+            $ref: '#/components/schemas/AttachmentPart'
+    EnvelopeList:
+      type: object
+      description: Envelopes of the requested messages that could be built, and the IDs that could not (P16.22).
+      required: [envelopes, missing]
+      properties:
+        envelopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageEnvelope'
+        missing:
+          type: array
+          description: Requested IDs with no envelope (unknown, deleted, foreign, gone at the provider or unparseable).
+          items:
+            type: string
+            format: uuid
     AttachmentList:
       type: object
       description: The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).
@@ -7472,6 +8318,104 @@ components:
         granted:
           type: boolean
           description: true grants, false withdraws.
+    TelemetryConsent:
+      type: object
+      description: The member's product telemetry choice (default off).
+      required: [opted_in, version]
+      properties:
+        opted_in:
+          type: boolean
+        version:
+          type: string
+          description: Version of the telemetry consent text the choice refers to.
+    TelemetryConsentChange:
+      type: object
+      required: [opted_in]
+      properties:
+        opted_in:
+          type: boolean
+          description: true opts in, false declines.
+    TelemetryEvent:
+      type: object
+      description: >-
+        One §1.6 product event. Exactly the fields the event takes, all required (activation.completed: surface,
+        app_version; session.started: surface, app_version, days_since_install; session.crashed: surface, app_version;
+        inbox.scan, search.latency, message.open_latency, sync.lag: surface, duration_ms; important.missed_reported:
+        surface; override.applied: surface, count; plan.converted, plan.churned: plan). Any other key refuses the
+        event.
+      required: [event]
+      properties:
+        event:
+          type: string
+          maxLength: 64
+          description: >-
+            One of activation.completed, session.started, session.crashed, inbox.scan, search.latency,
+            message.open_latency, sync.lag, important.missed_reported, override.applied, plan.converted,
+            plan.churned.
+        surface:
+          type: string
+          enum: [web, ios, android, macos, windows, linux]
+        app_version:
+          type: string
+          maxLength: 20
+          description: major.minor.patch, digits only.
+        days_since_install:
+          type: integer
+          minimum: 0
+          maximum: 3650
+        duration_ms:
+          type: integer
+          minimum: 0
+          maximum: 3600000
+        count:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        plan:
+          type: string
+          enum: [free, pro, ai, team, self_hosted]
+    TelemetryAccepted:
+      type: object
+      required: [event]
+      properties:
+        event:
+          type: string
+          description: The accepted event code.
+    AiKillSwitch:
+      type: object
+      required: [scope, reason]
+      properties:
+        scope:
+          type: string
+          enum: [deployment, organization]
+        organization_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum: [cap, spike, operator]
+    AiKillSwitchList:
+      type: object
+      required: [tripped]
+      properties:
+        tripped:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiKillSwitch'
+    AiKillSwitchChange:
+      type: object
+      description: organization_id is required for scope organization and refused for scope deployment.
+      required: [action, scope]
+      properties:
+        action:
+          type: string
+          enum: [kill, reset]
+        scope:
+          type: string
+          enum: [deployment, organization]
+        organization_id:
+          type: string
+          format: uuid
     ByokConsentInput:
       type: object
       description: The member's explicit consent to send selected mail context to the provider of their own key.
@@ -8097,3 +9041,242 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ScheduledSend'
+    OrganizationList:
+      type: object
+      description: The caller's organizations (P14.25), personal organization first.
+      required: [organizations]
+      properties:
+        organizations:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationMembership'
+    OrganizationCreate:
+      type: object
+      description: A new company organization (P14.25).
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Display name; surrounding whitespace is trimmed and it must not be empty after that.
+    TeamRole:
+      type: string
+      description: A member's role inside a team.
+      enum:
+        - lead
+        - member
+    TeamMember:
+      type: object
+      required: [membership_id, role]
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/TeamRole'
+    Team:
+      type: object
+      description: One team of the organization (P14.25) with its members, product IDs only.
+      required: [team_id, name, members, created_at, revision]
+      properties:
+        team_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMember'
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    TeamList:
+      type: object
+      required: [teams]
+      properties:
+        teams:
+          type: array
+          items:
+            $ref: '#/components/schemas/Team'
+    TeamCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Team name, unique among the organization's live teams; surrounding whitespace is trimmed.
+    TeamMemberPut:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/TeamRole'
+    MailboxGrantScope:
+      type: string
+      description: >-
+        What a grant allows on the account: read; draft (and read); send_as / send_on_behalf (send, draft and read);
+        manage (everything, including granting others and changing account state).
+      enum:
+        - read
+        - draft
+        - send_as
+        - send_on_behalf
+        - manage
+    GranteeType:
+      type: string
+      enum:
+        - member
+        - team
+    MailboxGrant:
+      type: object
+      description: One mailbox grant (P14.25); product IDs only, never an address.
+      required: [grant_id, account_id, grantee_type, grantee_id, scope, granted_by_membership_id, created_at, revision]
+      properties:
+        grant_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        grantee_type:
+          $ref: '#/components/schemas/GranteeType'
+        grantee_id:
+          type: string
+          format: uuid
+          description: The grantee membership ID or team ID, per `grantee_type`.
+        scope:
+          $ref: '#/components/schemas/MailboxGrantScope'
+        granted_by_membership_id:
+          type: string
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+          description: The grant stops working at this time; absent = no expiry.
+        revoked_at:
+          type: string
+          format: date-time
+          description: Present once the grant is revoked.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    MailboxGrantList:
+      type: object
+      required: [grants]
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailboxGrant'
+    MailboxGrantCreate:
+      type: object
+      required: [account_id, grantee_type, grantee_id, scope]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        grantee_type:
+          $ref: '#/components/schemas/GranteeType'
+        grantee_id:
+          type: string
+          format: uuid
+          description: A membership ID (`member`) or team ID (`team`) of the organization.
+        scope:
+          $ref: '#/components/schemas/MailboxGrantScope'
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional RFC 3339 expiry in the future.
+    PolicyScope:
+      type: string
+      enum:
+        - organization
+        - team
+        - user
+    PolicyKind:
+      type: string
+      enum:
+        - ai_models
+        - byok
+        - agent_access
+        - auto_send
+        - external_sharing
+        - retention
+        - notification_previews
+    Policy:
+      type: object
+      description: One live policy document (P14.25); `revision` is its policy version.
+      required: [policy_id, scope, kind, document, enabled, updated_at, revision]
+      properties:
+        policy_id:
+          type: string
+          format: uuid
+        scope:
+          $ref: '#/components/schemas/PolicyScope'
+        team_id:
+          type: string
+          format: uuid
+          description: 'The team, for `scope: team`.'
+        membership_id:
+          type: string
+          format: uuid
+          description: 'The membership, for `scope: user`.'
+        kind:
+          $ref: '#/components/schemas/PolicyKind'
+        document:
+          type: string
+          description: JSON text of the policy document (an object).
+        enabled:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    PolicyList:
+      type: object
+      required: [policies]
+      properties:
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/Policy'
+    PolicyPut:
+      type: object
+      required: [scope, kind, document, enabled]
+      properties:
+        scope:
+          $ref: '#/components/schemas/PolicyScope'
+        team_id:
+          type: string
+          format: uuid
+          description: 'Required for `scope: team`, absent otherwise.'
+        membership_id:
+          type: string
+          format: uuid
+          description: 'Required for `scope: user`, absent otherwise.'
+        kind:
+          $ref: '#/components/schemas/PolicyKind'
+        document:
+          type: string
+          minLength: 2
+          maxLength: 16384
+          description: JSON text of the policy document (an object).
+        enabled:
+          type: boolean
+        expected_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The stored revision this change is based on; a mismatch is conflict.

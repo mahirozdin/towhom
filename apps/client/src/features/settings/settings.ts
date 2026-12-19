@@ -4,7 +4,9 @@
 // choice is `GET`/`PUT /v1/ai/consent`, the model list `GET /v1/models`. The notification preview choice is a backend
 // consent (`notification_previews`, P10.08: newest record wins, default not granted) behind `GET`/`PUT
 // /v1/me/notification-previews` (P10.13): `createNotificationPreviewSource` in src/sync/push.ts is the production
-// NotificationPreviewSource; without one the setting says the server does not offer it.
+// NotificationPreviewSource; without one the setting says the server does not offer it. The product telemetry
+// choice (P17.15) is a backend consent too (`product_telemetry`, default off) behind `GET`/`PUT
+// /v1/telemetry/consent`; this client sends no telemetry event of its own.
 import type { AccountDisconnected, ApiClient } from '../../generated/api';
 
 export type DisconnectApi = Pick<ApiClient, 'disconnectAccount'>;
@@ -51,4 +53,24 @@ export interface NotificationPreviewSource {
   get(signal?: AbortSignal): Promise<boolean>;
   /** Records the member's choice; resolves to the choice the backend now holds. */
   set(allowed: boolean): Promise<boolean>;
+}
+
+export type TelemetryConsentApi = Pick<ApiClient, 'getTelemetryConsent' | 'setTelemetryConsent'>;
+
+/** The member's product telemetry choice at the backend (opt-in aggregate usage counts; default off). */
+export interface TelemetryConsentSource {
+  /** Whether the member opted in now (default false). */
+  get(signal?: AbortSignal): Promise<boolean>;
+  /** Records the member's choice; resolves to the choice the backend now holds. */
+  set(optedIn: boolean): Promise<boolean>;
+}
+
+export function createTelemetryConsentSource(api: TelemetryConsentApi, o: SettingsApiOptions = {}): TelemetryConsentSource {
+  const newKey = o.newKey ?? (() => crypto.randomUUID());
+  const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
+  return {
+    get: (signal) => api.getTelemetryConsent({ ...org, ...(signal ? { signal } : {}) }).then((c) => c.opted_in === true),
+    set: (optedIn) => api.setTelemetryConsent({ idempotencyKey: newKey(), ...org, body: { opted_in: optedIn } })
+      .then((c) => c.opted_in === true),
+  };
 }

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P17.12 — start-up benches in the browsers (Chromium, Firefox, WebKit: projects of playwright.startup.config.ts);
+// the setup, the broadband server and the gate: startup-support.ts; the Electron shell: startup-electron.spec.ts.
+//   coldLoad   a fresh browser context per sample (no HTTP cache, no service worker, no storage) loads the shipped
+//              index.html of the production build over the broadband profile → the sign-in form is interactive
+//   warmStart  (Chromium, Firefox; WebKitGTK has no OPFS, perf-gate.ts STARTUP_SURFACES) one context: the first load of the start-up harness seeds the persisted store and registers the app-shell
+//              worker; then every sample closes the tab and, a second later, opens the page in a new one → the cached
+//              inbox's newest rows painted, from navigation start (the worker answers the build files, the store opens
+//              from OPFS)
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import {
+  BROADBAND, SAMPLES, STARTUP_HARNESS, STARTUP_MESSAGES, type StartupRun, WARMUP, buildLabel, buildWeb, calibrate, coldLoadMarks, inboxMarks,
+  interactiveMs, recordStartup, serviceWorkerState, startBroadbandServer,
+} from './startup-support';
+import { startupMetricsOf } from './perf-gate';
+
+let work = '';
+let server: Awaited<ReturnType<typeof startBroadbandServer>> | null = null;
+
+test.afterAll(async () => {
+  await server?.close().catch(() => undefined);
+  if (work) rmSync(work, { recursive: true, force: true });
+});
+
+const VIEWPORT = { width: 1280, height: 900 };
+
+async function coldLoads(browser: Browser, origin: string, errors: string[]): Promise<number[]> {
+  const out: number[] = [];
+  for (let i = 0; i < SAMPLES.coldLoad + WARMUP; i++) {
+    const context = await browser.newContext({ viewport: VIEWPORT });
+    try {
+      await context.addInitScript(coldLoadMarks);
+      const page = await context.newPage();
+      page.on('pageerror', (e) => errors.push(`cold load: ${e.message}`));
+      await page.goto(`${origin}/`);
+      const ms = await interactiveMs(page);
+      await expect(page.locator('#signin-server-address')).toBeVisible();
+      if (i >= WARMUP) out.push(ms);
+    } finally {
+      await context.close();
+    }
+  }
+  return out;
+}
+
+/**
+ * Warm starts in the context that holds the worker and the store: each sample closes the tab, waits a second (the
+ * closed tab's store Worker lets go of its OPFS access handles, as when a user reopens the app) and opens a new one.
+ */
+async function warmStarts(context: BrowserContext, first: Page, url: string, errors: string[]): Promise<{ samples: number[]; controlled: boolean[] }> {
+  const samples: number[] = [];
+  const controlled: boolean[] = [];
+  let page = first;
+  for (let i = 0; i < SAMPLES.warmStart + WARMUP; i++) {
+    await page.close();
+    await new Promise((r) => setTimeout(r, 1000));
+    page = await context.newPage();
+    page.on('pageerror', (e) => errors.push(`warm start: ${e.message}`));
+    await page.goto(url);
+    const m = await inboxMarks(page);
+    expect(m.seedMs, 'a warm start never seeds').toBeNull();
+    if (i >= WARMUP) {
+      samples.push(m.inboxMs);
+      controlled.push(m.controlled);
+    }
+  }
+  await page.close();
+  return { samples, controlled };
+}
+
+test('start-up: cold first load to interactive and warm start to the cached inbox', async ({ browser }, info) => {
+  test.setTimeout(1_200_000);
+  const surface = info.project.name;
+  work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-startup-'));
+  const dist = join(work, 'dist');
+  await buildWeb(dist);
+  server = await startBroadbandServer(dist);
+  const origin = server.origin;
+  const url = `${origin}${STARTUP_HARNESS}?messages=${STARTUP_MESSAGES}`;
+  const errors: string[] = [];
+
+  const calPage = await browser.newPage();
+  const calibration = [...await calibrate(calPage)];
+  const warmToo = startupMetricsOf(surface).includes('warmStart');
+  const measure = async (): Promise<StartupRun & { seedMs: number | null; sw: string }> => {
+    const cold = await coldLoads(browser, origin, errors);
+    calibration.push(...await calibrate(calPage));
+    if (!warmToo) {
+      return { samples: { coldLoad: cold }, calibration: [...calibration], notes: { warmStart: 'not measured: no persisted store on this engine (perf-gate.ts STARTUP_SURFACES)' }, seedMs: null, sw: 'not measured' };
+    }
+    // the warm profile: first load seeds the store and installs the app-shell worker (its precache over the same link)
+    const context = await browser.newContext({ viewport: VIEWPORT });
+    try {
+      const page = await context.newPage();
+      page.on('pageerror', (e) => errors.push(`warm start: ${e.message}`));
+      await page.goto(url);
+      const first = await inboxMarks(page, 900_000);
+      const sw = await serviceWorkerState(page);
+      if (sw === 'registered') await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+      const warm = await warmStarts(context, page, url, errors);
+      calibration.push(...await calibrate(calPage));
+      return {
+        samples: { coldLoad: cold, warmStart: warm.samples }, calibration: [...calibration],
+        notes: { serviceWorker: sw, controlledWarmStarts: warm.controlled.filter(Boolean).length, warmStarts: warm.controlled.length, seedMs: first.seedMs },
+        seedMs: first.seedMs, sw,
+      };
+    } finally {
+      await context.close();
+    }
+  };
+  const t0 = Date.now();
+  const first = await measure();
+  console.log(`startup ${surface}: measured in ${Math.round((Date.now() - t0) / 1000)} s, seeding ${Math.round((first.seedMs ?? 0) / 1000)} s`);
+  if (warmToo) expect(first.seedMs, 'the first load of a fresh profile seeds the store').not.toBeNull();
+  const controlled = first.notes['controlledWarmStarts'] === SAMPLES.warmStart;
+  await recordStartup({
+    surface, runtime: `${surface} ${browser.version()}`, info, first,
+    again: async () => {
+      calibration.length = 0;
+      calibration.push(...await calibrate(calPage));
+      return measure();
+    },
+    setup: {
+      build: buildLabel('Vite production build of the shipped index.html and the start-up harness, broadband loopback server'),
+      corpus: `coldLoad: the shipped start page (sign-in); warmStart: ${STARTUP_MESSAGES} synthetic EN+TR messages in one persisted (OPFS) profile, threads of three, half Important (e2e/harness/startup.tsx)`,
+      cache: `coldLoad: cold (a new browser context per sample: no HTTP cache, service worker or storage); warmStart: ${warmToo
+        ? `warm (same context; app-shell worker ${first.sw}, controlling ${String(first.notes['controlledWarmStarts'])}/${SAMPLES.warmStart} samples; store persisted on OPFS)`
+        : 'not measured on this engine (no OPFS)'}`,
+      network: `broadband profile on loopback: ${BROADBAND.rttMs} ms round trip per request (+1 per new connection), ${BROADBAND.downKbps} kbit/s shared downlink, gzip; backend /api answers 503`,
+    },
+  });
+  if (warmToo) console.log(`startup ${surface}: app-shell worker ${first.sw}, ${controlled ? 'every' : 'not every'} warm start controlled by it`);
+  expect(errors).toEqual([]);
+});

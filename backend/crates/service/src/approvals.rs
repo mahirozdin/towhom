@@ -275,6 +275,51 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
     ))
 }
 
+/// The draft copy `a` already says what `b` asks for: the same To and Cc addresses (case-insensitive, in order), subject
+/// (as the saved copy reads back, [`subject_text`]) and plain text (line endings and trailing white space aside). Bcc
+/// is not compared: an approval keeps the copy's own.
+pub(crate) fn same_text(a: &DraftContent, b: &DraftContent) -> bool {
+    let list =
+        |l: &[String]| -> Vec<String> { l.iter().map(|s| s.trim().to_lowercase()).collect() };
+    let text = |t: &str| t.replace("\r\n", "\n").trim_end().to_owned();
+    list(&a.to) == list(&b.to)
+        && list(&a.cc) == list(&b.cc)
+        && subject_text(&a.subject) == subject_text(&b.subject)
+        && text(&a.body_text) == text(&b.body_text)
+}
+
+/// A subject as [`read_draft`] reads it back from a saved copy (P14 review r1, P14-R0-5): the composer turns control
+/// characters into spaces, and the parser keeps an unstructured header as single-spaced text without leading or
+/// trailing white space or byte-order marks, cut to [`mime::Limits::max_header_chars`] characters. The same request
+/// therefore compares equal to its own saved copy; idempotent on an already read subject.
+fn subject_text(subject: &str) -> String {
+    let max = mime::Limits::default().max_header_chars;
+    let mut out = String::with_capacity(subject.len());
+    let mut count = 0;
+    let mut pending_space = false;
+    for c in subject.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if c == '\u{feff}' {
+            continue;
+        }
+        let needed = usize::from(pending_space) + 1;
+        if count + needed > max {
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(c);
+        count += needed;
+    }
+    out
+}
+
 fn audit_err(_: audit::AuditError) -> ServiceError {
     ServiceError::Internal("audit")
 }
@@ -426,15 +471,42 @@ impl Service {
             .filter(|a| a.scopes.iter().any(|s| s == SEND_SCOPE))
             .ok_or(ServiceError::ScopeRequired)?;
         self.charge(&auth, Some(account))?;
-        let repeated: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM approvals WHERE requester_id = $1::uuid AND idempotency_key = $2)",
+        let repeated: Option<String> = sqlx::query_scalar(
+            "SELECT id::text FROM approvals WHERE requester_id = $1::uuid AND idempotency_key = $2",
         )
         .bind(agent.grant.to_string())
         .bind(key)
-        .fetch_one(&mut *auth.tx)
+        .fetch_optional(&mut *auth.tx)
         .await?;
-        if repeated {
-            return Err(ServiceError::Conflict);
+        if let Some(id) = repeated {
+            // P14.27: the retry of a request whose answer was lost answers the same approval: the same draft and
+            // expiry, from the revision before the one the approval binds (REST) or from that revision itself (a
+            // composite retry that re-read the draft, MCP `mail.messages.reply`), and a copy that still says the
+            // same text. Anything else under the key is `conflict`.
+            let id: Uuid = id
+                .parse()
+                .map_err(|_| ServiceError::Internal("unreadable_id"))?;
+            let (approval, _) = load(&mut auth.tx, id, false)
+                .await?
+                .ok_or(ServiceError::Conflict)?;
+            let revision = approval.draft_revision.ok_or(ServiceError::Conflict)?;
+            if approval.draft != Some(draft)
+                || approval.account != account
+                || !(revision - 1..=revision).contains(&base_revision)
+                || approval.expires_at_ms - approval.created_at_ms != ttl * 1000
+            {
+                return Err(ServiceError::Conflict);
+            }
+            let reference = AccountRef::new(auth.context.organization, account);
+            drop(auth);
+            let current = Self::current_copy(&config, &reference, draft, revision)
+                .await
+                .map_err(|_| ServiceError::Conflict)?;
+            let (_, existing) = read_draft(&current)?;
+            if !same_text(&existing, content) {
+                return Err(ServiceError::Conflict);
+            }
+            return Ok(approval);
         }
         // P12.24: the agent's content replaces the draft but keeps the Bcc of the current copy at `base_revision`
         // exactly, so the member's blind recipients are never dropped (and the human approves them in the preview).
@@ -1064,5 +1136,32 @@ mod tests {
         let read = read_draft(&raw).expect("read").1;
         assert_eq!(read.bcc, vec!["gizli@örnek.test"]);
         assert_eq!(read.to, vec!["a@example.test"]);
+    }
+
+    /// P14 review r1 (P14-R0-5): a request is the same text as its own saved copy whatever white space, control
+    /// characters or byte-order marks its subject has, while a subject that differs in a visible character is not.
+    #[test]
+    fn a_request_matches_its_own_saved_copy_whatever_its_subject_spacing() {
+        for subject in [
+            "Re:  Rapor   ve  fatura",
+            "  Toplantı\tyarın  ",
+            "a\u{feff}b\u{7}c",
+            "Satır\r\nkırığı",
+            "",
+            &"ş ".repeat(1500),
+        ] {
+            let mut c = content();
+            c.subject = subject.to_owned();
+            let raw = crate::drafts::compose("a@example.test", &c, 0, "id3@example.test");
+            let read = read_draft(&raw).expect("read").1;
+            assert!(
+                same_text(&read, &c),
+                "{subject:?} read back as {:?}",
+                read.subject
+            );
+            let mut other = c.clone();
+            other.subject = format!("!{subject}");
+            assert!(!same_text(&read, &other), "{subject:?}");
+        }
     }
 }

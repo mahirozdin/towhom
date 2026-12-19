@@ -31,6 +31,7 @@
 //! error in its transaction) is recorded on that row and the batch goes on (P14.17): an unreadable row is `dead`
 //! (`unreadable_webhook`), any other error `failed` (`internal_error`) with the same retry schedule.
 
+use domain::metrics::{Label, LabelValue, Metric};
 use std::sync::Arc;
 
 use domain::id::{MailboxAccountId, MembershipId, OrganizationId, Uuid};
@@ -776,6 +777,22 @@ impl Service {
                         .await?
                 }
             };
+            // P17.15: retries and dead letters (`towhom.webhook.retries`, `towhom.webhook.dead_letters`).
+            let recorder = self.observability.recorder();
+            match outcome {
+                Outcome::Failed => recorder.add(
+                    Metric::WebhookRetries,
+                    &[(Label::Outcome, LabelValue::code("failed"))],
+                    1,
+                ),
+                Outcome::Dead => recorder.add(Metric::WebhookDeadLetters, &[], 1),
+                Outcome::Delivered if attempt > 1 => recorder.add(
+                    Metric::WebhookRetries,
+                    &[(Label::Outcome, LabelValue::code("delivered"))],
+                    1,
+                ),
+                _ => {}
+            }
             match outcome {
                 Outcome::Delivered => report.delivered += 1,
                 Outcome::Failed => report.failed += 1,

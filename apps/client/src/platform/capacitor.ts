@@ -11,6 +11,8 @@
 //   - Browser (@capacitor/browser): sign-in and mail links in SFSafariViewController / Custom Tabs, never in the app's
 //     WebView (whose navigation the shell locks to the bundled app).
 // No service worker or Web Push (the app updates through the store), no tray or auto-update.
+// P16.21: a custom server address is admitted into the page CSP for the next load (src/sync/csp.ts boot script).
+import { ADMIT_TRIAL_KEY, ADMITTED_SERVER_KEY, admissibleServerOrigin, pageConnectSources, pagePolicy } from '../sync/csp';
 import type { LocalKeys } from '../store/crypto';
 import { createKeys, type KeyStore } from '../store/keyStore';
 import type { PlatformAdapter, PlatformCapabilities, PushSubscriptionInfo } from './adapter';
@@ -225,10 +227,21 @@ export interface CapacitorAdapter extends PlatformAdapter {
 const isAuthCallback = (u: unknown): u is string =>
   typeof u === 'string' && (u === CAPACITOR_AUTH_REDIRECT_URI || u.startsWith(CAPACITOR_AUTH_REDIRECT_URI + '?'));
 
+type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+/** What the mobile page offers for admitting a server origin (P16.21): its storages and its CSP meta. */
+export interface CapacitorScope extends Omit<WebScope, 'document'> {
+  document?: (NonNullable<WebScope['document']> & {
+    querySelector?(selector: string): { getAttribute(n: string): string | null } | null;
+  }) | undefined;
+  localStorage?: KeyValueStore | undefined;
+  sessionStorage?: KeyValueStore | undefined;
+}
+
 export function createCapacitorAdapter(
   runtime: CapacitorRuntime & { platform: MobilePlatform },
   load: () => Promise<CapacitorPlugins> = loadCapacitorPlugins,
-  scope: WebScope = globalThis as unknown as WebScope,
+  scope: CapacitorScope = globalThis as unknown as CapacitorScope,
 ): CapacitorAdapter {
   const web = createWebAdapter(scope);
   const capabilities = capacitorCapabilities(scope, runtime);
@@ -299,6 +312,34 @@ export function createCapacitorAdapter(
 
     async notify() {
       return false;
+    },
+
+    // P16.21 (I-03, ADR-0013): the boot script of the mobile build adds the remembered origin (localStorage) and the
+    // one being checked (sessionStorage) to connect-src when the page loads; a CSP cannot widen in a loaded page, so
+    // an origin the page does not carry yet needs one reload. null = the build's own backend: nothing to admit.
+    async admitBackend(origin) {
+      if (origin === null) {
+        scope.sessionStorage?.removeItem(ADMIT_TRIAL_KEY);
+        return 'ready';
+      }
+      const admitted = admissibleServerOrigin(origin);
+      if (admitted === null) throw new Error('server origin cannot be admitted');
+      // a page without a CSP meta restricts nothing; one that already lists the origin reaches it now
+      if (pagePolicy(scope.document) === null || pageConnectSources(scope.document).includes(admitted)) return 'ready';
+      if (!scope.sessionStorage) throw new Error('no session storage to admit a server origin');
+      scope.sessionStorage.setItem(ADMIT_TRIAL_KEY, admitted);
+      return 'reload';
+    },
+
+    async rememberBackend(origin) {
+      const local = scope.localStorage;
+      if (!local) return;
+      if (origin === null) {
+        local.removeItem(ADMITTED_SERVER_KEY);
+        return;
+      }
+      const admitted = admissibleServerOrigin(origin);
+      if (admitted !== null) local.setItem(ADMITTED_SERVER_KEY, admitted);
     },
 
     keyStore(): MobileKeyStore {

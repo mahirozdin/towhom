@@ -20,3 +20,13 @@ export function newDraftId(
   const hex = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
+
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * Whether `id` is a draft ID the backend accepts: a canonical lower-case UUIDv7 with the RFC 9562 variant (P16.25).
+ * A local draft saved before P16.04 holds a version 4 UUID; the store re-keys it when it opens (store/localStore.ts).
+ */
+export function isDraftId(id: string): boolean {
+  return UUID_V7.test(id);
+}

@@ -2927,6 +2927,53 @@ pub struct AttachmentPart {
     pub inline: bool,
 }
 
+/// The messages whose envelopes are wanted (P16.22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvelopeRequest {
+    /// 1 to 50 distinct message IDs of the account.
+    pub message_ids: Vec<String>,
+}
+
+/// The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageEnvelope {
+    /// `message_id`
+    pub message_id: String,
+    /// Decoded subject; absent when the message has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The `Date` header, RFC 3339 UTC; absent when missing or out of range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
+    /// `from`
+    pub from: Vec<ContextParticipant>,
+    /// `sender`
+    pub sender: Vec<ContextParticipant>,
+    /// `to`
+    pub to: Vec<ContextParticipant>,
+    /// `cc`
+    pub cc: Vec<ContextParticipant>,
+    /// `bcc`
+    pub bcc: Vec<ContextParticipant>,
+    /// `reply_to`
+    pub reply_to: Vec<ContextParticipant>,
+    /// The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<AttachmentPart>>,
+}
+
+/// Envelopes of the requested messages that could be built, and the IDs that could not (P16.22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvelopeList {
+    /// `envelopes`
+    pub envelopes: Vec<MessageEnvelope>,
+    /// Requested IDs with no envelope (unknown, deleted, foreign, gone at the provider or unparseable).
+    pub missing: Vec<String>,
+}
+
 /// The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttachmentList {
@@ -3248,6 +3295,85 @@ pub struct AiConsent {
 pub struct AiConsentChange {
     /// true grants, false withdraws.
     pub granted: bool,
+}
+
+/// The member's product telemetry choice (default off).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConsent {
+    /// `opted_in`
+    pub opted_in: bool,
+    /// Version of the telemetry consent text the choice refers to.
+    pub version: String,
+}
+
+/// `TelemetryConsentChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConsentChange {
+    /// true opts in, false declines.
+    pub opted_in: bool,
+}
+
+/// One §1.6 product event. Exactly the fields the event takes, all required (activation.completed: surface, app_version; session.started: surface, app_version, days_since_install; session.crashed: surface, app_version; inbox.scan, search.latency, message.open_latency, sync.lag: surface, duration_ms; important.missed_reported: surface; override.applied: surface, count; plan.converted, plan.churned: plan). Any other key refuses the event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryEvent {
+    /// One of activation.completed, session.started, session.crashed, inbox.scan, search.latency, message.open_latency, sync.lag, important.missed_reported, override.applied, plan.converted, plan.churned.
+    pub event: String,
+    /// `surface`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<TelemetryEventSurface>,
+    /// major.minor.patch, digits only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// `days_since_install`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_since_install: Option<i64>,
+    /// `duration_ms`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    /// `count`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    /// `plan`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<TelemetryEventPlan>,
+}
+
+/// `TelemetryAccepted` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryAccepted {
+    /// The accepted event code.
+    pub event: String,
+}
+
+/// `AiKillSwitch` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKillSwitch {
+    /// `scope`
+    pub scope: AiKillSwitchScope,
+    /// `organization_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
+    /// `reason`
+    pub reason: AiKillSwitchReason,
+}
+
+/// `AiKillSwitchList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKillSwitchList {
+    /// `tripped`
+    pub tripped: Vec<AiKillSwitch>,
+}
+
+/// organization_id is required for scope organization and refused for scope deployment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKillSwitchChange {
+    /// `action`
+    pub action: AiKillSwitchChangeAction,
+    /// `scope`
+    pub scope: AiKillSwitchChangeScope,
+    /// `organization_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
 }
 
 /// The member's explicit consent to send selected mail context to the provider of their own key.
@@ -3922,6 +4048,310 @@ pub struct ScheduledSendList {
     pub sends: Vec<ScheduledSend>,
 }
 
+/// The caller's organizations (P14.25), personal organization first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationList {
+    /// `organizations`
+    pub organizations: Vec<OrganizationMembership>,
+}
+
+/// A new company organization (P14.25).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationCreate {
+    /// Display name; surrounding whitespace is trimmed and it must not be empty after that.
+    pub name: String,
+}
+
+/// A member's role inside a team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TeamRole {
+    /// `lead`
+    #[serde(rename = "lead")]
+    Lead,
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+}
+
+impl TeamRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TeamRole::Lead => "lead",
+            TeamRole::Member => "member",
+        }
+    }
+}
+
+/// `TeamMember` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamMember {
+    /// `membership_id`
+    pub membership_id: String,
+    /// `role`
+    pub role: TeamRole,
+}
+
+/// One team of the organization (P14.25) with its members, product IDs only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Team {
+    /// `team_id`
+    pub team_id: String,
+    /// `name`
+    pub name: String,
+    /// `members`
+    pub members: Vec<TeamMember>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `TeamList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamList {
+    /// `teams`
+    pub teams: Vec<Team>,
+}
+
+/// `TeamCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamCreate {
+    /// Team name, unique among the organization's live teams; surrounding whitespace is trimmed.
+    pub name: String,
+}
+
+/// `TeamMemberPut` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamMemberPut {
+    /// `role`
+    pub role: TeamRole,
+}
+
+/// What a grant allows on the account: read; draft (and read); send_as / send_on_behalf (send, draft and read); manage (everything, including granting others and changing account state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MailboxGrantScope {
+    /// `read`
+    #[serde(rename = "read")]
+    Read,
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `send_as`
+    #[serde(rename = "send_as")]
+    SendAs,
+    /// `send_on_behalf`
+    #[serde(rename = "send_on_behalf")]
+    SendOnBehalf,
+    /// `manage`
+    #[serde(rename = "manage")]
+    Manage,
+}
+
+impl MailboxGrantScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MailboxGrantScope::Read => "read",
+            MailboxGrantScope::Draft => "draft",
+            MailboxGrantScope::SendAs => "send_as",
+            MailboxGrantScope::SendOnBehalf => "send_on_behalf",
+            MailboxGrantScope::Manage => "manage",
+        }
+    }
+}
+
+/// `GranteeType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GranteeType {
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+    /// `team`
+    #[serde(rename = "team")]
+    Team,
+}
+
+impl GranteeType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            GranteeType::Member => "member",
+            GranteeType::Team => "team",
+        }
+    }
+}
+
+/// One mailbox grant (P14.25); product IDs only, never an address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailboxGrant {
+    /// `grant_id`
+    pub grant_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// `grantee_type`
+    pub grantee_type: GranteeType,
+    /// The grantee membership ID or team ID, per `grantee_type`.
+    pub grantee_id: String,
+    /// `scope`
+    pub scope: MailboxGrantScope,
+    /// `granted_by_membership_id`
+    pub granted_by_membership_id: String,
+    /// The grant stops working at this time; absent = no expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Present once the grant is revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `MailboxGrantList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailboxGrantList {
+    /// `grants`
+    pub grants: Vec<MailboxGrant>,
+}
+
+/// `MailboxGrantCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailboxGrantCreate {
+    /// `account_id`
+    pub account_id: String,
+    /// `grantee_type`
+    pub grantee_type: GranteeType,
+    /// A membership ID (`member`) or team ID (`team`) of the organization.
+    pub grantee_id: String,
+    /// `scope`
+    pub scope: MailboxGrantScope,
+    /// Optional RFC 3339 expiry in the future.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// `PolicyScope` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PolicyScope {
+    /// `organization`
+    #[serde(rename = "organization")]
+    Organization,
+    /// `team`
+    #[serde(rename = "team")]
+    Team,
+    /// `user`
+    #[serde(rename = "user")]
+    User,
+}
+
+impl PolicyScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PolicyScope::Organization => "organization",
+            PolicyScope::Team => "team",
+            PolicyScope::User => "user",
+        }
+    }
+}
+
+/// `PolicyKind` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PolicyKind {
+    /// `ai_models`
+    #[serde(rename = "ai_models")]
+    AiModels,
+    /// `byok`
+    #[serde(rename = "byok")]
+    Byok,
+    /// `agent_access`
+    #[serde(rename = "agent_access")]
+    AgentAccess,
+    /// `auto_send`
+    #[serde(rename = "auto_send")]
+    AutoSend,
+    /// `external_sharing`
+    #[serde(rename = "external_sharing")]
+    ExternalSharing,
+    /// `retention`
+    #[serde(rename = "retention")]
+    Retention,
+    /// `notification_previews`
+    #[serde(rename = "notification_previews")]
+    NotificationPreviews,
+}
+
+impl PolicyKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PolicyKind::AiModels => "ai_models",
+            PolicyKind::Byok => "byok",
+            PolicyKind::AgentAccess => "agent_access",
+            PolicyKind::AutoSend => "auto_send",
+            PolicyKind::ExternalSharing => "external_sharing",
+            PolicyKind::Retention => "retention",
+            PolicyKind::NotificationPreviews => "notification_previews",
+        }
+    }
+}
+
+/// One live policy document (P14.25); `revision` is its policy version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Policy {
+    /// `policy_id`
+    pub policy_id: String,
+    /// `scope`
+    pub scope: PolicyScope,
+    /// The team, for `scope: team`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    /// The membership, for `scope: user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_id: Option<String>,
+    /// `kind`
+    pub kind: PolicyKind,
+    /// JSON text of the policy document (an object).
+    pub document: String,
+    /// `enabled`
+    pub enabled: bool,
+    /// `updated_at`
+    pub updated_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `PolicyList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyList {
+    /// `policies`
+    pub policies: Vec<Policy>,
+}
+
+/// `PolicyPut` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyPut {
+    /// `scope`
+    pub scope: PolicyScope,
+    /// Required for `scope: team`, absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    /// Required for `scope: user`, absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_id: Option<String>,
+    /// `kind`
+    pub kind: PolicyKind,
+    /// JSON text of the policy document (an object).
+    pub document: String,
+    /// `enabled`
+    pub enabled: bool,
+    /// The stored revision this change is based on; a mismatch is conflict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -4337,6 +4767,164 @@ impl MessagePriorityScreener {
         match self {
             MessagePriorityScreener::Allow => "allow",
             MessagePriorityScreener::Deny => "deny",
+        }
+    }
+}
+
+/// `TelemetryEventSurface` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TelemetryEventSurface {
+    /// `web`
+    #[serde(rename = "web")]
+    Web,
+    /// `ios`
+    #[serde(rename = "ios")]
+    Ios,
+    /// `android`
+    #[serde(rename = "android")]
+    Android,
+    /// `macos`
+    #[serde(rename = "macos")]
+    Macos,
+    /// `windows`
+    #[serde(rename = "windows")]
+    Windows,
+    /// `linux`
+    #[serde(rename = "linux")]
+    Linux,
+}
+
+impl TelemetryEventSurface {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TelemetryEventSurface::Web => "web",
+            TelemetryEventSurface::Ios => "ios",
+            TelemetryEventSurface::Android => "android",
+            TelemetryEventSurface::Macos => "macos",
+            TelemetryEventSurface::Windows => "windows",
+            TelemetryEventSurface::Linux => "linux",
+        }
+    }
+}
+
+/// `TelemetryEventPlan` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TelemetryEventPlan {
+    /// `free`
+    #[serde(rename = "free")]
+    Free,
+    /// `pro`
+    #[serde(rename = "pro")]
+    Pro,
+    /// `ai`
+    #[serde(rename = "ai")]
+    Ai,
+    /// `team`
+    #[serde(rename = "team")]
+    Team,
+    /// `self_hosted`
+    #[serde(rename = "self_hosted")]
+    SelfHosted,
+}
+
+impl TelemetryEventPlan {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TelemetryEventPlan::Free => "free",
+            TelemetryEventPlan::Pro => "pro",
+            TelemetryEventPlan::Ai => "ai",
+            TelemetryEventPlan::Team => "team",
+            TelemetryEventPlan::SelfHosted => "self_hosted",
+        }
+    }
+}
+
+/// `AiKillSwitchScope` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchScope {
+    /// `deployment`
+    #[serde(rename = "deployment")]
+    Deployment,
+    /// `organization`
+    #[serde(rename = "organization")]
+    Organization,
+}
+
+impl AiKillSwitchScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchScope::Deployment => "deployment",
+            AiKillSwitchScope::Organization => "organization",
+        }
+    }
+}
+
+/// `AiKillSwitchReason` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchReason {
+    /// `cap`
+    #[serde(rename = "cap")]
+    Cap,
+    /// `spike`
+    #[serde(rename = "spike")]
+    Spike,
+    /// `operator`
+    #[serde(rename = "operator")]
+    Operator,
+}
+
+impl AiKillSwitchReason {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchReason::Cap => "cap",
+            AiKillSwitchReason::Spike => "spike",
+            AiKillSwitchReason::Operator => "operator",
+        }
+    }
+}
+
+/// `AiKillSwitchChangeAction` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchChangeAction {
+    /// `kill`
+    #[serde(rename = "kill")]
+    Kill,
+    /// `reset`
+    #[serde(rename = "reset")]
+    Reset,
+}
+
+impl AiKillSwitchChangeAction {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchChangeAction::Kill => "kill",
+            AiKillSwitchChangeAction::Reset => "reset",
+        }
+    }
+}
+
+/// `AiKillSwitchChangeScope` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchChangeScope {
+    /// `deployment`
+    #[serde(rename = "deployment")]
+    Deployment,
+    /// `organization`
+    #[serde(rename = "organization")]
+    Organization,
+}
+
+impl AiKillSwitchChangeScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchChangeScope::Deployment => "deployment",
+            AiKillSwitchChangeScope::Organization => "organization",
         }
     }
 }
@@ -4804,6 +5392,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "getMessageEnvelopes",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/envelopes",
+        scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
         id: "getAttachment",
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
@@ -5105,6 +5700,48 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "getTelemetryConsent",
+        method: "GET",
+        path: "/v1/telemetry/consent",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setTelemetryConsent",
+        method: "PUT",
+        path: "/v1/telemetry/consent",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "recordTelemetryEvent",
+        method: "POST",
+        path: "/v1/telemetry/events",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "getOperatorMetrics",
+        method: "GET",
+        path: "/v1/operator/metrics",
+        scope: "operator",
+        public: false,
+    },
+    OperationSpec {
+        id: "listAiKillSwitches",
+        method: "GET",
+        path: "/v1/operator/ai/kill-switches",
+        scope: "operator",
+        public: false,
+    },
+    OperationSpec {
+        id: "changeAiKillSwitch",
+        method: "POST",
+        path: "/v1/operator/ai/kill-switches",
+        scope: "operator",
+        public: false,
+    },
+    OperationSpec {
         id: "getCredits",
         method: "GET",
         path: "/v1/credits",
@@ -5284,6 +5921,83 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/events",
         scope: "events:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "listOrganizations",
+        method: "GET",
+        path: "/v1/organizations",
+        scope: "org:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createOrganization",
+        method: "POST",
+        path: "/v1/organizations",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listTeams",
+        method: "GET",
+        path: "/v1/teams",
+        scope: "org:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createTeam",
+        method: "POST",
+        path: "/v1/teams",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "putTeamMember",
+        method: "PUT",
+        path: "/v1/teams/{team_id}/members/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "removeTeamMember",
+        method: "DELETE",
+        path: "/v1/teams/{team_id}/members/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMailboxGrants",
+        method: "GET",
+        path: "/v1/mailbox-grants",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "createMailboxGrant",
+        method: "POST",
+        path: "/v1/mailbox-grants",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "revokeMailboxGrant",
+        method: "DELETE",
+        path: "/v1/mailbox-grants/{grant_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listPolicies",
+        method: "GET",
+        path: "/v1/policies",
+        scope: "policy:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "putPolicy",
+        method: "PUT",
+        path: "/v1/policies",
+        scope: "policy:manage",
         public: false,
     },
 ];
@@ -6257,6 +6971,37 @@ pub fn list_attachments_request(
 
 /// Decodes the response of [`list_attachments_request`].
 pub fn list_attachments_decode(response: &Response<'_>) -> Result<AttachmentList, ClientError> {
+    decode(response)
+}
+
+/// The envelopes of up to 50 messages of one account, read transiently from the provider. `POST /v1/accounts/{account_id}/envelopes` · scope `mail:body`.
+pub fn get_message_envelopes_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &EnvelopeRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/accounts/{}/envelopes", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_message_envelopes_request`].
+pub fn get_message_envelopes_decode(response: &Response<'_>) -> Result<EnvelopeList, ClientError> {
     decode(response)
 }
 
@@ -7595,6 +8340,171 @@ pub fn list_models_decode(response: &Response<'_>) -> Result<ModelList, ClientEr
     decode(response)
 }
 
+/// The caller's product telemetry choice. `GET /v1/telemetry/consent` · scope `profile:read`.
+pub fn get_telemetry_consent_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/telemetry/consent".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_telemetry_consent_request`].
+pub fn get_telemetry_consent_decode(
+    response: &Response<'_>,
+) -> Result<TelemetryConsent, ClientError> {
+    decode(response)
+}
+
+/// Record the caller's product telemetry choice. `PUT /v1/telemetry/consent` · scope `profile:write`.
+pub fn set_telemetry_consent_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TelemetryConsentChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/telemetry/consent".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_telemetry_consent_request`].
+pub fn set_telemetry_consent_decode(
+    response: &Response<'_>,
+) -> Result<TelemetryConsent, ClientError> {
+    decode(response)
+}
+
+/// Submit one product telemetry event (opted-in members only). `POST /v1/telemetry/events` · scope `profile:write`.
+pub fn record_telemetry_event_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TelemetryEvent,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/telemetry/events".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`record_telemetry_event_request`].
+pub fn record_telemetry_event_decode(
+    response: &Response<'_>,
+) -> Result<TelemetryAccepted, ClientError> {
+    decode(response)
+}
+
+/// Scrape this process's redacted metrics (operator only). `GET /v1/operator/metrics` · scope `operator`.
+pub fn get_operator_metrics_request(request_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/operator/metrics".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_operator_metrics_request`].
+pub fn get_operator_metrics_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    decode_binary(response)
+}
+
+/// The tripped managed-AI cost kill switches of this process (operator only). `GET /v1/operator/ai/kill-switches` · scope `operator`.
+pub fn list_ai_kill_switches_request(request_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/operator/ai/kill-switches".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_ai_kill_switches_request`].
+pub fn list_ai_kill_switches_decode(
+    response: &Response<'_>,
+) -> Result<AiKillSwitchList, ClientError> {
+    decode(response)
+}
+
+/// Trip or reset a managed-AI cost kill switch (operator only). `POST /v1/operator/ai/kill-switches` · scope `operator`.
+pub fn change_ai_kill_switch_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    body: &AiKillSwitchChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/operator/ai/kill-switches".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`change_ai_kill_switch_request`].
+pub fn change_ai_kill_switch_decode(
+    response: &Response<'_>,
+) -> Result<AiKillSwitchList, ClientError> {
+    decode(response)
+}
+
 /// The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`.
 pub fn get_credits_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
     let mut hdrs: Vec<(&'static str, String)> = Vec::new();
@@ -8373,5 +9283,337 @@ pub fn list_events_request(
 
 /// Decodes the response of [`list_events_request`].
 pub fn list_events_decode(response: &Response<'_>) -> Result<EventPage, ClientError> {
+    decode(response)
+}
+
+/// The organizations the caller is an active member of. `GET /v1/organizations` · scope `org:read`.
+pub fn list_organizations_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/organizations".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_organizations_request`].
+pub fn list_organizations_decode(response: &Response<'_>) -> Result<OrganizationList, ClientError> {
+    decode(response)
+}
+
+/// Create a company organization. `POST /v1/organizations` · scope `org:manage`.
+pub fn create_organization_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &OrganizationCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/organizations".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_organization_request`].
+pub fn create_organization_decode(
+    response: &Response<'_>,
+) -> Result<OrganizationMembership, ClientError> {
+    decode(response)
+}
+
+/// The teams of the request organization. `GET /v1/teams` · scope `org:read`.
+pub fn list_teams_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/teams".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_teams_request`].
+pub fn list_teams_decode(response: &Response<'_>) -> Result<TeamList, ClientError> {
+    decode(response)
+}
+
+/// Create a team. `POST /v1/teams` · scope `org:manage`.
+pub fn create_team_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TeamCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/teams".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_team_request`].
+pub fn create_team_decode(response: &Response<'_>) -> Result<Team, ClientError> {
+    decode(response)
+}
+
+/// Add a member to a team or change their team role. `PUT /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`.
+pub fn put_team_member_request(
+    team_id: &str,
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TeamMemberPut,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!(
+            "/v1/teams/{}/members/{}",
+            encode_component(team_id),
+            encode_component(membership_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`put_team_member_request`].
+pub fn put_team_member_decode(response: &Response<'_>) -> Result<Team, ClientError> {
+    decode(response)
+}
+
+/// Remove a member from a team. `DELETE /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`.
+pub fn remove_team_member_request(
+    team_id: &str,
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!(
+            "/v1/teams/{}/members/{}",
+            encode_component(team_id),
+            encode_component(membership_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`remove_team_member_request`].
+pub fn remove_team_member_decode(response: &Response<'_>) -> Result<Team, ClientError> {
+    decode(response)
+}
+
+/// Shared and delegated mailbox access. `GET /v1/mailbox-grants` · scope `org:manage`.
+pub fn list_mailbox_grants_request(
+    account_id: Option<&str>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = account_id {
+        q.push(("account_id", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/mailbox-grants{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_mailbox_grants_request`].
+pub fn list_mailbox_grants_decode(
+    response: &Response<'_>,
+) -> Result<MailboxGrantList, ClientError> {
+    decode(response)
+}
+
+/// Grant a member or team access to a mailbox account. `POST /v1/mailbox-grants` · scope `org:manage`.
+pub fn create_mailbox_grant_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MailboxGrantCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/mailbox-grants".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_mailbox_grant_request`].
+pub fn create_mailbox_grant_decode(response: &Response<'_>) -> Result<MailboxGrant, ClientError> {
+    decode(response)
+}
+
+/// Revoke a mailbox grant. `DELETE /v1/mailbox-grants/{grant_id}` · scope `org:manage`.
+pub fn revoke_mailbox_grant_request(
+    grant_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/mailbox-grants/{}", encode_component(grant_id)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`revoke_mailbox_grant_request`].
+pub fn revoke_mailbox_grant_decode(response: &Response<'_>) -> Result<MailboxGrant, ClientError> {
+    decode(response)
+}
+
+/// The policies of the request organization. `GET /v1/policies` · scope `policy:read`.
+pub fn list_policies_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/policies".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_policies_request`].
+pub fn list_policies_decode(response: &Response<'_>) -> Result<PolicyList, ClientError> {
+    decode(response)
+}
+
+/// Set one organization, team or user policy. `PUT /v1/policies` · scope `policy:manage`.
+pub fn put_policy_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &PolicyPut,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/policies".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`put_policy_request`].
+pub fn put_policy_decode(response: &Response<'_>) -> Result<Policy, ClientError> {
     decode(response)
 }

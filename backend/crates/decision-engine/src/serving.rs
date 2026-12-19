@@ -17,6 +17,9 @@
 //! refused while background work holds the queue. A caller that cannot wait longer gets [`ServingError::Delayed`]
 //! from [`Ticket::wait_for`] and shows `pending` until the late answer commits. [`ModelPool::backlog`] reports the
 //! per-lane depth, the oldest wait and how many requests were shed or refused: delay is measured, never hidden.
+//! A caller that gives up on an answer for good (a budget cut that leaves the message for its next pass) calls
+//! [`Ticket::cancel`] (P10.20): a still-queued request leaves the queue at once, so no worker runs it for nobody and
+//! it does not hold a queue slot; a request a worker already holds finishes and its answer is dropped.
 //! States and label texts are transient and never logged (I-06): `Debug` redacts them.
 //!
 //! Threads, not async: inference is CPU-bound; async callers hand a [`Ticket`] to a blocking task.
@@ -25,7 +28,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -201,24 +204,56 @@ impl std::error::Error for ServingError {}
 type Reply = Result<Classification, ServingError>;
 
 /// A pending answer.
-#[derive(Debug)]
-pub struct Ticket(Receiver<Reply>);
+pub struct Ticket {
+    reply: Receiver<Reply>,
+    /// The queued job this ticket answers, for [`Ticket::cancel`].
+    shared: Weak<Shared>,
+    lane: Lane,
+    id: u64,
+}
+
+impl fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ticket")
+            .field("lane", &self.lane)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
 
 impl Ticket {
     /// Blocks until the answer.
     pub fn wait(self) -> Reply {
-        self.0.recv().unwrap_or(Err(ServingError::ShuttingDown))
+        self.reply.recv().unwrap_or(Err(ServingError::ShuttingDown))
     }
 
     /// Blocks at most `timeout`; `None` when no answer yet.
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Reply> {
-        self.0.recv_timeout(timeout).ok()
+        self.reply.recv_timeout(timeout).ok()
+    }
+
+    /// Gives the answer up for good (P10.20): while the request is still queued it is removed from the queue, so
+    /// no worker runs it and it frees its slot; `true` when it was removed. A request a worker already holds (or
+    /// that was answered) cannot be stopped: `false`, and its answer is dropped. The message stays uncommitted
+    /// for its next pass, never hidden.
+    pub fn cancel(self) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
+        let mut q = shared.lock();
+        let lane = &mut q.lanes[self.lane.index()];
+        let Some(at) = lane.iter().position(|j| j.id == self.id) else {
+            return false;
+        };
+        lane.remove(at);
+        q.cancelled += 1;
+        true
     }
 
     /// Blocks at most `budget`: the answer, or [`ServingError::Delayed`] while the message is still waiting (it
     /// stays `pending` and visible; wait again or let the late answer commit).
     pub fn wait_for(&self, budget: Duration) -> Reply {
-        match self.0.recv_timeout(budget) {
+        match self.reply.recv_timeout(budget) {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) => Err(ServingError::Delayed),
             Err(RecvTimeoutError::Disconnected) => Err(ServingError::ShuttingDown),
@@ -241,9 +276,12 @@ pub struct Backlog {
     pub shed: u64,
     /// Requests refused at submission since start (`Overloaded`).
     pub refused: u64,
+    /// Queued requests their caller gave up on and removed ([`Ticket::cancel`]) since start.
+    pub cancelled: u64,
 }
 
 struct Job {
+    id: u64,
     request: ClassifyRequest,
     reply: SyncSender<Reply>,
     queued_at: Instant,
@@ -257,6 +295,8 @@ struct QueueState {
     shutdown: bool,
     shed: u64,
     refused: u64,
+    cancelled: u64,
+    next_id: u64,
 }
 
 impl QueueState {
@@ -591,14 +631,22 @@ impl ModelPool {
                 }
             }
         }
+        let id = q.next_id;
+        q.next_id += 1;
         q.lanes[lane.index()].push_back(Job {
+            id,
             request,
             reply: tx,
             queued_at: Instant::now(),
         });
         drop(q);
         self.shared.cv.notify_one();
-        Ok(Ticket(rx))
+        Ok(Ticket {
+            reply: rx,
+            shared: Arc::downgrade(&self.shared),
+            lane,
+            id,
+        })
     }
 
     /// Queues one message and waits for it.
@@ -637,6 +685,7 @@ impl ModelPool {
                 .max(),
             shed: q.shed,
             refused: q.refused,
+            cancelled: q.cancelled,
         }
     }
 

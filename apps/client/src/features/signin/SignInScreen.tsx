@@ -8,6 +8,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
+import { ServerNotRemembered } from '../../session/connect';
 import { HandshakeError, type ServerIdentity } from '../../session/handshake';
 import { ServerAddressError } from '../../session/serverAddress';
 
@@ -21,6 +22,7 @@ export type SignInState =
 export function errorMessage(e: unknown): MessageKey {
   if (e instanceof ServerAddressError) return `signin.error.${e.problem}`;
   if (e instanceof HandshakeError) return `signin.error.${e.problem}`;
+  if (e instanceof ServerNotRemembered) return 'signin.error.not_remembered';
   return 'signin.error.unreachable';
 }
 

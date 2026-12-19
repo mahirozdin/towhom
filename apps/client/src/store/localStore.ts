@@ -32,6 +32,7 @@ import {
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
+import { isDraftId, newDraftId } from '../composer/draftId';
 import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
@@ -147,6 +148,8 @@ const CANARY_KEY = '_canary';
 /** The surface's default offline scope (P11.09), set by the app when it opens the store. */
 const SCOPE_DEFAULT_KEY = '_offline_default';
 const CANARY = 'towhom-local-canary-v1';
+/** A UUID of any version (a draft ID the store may have to re-key, P16.25); other local IDs are left alone. */
+const LEGACY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DEFAULT_PAGE = 50;
 const MAX_PAGE = 500;
 
@@ -199,6 +202,7 @@ export class LocalStore {
     if (stale > MAX_STALE_KEYS) transaction(db, () => rekeyStaleTx(db, FTS_REINDEX_KEY));
     const store = new LocalStore(db, key, keyStore, keys, outcome);
     await store.releaseEarlierClaims();
+    await store.rekeyOldDrafts();
     if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();
     return store;
   }
@@ -214,6 +218,33 @@ export class LocalStore {
       for (const [id] of this.db.selectArrays('SELECT draft_id FROM local_drafts ORDER BY draft_id')) {
         const d = await this.readDraft(String(id));
         if (d?.claimedAt) await this.writeDraft({ ...d, claimedAt: null });
+      }
+    });
+  }
+
+  /**
+   * Gives every local draft saved under a UUID that is not a UUIDv7 a new UUIDv7 (P16.25). Drafts saved before P16.04
+   * hold a version 4 ID, which the backend refuses (`POST /v1/drafts`: "draft_id must be an ID"), so they would never
+   * sync or send. Such a draft never reached the backend under that ID, so nothing there refers to it: it is resealed
+   * under the new ID (content, status and send key kept; no claim, no pinned revision) and its old row removed in one
+   * transaction, so a crash leaves either the old row or the new one, never both. The dispatcher and the composer only
+   * read drafts from an opened store, so they never see the old ID.
+   */
+  private rekeyOldDrafts(): Promise<void> {
+    return this.serial(async () => {
+      for (const [id] of this.db.selectArrays('SELECT draft_id FROM local_drafts ORDER BY draft_id')) {
+        const oldId = String(id);
+        if (isDraftId(oldId) || !LEGACY_UUID.test(oldId)) continue;
+        const d = await this.readDraft(oldId);
+        if (!d) continue;
+        const draftId = newDraftId();
+        const next: LocalDraft = { ...d, draftId, claimedAt: null, sendRevision: null };
+        const blob = await sealJson(this.keys, `local_drafts:${draftId}`, next);
+        transaction(this.db, () => {
+          run(this.db, 'INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)',
+            [draftId, next.accountId, blob, next.updatedAt]);
+          run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [oldId]);
+        });
       }
     });
   }
@@ -337,6 +368,25 @@ export class LocalStore {
         applySyncedScreenerTx(this.db, id, new Date().toISOString());
         pruneCorrespondents(this.db);
       });
+    });
+  }
+
+  /**
+   * Messages of `accountId` that have no envelope yet, newest first (P16.22: the envelope filler asks the backend for
+   * them after each sync), skipping `exclude` (IDs the backend already said it has no envelope for).
+   */
+  listMissingEnvelopes(accountId: string, limit = 50, exclude: readonly string[] = []): Promise<string[]> {
+    return this.serial(() => {
+      const skip = new Set(exclude);
+      const out: string[] = [];
+      const rows = this.db.selectArrays(
+        'SELECT message_id FROM messages WHERE account_id = ? AND envelope IS NULL ORDER BY received_at DESC, id DESC LIMIT ?',
+        [accountId, Math.max(0, limit) + skip.size]);
+      for (const [mid] of rows) {
+        const id = String(mid);
+        if (!skip.has(id) && out.length < limit) out.push(id);
+      }
+      return out;
     });
   }
 

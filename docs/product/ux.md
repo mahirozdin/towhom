@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-18 — P17.07
+> Last updated: 2026-12-19 — P12.26
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -119,7 +119,8 @@ available now (compose, search, archive / mark read on the open message or selec
 next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
 keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
 keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
-single-key shortcuts never fire in a text field or during IME composition. Remaps are stored on the device
+single-key shortcuts never fire in a text field or during IME composition, and no shortcut fires while a modal
+dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus trap keeps every key. Remaps are stored on the device
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
@@ -218,7 +219,8 @@ Bcc when a draft has it); a reply or forward keeps its original's message ID wit
 `In-Reply-To` / `References` (P12.18); **attachments** (P12.19): "Attach files" adds files (at most 25 MiB each, 35 MiB
 together), each removable while editing, kept sealed in the local draft (offline drafts and queued sends carry them)
 and streamed to the provider draft through the backend; a Forward lists the original's attachments, all kept at
-first, and the user unticks the ones to leave out (a Reply carries none); attachment sizes count in the size estimate;
+first, and the user unticks the ones to leave out (a Reply carries none; a reopened forward draft lists the original
+attachments it still keeps with its files, each removable, P12.26); attachment sizes count in the size estimate;
 **rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no

@@ -3,8 +3,8 @@
 //! docs/self-hosting/deployment.md): with `TOWHOM_WEB_ROOT` set, every `GET`/`HEAD` the REST router does not
 //! answer is looked up in the built client bundle (`apps/client/dist`).
 //!
-//! * API paths (`/v1`, `/mcp`, `/.well-known/`, `/health`, `/api`) are never served from the bundle: an unknown one
-//!   stays the typed JSON `404`.
+//! * API paths (`/v1`, `/mcp`, `/oauth` (MCP OAuth, P16.18), `/.well-known/`, `/health`, `/api`) are never
+//!   served from the bundle: an unknown one stays the typed JSON `404`.
 //! * Only plain path segments resolve: `..`, `.`, hidden files (`.env`), backslashes, NUL and percent-encoded
 //!   bytes are refused, and a file whose canonical path leaves the root (a symlink) is never read.
 //! * An existing file is served with its content type and `X-Content-Type-Options: nosniff`; hashed build output
@@ -22,6 +22,7 @@ pub fn is_api_path(path: &str) -> bool {
     let under = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}/"));
     under("/v1")
         || under("/mcp")
+        || under("/oauth")
         || under("/api")
         || path == "/health"
         || path.starts_with("/.well-known/")

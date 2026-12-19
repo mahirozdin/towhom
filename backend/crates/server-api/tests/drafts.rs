@@ -25,6 +25,8 @@
 //!   alternative and the HTML, its `inline_parts` images with their Content-ID inside `multipart/related`; an
 //!   upload keeps that body whole; inline parts without HTML, of another type or not base64 are 400 before the
 //!   provider changes; neither HTML nor image bytes reach the database (I-06).
+//! * body cap (P12.27): a draft at every content and inline-image limit at once fits the draft routes' body cap on
+//!   create and update; a body past the cap is still refused before the provider changes.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -964,6 +966,34 @@ async fn blind_recipients_reach_the_provider_draft_and_are_checked() {
     );
     assert!(header(&raw, "Cc").is_empty());
 
+    // P14 review r1 (P14-R0-1): the draft ID is the natural key — the same ID again from a first-party client, with
+    // a new key and other blind recipients (To, subject and text unchanged), is `409` (contracts/openapi.yaml
+    // createDraft), and the saved copy keeps its own Bcc. The same holds for the very same request.
+    for (key, bcc) in [
+        ("k-other", vec!["baska@example.test"]),
+        ("k", vec!["gizli@örnek.test", "b@example.test"]),
+    ] {
+        let r = call(
+            app,
+            wire::create_draft_request(
+                key,
+                None,
+                org,
+                &create(D1, ACCT_A, with_bcc(&["a@example.test"], &bcc)),
+            ),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (409, "conflict"),
+            "{key}: {}",
+            r.show()
+        );
+    }
+    assert_eq!(e.raw(D1).await, raw);
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1);
+
     // Omitted bcc (older clients) = none.
     let r = call(
         app,
@@ -1696,4 +1726,96 @@ async fn a_rich_draft_reaches_the_provider_as_multipart_alternative() {
         e.f.canary_hits(&["Canary-Html-5d1e", "Canary-Satir-9e0c", "pasted-1@towhom"])
             .await;
     assert!(hits.is_empty(), "rich content stored: {hits:?}");
+}
+
+/// P12.27: a draft at every content limit at once (the most inline images at their largest, subject plus body plus
+/// HTML at the 1 MiB content limit, written in characters JSON escapes to two bytes) fits the draft routes' body cap,
+/// on create and on update, so a pending send of such a draft is not refused by the transport; one byte past the
+/// cap is still refused before the provider changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_at_every_inline_limit_fits_the_draft_body_cap() {
+    use base64::Engine as _;
+    use service::drafts::{MAX_CONTENT_BYTES, MAX_INLINE_BYTES, MAX_INLINE_PARTS};
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let cids: Vec<String> = (0..MAX_INLINE_PARTS)
+        .map(|i| format!("pasted-{i:02}@towhom.invalid"))
+        .collect();
+    let html: String = cids
+        .iter()
+        .map(|c| format!("<p dir=\"auto\"><img src=\"cid:{c}\"></p>"))
+        .collect();
+    let subject = "Sınır taslağı \"tırnak\"";
+    // Quotes escape to `\"`: the body doubles in JSON.
+    let body = "\"".repeat(MAX_CONTENT_BYTES - subject.len() - html.len());
+    let parts = |seed: u8| -> Vec<wire::DraftInlinePart> {
+        cids.iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut image = vec![seed.wrapping_add(i as u8); MAX_INLINE_BYTES];
+                image[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+                wire::DraftInlinePart {
+                    content_id: c.clone(),
+                    content_type: "image/png".to_owned(),
+                    data: base64::engine::general_purpose::STANDARD.encode(&image),
+                }
+            })
+            .collect()
+    };
+    let full = |seed: u8| wire::DraftContent {
+        body_html: Some(html.clone()),
+        inline_parts: Some(parts(seed)),
+        ..content(&[RECIPIENT], subject, &body)
+    };
+
+    let req = wire::create_draft_request("cap-1", None, org, &create(D1, ACCT_A, full(1)));
+    let json_len = req.body.as_ref().expect("json").len();
+    assert!(
+        json_len > 4 * 1024 * 1024,
+        "the case must exceed the former 4 MiB cap: {json_len}"
+    );
+    assert!(json_len <= server_api::http::MAX_DRAFT_BODY, "{json_len}");
+    let r = call(app, req, U_OWNER_A).await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let images = draft_inline_images(e.raw(D1).await.as_bytes());
+    assert_eq!(images.len(), MAX_INLINE_PARTS);
+    assert!(
+        images
+            .iter()
+            .all(|(_, inline, b)| *inline && b.len() == MAX_INLINE_BYTES)
+    );
+
+    // The same size on update (the outbox replays edits as PATCH).
+    let update = |c: wire::DraftContent| wire::UpdateDraftRequest {
+        attachments: None,
+        original_message_id: None,
+        base_revision: 1,
+        content: c,
+    };
+    let r = call(
+        app,
+        wire::update_draft_request(D1, "cap-2", None, org, &update(full(2))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let images = draft_inline_images(e.raw(D1).await.as_bytes());
+    assert_eq!(images.len(), MAX_INLINE_PARTS);
+    assert_eq!(images[0].2[8], 2, "the update replaced the images");
+
+    // Past the cap (valid JSON padded with whitespace) the transport still refuses, and nothing changes.
+    let before = e.raw(D1).await;
+    let mut req = wire::update_draft_request(D1, "cap-3", None, org, &update(full(3)));
+    let json = req.body.as_mut().expect("json");
+    let pad = server_api::http::MAX_DRAFT_BODY + 1 - json.len();
+    json.push_str(&" ".repeat(pad));
+    let r = call(app, req, U_OWNER_A).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad_request"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.raw(D1).await, before);
 }

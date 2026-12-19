@@ -110,14 +110,16 @@ export interface PartsResult {
 
 /**
  * After a save made from `base` answered `saved`: uploads every attached file the new copy does not hold, in order,
- * each as the next revision. `key(a, revision)` gives each upload its Idempotency-Key.
+ * each as the next revision. `key(a, revision)` gives each upload its Idempotency-Key. `reached` (P12.25) is told the
+ * revision the provider draft is at after the save and after every upload, so a caller whose later upload fails still
+ * knows where the provider draft is.
  */
 export async function uploadMissing(
   api: AttachmentApi,
   d: Pick<DraftInput, 'draftId' | 'attachments'>,
   base: number | null,
   saved: Draft,
-  o: { organizationId?: string; key: (a: DraftAttachment, revision: number) => string },
+  o: { organizationId?: string; key: (a: DraftAttachment, revision: number) => string; reached?: (r: PartsResult) => void },
 ): Promise<PartsResult> {
   const kept = keptParts(d, base);
   if (!kept || !d.attachments) return { revision: saved.revision, attachments: d.attachments };
@@ -125,6 +127,7 @@ export async function uploadMissing(
   const held = [...kept.keys];
   let list = located(d.attachments, held, saved);
   let revision = saved.revision;
+  o.reached?.({ revision, attachments: list });
   for (const a of d.attachments) {
     if (held.includes(a.key) || a.data === undefined) continue;
     const next = await api.addDraftAttachment({
@@ -139,6 +142,7 @@ export async function uploadMissing(
     held.push(a.key);
     list = located(list, held, next);
     revision = next.revision;
+    o.reached?.({ revision, attachments: list });
   }
   return { revision, attachments: list };
 }

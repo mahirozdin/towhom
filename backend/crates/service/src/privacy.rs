@@ -369,19 +369,16 @@ async fn mark_deleting(
 
 /// Takes a user out of pending deletion again (`deleting` → `active`) when the erase is refused at run time
 /// (KR44): otherwise the account would stay locked forever, neither erased nor able to sign in and fix the cause.
-async fn unmark_deleting(
-    service: &Service,
-    organization: OrganizationId,
-    user: UserId,
-) -> Result<(), ServiceError> {
-    let mut tx = tenancy::scoped(&service.pool, organization, Some(user)).await?;
+/// Runs inside the transaction that marks the requests `failed` (P17.19): a request is never `failed` (and so
+/// never claimed again) while the account is still locked; on an error both roll back and the requests are
+/// claimed again.
+async fn unmark_deleting(tx: &mut sqlx::PgConnection, user: UserId) -> Result<(), ServiceError> {
     sqlx::query(
         "UPDATE users SET status = 'active' WHERE id = $1::uuid AND status = 'deleting' AND deleted_at IS NULL",
     )
     .bind(user.to_string())
-    .execute(&mut *tx)
+    .execute(tx)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -580,9 +577,10 @@ impl Service {
                 .await?;
                 self.record_erase(&mut tx, *org, user, AuditOutcome::Failed)
                     .await?;
+                // In the same transaction (P17.19): `failed` and `active` again commit together.
+                unmark_deleting(&mut tx, user).await?;
                 tx.commit().await?;
             }
-            unmark_deleting(self, anchor, user).await?;
             return Ok(false);
         }
 

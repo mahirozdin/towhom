@@ -121,6 +121,21 @@ fn unchecked_operation_fails_coverage() {
         },
     ];
     assert_eq!(authz::coverage(&contract, &swapped).len(), 2);
+    // P17.15: an operator-only declaration covers a token-protected operation, never a public one.
+    let operator = [
+        Declared {
+            id: "getHealth",
+            access: Access::Operator,
+        },
+        Declared {
+            id: "listTeams",
+            access: Access::Operator,
+        },
+    ];
+    assert_eq!(
+        authz::coverage(&contract, &operator),
+        vec!["getHealth: public in the contract but declared operator-only".to_owned()]
+    );
     // Red: a declaration with no contract operation, and a duplicate.
     let extra = [
         ok[0],

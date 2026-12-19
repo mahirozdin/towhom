@@ -2147,6 +2147,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -3221,11 +3222,14 @@ dependencies = [
  "provider-jmap",
  "provider-presets",
  "provider-sync",
+ "rcgen",
  "rustls",
+ "serde_json",
  "service",
  "sqlx",
  "storage",
  "tokio",
+ "x509-parser",
  "zeroize",
 ]
 

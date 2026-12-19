@@ -177,6 +177,14 @@
       "labels": [
         "outcome"
       ]
+    },
+    {
+      "name": "towhom.telemetry.events",
+      "instrument": "counter",
+      "unit": "1",
+      "labels": [
+        "operation"
+      ]
     }
   ]
 }

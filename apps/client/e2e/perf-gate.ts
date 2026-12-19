@@ -95,11 +95,14 @@ export function judge(metric: Metric, s: Stats, baseline: BaselineEntry | null |
   return { ...base, ok: true, reason: overBudget ? `ok (p95 over the ${budget} ms budget: not a reference device)` : 'ok' };
 }
 
+/** The part of a verdict the second opinion reads (the list/open/search verdicts and the start-up ones). */
+interface Judged { metric: string; ok: boolean; reason: string }
+
 /** A failure the host's load can cause: the median over the load-scaled regression limit. */
-const timingFailure = (v: Verdict) => !v.ok && v.reason.startsWith('regression:');
+const timingFailure = (v: Judged) => !v.ok && v.reason.startsWith('regression:');
 
 /** Whether a run needs a second, fresh run: at least one metric failed on time. */
-export function needsSecondRun(first: readonly Verdict[]): boolean {
+export function needsSecondRun(first: readonly Judged[]): boolean {
   return first.some(timingFailure);
 }
 
@@ -107,7 +110,7 @@ export function needsSecondRun(first: readonly Verdict[]): boolean {
  * The verdicts after a second run: a metric that failed on time in the first run takes its second-run verdict (and
  * names the first run's reason); every other verdict of the first run stands. Without a second run nothing changes.
  */
-export function secondOpinion(first: readonly Verdict[], second: readonly Verdict[] | null): Verdict[] {
+export function secondOpinion<V extends Judged>(first: readonly V[], second: readonly V[] | null): V[] {
   return first.map((v) => {
     const again = second && timingFailure(v) ? second.find((w) => w.metric === v.metric) : undefined;
     return again ? { ...again, reason: `${again.reason} (second run; first run: ${v.reason})` } : v;
@@ -131,4 +134,88 @@ export async function withSecondOpinion(attempt: (n: 1 | 2) => Promise<void>, on
     onRetry?.(e);
     await attempt(2);
   }
+}
+
+// ── P17.12: start-up and desktop memory (docs/benchmarks/startup-memory.md) ────────────────────────────────────────
+//   coldLoad     web first load to interactive: a fresh browser profile (no HTTP cache, no service worker) loads the
+//                production build of the shipped index.html over the broadband profile → the sign-in form's address
+//                field and button are in the DOM, a frame was painted and a task ran after it          ≤ 2.5 s
+//   warmStart    web (Chromium, Firefox): a new load of the start-up harness in the profile that holds the app-shell worker and
+//                the persisted store (OPFS); Electron: a relaunch of the shell on the same profile → the newest rows
+//                of the cached inbox in the frame (web from navigation start, Electron from process launch) ≤ 1 s
+//   memoryIdle   Electron process tree (every process of app.getAppMetrics(), working set) with the cached inbox
+//                shown and nothing happening                                                              ≤ 300 MB
+//   memoryActive the same with a thread open (large HTML message) and the reply composer holding its quoted history ≤ 500 MB
+// Times follow the regression rule above (median over baseline × load factor × 2 + 5 ms fails). Memory does not
+// follow the host's CPU load: it fails over baseline × 1.25 + 25 MB, without a load factor. Budgets fail only with
+// `enforceBudget` (reference device, P17.14), as for every client metric.
+
+export const STARTUP_METRICS = ['coldLoad', 'warmStart', 'memoryIdle', 'memoryActive'] as const;
+export type StartupMetric = (typeof STARTUP_METRICS)[number];
+
+/** [TARGET] p95 budgets (blueprint §16.1): milliseconds for the start-up times, MB for the Electron process tree. */
+export const STARTUP_BUDGET: Record<StartupMetric, number> = {
+  coldLoad: 2500, warmStart: 1000, memoryIdle: 300, memoryActive: 500,
+};
+export const STARTUP_UNIT: Record<StartupMetric, 'ms' | 'MB'> = {
+  coldLoad: 'ms', warmStart: 'ms', memoryIdle: 'MB', memoryActive: 'MB',
+};
+/** The surfaces each start-up metric is measured on (the registry, infra/perf/budget.json, names the same). */
+export const STARTUP_SURFACES: Record<StartupMetric, readonly string[]> = {
+  coldLoad: ['chromium', 'firefox', 'webkit'],
+  // WebKit on Linux is WebKitGTK, which ships OPFS switched off (G-02, docs/benchmarks/g02-local-store.md): no persisted
+  // store, so no cached inbox to start into; Safari's warm start is the Apple Silicon Mac run (TODO P17.14).
+  warmStart: ['chromium', 'firefox', 'electron'],
+  memoryIdle: ['electron'],
+  memoryActive: ['electron'],
+};
+export const MEMORY_REGRESSION_FACTOR = 1.25;
+export const MEMORY_REGRESSION_SLACK_MB = 25;
+
+export interface StartupVerdict {
+  metric: StartupMetric;
+  unit: 'ms' | 'MB';
+  median: number;
+  p95: number;
+  budget: number;
+  overBudget: boolean;
+  baselineMedian: number | null;
+  loadFactor: number;
+  regressionLimit: number | null;
+  ok: boolean;
+  reason: string;
+}
+
+export interface StartupBaseline {
+  calibrationMs: number;
+  metrics: Partial<Record<StartupMetric, BaselineEntry>>;
+}
+export type StartupBaselines = Record<string, StartupBaseline>;
+
+/** The start-up metrics a surface measures, in STARTUP_METRICS order. */
+export function startupMetricsOf(surface: string): StartupMetric[] {
+  return STARTUP_METRICS.filter((m) => STARTUP_SURFACES[m].includes(surface));
+}
+
+export function judgeStartup(metric: StartupMetric, s: Stats, baseline: BaselineEntry | null | undefined, o: JudgeOptions): StartupVerdict {
+  const unit = STARTUP_UNIT[metric];
+  const budget = STARTUP_BUDGET[metric];
+  const overBudget = !(s.p95 <= budget);
+  const baselineMedian = baseline ? baseline.median : null;
+  const factor = unit === 'ms' && o.loadFactor !== undefined && Number.isFinite(o.loadFactor) && o.loadFactor > 1 ? o.loadFactor : 1;
+  const regressionLimit = baselineMedian === null ? null
+    : unit === 'ms' ? round(baselineMedian * factor * REGRESSION_FACTOR + REGRESSION_SLACK_MS)
+      : round(baselineMedian * MEMORY_REGRESSION_FACTOR + MEMORY_REGRESSION_SLACK_MB);
+  const base = { metric, unit, median: s.median, p95: s.p95, budget, overBudget, baselineMedian, loadFactor: factor, regressionLimit };
+  if (s.n === 0 || !Number.isFinite(s.median)) return { ...base, ok: false, reason: 'no samples' };
+  if (regressionLimit !== null && s.median > regressionLimit) {
+    const rule = unit === 'ms'
+      ? `baseline ${baselineMedian} ms × load ${factor} × ${REGRESSION_FACTOR} + ${REGRESSION_SLACK_MS} ms`
+      : `baseline ${baselineMedian} MB × ${MEMORY_REGRESSION_FACTOR} + ${MEMORY_REGRESSION_SLACK_MB} MB`;
+    // Memory is not a timing failure: no second run clears it (the reason does not start with "regression:").
+    return { ...base, ok: false, reason: `${unit === 'ms' ? 'regression' : 'memory regression'}: median ${s.median} ${unit} over ${rule}` };
+  }
+  if (regressionLimit === null && o.requireBaseline) return { ...base, ok: false, reason: 'no baseline' };
+  if (overBudget && o.enforceBudget) return { ...base, ok: false, reason: `p95 ${s.p95} ${unit} over the ${budget} ${unit} budget` };
+  return { ...base, ok: true, reason: overBudget ? `ok (p95 over the ${budget} ${unit} budget: not a reference device)` : 'ok' };
 }

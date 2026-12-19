@@ -77,6 +77,50 @@ fn older_than_its_sources(exe: &std::path::Path) -> bool {
             .any(|d| modified(std::path::Path::new(d)).is_none_or(|t| t > built))
 }
 
+/// The build configuration of `towhom-api` that cargo's dep-info leaves out (P17.18): the workspace manifest (its
+/// profiles), the lock file, the toolchain pin, every workspace member's manifest and any cargo config file present.
+/// A change to one of them can change the binary without touching a source.
+fn build_configuration() -> Vec<std::path::PathBuf> {
+    let backend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut config = vec![
+        backend.join("Cargo.toml"),
+        backend.join("Cargo.lock"),
+        backend.join("../rust-toolchain.toml"),
+    ];
+    for members in ["bin", "crates"] {
+        let Ok(dirs) = std::fs::read_dir(backend.join(members)) else {
+            continue;
+        };
+        for dir in dirs.flatten() {
+            let manifest = backend
+                .join(members)
+                .join(dir.file_name())
+                .join("Cargo.toml");
+            if manifest.is_file() {
+                config.push(manifest);
+            }
+        }
+    }
+    for root in [backend.clone(), backend.join("..")] {
+        for name in [".cargo/config.toml", ".cargo/config"] {
+            if root.join(name).is_file() {
+                config.push(root.join(name));
+            }
+        }
+    }
+    config
+}
+
+/// Whether `exe` may not be the build of the checkout: it is older than its sources (`older_than_its_sources`), or
+/// one of the build configuration files (`config`) is newer than the binary or gone.
+fn older_than_its_inputs(exe: &std::path::Path, config: &[std::path::PathBuf]) -> bool {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = modified(exe) else {
+        return true;
+    };
+    older_than_its_sources(exe) || config.iter().any(|c| modified(c).is_none_or(|t| t > built))
+}
+
 /// The build label of a record: `<checkout> (cargo test, <profile>)` when the checkout at the start of the run
 /// (`start`, read before the API process starts) is still the checkout when the record is written (`end`) and the
 /// binary is not older than its sources (`stale`); otherwise `unknown (…)`, which the release gate never matches
@@ -88,7 +132,7 @@ fn measured_build(start: &str, end: &str, stale: bool) -> String {
         "release"
     };
     let build = if stale {
-        "unknown (towhom-api is older than its sources)".to_owned()
+        "unknown (towhom-api is older than its sources or build configuration)".to_owned()
     } else if start != end {
         format!("unknown (the checkout changed during the run: {start} -> {end})")
     } else {
@@ -107,7 +151,10 @@ impl Build {
     fn capture() -> Self {
         Self {
             start: checkout(),
-            stale: older_than_its_sources(std::path::Path::new(env!("CARGO_BIN_EXE_towhom-api"))),
+            stale: older_than_its_inputs(
+                std::path::Path::new(env!("CARGO_BIN_EXE_towhom-api")),
+                &build_configuration(),
+            ),
         }
     }
 
@@ -192,6 +239,72 @@ fn a_binary_older_than_one_of_its_sources_is_stale() {
     std::fs::remove_file(&src).unwrap();
     assert!(older_than_its_sources(&exe), "a source is gone");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P17.18 (P17 review r2): cargo's dep-info lists only sources, not the manifests, lock file and toolchain pin
+/// that also decide the binary; a change to one of them (e.g. a profile-only edit of `backend/Cargo.toml`) after the
+/// build means the binary is not the checkout's build.
+#[test]
+fn a_binary_older_than_its_build_configuration_is_stale() {
+    let dir = std::env::temp_dir().join(format!("towhom-load-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (exe, src, manifest) = (
+        dir.join("towhom-api"),
+        dir.join("main.rs"),
+        dir.join("Cargo.toml"),
+    );
+    let at = |p: &std::path::Path, secs: u64| {
+        std::fs::write(p, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    at(&src, 1_000);
+    at(&manifest, 1_000);
+    at(&exe, 2_000);
+    std::fs::write(
+        exe.with_extension("d"),
+        format!("{}: {}\n", exe.display(), src.display()),
+    )
+    .unwrap();
+    let config = [manifest.clone()];
+    assert!(
+        !older_than_its_inputs(&exe, &config),
+        "built after its sources and configuration"
+    );
+    at(&manifest, 3_000);
+    assert!(
+        older_than_its_inputs(&exe, &config),
+        "the manifest changed after the build"
+    );
+    std::fs::remove_file(&manifest).unwrap();
+    assert!(older_than_its_inputs(&exe, &config), "the manifest is gone");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P17.18: the build configuration of the real checkout covers the workspace manifest (profiles), the lock file, the
+/// toolchain pin and the API package's own manifest.
+#[test]
+fn the_build_configuration_names_the_workspace_manifest_lock_and_toolchain() {
+    let config = build_configuration();
+    let backend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for required in [
+        backend.join("Cargo.toml"),
+        backend.join("Cargo.lock"),
+        backend.join("../rust-toolchain.toml"),
+        backend.join("bin/api/Cargo.toml"),
+        backend.join("crates/service/Cargo.toml"),
+    ] {
+        assert!(
+            config.contains(&required),
+            "{} missing from {config:?}",
+            required.display()
+        );
+    }
+    assert!(config.iter().all(|p| p.exists()), "{config:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -321,6 +434,90 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
         samples.len()
     );
     assert!(over.is_empty(), "§16.1 p95 budget exceeded: {over:?}");
+}
+
+/// Rows the plan of `node` (an `EXPLAIN (ANALYZE, FORMAT JSON)` node) read from `messages` and `message_locations`:
+/// returned plus filtered-out rows of every scan on them, times its loops.
+fn mail_rows_read(node: &serde_json::Value) -> f64 {
+    let own = match node["Relation Name"].as_str() {
+        Some("messages" | "message_locations") => {
+            let n = |k: &str| node[k].as_f64().unwrap_or(0.0);
+            (n("Actual Rows") + n("Rows Removed by Filter")) * n("Actual Loops").max(1.0)
+        }
+        _ => 0.0,
+    };
+    own + node["Plans"]
+        .as_array()
+        .map_or(0.0, |kids| kids.iter().map(mail_rows_read).sum())
+}
+
+/// P17.11 (§16.1 metadata p95 at 100 000 messages): one page of `GET /v1/messages` reads rows in proportion to the
+/// page, not to the account or the folder, whether PostgreSQL plans the statement for its values (the first
+/// executions) or once for any value (the cached generic plan a pooled connection settles on). The scale run
+/// measured 172 ms p95 because the folder filter hashed every location of the folder on every request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_page_reads_rows_in_proportion_to_the_page_not_the_folder() {
+    let corpus = 20_000;
+    let limit = 50;
+    let f = ApiFixture::start().await.expect("fixture");
+    seed_corpus(&f, corpus, 0).await;
+    // The keyset position of a later page: the middle of the corpus (seed: message n at +30 s × n).
+    let (at, id) = (
+        "2026-12-01T00:00:00Z'::timestamptz + interval '150000 seconds",
+        format!("01910000-0000-7000-8000-{:012x}", corpus / 2),
+    );
+    let mut over = Vec::new();
+    for (folder, after) in [(true, true), (true, false), (false, false), (false, true)] {
+        let sql = service::mail_read::list_messages_sql(folder, after);
+        let mut args = vec![format!("'{ACCT_A}'::uuid")];
+        if folder {
+            args.push(format!("'{FOLDER_A_INBOX}'::uuid"));
+        }
+        if after {
+            args.push(format!("'{at}'"));
+            args.push(format!("'{id}'::uuid"));
+        }
+        args.push((limit + 1).to_string());
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            let mut tx = f.app_pool().begin().await.expect("begin");
+            sqlx::query("SELECT set_config('towhom.organization_id', $1, true), set_config('towhom.user_id', $2, true)")
+                .bind(ORG_A)
+                .bind(U_OWNER_A)
+                .execute(&mut *tx)
+                .await
+                .expect("scope");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "SET LOCAL plan_cache_mode = {mode}; PREPARE p1711 AS {sql}"
+            )))
+            .execute(&mut *tx)
+            .await
+            .expect("prepare");
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p1711({})",
+                args.join(", ")
+            )))
+            .fetch_one(&mut *tx)
+            .await
+            .expect("explain");
+            // `json` is sent as its text; the crate's sqlx has no `json` feature, so read it unchecked as text.
+            let plan: String = sqlx::Row::try_get_unchecked(&row, 0).expect("plan text");
+            // PREPARE is session-scoped: free the name before the connection returns to the pool.
+            sqlx::raw_sql("DEALLOCATE p1711")
+                .execute(&mut *tx)
+                .await
+                .expect("deallocate");
+            tx.rollback().await.expect("rollback");
+            let plan: serde_json::Value = serde_json::from_str(&plan).expect("plan json");
+            let read = mail_rows_read(&plan[0]["Plan"]);
+            // A page touches its messages, their locations and the probe per candidate: a few rows per message.
+            if read > (10 * (limit + 1)) as f64 {
+                over.push(format!(
+                    "folder {folder}, after {after}, {mode}: {read} rows read for a {limit}-message page"
+                ));
+            }
+        }
+    }
+    assert!(over.is_empty(), "{corpus}-message corpus: {over:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

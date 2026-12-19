@@ -187,11 +187,13 @@ async fn run(
             let replay = read_replay(&key, &args.replays[0])?;
             match backup::verify(&pool, &replay).await {
                 Ok(failures) if failures.is_empty() => Ok(format!(
-                    "verify PASS: {} tombstones, {} revocations, {} live IDs and {} deletion requests hold",
+                    "verify PASS: {} tombstones, {} revocations, {} live IDs, {} deletion requests and {} consent \
+                     records hold",
                     replay.tombstones(),
                     replay.revocations(),
                     replay.live_ids(),
-                    replay.requests()
+                    replay.requests(),
+                    replay.consents()
                 )),
                 Ok(failures) => Err(format!("verify FAIL: {}", failures.join("; "))),
                 Err(e) => Err(e.to_string()),

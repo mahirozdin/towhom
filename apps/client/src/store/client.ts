@@ -64,6 +64,15 @@ export class LocalStoreClient {
   close(): Promise<void> {
     return this.send({ op: 'close' });
   }
+
+  /**
+   * Wipes (keys dropped, file deleted) every persistent profile on the device whose key is not in `keep` (P8.36) and
+   * that holds no draft, queued send or outbox action (P8 review r1);
+   * resolves to the wiped keys.
+   */
+  wipeProfiles(keep: readonly string[]): Promise<string[]> {
+    return this.send({ op: 'wipeProfiles', keep: [...keep] });
+  }
 }
 
 /** How a session's store opens: in memory only for a "public computer" sign-in (P12.07, ADR-0002, ADR-0022). */

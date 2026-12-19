@@ -7,19 +7,20 @@ import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { createStoreHost, type StoreRequest } from './host';
 import { isKeyReply, RemoteKeyStore, type KeyPort } from './keyChannel';
 import { MemoryKeyStore } from './keyStore';
+import { retryingLazy } from './lazy';
 import type { SqlDb } from './sql';
 
 const POOL = 'towhom-local';
 
 const sqlite = sqlite3InitModule();
 type Sqlite3 = Awaited<typeof sqlite>;
-let opfsPool: ReturnType<Sqlite3['installOpfsSAHPoolVfs']> | null = null;
 /**
  * The OPFS pool, installed on the first persistent use only: an in-memory ("public computer") profile must open where
- * OPFS sync access handles are unavailable (some WebKit builds, private windows) — P11.06.
+ * OPFS sync access handles are unavailable (some WebKit builds, private windows) — P11.06. A failed install (another
+ * same-origin tab holds the pool's lock) is not cached: the next persistent use tries again (P8 review r1).
  */
-const opfs = (): ReturnType<Sqlite3['installOpfsSAHPoolVfs']> =>
-  (opfsPool ??= sqlite.then((sqlite3) => sqlite3.installOpfsSAHPoolVfs({ name: POOL })));
+const opfs: () => ReturnType<Sqlite3['installOpfsSAHPoolVfs']> = retryingLazy(() =>
+  sqlite.then((sqlite3) => sqlite3.installOpfsSAHPoolVfs({ name: POOL })));
 
 const handle = createStoreHost({
   async openDb(file, persistent) {
@@ -29,6 +30,9 @@ const handle = createStoreHost({
   },
   async deleteDb(file) {
     (await opfs()).unlink(file);
+  },
+  async listDbs() {
+    return (await opfs()).getFileNames();
   },
   keyStore: new RemoteKeyStore(self as unknown as KeyPort),
   memoryKeyStore: () => new MemoryKeyStore(),

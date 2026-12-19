@@ -19,7 +19,9 @@ export default defineConfig({
   workers: 1,
   timeout: 1_500_000,
   reporter: 'line',
-  outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results',
+  // Own subdirectory of test-results: Playwright clears outputDir when a run starts, and the release gate
+  // (perf:release --client-results test-results) needs the perf-*.json and startup-*.json of both bench runs.
+  outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results/perf',
   use: {
     baseURL: process.env.SMOKE_WEB_URL ?? 'http://127.0.0.1:5173',
     headless: true,

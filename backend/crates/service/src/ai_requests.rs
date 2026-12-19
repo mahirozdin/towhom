@@ -298,6 +298,7 @@ pub(crate) fn lifecycle_error(e: LifecycleError) -> ServiceError {
         }
         LifecycleError::InsufficientCredits => ServiceError::InsufficientCredits,
         LifecycleError::Duplicate => ServiceError::Conflict,
+        LifecycleError::Halted => ServiceError::AiUnavailable(crate::observability::HALTED_MESSAGE),
         LifecycleError::NeedsPermission { .. } => ServiceError::NeedsPermission,
         LifecycleError::LedgerUnavailable
         | LifecycleError::Provider(_)
@@ -432,6 +433,7 @@ impl Service {
             ) => AuditOutcome::Denied,
             Err(_) => AuditOutcome::Failed,
         };
+        self.observability.record_ai_result("ai.request", &result);
         self.audit_ai(organization, caller, account, outcome, revision)
             .await?;
         result
@@ -539,19 +541,16 @@ impl Service {
             .unwrap_or_else(|| Arc::new(ModelRegistry::new()));
         // The run outlives a dropped request: dropping `_alive` cancels it, and it still settles.
         let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        // P17.15: every managed reservation passes the cost kill switch first; captures are counted.
+        let ledger = crate::observability::GuardedLedger::new(
+            config.ledger.clone(),
+            self.observability.clone(),
+        );
         let task = tokio::spawn(async move {
             let cancel = async move {
                 let _ = gone.await;
             };
-            lifecycle::run(
-                &registry,
-                &policy,
-                config.ledger.as_ref(),
-                &gateway_request,
-                cancel,
-                None,
-            )
-            .await
+            lifecycle::run(&registry, &policy, &ledger, &gateway_request, cancel, None).await
         });
         let joined = task.await;
         drop(alive);

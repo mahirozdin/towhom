@@ -11,7 +11,8 @@ and `infra/compose/check-config.py` checks them before start:
 * refused, exit 2, naming the variable but never echoing its value: an unknown `TOWHOM_*` name (typo), a malformed
   host name, port, pool size, quota, image reference, a private-allow entry the api/worker would refuse at start
   (prefix over 32/128, host bits set, netmask form, IPv4-mapped prefix under /96), non-HTTPS identity-provider URL, a non-boolean flag, a partial
-  sign-in or MCP configuration, a malformed env line, a missing or empty secret file;
+  sign-in or MCP configuration, a malformed env line, a missing or empty secret file, a CORS origin the api would
+  refuse (it lowercases ASCII only, so a Kelvin sign is not `k`);
 * the process environment overrides the env file (Compose precedence); an empty value is unset;
 * a schema keyword the checker does not implement is refused rather than silently ignored (exit 1).
 """
@@ -43,7 +44,7 @@ def run(env_lines, secrets, extra_env=None, schema=None):
     d = tempfile.mkdtemp(prefix='towhom-cfg-', dir=os.environ.get('TMPDIR'))
     try:
         env_file = os.path.join(d, '.env')
-        with open(env_file, 'w') as f:
+        with open(env_file, 'w', encoding='utf-8') as f:
             f.write('\n'.join(env_lines + [f'TOWHOM_SECRETS_DIR={secrets}']) + '\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith('TOWHOM_')}
         env.update(extra_env or {})
@@ -173,6 +174,9 @@ def main():
                 ('https://[fd00::1]', 'IPv6 host other than [::1]'),
                 (f'ftp://{MARK}.org', 'other scheme'),
                 (f'https://{MARK}.org?x', 'query'),
+                # The api lowercases ASCII only (`to_ascii_lowercase`): a Kelvin sign (U+212A) is not `k` there.
+                (f'https://\u212a{MARK}.example', 'Kelvin sign in a host'),
+                (f'https://{MARK}.e\u212aample.org', 'Kelvin sign inside a label'),
             ]
         ] + [
             ([f'TOWHOM_CORS_ORIGINS=" , "'], 'TOWHOM_CORS_ORIGINS', 'only separators'),

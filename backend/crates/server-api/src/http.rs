@@ -76,6 +76,9 @@
 //! * **Memberships and audit** (P14.01, KR40) — `GET`/`POST /v1/memberships`, `PATCH`/`DELETE
 //!   /v1/memberships/{id}`, `POST …/accept`, `GET /v1/me/invitations` and `GET /v1/audit`
 //!   (`service::memberships`); members are product IDs only, audit events metadata only.
+//! * **Organizations, teams, mailbox grants and policies** (P14.25) — `GET`/`POST /v1/organizations`, `GET`/`POST
+//!   /v1/teams`, `PUT`/`DELETE /v1/teams/{id}/members/{membership}`, `GET`/`POST /v1/mailbox-grants`, `DELETE
+//!   /v1/mailbox-grants/{id}` and `GET`/`PUT /v1/policies` (`service::organizations`); product IDs only.
 //! * **Mail read surface and event replay** (P14.18) — `GET /v1/accounts/{id}/folders`, `GET /v1/messages`,
 //!   `GET /v1/threads/{id}` and `GET /v1/events` (`service::mail_read`); metadata only.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
@@ -115,9 +118,21 @@ use crate::generated as wire;
 
 /// Largest request body accepted (bytes).
 pub const MAX_BODY: usize = 64 * 1024;
-/// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
-/// room for JSON escaping and 100 recipients.
-pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
+/// Largest draft request body (bytes): 1 MiB of subject, body and HTML (`service::drafts::MAX_CONTENT_BYTES`) with
+/// room for JSON escaping and 100 recipients, plus the most inline images (`service::drafts::MAX_INLINE_PARTS`) at
+/// their largest base64 length with room for their Content-ID and type (P12.27): a draft the service accepts is
+/// never refused by the transport (about 20.7 MiB).
+pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024
+    + service::drafts::MAX_INLINE_PARTS * (MAX_INLINE_DATA_CHARS + MAX_INLINE_OVERHEAD);
+/// Longest base64 `data` of one inline part `service::drafts::InlinePart::from_base64` accepts.
+const MAX_INLINE_DATA_CHARS: usize = service::drafts::MAX_INLINE_BYTES / 3 * 4 + 4;
+/// JSON of one inline part besides its data: keys, quotes, a 250-character Content-ID and the media type.
+const MAX_INLINE_OVERHEAD: usize = 1024;
+const _: () = assert!(
+    MAX_DRAFT_BODY
+        >= 2 * service::drafts::MAX_CONTENT_BYTES
+            + service::drafts::MAX_INLINE_PARTS * MAX_INLINE_DATA_CHARS
+);
 /// Largest attachment upload body (bytes, P12.19): one file of `service::draft_parts::MAX_FILE_BYTES`; a larger
 /// body is `too_large` as soon as it is seen.
 pub const MAX_UPLOAD_BODY: usize = service::draft_parts::MAX_FILE_BYTES;
@@ -246,6 +261,8 @@ impl IntoResponse for ApiError {
             },
         };
         let mut res = (status, Json(body)).into_response();
+        // P17.15: `record_errors` counts it (codes only).
+        res.extensions_mut().insert(Recorded(self.error.clone()));
         if let ServiceError::RateLimited { retry_after_s } = self.error
             && let Ok(v) = HeaderValue::from_str(&retry_after_s.to_string())
         {
@@ -253,6 +270,20 @@ impl IntoResponse for ApiError {
         }
         res
     }
+}
+
+/// The service error behind a typed error response, for [`record_errors`].
+#[derive(Clone)]
+struct Recorded(ServiceError);
+
+/// P17.15: records every typed error answer into the process's metrics (`towhom.errors`, `towhom.db.lock_waits`,
+/// `towhom.security.anomalies`; `service::observability::Observability::record_error`).
+async fn record_errors(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let res = next.run(req).await;
+    if let Some(Recorded(e)) = res.extensions().get::<Recorded>() {
+        state.service.observability().record_error(e);
+    }
+    res
 }
 
 fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
@@ -711,6 +742,332 @@ async fn list_my_invitations(
                 })
                 .collect(),
         })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn organization_membership(
+    m: service::MembershipSummary,
+) -> Result<wire::OrganizationMembership, ServiceError> {
+    Ok(wire::OrganizationMembership {
+        organization_id: m.organization.to_string(),
+        kind: wire_enum(m.kind.as_str())?,
+        name: m.name,
+        role: org_role(m.role),
+    })
+}
+
+/// `GET /v1/organizations` (P14.25).
+async fn list_organizations(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::OrganizationList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_organizations(&c).await?;
+        Ok::<_, ServiceError>(wire::OrganizationList {
+            organizations: list
+                .into_iter()
+                .map(organization_membership)
+                .collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/organizations` (P14.25).
+async fn create_organization(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::OrganizationCreate>, JsonRejection>,
+) -> Reply<Json<wire::OrganizationMembership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let m = state
+            .service
+            .create_organization(&c, &key, Some(&rid.0), &body.name)
+            .await?;
+        organization_membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn team(t: service::organizations::TeamView) -> Result<wire::Team, ServiceError> {
+    Ok(wire::Team {
+        team_id: t.id.to_string(),
+        name: t.name,
+        members: t
+            .members
+            .into_iter()
+            .map(|m| {
+                Ok(wire::TeamMember {
+                    membership_id: m.membership.to_string(),
+                    role: wire_enum(&m.role)?,
+                })
+            })
+            .collect::<Result<_, ServiceError>>()?,
+        created_at: service::streams::rfc3339_ms(t.created_at_ms),
+        revision: t.revision,
+    })
+}
+
+/// `GET /v1/teams` (P14.25).
+async fn list_teams(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::TeamList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_teams(&c).await?;
+        Ok::<_, ServiceError>(wire::TeamList {
+            teams: list.into_iter().map(team).collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/teams` (P14.25).
+async fn create_team(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::TeamCreate>, JsonRejection>,
+) -> Reply<Json<wire::Team>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let t = state
+            .service
+            .create_team(&c, &key, Some(&rid.0), &body.name)
+            .await?;
+        team(t)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/teams/{team_id}/members/{membership_id}` (P14.25).
+async fn put_team_member(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((team_id, membership_id)): Path<(String, String)>,
+    body: Result<Json<wire::TeamMemberPut>, JsonRejection>,
+) -> Reply<Json<wire::Team>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let team_id = path_id(&team_id)?;
+        let membership_id = path_id(&membership_id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let t = state
+            .service
+            .put_team_member(
+                &c,
+                &key,
+                Some(&rid.0),
+                team_id,
+                membership_id,
+                body.role.as_str(),
+            )
+            .await?;
+        team(t)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/teams/{team_id}/members/{membership_id}` (P14.25).
+async fn remove_team_member(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((team_id, membership_id)): Path<(String, String)>,
+) -> Reply<Json<wire::Team>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let team_id = path_id(&team_id)?;
+        let membership_id = path_id(&membership_id)?;
+        let t = state
+            .service
+            .remove_team_member(&c, &key, Some(&rid.0), team_id, membership_id)
+            .await?;
+        team(t)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn mailbox_grant(
+    g: service::organizations::MailboxGrantView,
+) -> Result<wire::MailboxGrant, ServiceError> {
+    use service::streams::rfc3339_ms;
+    Ok(wire::MailboxGrant {
+        grant_id: g.id.to_string(),
+        account_id: g.account.to_string(),
+        grantee_type: wire_enum(&g.grantee_type)?,
+        grantee_id: g.grantee.to_string(),
+        scope: wire_enum(&g.scope)?,
+        granted_by_membership_id: g.granted_by.to_string(),
+        expires_at: g.expires_at_ms.map(rfc3339_ms),
+        revoked_at: g.revoked_at_ms.map(rfc3339_ms),
+        created_at: rfc3339_ms(g.created_at_ms),
+        revision: g.revision,
+    })
+}
+
+#[derive(Deserialize)]
+struct MailboxGrantQuery {
+    account_id: Option<String>,
+}
+
+/// `GET /v1/mailbox-grants` (P14.25).
+async fn list_mailbox_grants(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<MailboxGrantQuery>, QueryRejection>,
+) -> Reply<Json<wire::MailboxGrantList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let list = state
+            .service
+            .list_mailbox_grants(&c, q.account_id.as_deref())
+            .await?;
+        Ok::<_, ServiceError>(wire::MailboxGrantList {
+            grants: list
+                .into_iter()
+                .map(mailbox_grant)
+                .collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/mailbox-grants` (P14.25).
+async fn create_mailbox_grant(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::MailboxGrantCreate>, JsonRejection>,
+) -> Reply<Json<wire::MailboxGrant>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let new = service::organizations::NewMailboxGrant {
+            account: body
+                .account_id
+                .parse()
+                .map_err(|_| bad("account_id must be an ID"))?,
+            grantee_type: body.grantee_type.as_str().to_owned(),
+            grantee: body
+                .grantee_id
+                .parse()
+                .map_err(|_| bad("grantee_id must be an ID"))?,
+            scope: body.scope.as_str().to_owned(),
+            expires_at_ms: body
+                .expires_at
+                .map(|e| parse_rfc3339_ms(&e).ok_or(bad("expires_at must be an RFC 3339 time")))
+                .transpose()?,
+        };
+        let g = state
+            .service
+            .create_mailbox_grant(&c, &key, Some(&rid.0), &new)
+            .await?;
+        mailbox_grant(g)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/mailbox-grants/{grant_id}` (P14.25).
+async fn revoke_mailbox_grant(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::MailboxGrant>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let grant = path_id(&id)?;
+        let g = state
+            .service
+            .revoke_mailbox_grant(&c, &key, Some(&rid.0), grant)
+            .await?;
+        mailbox_grant(g)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn policy(p: service::organizations::PolicyView) -> Result<wire::Policy, ServiceError> {
+    Ok(wire::Policy {
+        policy_id: p.id.to_string(),
+        scope: wire_enum(&p.scope)?,
+        team_id: p.team.map(|t| t.to_string()),
+        membership_id: p.membership.map(|m| m.to_string()),
+        kind: wire_enum(&p.kind)?,
+        document: p.document,
+        enabled: p.enabled,
+        updated_at: service::streams::rfc3339_ms(p.updated_at_ms),
+        revision: p.revision,
+    })
+}
+
+/// `GET /v1/policies` (P14.25).
+async fn list_policies(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::PolicyList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_policies(&c).await?;
+        Ok::<_, ServiceError>(wire::PolicyList {
+            policies: list.into_iter().map(policy).collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/policies` (P14.25).
+async fn put_policy(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::PolicyPut>, JsonRejection>,
+) -> Reply<Json<wire::Policy>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let change = service::organizations::PolicyChange {
+            scope: body.scope.as_str().to_owned(),
+            team: body
+                .team_id
+                .map(|t| t.parse().map_err(|_| bad("team_id must be an ID")))
+                .transpose()?,
+            membership: body
+                .membership_id
+                .map(|m| m.parse().map_err(|_| bad("membership_id must be an ID")))
+                .transpose()?,
+            kind: body.kind.as_str().to_owned(),
+            document: body.document,
+            enabled: body.enabled,
+            expected_revision: body.expected_revision,
+        };
+        let p = state
+            .service
+            .put_policy(&c, &key, Some(&rid.0), &change)
+            .await?;
+        policy(p)
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -3028,6 +3385,74 @@ async fn list_attachments(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `POST /v1/accounts/{account_id}/envelopes` (P16.22, ADR-0028): envelopes of up to 50 messages, read transiently.
+async fn message_envelopes(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::EnvelopeRequest>, JsonRejection>,
+) -> Reply<Json<wire::EnvelopeList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let messages = body
+            .message_ids
+            .iter()
+            .map(|m| {
+                m.parse::<MessageId>()
+                    .map_err(|_| ServiceError::BadRequest("message_ids must hold IDs"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let found = state
+            .service
+            .message_envelopes(&c, account, &messages)
+            .await?;
+        let people = |list: Vec<service::envelopes::EnvelopeAddress>| {
+            list.into_iter()
+                .map(|a| wire::ContextParticipant {
+                    name: a.name,
+                    address: a.address,
+                })
+                .collect()
+        };
+        Ok::<_, ServiceError>(wire::EnvelopeList {
+            envelopes: found
+                .envelopes
+                .into_iter()
+                .map(|e| wire::MessageEnvelope {
+                    message_id: e.message.to_string(),
+                    subject: e.subject,
+                    sent_at: e.sent_at,
+                    from: people(e.from),
+                    sender: people(e.sender),
+                    to: people(e.to),
+                    cc: people(e.cc),
+                    bcc: people(e.bcc),
+                    reply_to: people(e.reply_to),
+                    snippet: e.snippet,
+                    attachments: e.attachments.map(|parts| {
+                        parts
+                            .into_iter()
+                            .map(|p| wire::AttachmentPart {
+                                part_id: p.part_id,
+                                filename: p.filename,
+                                content_type: p.content_type,
+                                size: i64::try_from(p.size).unwrap_or(i64::MAX),
+                                inline: p.inline,
+                            })
+                            .collect()
+                    }),
+                })
+                .collect(),
+            missing: found.missing.iter().map(ToString::to_string).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn remote_image(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -3427,6 +3852,185 @@ async fn get_credits(
             available: i64::try_from(b.available).unwrap_or(i64::MAX),
             reserved: i64::try_from(b.reserved).unwrap_or(i64::MAX),
         })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn telemetry_consent(c: service::observability::TelemetryChoice) -> wire::TelemetryConsent {
+    wire::TelemetryConsent {
+        opted_in: c.opted_in,
+        version: c.version.to_owned(),
+    }
+}
+
+/// `GET /v1/telemetry/consent` (P17.15): the caller's own choice, default off.
+async fn get_telemetry_consent(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::TelemetryConsent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let choice = state.service.telemetry_consent(&c).await?;
+        Ok::<_, ServiceError>(telemetry_consent(choice))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/telemetry/consent` (P17.15): the caller's own choice only.
+async fn set_telemetry_consent(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::TelemetryConsentChange>, JsonRejection>,
+) -> Reply<Json<wire::TelemetryConsent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let choice = state
+            .service
+            .set_telemetry_consent(&c, body.opted_in, &key)
+            .await?;
+        Ok::<_, ServiceError>(telemetry_consent(choice))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/telemetry/events` (P17.15). The body is read as a raw JSON object so that every key reaches the
+/// allowlist: an unknown key (`subject`, `sender`, …) refuses the whole event instead of being dropped by a typed
+/// decoder. Values are strings or non-negative integers; anything else is a bad value.
+async fn record_telemetry_event(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<serde_json::Map<String, serde_json::Value>>, JsonRejection>,
+) -> Reply<Json<wire::TelemetryAccepted>> {
+    use service::observability::TelemetryValue;
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let event = body
+            .get("event")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let fields: Vec<(&str, TelemetryValue)> = body
+            .iter()
+            .filter(|(k, _)| k.as_str() != "event")
+            .map(|(k, v)| {
+                let value = match v {
+                    serde_json::Value::String(t) => TelemetryValue::Text(t.clone()),
+                    serde_json::Value::Number(n) => n
+                        .as_u64()
+                        .map_or(TelemetryValue::Bool(false), TelemetryValue::Int),
+                    serde_json::Value::Bool(b) => TelemetryValue::Bool(*b),
+                    // Null, arrays and objects fit no field shape: the allowlist refuses them.
+                    _ => TelemetryValue::Bool(false),
+                };
+                (k.as_str(), value)
+            })
+            .collect();
+        let accepted = state.service.record_telemetry(&c, event, &fields).await?;
+        Ok::<_, ServiceError>(wire::TelemetryAccepted {
+            event: accepted.to_owned(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// The operator check of every `operator` endpoint (P17.15): the operator token only; 404 without one configured.
+fn operator(state: &AppState, headers: &HeaderMap) -> Result<(), ServiceError> {
+    state
+        .service
+        .observability()
+        .authorize_operator(bearer(headers).as_deref())
+}
+
+/// `GET /v1/operator/metrics` (P17.15): this process's OpenMetrics exposition.
+async fn get_operator_metrics(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Response> {
+    operator(&state, &headers).map_err(|e| fail(&rid, e))?;
+    let text = state.service.observability().export();
+    let mut res = text.into_response();
+    res.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static(service::observability::OPENMETRICS_CONTENT_TYPE),
+    );
+    Ok(res)
+}
+
+fn kill_switches(trips: Vec<domain::cost_guard::Trip>) -> wire::AiKillSwitchList {
+    use domain::cost_guard::{Scope, TripReason};
+    wire::AiKillSwitchList {
+        tripped: trips
+            .into_iter()
+            .map(|t| {
+                let (scope, organization_id) = match t.scope {
+                    Scope::Deployment => (wire::AiKillSwitchScope::Deployment, None),
+                    Scope::Organization(o) => (wire::AiKillSwitchScope::Organization, Some(o)),
+                };
+                wire::AiKillSwitch {
+                    scope,
+                    organization_id,
+                    reason: match t.reason {
+                        TripReason::Cap => wire::AiKillSwitchReason::Cap,
+                        TripReason::Spike => wire::AiKillSwitchReason::Spike,
+                        TripReason::Operator => wire::AiKillSwitchReason::Operator,
+                    },
+                }
+            })
+            .collect(),
+    }
+}
+
+/// `GET /v1/operator/ai/kill-switches` (P17.15).
+async fn list_ai_kill_switches(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AiKillSwitchList>> {
+    operator(&state, &headers).map_err(|e| fail(&rid, e))?;
+    Ok(Json(kill_switches(state.service.observability().tripped())))
+}
+
+/// `POST /v1/operator/ai/kill-switches` (P17.15): kill or reset one switch of this process.
+async fn change_ai_kill_switch(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AiKillSwitchChange>, JsonRejection>,
+) -> Reply<Json<wire::AiKillSwitchList>> {
+    use domain::cost_guard::Scope;
+    let run = async {
+        operator(&state, &headers)?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let scope = match (body.scope, body.organization_id) {
+            (wire::AiKillSwitchChangeScope::Deployment, None) => Scope::Deployment,
+            (wire::AiKillSwitchChangeScope::Organization, Some(o)) => {
+                let o: OrganizationId = o
+                    .parse()
+                    .map_err(|_| ServiceError::BadRequest("organization_id must be a UUID"))?;
+                Scope::Organization(o.to_string())
+            }
+            _ => {
+                return Err(ServiceError::BadRequest(
+                    "organization_id is required for scope organization and refused for scope deployment",
+                ));
+            }
+        };
+        let obs = state.service.observability();
+        match body.action {
+            wire::AiKillSwitchChangeAction::Kill => obs.kill(scope),
+            wire::AiKillSwitchChangeAction::Reset => {
+                obs.reset(&scope);
+            }
+        }
+        Ok::<_, ServiceError>(kill_switches(obs.tripped()))
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -4259,6 +4863,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             get(list_attachments),
         )
         .route(
+            "/v1/accounts/{account_id}/envelopes",
+            post(message_envelopes),
+        )
+        .route(
             "/v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}",
             get(remote_image),
         )
@@ -4335,6 +4943,24 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route("/v1/me/invitations", get(list_my_invitations))
         .route("/v1/audit", get(list_audit_events))
+        .route(
+            "/v1/organizations",
+            get(list_organizations).post(create_organization),
+        )
+        .route("/v1/teams", get(list_teams).post(create_team))
+        .route(
+            "/v1/teams/{team_id}/members/{membership_id}",
+            put(put_team_member).delete(remove_team_member),
+        )
+        .route(
+            "/v1/mailbox-grants",
+            get(list_mailbox_grants).post(create_mailbox_grant),
+        )
+        .route(
+            "/v1/mailbox-grants/{grant_id}",
+            delete(revoke_mailbox_grant),
+        )
+        .route("/v1/policies", get(list_policies).put(put_policy))
         .route("/v1/webhooks", get(list_webhooks).post(create_webhook))
         .route("/v1/webhooks/{webhook_id}", delete(delete_webhook))
         .route(
@@ -4367,6 +4993,16 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             put(put_byok_key).delete(revoke_byok_key),
         )
         .route("/v1/credits", get(get_credits))
+        .route(
+            "/v1/telemetry/consent",
+            get(get_telemetry_consent).put(set_telemetry_consent),
+        )
+        .route("/v1/telemetry/events", post(record_telemetry_event))
+        .route("/v1/operator/metrics", get(get_operator_metrics))
+        .route(
+            "/v1/operator/ai/kill-switches",
+            get(list_ai_kill_switches).post(change_ai_kill_switch),
+        )
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",
@@ -4391,6 +5027,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/auth/token", post(request_token))
         .route_layer(middleware::from_fn_with_state(state.clone(), agent_gate))
         .fallback(fallback)
+        .layer(middleware::from_fn_with_state(state.clone(), record_errors))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(request_id))
         .layer(middleware::from_fn(move |req: Request, next: Next| {

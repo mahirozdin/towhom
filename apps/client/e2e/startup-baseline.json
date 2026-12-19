@@ -1,0 +1,54 @@
+{
+  "chromium": {
+    "calibrationMs": 27.4,
+    "metrics": {
+      "coldLoad": {
+        "median": 324.8,
+        "p95": 328.2
+      },
+      "warmStart": {
+        "median": 272.8,
+        "p95": 288.3
+      }
+    }
+  },
+  "firefox": {
+    "calibrationMs": 37,
+    "metrics": {
+      "coldLoad": {
+        "median": 340,
+        "p95": 367
+      },
+      "warmStart": {
+        "median": 299,
+        "p95": 476
+      }
+    }
+  },
+  "webkit": {
+    "calibrationMs": 28,
+    "metrics": {
+      "coldLoad": {
+        "median": 348,
+        "p95": 356
+      }
+    }
+  },
+  "electron": {
+    "calibrationMs": 29.3,
+    "metrics": {
+      "warmStart": {
+        "median": 465.7,
+        "p95": 476.3
+      },
+      "memoryIdle": {
+        "median": 542.1,
+        "p95": 542.9
+      },
+      "memoryActive": {
+        "median": 569.6,
+        "p95": 571
+      }
+    }
+  }
+}

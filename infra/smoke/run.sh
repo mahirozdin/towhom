@@ -23,6 +23,11 @@
 #      own; the Vite server above is not used) in Chromium, Firefox, WebKit and the Electron shell, gated against
 #      apps/client/e2e/perf-baseline.json (median over baseline × load factor × 2 + 5 ms fails); p95 vs the [TARGET] budget is recorded
 #      in perf-<surface>.json and enforced only with PERF_ENFORCE_BUDGET=1 (playwright.perf.config.ts)
+#   4d. start-up and desktop memory benches (P17.12): web cold first load to interactive (the shipped index.html, fresh
+#      profile, broadband profile) and warm start to the cached inbox (app-shell worker, persisted store) in Chromium,
+#      Firefox and WebKit; warm start (relaunch) and process-tree memory, idle and with a thread + composer, in the
+#      Electron shell; gated against apps/client/e2e/startup-baseline.json, records startup-<surface>.json
+#      (playwright.startup.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
 #   6. fresh self-host e2e (P16.04, infra/compose/e2e/run.sh): the production compose from scratch with a test identity
 #      provider and a provisioned Stalwart; the official web client and the Electron shell sign in (bootstrap code,
@@ -131,6 +136,13 @@ echo "smoke: PASS optimistic mail actions — ≤ 50 ms feedback, undo, batch pa
   smoke_fail "Playwright: the client performance benches failed" "$SMOKE_TMP/playwright-perf.log"
 grep '^perf ' "$SMOKE_TMP/playwright-perf.log" || true
 echo "smoke: PASS client performance benches — 100k-message list, open, search and scroll frame within the regression gate (Chromium, Firefox, WebKit, Electron)"
+
+# 4d. start-up and desktop memory benches (one worker, as 4c)
+(cd "$CLIENT" && SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-startup" \
+  node_modules/.bin/playwright test -c playwright.startup.config.ts) >"$SMOKE_TMP/playwright-startup.log" 2>&1 ||
+  smoke_fail "Playwright: the start-up and desktop memory benches failed" "$SMOKE_TMP/playwright-startup.log"
+grep '^startup ' "$SMOKE_TMP/playwright-startup.log" || true
+echo "smoke: PASS start-up benches — web cold first load and warm start (Chromium, Firefox, WebKit), Electron warm start and idle/active memory within the regression gate"
 
 # 5. backend down: the same run must fail
 stop_server towhom-smoke-api

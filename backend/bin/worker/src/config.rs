@@ -14,6 +14,8 @@
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | application pool size (default 16) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's OAuth client at Microsoft ([`parse_mailbox_oauth`]); unset → OAuth mailboxes are unavailable |
 //! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's Web Push identity, the same as the API process's (P10.13, `service::webpush`); both or neither. Set → the worker pushes through the Web Push gateway; unset → no Web Push |
+//! | `TOWHOM_TENANT_HASH_KEY_FILE`, `TOWHOM_OPERATOR_TOKEN_FILE` | observability, the same as the API process's (P17.15, `service::observability::parse_config`) |
+//! | `TOWHOM_WORKER_METRICS_LISTEN` | `<ip>:<port>` of the worker's operator scrape listener (`GET /v1/operator/metrics`, [`crate::metrics::serve`]); needs `TOWHOM_OPERATOR_TOKEN_FILE`; unset → no listener |
 //!
 //! An empty variable counts as unset. Errors name the variable, never its value.
 
@@ -55,6 +57,10 @@ pub struct ProcessConfig {
     pub mailbox_oauth: Option<MailboxOAuthProvider>,
     /// The instance's VAPID identity (P10.13); `None` = no Web Push.
     pub web_push: Option<service::webpush::WebPushSettings>,
+    /// Metrics, tenant hash and operator token (P17.15).
+    pub observability: Arc<service::observability::Observability>,
+    /// The operator scrape listener (P17.15); `None` = not served.
+    pub metrics_listen: Option<std::net::SocketAddr>,
 }
 
 impl std::fmt::Debug for ProcessConfig {
@@ -66,6 +72,8 @@ impl std::fmt::Debug for ProcessConfig {
             .field("max_connections", &self.max_connections)
             .field("mailbox_oauth", &self.mailbox_oauth)
             .field("web_push", &self.web_push.is_some())
+            .field("observability", &self.observability)
+            .field("metrics_listen", &self.metrics_listen)
             .finish_non_exhaustive()
     }
 }
@@ -123,9 +131,10 @@ pub fn parse_egress(var: impl Fn(&str) -> Option<String>) -> Result<EgressPolicy
 const MAX_CA_FILE: u64 = 1 << 20;
 
 /// Reads an operator CA file (P16.17): the PEM file `name` points to, holding one or more `CERTIFICATE` blocks and
-/// nothing else (a private key or any other block is refused). Unset or blank → no extra roots. Every certificate
-/// must be usable as a trust anchor. The roots are added to the public roots by their users, never replacing them;
-/// there is no "accept any certificate" or plaintext mode. Errors name the variable, never the path or content.
+/// nothing else (a private key, an encrypted key or any other labelled block is refused, P16.19). Unset or blank →
+/// no extra roots. Every certificate must be a CA usable as a trust anchor: basic constraints `CA:TRUE` and, with a
+/// key usage extension, `keyCertSign` (a server's leaf is refused at start, P16.20). The roots are added to the public roots by
+/// their users, never replacing them; there is no "accept any certificate" or plaintext mode. Errors name the variable, never the path or content.
 pub fn parse_ca_file(
     var: impl Fn(&str) -> Option<String>,
     name: &str,
@@ -142,6 +151,20 @@ pub fn parse_ca_file(
         return Err(format!("{name}: the file is larger than 1 MiB"));
     }
     let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
+    // The PEM reader skips labels it does not know (`ENCRYPTED PRIVATE KEY`, `TRUSTED CERTIFICATE`, …), so every
+    // `-----BEGIN <label>-----` marker is checked here first (P16.19).
+    let only_certificates = bytes.split(|b| *b == b'\n').all(|line| {
+        let line = line.trim_ascii();
+        match line.strip_prefix(b"-----BEGIN ") {
+            Some(rest) => rest == b"CERTIFICATE-----",
+            None => true,
+        }
+    });
+    if !only_certificates {
+        return Err(format!(
+            "{name}: the file must hold only CERTIFICATE blocks (no private key)"
+        ));
+    }
     let mut roots = Vec::new();
     for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&bytes) {
         let (kind, der) = section.map_err(|_| format!("{name}: the file is not valid PEM"))?;
@@ -151,20 +174,43 @@ pub fn parse_ca_file(
             ));
         }
         let cert = CertificateDer::from(der);
+        let unusable = || {
+            format!(
+                "{name}: certificate {} is not a usable CA certificate",
+                roots.len() + 1
+            )
+        };
+        if !is_ca_certificate(&cert) {
+            return Err(unusable());
+        }
         rustls::RootCertStore::empty()
             .add(cert.clone())
-            .map_err(|_| {
-                format!(
-                    "{name}: certificate {} is not a usable CA certificate",
-                    roots.len() + 1
-                )
-            })?;
+            .map_err(|_| unusable())?;
         roots.push(cert);
     }
     if roots.is_empty() {
         return Err(format!("{name}: the file holds no PEM CERTIFICATE block"));
     }
     Ok(roots)
+}
+
+/// Whether `der` is a CA certificate (P16.20): a parseable X.509 certificate with basic constraints `CA:TRUE` and,
+/// when it carries a key usage extension, `keyCertSign`. A server's own leaf (`CA:FALSE` or no basic constraints) is
+/// accepted by the rustls root store but can never verify a server, so it is refused at start.
+fn is_ca_certificate(der: &[u8]) -> bool {
+    let Ok((rest, cert)) = x509_parser::parse_x509_certificate(der) else {
+        return false;
+    };
+    if !rest.is_empty() {
+        return false;
+    }
+    let ca = matches!(cert.basic_constraints(), Ok(Some(bc)) if bc.value.ca);
+    let signs_certificates = match cert.key_usage() {
+        Ok(None) => true,
+        Ok(Some(ku)) => ku.value.key_cert_sign(),
+        Err(_) => false,
+    };
+    ca && signs_certificates
 }
 
 /// Parses a root-secret file: one `v<version> = <hex, ≥ 64 digits>` per line, `#` comments and blank lines
@@ -349,6 +395,26 @@ impl ProcessConfig {
         };
         let mailbox_oauth = parse_mailbox_oauth(var)?;
         let web_push = service::webpush::WebPushSettings::from_env(var)?;
+        let observability_config = service::observability::parse_config(var, |path, name| {
+            read_secret(path, name).map(|s| s.as_str().to_owned())
+        })?;
+        let operator = observability_config.operator_token.is_some();
+        let observability = service::observability::Observability::new(observability_config)
+            .map(Arc::new)
+            .map_err(|e| format!("observability: {e}"))?;
+        let metrics_listen = match var("TOWHOM_WORKER_METRICS_LISTEN") {
+            None => None,
+            Some(_) if !operator => {
+                return Err(
+                    "TOWHOM_WORKER_METRICS_LISTEN needs TOWHOM_OPERATOR_TOKEN_FILE".to_owned(),
+                );
+            }
+            Some(v) => Some(
+                v.trim()
+                    .parse()
+                    .map_err(|_| "TOWHOM_WORKER_METRICS_LISTEN must be <ip>:<port>")?,
+            ),
+        };
         Ok(Self {
             database_url,
             vault_database_url,
@@ -361,6 +427,8 @@ impl ProcessConfig {
             max_connections,
             mailbox_oauth,
             web_push,
+            observability,
+            metrics_listen,
         })
     }
 }

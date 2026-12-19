@@ -76,9 +76,18 @@ def valid_cidr_list(value):
     return all(valid_cidr(e) for e in re.split(r'[,\s]+', value) if e)
 
 
+ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+
+
+def ascii_lower(text):
+    """Rust's `to_ascii_lowercase`: only A-Z change. `str.lower` would also fold e.g. a Kelvin sign (U+212A) to
+    `k`, accepting an origin the api refuses at start."""
+    return text.translate(ASCII_LOWER)
+
+
 def valid_origin(raw):
     """Mirrors `parse_origin` of server-api (backend/crates/server-api/src/cors.rs)."""
-    lower = raw.lower()
+    lower = ascii_lower(raw)
     if lower == DESKTOP_SHELL_ORIGIN:
         return True
     scheme, sep, rest = lower.partition('://')
@@ -112,7 +121,7 @@ def valid_origin(raw):
 
 def valid_cors_origins(value):
     """Mirrors `parse_cors_origins`: `none`, or comma-separated origins with at least one entry."""
-    if value.strip().lower() == 'none':
+    if ascii_lower(value.strip()) == 'none':
         return True
     entries = [e.strip() for e in value.split(',') if e.strip()]
     return bool(entries) and all(valid_origin(e) for e in entries)

@@ -39,9 +39,13 @@ storage = { path = "../../crates/storage" }
 # P16.17: the operator CA file (`TOWHOM_MAIL_CA_FILE`) is parsed as PEM and each certificate checked as a trust anchor
 # with the rustls already in the graph (Apache-2.0 / MIT / ISC).
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# P16.20: each operator CA certificate's basic constraints and key usage are read so a leaf (`CA:FALSE`) is refused
+# at start instead of failing every handshake (MIT / Apache-2.0; already in the lockfile).
+x509-parser = { version = "0.18.1", default-features = false }
 # TLS to PostgreSQL per the URL's `sslmode`, the same stack as the API process (P8.22).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+# P17.15: the operator scrape listener (`metrics::serve`) is a minimal HTTP/1.1 responder on a tokio socket.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
@@ -49,6 +53,17 @@ base64 = "0.22.1"
 events = { path = "../../crates/events" }
 service = { path = "../../crates/service", features = ["harness"] }
 storage = { path = "../../crates/storage", features = ["harness"] }
+# P17.13: the change → classified bench (`tests/load/classified.rs`) provisions a throwaway Stalwart with a
+# certificate generated per run and prints its record as JSON; the admin calls use plain tokio sockets.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
+
+# P17.13: the provider change → classified bench lives in the repository's `tests/load`
+# (docs/benchmarks/load-and-chaos.md).
+[[test]]
+name = "load_classified"
+path = "../../../tests/load/classified.rs"
 
 [lints]
 workspace = true

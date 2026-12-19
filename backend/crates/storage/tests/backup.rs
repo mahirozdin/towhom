@@ -12,7 +12,12 @@
 //!   truncated or appended byte, a non-empty target (left untouched), a backup by a role under forced RLS, a
 //!   restore by a non-superuser; a failed restore leaves the target empty;
 //! * P17.04: a deletion request made after the backup is carried over by the replay set (a restore never loses
-//!   an erase the user asked for), a restored open request takes the newer state, and `verify` reports a lost one.
+//!   an erase the user asked for), a restored open request takes the newer state, and `verify` reports a lost one;
+//!   P17.17: also for a user the backup holds without any membership row;
+//! * P17 review r1: a consent choice made after the backup (a telemetry withdrawal) is carried over by the replay
+//!   set with its time and idempotency digest, so a restore never re-enables a withdrawn consent; `verify` reports
+//!   a lost one; P17 review r2: a consent record the account erase deleted after an older replay set does not
+//!   come back when a newer replay set no longer lists it, and `verify` reports one that did.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,6 +45,10 @@ const NEW_JOB: &str = "01900000-0000-7000-8000-0000001b0005";
 const NEW_TEAM_ORG: &str = "01900000-0000-7000-8000-0000001b0006";
 const TEAM_JOB_A: &str = "01900000-0000-7000-8000-0000001b0007";
 const TEAM_JOB_B: &str = "01900000-0000-7000-8000-0000001b0008";
+const USER_C: &str = "01900000-0000-7000-8000-0000001b000c";
+const TEAM_JOB_C: &str = "01900000-0000-7000-8000-0000001b000d";
+const GRANT_CONSENT: &str = "01900000-0000-7000-8000-0000001b00e1";
+const WITHDRAW_CONSENT: &str = "01900000-0000-7000-8000-0000001b00e2";
 
 async fn seeded(server: &TestServer) -> PgPool {
     let seeds =
@@ -490,6 +499,178 @@ async fn deletion_requests_survive_a_restore() {
     );
 }
 
+/// P17 review r1: a member opts in to telemetry, a full backup is taken, then the member withdraws and a newer
+/// replay set is exported. The restore must not bring the grant back without the withdrawal: the replay set carries
+/// every consent record and the restore inserts the ones it lacks (original ID, time and idempotency digest).
+#[tokio::test]
+async fn a_consent_withdrawn_after_the_backup_stays_withdrawn() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status,
+                                          recorded_at, idempotency_digest)
+             VALUES ('{GRANT_CONSENT}', '{PERSONAL_ORG}', '{USER_A}', 'product_telemetry', 'product-telemetry/1',
+                     'granted', now() - interval '1 hour', decode(repeat('a1', 32), 'hex'))"
+        )))
+        .await
+        .expect("opt in");
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status,
+                                          idempotency_digest)
+             VALUES ('{WITHDRAW_CONSENT}', '{PERSONAL_ORG}', '{USER_A}', 'product_telemetry',
+                     'product-telemetry/1', 'withdrawn', decode(repeat('b2', 32), 'hex'))"
+        )))
+        .await
+        .expect("withdraw");
+    let replay =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+    let newest = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+                "SELECT status FROM consent_records
+                  WHERE organization_id = '{PERSONAL_ORG}' AND user_id = '{USER_A}' AND purpose = 'product_telemetry'
+                  ORDER BY recorded_at DESC, id DESC LIMIT 1"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("newest consent")
+        }
+    };
+
+    // Without the replay set the grant is back, and verify says the withdrawal is lost.
+    let bare = server.fresh_db().await.expect("bare");
+    backup::restore(&bare, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    assert_eq!(newest(&bare).await, "granted");
+    let failures = backup::verify(&bare, &replay).await.expect("verify");
+    assert!(
+        failures.iter().any(|f| f.starts_with("consent_records:")),
+        "verify catches a lost consent record: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert_eq!(report.consents_restored, 1, "{report}");
+    assert_eq!(
+        newest(&restored).await,
+        "withdrawn",
+        "the withdrawal is not lost"
+    );
+    let row = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+                "SELECT x::text FROM consent_records x WHERE id = '{WITHDRAW_CONSENT}'"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("withdrawal row")
+        }
+    };
+    assert_eq!(
+        row(&restored).await,
+        row(&source).await,
+        "the same record: time and idempotency digest included"
+    );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
+/// P17 review r2: a member opts in after the backup (captured by one replay set), then erases the account (the
+/// erase deletes their consent records; a second replay set). A restore with both replay sets must not bring the
+/// erased consent back: every replay set lists every consent record, so a restored record it no longer lists is
+/// deleted, and `verify` reports such a record when it is back.
+#[tokio::test]
+async fn a_consent_erased_after_a_replay_set_does_not_come_back() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status)
+             VALUES ('{GRANT_CONSENT}', '{PERSONAL_ORG}', '{USER_A}', 'product_telemetry', 'product-telemetry/1',
+                     'granted')"
+        )))
+        .await
+        .expect("opt in");
+    let granted =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+    // The erase's last step: the user's consent records go, the user becomes a tombstone.
+    source
+        .execute(AssertSqlSafe(format!(
+            "DELETE FROM consent_records WHERE user_id = '{USER_A}';
+             UPDATE users SET status = 'deleting', deleted_at = now() WHERE id = '{USER_A}'"
+        )))
+        .await
+        .expect("erase");
+    let erased =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+    let consents_of_a = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+                "SELECT count(*) FROM consent_records WHERE user_id = '{USER_A}'"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("consents of the erased user")
+        }
+    };
+    assert_eq!(consents_of_a(&source).await, 0);
+
+    // Only the older replay set: the grant is back, and verify against the newer one says so.
+    let partial = server.fresh_db().await.expect("partial");
+    backup::restore(
+        &partial,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&granted),
+    )
+    .await
+    .expect("restore with the older replay set");
+    assert!(consents_of_a(&partial).await > 0);
+    let failures = backup::verify(&partial, &erased).await.expect("verify");
+    assert!(
+        failures.iter().any(|f| f.starts_with("consent_records:")),
+        "verify catches an erased consent record that came back: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    backup::restore(&restored, &key, file.as_slice(), &[granted, erased.clone()])
+        .await
+        .expect("restore with both replay sets");
+    assert_eq!(
+        consents_of_a(&restored).await,
+        0,
+        "an erased consent record does not come back"
+    );
+    assert_eq!(
+        fingerprint(&restored).await.get("consent_records"),
+        fingerprint(&source).await.get("consent_records"),
+        "every other consent record is kept"
+    );
+    assert_eq!(
+        backup::verify(&restored, &erased).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
 /// P17 review r1: a user who asks for deletion in the context of an organization created after the backup still
 /// exists after the restore, but that organization does not. The erase request must not be dropped with it: it is
 /// carried into an organization the restored user belongs to (their personal organization first, else their oldest
@@ -655,6 +836,112 @@ async fn a_deletion_request_of_a_user_without_a_live_membership_is_not_lost() {
         )
         .await,
         "the request is carried into the organization of the removed membership"
+    );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
+/// P17 review r2 (P17.17): a user the backup holds with no membership row at all, who after the backup joins a new
+/// company and asks for deletion there. Nothing in the restore links the user to an organization, so the request is
+/// kept in a tombstoned placeholder of its own organization (same ID, `deleting`, no members): the erase runner
+/// still claims and completes it, and `verify` counts it as lost when it is missing.
+#[tokio::test]
+async fn a_deletion_request_of_a_user_without_any_membership_is_not_lost() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO users (id, identity_issuer, identity_subject) VALUES
+                 ('{USER_C}', 'https://id.example.test', 'seed-user-without-membership')"
+        )))
+        .await
+        .expect("a user without a membership before the backup");
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO organizations (id, kind, name, data_region) VALUES ('{NEW_TEAM_ORG}', 'company', 'New', 'eu');
+             INSERT INTO memberships (id, organization_id, user_id, role) VALUES
+                 ('01900000-0000-7000-8000-0000001b000b', '{NEW_TEAM_ORG}', '{USER_C}', 'owner');
+             INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, requested_at)
+             VALUES ('{TEAM_JOB_C}', '{NEW_TEAM_ORG}', '{USER_C}', 'user', '{USER_C}', now() - interval '4 days');"
+        )))
+        .await
+        .expect("new company and request after the backup");
+    let replay =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+
+    let bare = server.fresh_db().await.expect("bare");
+    backup::restore(&bare, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    let failures = backup::verify(&bare, &replay).await.expect("verify");
+    assert!(
+        failures
+            .iter()
+            .any(|f| f == "deletion_jobs: 1 deletion requests are lost"),
+        "verify counts the request of a user without any membership as lost: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM memberships WHERE user_id = '{USER_C}'")
+        )
+        .await,
+        "the restore holds no membership of the user"
+    );
+    assert_eq!(report.requests_restored, 1, "{report}");
+    assert!(
+        exists(
+            &restored,
+            &format!(
+                "SELECT 1 FROM deletion_jobs WHERE id = '{TEAM_JOB_C}' AND state = 'requested'
+                    AND organization_id = '{NEW_TEAM_ORG}' AND requested_by = '{USER_C}'
+                    AND target_kind = 'user' AND target_id = '{USER_C}'"
+            )
+        )
+        .await,
+        "the request is kept in its own organization"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!(
+                "SELECT 1 FROM organizations WHERE id = '{NEW_TEAM_ORG}' AND status = 'deleting'
+                    AND deleted_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = '{NEW_TEAM_ORG}')"
+            )
+        )
+        .await,
+        "that organization is only a tombstoned placeholder without members"
+    );
+    let at = format!("SELECT requested_at::text FROM deletion_jobs WHERE id = '{TEAM_JOB_C}'");
+    let (before, after): (String, String) = (
+        sqlx::query_scalar(AssertSqlSafe(at.clone()))
+            .fetch_one(&source)
+            .await
+            .expect("source requested_at"),
+        sqlx::query_scalar(AssertSqlSafe(at))
+            .fetch_one(&restored)
+            .await
+            .expect("restored requested_at"),
+    );
+    assert_eq!(
+        before, after,
+        "the deadline keeps counting from the original request"
     );
     assert_eq!(
         backup::verify(&restored, &replay).await.expect("verify"),

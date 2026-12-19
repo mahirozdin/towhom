@@ -15,6 +15,8 @@
 //   * P8.35: a session that never learned its organization (`GET /v1/me` failed: offline after a reload) still wipes on
 //     sign-out: every persistent profile this device recorded for the server (its stored keys) is opened and deleted;
 //     a "public computer" session never records a profile and never wipes the persistent ones.
+//   * P8.36: that same sign-out also wipes every persistent profile no record names (one opened before the record
+//     existed: keys dropped, file deleted); a recorded profile of another server stays.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +30,7 @@ import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
-import { type LocalProfile, profileKey } from '../src/store/profile';
+import { type LocalProfile, profileDbFile, profileKey } from '../src/store/profile';
 import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { account, memDb, wrapDb } from './store-support';
@@ -43,21 +45,36 @@ const ACC2 = '01900000-0000-7000-8000-00000000acc2';
 const DRAFT = '01900000-0000-7000-8000-0000000de0a1';
 const DRAFT2 = '01900000-0000-7000-8000-0000000de0a2';
 
-/** A store Worker (host ↔ client) over one in-memory database; records every open and close. */
+/** A store Worker (host ↔ client) over in-memory databases, one per profile file; records every open and close. */
 async function storeDevice() {
-  const db = await memDb();
   // jsdom swaps the global typed-array constructors, so the store's byte values (Node's TextEncoder and WebCrypto)
   // fail SQLite WASM's bind type check; re-wrap them in the current realm's Uint8Array (test plumbing only, as in
   // sync-health-ui.test.tsx).
   const fix = (bind: unknown) => (Array.isArray(bind)
     ? bind.map((v) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v)) : bind);
-  const file = wrapDb(db, {
-    close: () => undefined,
-    exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? db.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : db.exec(sql))) as never,
-  });
+  const fresh = async () => {
+    const db = await memDb();
+    return wrapDb(db, {
+      close: () => undefined,
+      exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? db.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : db.exec(sql))) as never,
+    });
+  };
   const keys = new MemoryKeyStore();
   const deleted: string[] = [];
-  const host = createStoreHost({ openDb: async () => file, deleteDb: async (f) => void deleted.push(f), keyStore: keys, memoryKeyStore: () => new MemoryKeyStore() });
+  // Persistent files survive close until deleted (a fake OPFS, P8.36 lists them).
+  const files = new Map<string, Awaited<ReturnType<typeof fresh>>>();
+  const host = createStoreHost({
+    openDb: async (f, persistent) => {
+      if (!persistent) return fresh();
+      let db = files.get(f);
+      if (!db) files.set(f, (db = await fresh()));
+      return db;
+    },
+    deleteDb: async (f) => void (files.delete(f), deleted.push(f)),
+    listDbs: async () => [...files.keys()],
+    keyStore: keys,
+    memoryKeyStore: () => new MemoryKeyStore(),
+  });
   const listeners: ((e: MessageEvent) => void)[] = [];
   const port: StorePort = {
     postMessage: (req: StoreRequest) => void host(req).then((res) => listeners.forEach((l) => l({ data: res } as MessageEvent))),
@@ -79,6 +96,7 @@ async function storeDevice() {
       log.push(`signOut ${mode ?? 'delete'}`);
       return client.signOut(mode);
     },
+    wipeProfiles: (keep: string[]) => client.wipeProfiles(keep),
   } as unknown as MailRuntimeStore;
   return { client, store, log, keys, deleted };
 }
@@ -444,6 +462,106 @@ describe('sign-out of a session that never learned its organization (P8.35)', ()
     });
     throwing.remember({ instanceId: SERVER, organizationId: ORG });
     expect(throwing.organizations(SERVER)).toEqual([]);
+  });
+});
+
+describe('offline sign-out and profiles opened before the record existed (P8.36)', () => {
+  const OTHER: LocalProfile = { instanceId: 'https://other.example.net', organizationId: ORG };
+  const PRE: LocalProfile = { instanceId: SERVER, organizationId: ORG };
+
+  /**
+   * A build without the record (before P8.35) opened PRE and cached mail; nothing names it in the record. With
+   * `queued`, it also queued a Send that never left the device (P8 review r1: such a profile is kept, it may be another
+   * server's and the draft exists nowhere else).
+   */
+  async function preRecordProfile(dev: Awaited<ReturnType<typeof storeDevice>>, queued = false) {
+    await dev.client.open(PRE, { persistent: true });
+    await dev.client.call('upsertAccount', account(ACC));
+    if (queued) await queueSend(dev.client, DRAFT, ACC);
+    await dev.client.close();
+    dev.log.length = 0;
+  }
+
+  beforeEach(() => localStorage.clear());
+
+  it('wipes the unrecorded profile by its file: keys dropped, file deleted; a recorded profile of another server stays', async () => {
+    const dev = await storeDevice();
+    await preRecordProfile(dev);
+    const profiles = knownProfiles(localStorage);
+    profiles.remember(OTHER);
+    await dev.client.open(OTHER, { persistent: true });
+    await dev.client.close();
+    expect(profiles.organizations(SERVER)).toEqual([]);
+
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    expect(running.organizationId).toBeNull();
+    running.stop('signOut');
+    await running.closed;
+
+    const [pre, other] = [await profileKey(PRE), await profileKey(OTHER)];
+    expect(dev.deleted).toEqual([profileDbFile(pre)]);
+    expect(await dev.keys.load(pre)).toBeNull();
+    expect(await dev.keys.load(other)).not.toBeNull();
+    expect(profiles.organizations(OTHER.instanceId)).toEqual([ORG]);
+  });
+
+  it('a recorded profile of this server is wiped as before and the unrecorded one too, each once', async () => {
+    const dev = await storeDevice();
+    await preRecordProfile(dev);
+    const ORG2 = '01900000-0000-7000-8000-00000000a002';
+    const REC: LocalProfile = { instanceId: SERVER, organizationId: ORG2 };
+    const profiles = knownProfiles(localStorage);
+    profiles.remember(REC);
+    await dev.client.open(REC, { persistent: true });
+    await dev.client.close();
+    dev.log.length = 0;
+
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    running.stop('signOut');
+    await running.closed;
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG2} persistent`, 'signOut delete']);
+    expect([...dev.deleted].sort()).toEqual([profileDbFile(await profileKey(REC)), profileDbFile(await profileKey(PRE))].sort());
+    expect(await dev.keys.load(await profileKey(PRE))).toBeNull();
+    expect(await dev.keys.load(await profileKey(REC))).toBeNull();
+    expect(profiles.organizations(SERVER)).toEqual([]);
+  });
+
+  it('keeps an unrecorded profile whose queued Send has not left the device (P8 review r1)', async () => {
+    const dev = await storeDevice();
+    await preRecordProfile(dev, true);
+    const profiles = knownProfiles(localStorage);
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    expect(running.organizationId).toBeNull();
+    running.stop('signOut');
+    await running.closed;
+
+    const pre = await profileKey(PRE);
+    expect(dev.deleted).toEqual([]);
+    expect(await dev.keys.load(pre)).not.toBeNull();
+    expect((await dev.client.open(PRE, { persistent: true })).outcome).toBe('reused');
+    expect(await dev.client.call('getDraft', DRAFT)).toMatchObject({ status: 'pending_send' });
+  });
+
+  it('a "public computer" offline sign-out leaves the unrecorded persistent profile alone', async () => {
+    const dev = await storeDevice();
+    await preRecordProfile(dev);
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: true, profiles: knownProfiles(localStorage), timers: noTimers });
+    await settle();
+    running.stop('signOut');
+    await running.closed;
+    expect(dev.deleted).toEqual([]);
+    expect(await dev.keys.load(await profileKey(PRE))).not.toBeNull();
   });
 });
 

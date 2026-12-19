@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-13 — P12.09 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-19 — P16.22 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -122,6 +122,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0025](docs/adr/0025-smart-group-follows-taxonomy-v1.md) | The Smart box group follows the decision model's taxonomy v1 | Accepted |
 | [0026](docs/adr/0026-membership-invitations-by-product-user-id.md) | Membership invitations by product user ID | Accepted |
 | [0027](docs/adr/0027-from-aliases-store-and-verification.md) | From aliases: JMAP identities live, IMAP/SMTP aliases verified once | Accepted |
+| [0028](docs/adr/0028-message-envelopes-transient-fetch.md) | Message envelopes fetched transiently through the backend, sealed on the client | Accepted |
 
 ## Deferred decisions
 

@@ -78,8 +78,8 @@ async function openMessageWith(page: Page, text: string): Promise<void> {
 
 /**
  * Reads the seeded message and sends one to the same mailbox; it must come back into the INBOX through Stalwart and
- * open with its body. Rows are found by count and body, not by sender or subject: the shipped app has no production
- * source for message envelopes yet (TODO P16.22), so every synced row shows "(unknown sender)" / "(no subject)".
+ * open with its body. P16.22 (ADR-0028): both rows show their real subject, filled by the production envelope source
+ * (POST /v1/accounts/{id}/envelopes after each sync), never "(no subject)".
  */
 async function readAndSend(page: Page, surface: 'web' | 'electron', before: number): Promise<void> {
   // the provider's own INBOX (the computed views sort by the decision model; the folder lists everything)
@@ -88,6 +88,7 @@ async function readAndSend(page: Page, surface: 'web' | 'electron', before: numb
   await inbox.click();
   const rows = page.locator('.inbox-row');
   await expect(rows).toHaveCount(before, { timeout: 120_000 });
+  await expect(rows.filter({ hasText: SEED_SUBJECT })).toHaveCount(1, { timeout: 120_000 });
   await openMessageWith(page, `ilk mesaj: ${TOKEN}`);
 
   const subject = `Self-host ${surface} ${TOKEN}`;
@@ -103,6 +104,7 @@ async function readAndSend(page: Page, surface: 'web' | 'electron', before: numb
   if (await confirm.count()) await confirm.click();
   // SMTP submission → the mailbox → the worker's sync → the client's change feed
   await expect(rows).toHaveCount(before + 1, { timeout: 180_000 });
+  await expect(rows.filter({ hasText: subject })).toHaveCount(1, { timeout: 120_000 });
   await openMessageWith(page, marker);
   console.log(`selfhost ${surface}: read the seeded message and sent "${subject}", which came back into the INBOX and opened`);
 }

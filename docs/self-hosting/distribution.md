@@ -35,9 +35,10 @@
   web app registers the worker on start; install precaches the build into `towhom-shell-<version>` and activates at
   once, activate drops earlier versions. Hashed files come from the cache; a page load goes to the network first (a
   new release still takes effect on the next load) and starts from the cached shell only when the network fails or
-  the server answers 5xx. The backend's paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`, the same set the
-  backend never serves from the bundle), other origins, writes and anything outside the build pass through and are
-  never stored, so a page load of a backend path shows the server's real error (P16.15). The dev server's worker has
+  the server answers 5xx. The backend's paths (`/v1`, `/mcp`, `/oauth`, `/api`, `/health`, `/.well-known/`, the
+  same set the backend never serves from the bundle), other origins, writes and anything outside the build pass
+  through and are never stored, so a page load of a backend path shows the server's real error (P16.15; `/oauth`,
+  the MCP OAuth endpoints, P16.18). The dev server's worker has
   no manifest and caches nothing.
 
 ## Desktop targets

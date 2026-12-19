@@ -57,7 +57,7 @@ import {
 import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
-import { PageReloadRequired, connectToServer } from '../session/connect';
+import { PageReloadRequired, connectToServer, keepBackend } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
 import {
@@ -195,6 +195,9 @@ export function App({
       return null;
     }
   });
+  // P16.26: the reloaded page checks that address by itself once; the first check consumes it. The form remounts
+  // later (a sign-in callback error keys it), and a remounted form must not check again and replace that error.
+  const [resumeCheck, setResumeCheck] = useState(() => resumeAddress !== null);
   useEffect(() => {
     try {
       pending?.removeItem(CONNECT_RESUME_KEY);
@@ -204,6 +207,7 @@ export function App({
   }, [pending]);
   const connect = useCallback(
     async (input: string) => {
+      setResumeCheck(false);
       try {
         return await connectToServer(input, {
           store: addresses,
@@ -417,10 +421,12 @@ export function App({
     void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
   }, [surface, api]);
   // P12.13: Settings' server switch remembers the verified address, signs out here and starts sign-in there.
-  const switchServer = useCallback((server: ServerIdentity) => {
+  const switchServer = useCallback(async (server: ServerIdentity) => {
+    // P16 review r2: the surface keeps the new server's origin (Electron: the page CSP across restarts). P16.28: when
+    // it cannot, the switch fails (ServerNotRemembered) before anything is saved or anyone is signed out.
+    const origin = server.address.kind === 'custom' ? server.endpoint.origin : null;
+    await keepBackend((o) => surface.rememberBackend(o), origin);
     addresses.save(server.address);
-    // P16 review r2: the surface keeps the saved server's origin (Electron: the page CSP across restarts)
-    void surface.rememberBackend(server.address.kind === 'custom' ? server.endpoint.origin : null).catch(() => undefined);
     signOut();
     startSignIn(server, { publicComputer });
   }, [addresses, signOut, startSignIn, publicComputer, surface]);
@@ -518,7 +524,7 @@ export function App({
             signedIn={signedIn?.server ?? null}
             signInError={signInError}
             initialAddress={resumeAddress ?? addressText(addresses.load())}
-            autoConnect={resumeAddress !== null}
+            autoConnect={resumeCheck}
             connect={connect}
             security={security}
             approvals={approvals}

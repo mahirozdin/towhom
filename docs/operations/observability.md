@@ -1,19 +1,20 @@
 # Observability and operations
 
-> Last updated: 2026-12-18 — P17.06, P17.04, P5.09, P16.02
+> Last updated: 2026-12-19 — P17.15, P17.06, P17.04, P5.09, P16.02
 > Source: blueprint §18.3 · Owner of: telemetry, metrics, health/alerting, backup drills, status page and disclosure policy for running ToWhom
 
 ## Telemetry
 
 OpenTelemetry-compatible redacted metrics and traces with hashed tenant identifiers only where needed.
 
-Status (P17.06): the catalogue, the allowlists, the kill switch and the configuration below are implemented and
-tested as a library ([`domain::metrics`](../../backend/crates/domain/src/metrics.rs),
+Status (P17.15): the catalogue, the allowlists, the kill switch and the configuration below are a library
+([`domain::metrics`](../../backend/crates/domain/src/metrics.rs),
 [`domain::telemetry`](../../backend/crates/domain/src/telemetry.rs),
-[`domain::cost_guard`](../../backend/crates/domain/src/cost_guard.rs)) and as checked configuration
-(`infra/observability/`, `npm run ops:check`). Recording in the API and worker, the scrape endpoint, the telemetry
-ingestion endpoint with the client opt-in setting, and the kill-switch check before a managed reservation are
-TODO P17.15; until then nothing is exported.
+[`domain::cost_guard`](../../backend/crates/domain/src/cost_guard.rs)), checked configuration
+(`infra/observability/`, `npm run ops:check`) and wired into the API and the worker
+([`service::observability`](../../backend/crates/service/src/observability.rs),
+[`worker::metrics`](../../backend/bin/worker/src/metrics.rs)); see [Wiring](#wiring). Not recorded yet:
+`towhom.credits.reservations_stuck` (no producer; the alert stays silent).
 
 <sub>Blueprint §18.3</sub>
 
@@ -69,6 +70,35 @@ The catalogue is closed: `domain::metrics::Metric` (instrument, unit, labels), m
 
 <sub>Blueprint §18.3</sub>
 
+## Wiring
+
+One shared `Recorder` per process (a refused write — label or series cap — is counted, never fails the caller).
+
+- **Tenant hash:** HMAC-SHA256 of the organization ID with the environment's key (`tenant_hash_key_ref`), first
+  8 bytes. The API and worker read it from `TOWHOM_TENANT_HASH_KEY_FILE` (≥ 32 bytes); without it a random
+  per-process key is used, so hashes never correlate across restarts or environments.
+- **API producers:** every error response (`towhom.errors` by code, DB lock and deadlock SQLSTATEs as
+  `towhom.db.lock_waits`, refused tokens and scopes as `towhom.security.anomalies`), quota refusals
+  (`towhom.quota.exhausted`, hashed tenant), AI requests and their credits, webhook retries/dead letters, push
+  deliveries by channel and outcome.
+- **Worker producers:** provider connections and reconnects by preset, sync lag and cursor resets, queue age/depth
+  (`towhom_queue_stats`, a SECURITY DEFINER aggregate across tenants, read each tick), decision latency and
+  abstains, rate-limited calls, per-account errors.
+- **Scrape:** `GET /v1/operator/metrics` (OpenMetrics) answers only the operator bearer token
+  (`TOWHOM_OPERATOR_TOKEN_FILE`, ≥ 32 characters, compared in constant time); with no token configured the
+  operator routes are 404. The worker serves the same export on `TOWHOM_WORKER_METRICS_LISTEN` (needs the token).
+  Every export passes `scan_export`; a seeded run with canaries is the acceptance test
+  (`backend/crates/server-api/tests/observability.rs`).
+- **Kill switches:** every managed reservation (`ai.request`, `ai.search`) checks `CostGuard` first; a trip answers
+  `ai_unavailable` and reserves nothing; BYOK is never checked. Limits come from `TOWHOM_AI_COST_LIMITS`
+  (`organization_per_hour`, `deployment_per_hour`, `spike_factor`, `spike_floor`, `baseline_hours`, all required).
+  `GET`/`POST /v1/operator/ai/kill-switches` list, kill and reset. State is per API process: with several
+  processes the operator changes each one.
+- **Telemetry:** `GET`/`PUT /v1/telemetry/consent` (default off, audited) and `POST /v1/telemetry/events`
+  through `domain::telemetry::accept`; an accepted event is only counted (`towhom.telemetry.events`). With
+  `TOWHOM_TELEMETRY=none` (default; development, staging, self-hosted) the events endpoint is 404. The client's
+  opt-in switch is in Settings → Privacy (EN+TR, default off).
+
 ## Health, runbooks and alerts
 
 - Health/readiness endpoints.
@@ -110,7 +140,7 @@ Consent and privacy rules are owned by [privacy](../security/privacy-compliance.
 and trips a latched switch when one organization exceeds its hourly cap (that organization stops), the deployment
 exceeds its hourly cap or spikes above `spike_factor` × the trailing hourly average and above `spike_floor`
 (every organization stops), or an operator kills it. A tripped switch stays tripped until an operator resets it —
-a runaway loop never resumes by itself at the next hour. State is exported as `towhom.ai.kill_switch` and pages
+a runaway loop never resumes by itself at the next hour (operator endpoints: [Wiring](#wiring)). State is exported as `towhom.ai.kill_switch` and pages
 (`ai_cost_kill_switch`; runbook [AI cost kill switch](runbooks.md#ai-cost-kill-switch)). The limits are operator
 configuration with no built-in amounts.
 

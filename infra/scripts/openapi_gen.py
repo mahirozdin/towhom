@@ -28,7 +28,9 @@ the `Location`). P8.15 adds binary downloads: a GET whose only 2xx response is `
 served type and disposition; Rust: `<op>_decode` returns the body bytes). P12.19 adds binary uploads: a POST whose
 required request body is `application/octet-stream` with a `{type: string, format: binary}` schema (TypeScript: the
 `body` option is a `Blob | ArrayBuffer | Uint8Array` sent as is; Rust: `<op>_request` takes `body: &[u8]` and the
-`Request` carries it in `bytes`).
+`Request` carries it in `bytes`). P17.15 adds one text download: a GET whose only 2xx response is
+`application/openmetrics-text` with a `{type: string}` schema (the operator metrics scrape) is generated like a binary
+download (TypeScript `BinaryResponse`, Rust bytes).
 Requires PyYAML.
 """
 import os
@@ -65,12 +67,21 @@ BODY_METHODS = ('post', 'put', 'patch')
 REDIRECT = 302
 # P8.15: the one non-JSON body — a GET download answered as `application/octet-stream`.
 BINARY = 'application/octet-stream'
+# P17.15: the one text download — the operator scrape answered as OpenMetrics text.
+OPENMETRICS = 'application/openmetrics-text'
 
 
 def binary_content(response):
     content = (response or {}).get('content') or {}
     return (set(content) == {BINARY}
             and (content[BINARY] or {}).get('schema') == {'type': 'string', 'format': 'binary'})
+
+
+def download_content(response):
+    """A raw 2xx download: a binary body (P8.15) or the OpenMetrics text of the operator scrape (P17.15)."""
+    content = (response or {}).get('content') or {}
+    return binary_content(response) or (set(content) == {OPENMETRICS}
+                                        and (content[OPENMETRICS] or {}).get('schema') == {'type': 'string'})
 RUST_KEYWORDS = {'type', 'match', 'ref', 'move', 'fn', 'impl', 'mod', 'use', 'self', 'super', 'crate', 'struct',
                  'enum', 'trait', 'where', 'loop', 'async', 'await', 'dyn', 'static', 'const', 'in', 'for'}
 
@@ -292,10 +303,10 @@ def lint(spec):
                     problems.append(f'{where}: the 302 response carries a Location header and no content')
             elif len(ok) != 1:
                 problems.append(f'{where}: exactly one 2xx response is supported')
-            elif BINARY in (rs[ok[0]].get('content') or {}):
-                if method != 'get' or not binary_content(rs[ok[0]]):
-                    problems.append(f'{where}: a binary response is a GET whose only content is {BINARY} with '
-                                    f'schema {{type: string, format: binary}}')
+            elif {BINARY, OPENMETRICS} & set(rs[ok[0]].get('content') or {}):
+                if method != 'get' or not download_content(rs[ok[0]]):
+                    problems.append(f'{where}: a binary response is a GET whose only content is {BINARY} with schema '
+                                    f'{{type: string, format: binary}} or {OPENMETRICS} with {{type: string}}')
             else:
                 sch = ((rs[ok[0]].get('content') or {}).get('application/json') or {}).get('schema') or {}
                 if ref_name(sch.get('$ref'), 'schemas') not in schemas:
@@ -363,7 +374,7 @@ def operations(spec):
         for method, op in item.items():
             redirect = str(REDIRECT) in {str(k) for k in op['responses']}
             ok = None if redirect else next(k for k in op['responses'] if str(k).startswith('2'))
-            binary = not redirect and binary_content(op['responses'][ok])
+            binary = not redirect and download_content(op['responses'][ok])
             ref = None if redirect or binary else op['responses'][ok]['content']['application/json']['schema']['$ref']
             allp = [comp['parameters'][ref_name(p['$ref'], 'parameters')] for p in op.get('parameters') or []]
             ordered = [p for p in allp if p.get('required')] + [p for p in allp if not p.get('required')]

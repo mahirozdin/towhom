@@ -233,6 +233,7 @@ impl Service {
             ) => AuditOutcome::Denied,
             Err(_) => AuditOutcome::Failed,
         };
+        self.observability.record_ai_result("ai.search", &result);
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,
@@ -436,11 +437,16 @@ impl Service {
             .unwrap_or_else(|| Arc::new(ModelRegistry::new()));
         // The run outlives a dropped request: dropping `alive` cancels it, and it still settles.
         let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        // P17.15: every managed reservation passes the cost kill switch first; captures are counted.
+        let ledger = crate::observability::GuardedLedger::new(
+            config.ledger.clone(),
+            self.observability.clone(),
+        );
         let task = tokio::spawn(async move {
             let cancel = async move {
                 let _ = gone.await;
             };
-            gateway::run(&registry, &policy, config.ledger.as_ref(), &run, cancel).await
+            gateway::run(&registry, &policy, &ledger, &run, cancel).await
         });
         let joined = task.await;
         drop(alive);

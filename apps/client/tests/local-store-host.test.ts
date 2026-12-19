@@ -5,6 +5,7 @@
 // P12.07 / ADR-0022: a session's store opens through `openSessionStore`, so a "public computer" session (threat model
 // "shared browser": no persistent cache) opens in memory with memory keys and leaves nothing behind; no production
 // code opens the store any other way.
+// P8.36: `wipeProfiles(keep)` crypto-erases and deletes every persistent profile database not kept (by file name only).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +42,8 @@ function setup() {
       files.delete(file);
       deleted.push(file);
     },
+    // The pool also holds files that are not profile databases (a journal left by a crash, a foreign name).
+    listDbs: async () => [...files.keys(), '/p-0123.sqlite3-journal', 'notes.txt'],
     keyStore,
     memoryKeyStore: () => new MemoryKeyStore(),
   });
@@ -122,6 +125,69 @@ describe('local store Worker protocol (P6.01)', () => {
     expect(files.size).toBe(2);
     expect((await client.open(A, { persistent: true })).outcome).toBe('reused');
     expect((await client.call('search', 'kirmizi')).map((h) => h.messageId)).toEqual(['m1']);
+  });
+});
+
+describe('wiping the persistent profiles nobody recorded (P8.36)', () => {
+  it('drops the keys and deletes the file of every profile database not kept; kept ones and other files stay', async () => {
+    const { client, files, deleted, keyStore } = await setup();
+    await client.open(A, { persistent: true });
+    await fill(client);
+    await client.open(B, { persistent: true });
+    await client.close();
+    const [ka, kb] = [await profileKey(A), await profileKey(B)];
+    expect(await client.wipeProfiles([kb])).toEqual([ka]);
+    expect(deleted).toEqual([profileDbFile(ka)]);
+    expect(await keyStore.load(ka)).toBeNull();
+    expect(await keyStore.load(kb)).not.toBeNull();
+    expect([...files.keys()]).toEqual([profileDbFile(kb)]);
+    expect((await client.open(A, { persistent: true })).outcome).toBe('fresh');
+    expect(await client.call('search', 'kirmizi')).toEqual([]);
+  });
+
+  it('closes the open profile first when it is one of the wiped ones', async () => {
+    const { client, deleted } = await setup();
+    await client.open(A, { persistent: true });
+    const ka = await profileKey(A);
+    expect(await client.wipeProfiles([])).toEqual([ka]);
+    expect(deleted).toEqual([profileDbFile(ka)]);
+    await expect(client.call('getCursor', 'acc-1')).rejects.toThrow(/no profile is open/);
+  });
+
+  // P8 review r1: an unrecorded profile may belong to another server and hold a draft or a queued send that exists
+  // only on this device; wiping it would lose the user's work, so such a profile stays (keys and file).
+  it('keeps an unrecorded profile that holds a draft or a queued send that has not left the device', async () => {
+    const { client, files, deleted, keyStore } = await setup();
+    const D = '01900000-0000-7000-8000-0000000de001';
+    await client.open(A, { persistent: true });
+    await fill(client);
+    await client.call('saveDraft', { draftId: D, accountId: 'acc-1', to: ['ayşe@örnek.tr'], cc: [], subject: 'Teklif: çğıöşü', body: 'Çevrimdışı yazıldı' });
+    await client.call('queueSend', D);
+    await client.open(B, { persistent: true });
+    await fill(client);
+    await client.call('saveDraft', { draftId: D, accountId: 'acc-1', to: [], cc: [], subject: '', body: 'yarım' });
+    await client.close();
+    const [ka, kb] = [await profileKey(A), await profileKey(B)];
+    expect(await client.wipeProfiles([])).toEqual([]);
+    expect(deleted).toEqual([]);
+    expect(await keyStore.load(ka)).not.toBeNull();
+    expect(await keyStore.load(kb)).not.toBeNull();
+    expect(files.size).toBe(2);
+    expect((await client.open(A, { persistent: true })).outcome).toBe('reused');
+    expect(await client.call('getDraft', D)).toMatchObject({ status: 'pending_send', subject: 'Teklif: çğıöşü' });
+  });
+
+  it('keeps an unrecorded profile that holds an outbox action not yet applied by the server', async () => {
+    const { client, deleted } = await setup();
+    await client.open(A, { persistent: true });
+    await fill(client);
+    await client.call('enqueueAction', { actionId: '00000000-0000-4000-8000-000000000001', accountId: 'acc-1', kind: 'set_read', value: true, messageIds: ['m1'] });
+    await client.open(B, { persistent: true });
+    await fill(client);
+    await client.close();
+    const kb = await profileKey(B);
+    expect(await client.wipeProfiles([])).toEqual([kb]);
+    expect(deleted).toEqual([profileDbFile(kb)]);
   });
 });
 
