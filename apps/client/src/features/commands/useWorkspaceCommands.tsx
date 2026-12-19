@@ -5,7 +5,8 @@
 //     made in the shortcut dialog is stored at once (only the differences from the defaults).
 //   - Keys: a document keydown listener maps the chord to a command and runs it when the command is available now;
 //     single-key chords stay off while the focus is in a text field, and every key goes to the palette or the shortcut
-//     dialog while one is open.
+//     dialog while one is open; any other open modal dialog (aria-modal, e.g. the reminder picker or the app lock)
+//     keeps every key too, so a shortcut never moves the focus out of its trap (P17.16).
 //   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox; entries carry the
 //     other language's label as a keyword, so either word finds them.
 //   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
@@ -54,6 +55,11 @@ export interface GestureHandlers {
   onClickCapture?(e: MouseEvent<HTMLElement>): void;
 }
 
+/** A modal dialog is open somewhere on the page: it owns the keyboard, the workspace gets no shortcut. */
+function modalOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
+}
+
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
 export function useWorkspaceCommands({ store, config, handlers, accounts, onAccount, onGesture }: CommandContext): { overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null } {
@@ -94,7 +100,7 @@ export function useWorkspaceCommands({ store, config, handlers, accounts, onAcco
   useEffect(() => {
     if (!enabled || overlay !== null) return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || modalOpen()) return;
       const chord = chordFromEvent(e, env.keys);
       if (chord === null) return;
       if (isSingleKey(chord) && isTypingTarget(e.target as HTMLElement | null)) return;

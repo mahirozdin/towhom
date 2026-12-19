@@ -208,6 +208,48 @@ describe('snooze and follow up on a message (UX-09)', () => {
     expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
   });
 
+  it('keeps workspace shortcuts away while the picker is open: / and J leave the focus and the message alone', async () => {
+    // P17.16: with shortcuts on, / used to move the focus to the workspace search behind the modal picker, so its
+    // Tab trap stopped receiving keys. Expected: a modal dialog takes every key; the workspace does nothing.
+    const r = await mount();
+    await r.click('.inbox-row[data-message-id="m2"]');
+    await r.click('[data-action="snooze"]');
+    const dialog = r.picker() as HTMLElement;
+    expect(dialog).not.toBeNull();
+    const first = dialog.querySelector<HTMLElement>('[data-preset="laterToday"]') as HTMLElement;
+    await act(async () => first.focus());
+    const key = async (k: string, code: string, target: Element) => {
+      await act(async () => {
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: k, code, bubbles: true, cancelable: true }));
+      });
+      await settle();
+    };
+    await key('/', 'Slash', first);
+    expect(document.activeElement).toBe(first);
+    await key('j', 'KeyJ', first);
+    await key('e', 'KeyE', first);
+    expect(r.picker()).not.toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(r.f.enqueued).toEqual([]);
+    // A focus that slipped to the page body behind the modal still gives the workspace no key.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await key('/', 'Slash', document.body);
+    expect(document.activeElement?.id).not.toBe('mail-search-text');
+    // Tab still reaches the trap: Shift+Tab from the first stop wraps to the last one inside the dialog.
+    await act(async () => first.focus());
+    await act(async () => {
+      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(first);
+    // Once closed, the shortcuts work again.
+    await r.press('Escape', first);
+    expect(r.picker()).toBeNull();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await key('/', 'Slash', document.body);
+    expect(document.activeElement?.id).toBe('mail-search-text');
+  });
+
   it('follow up with a custom time; a time in the past is refused', async () => {
     const r = await mount();
     await r.click('.inbox-row[data-message-id="m3"]');

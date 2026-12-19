@@ -119,7 +119,8 @@ available now (compose, search, archive / mark read on the open message or selec
 next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
 keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
 keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
-single-key shortcuts never fire in a text field or during IME composition. Remaps are stored on the device
+single-key shortcuts never fire in a text field or during IME composition, and no shortcut fires while a modal
+dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus trap keeps every key. Remaps are stored on the device
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
