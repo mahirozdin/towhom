@@ -10,6 +10,9 @@
 // P16.28: the surface keeps the origin before the address is saved; when it cannot (Electron: server-origin.json not
 // replaced, e.g. a locked file on Windows) the check fails with ServerNotRemembered and nothing is saved, so a restart
 // never finds an address the page CSP does not admit.
+// P16 review r1: keeping the origin and saving the address is one commit, run one at a time per store. A commit
+// that started (the latest check at that moment) always saves once the surface kept its origin, even when a newer
+// check began meanwhile; a newer passing check commits after it. So the saved address is always the last one kept.
 import { createBackendClient } from '../sync/network';
 import { type ServerIdentity, handshake } from './handshake';
 import { type ServerAddressStore, endpointFor, officialBackendAddress, parseServerAddress } from './serverAddress';
@@ -68,6 +71,15 @@ export interface ConnectDeps {
 
 /** Latest remembering check per address store; a check saves only while it is still the latest. */
 const latestCheck = new WeakMap<ServerAddressStore, number>();
+/** The pending keep-and-save commit per address store; commits run in order. */
+const commits = new WeakMap<ServerAddressStore, Promise<unknown>>();
+
+/** Runs `commit` after the store's earlier commits settle; its own outcome is returned. */
+function serialCommit(store: ServerAddressStore, commit: () => Promise<void>): Promise<void> {
+  const run = (commits.get(store) ?? Promise.resolve()).then(commit);
+  commits.set(store, run.catch(() => undefined));
+  return run;
+}
 
 /**
  * Verifies the typed address (empty = official) and remembers it. Throws ServerAddressError, HandshakeError,
@@ -88,10 +100,14 @@ export async function connectToServer(input: string, deps: ConnectDeps): Promise
     const client = createBackendClient(endpoint, deps.fetch ? { fetch: deps.fetch } : {});
     const server = await handshake(address, endpoint, client, deps.signal);
     const latest = () => latestCheck.get(deps.store) === check && deps.store.isLatestCheck(token);
-    if (remember && latest()) {
-      await keepBackend(deps.remembered, origin);
-      // a newer check that started meanwhile tells the surface its own server after this one and saves it
-      if (latest()) deps.store.save(address);
+    if (remember) {
+      await serialCommit(deps.store, async () => {
+        // a newer check began before this commit: it tells the surface its own server, or keeps the saved one
+        if (!latest()) return;
+        await keepBackend(deps.remembered, origin);
+        // the surface keeps this origin now: save it even if a newer check began meanwhile (it commits after)
+        deps.store.save(address);
+      });
     }
     return server;
   } finally {
