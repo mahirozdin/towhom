@@ -75,6 +75,9 @@ services:
       TOWHOM_OIDC_AUTHORIZATION_ENDPOINT: https://localhost:${TOWHOM_E2E_IDP_PORT:?}/authorize
       TOWHOM_OIDC_TOKEN_ENDPOINT: https://idp.towhom.test:8443/token
       TOWHOM_OIDC_JWKS_URI: https://idp.towhom.test:8443/jwks
+      # pinned (P16.24): the test identity provider's callback carries no RFC 9207 `iss`, so an inherited `true`
+      # from the operator's environment must not reach the api
+      TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED: "false"
       TOWHOM_OIDC_REDIRECT_URI: https://localhost:${TOWHOM_HTTPS_PORT:?}/v1/auth/callback
       TOWHOM_OIDC_CA_FILE: /run/towhom-e2e/ca.pem
       TOWHOM_SIGNIN_REDIRECT_URIS: https://localhost:${TOWHOM_HTTPS_PORT:?}/auth/callback towhom://auth/callback

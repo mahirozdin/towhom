@@ -17,7 +17,9 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
 * the teardown never reaches an existing deployment (P16.23): run.sh, driven here with a recording fake `docker`,
   refuses a SELFHOST_PROJECT that is not the smoke's own name (e.g. `towhom`) and a project that already has
   containers, volumes or networks, both before it starts anything and without running `down`; its own fresh
-  project is still torn down with `down -v`.
+  project is still torn down with `down -v`;
+* the overlay pins TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED to `false` (P16.24): the test identity provider's callback
+  carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in.
 """
 
 import base64
@@ -107,6 +109,19 @@ def test_overlay_configures_the_production_services():
     # the product services still publish nothing but the proxy
     for name in ('postgres', 'migrate', 'api', 'worker', 'decision-model'):
         assert not s[name].get('ports'), f'{name} must not publish ports'
+
+
+def test_overlay_pins_the_iss_parameter_flag():
+    # P16.24: the fixture callback has no `iss`; an inherited `true` would make every e2e sign-in fail.
+    with tempfile.TemporaryDirectory() as pki, tempfile.TemporaryDirectory() as secrets:
+        open(os.path.join(pki, 'ca.pem'), 'w').close()
+        for inherited in (None, 'true', 'false', ''):
+            extra = {} if inherited is None else {'TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED': inherited}
+            api = overlay_model(pki, secrets, extra)['services']['api']['environment']
+            assert api.get('TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED') == 'false', (inherited, api.get(
+                'TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED'))
+    idp = open(os.path.join(E2E, 'idp.mjs')).read()
+    assert not re.search(r'searchParams\.set\(\s*[\'"]iss[\'"]', idp), 'idp.mjs now sends iss: revisit the pinned flag'
 
 
 def idp_env(tmp, port):
@@ -303,6 +318,7 @@ def main():
         print('FAIL test_selfhost_e2e: Docker Compose is required (docker compose version failed)')
         sys.exit(1)
     test_overlay_configures_the_production_services()
+    test_overlay_pins_the_iss_parameter_flag()
     test_identity_provider_issues_verifiable_tokens()
     test_smoke_runs_the_e2e_and_the_default_run_skips_it()
     test_teardown_never_deletes_an_existing_deployment()

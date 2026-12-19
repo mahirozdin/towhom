@@ -93,7 +93,8 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 `infra/scripts/test_compose.py` (in `gates:test`) and booted from scratch by `bash infra/compose/boot-test.sh`.
 The fresh self-host e2e (P16.04, step 6 of `verify:smoke`) runs `bash infra/compose/e2e/run.sh`: this compose plus the
 test overlay `infra/compose/e2e/compose.e2e.yaml` (a test OpenID Connect provider and a Stalwart with a test-CA
-certificate, configured only through the settings below: `TOWHOM_OIDC_*` + `TOWHOM_OIDC_CA_FILE`,
+certificate, configured only through the settings below: `TOWHOM_OIDC_*` + `TOWHOM_OIDC_CA_FILE`, with
+`TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` pinned to `false` because the test provider sends no `iss`,
 `TOWHOM_MAIL_CA_FILE`, `TOWHOM_EGRESS_PRIVATE_ALLOW` = the egress subnet, and `TOWHOM_CORS_ORIGINS=app://towhom` set as
 an operator sets it, in the environment `check-config.py` validates and the production compose forwards); the
 official web client and the Electron shell sign in (the first one with the bootstrap code), connect Stalwart, read
