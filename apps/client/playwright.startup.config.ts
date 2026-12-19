@@ -20,7 +20,9 @@ export default defineConfig({
   workers: 1,
   timeout: 1_200_000,
   reporter: 'line',
-  outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results',
+  // Own subdirectory of test-results: Playwright clears outputDir when a run starts, and the release gate
+  // (perf:release --client-results test-results) needs the perf-*.json and startup-*.json of both bench runs.
+  outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results/startup',
   use: { headless: true, trace: 'off' },
   projects: [
     { name: 'chromium', testMatch: BROWSER_SPECS, use: { browserName: 'chromium', launchOptions: chromePath ? { executablePath: chromePath } : {} } },

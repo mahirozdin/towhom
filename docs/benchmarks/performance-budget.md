@@ -120,8 +120,9 @@ and each start-up metric's surfaces with `STARTUP_BUDGET` / `STARTUP_SURFACES` o
 npm run -s perf:release -- --client-results apps/client/test-results --load-log load.log --out perf-report.json
 ```
 
-`apps/client/test-results` then holds `perf-<surface>.json` of the client benches and `startup-<surface>.json` of the
-start-up benches (P17.12; both commands are in the registry). `load.log` is the output of the load command in the
+`apps/client/test-results` then holds `perf-<surface>.json` of the client benches (under `perf/`) and
+`startup-<surface>.json` of the start-up benches (under `startup/`; P17.12; both commands are in the registry). Each
+config writes to its own subdirectory because Playwright clears a run's output directory when it starts. `load.log` is the output of the load command in the
 registry (`LOAD_RECORD` lines): both `load.commands` (`load_api` and, P17.13, `load_classified`) into one log or one `--load-log` each. The gate fails on any client
 verdict that failed (regression, or budget with `PERF_ENFORCE_BUDGET=1`), a missing surface (a start-up record is required for every surface the registry's `startup.surfaces` names, and a
 verdict of each start-up metric on each of its surfaces), a corpus other than

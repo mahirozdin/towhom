@@ -225,6 +225,30 @@ def load_record(build, *, suite='load_api.metadata', metric='metadata-api'):
             'endpoints': [{'endpoint': 'me', 'p95_ms': 4.7}, {'endpoint': 'page', 'p95_ms': 17.4}]}
 
 
+class ClientResultsLayout(unittest.TestCase):
+    """P17 review r1: the release gate reads one --client-results tree holding both the client benches' perf-*.json
+    and the start-up benches' startup-*.json. Playwright clears a run's outputDir when it starts, so the two configs
+    must default to disjoint directories under that tree; otherwise the later run deletes the earlier records."""
+
+    RESULTS = 'test-results'
+
+    def output_dir(self, config):
+        import re
+        with open(os.path.join(ROOT, 'apps', 'client', config), encoding='utf-8') as f:
+            m = re.search(r"outputDir:\s*process\.env\.SMOKE_OUTPUT_DIR\s*\?\?\s*'([^']+)'", f.read())
+        self.assertIsNotNone(m, f'{config}: no default outputDir')
+        return os.path.normpath(m.group(1))
+
+    def test_perf_and_startup_runs_never_clear_each_other(self):
+        perf = self.output_dir('playwright.perf.config.ts')
+        startup = self.output_dir('playwright.startup.config.ts')
+        for d in (perf, startup):
+            self.assertTrue(d.startswith(self.RESULTS + os.sep), f'{d} is not under {self.RESULTS}/ (--client-results)')
+        inside = lambda a, b: a == b or a.startswith(b + os.sep)  # noqa: E731
+        self.assertFalse(inside(perf, startup) or inside(startup, perf),
+                         f'perf outputDir {perf} and start-up outputDir {startup} overlap: one run clears the other')
+
+
 class Release(Fixture):
     def setUp(self):
         super().setUp()
