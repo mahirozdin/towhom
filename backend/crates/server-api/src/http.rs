@@ -3886,11 +3886,11 @@ async fn set_telemetry_consent(
 ) -> Reply<Json<wire::TelemetryConsent>> {
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
-        idempotency_key(&headers)?;
+        let key = idempotency_key(&headers)?;
         let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
         let choice = state
             .service
-            .set_telemetry_consent(&c, body.opted_in)
+            .set_telemetry_consent(&c, body.opted_in, &key)
             .await?;
         Ok::<_, ServiceError>(telemetry_consent(choice))
     };

@@ -670,6 +670,41 @@ async fn telemetry_is_opt_in_allowlisted_and_off_where_not_collected() {
     assert_eq!(r.status, 400);
     assert_eq!(rejected("not_opted_in"), Some(2));
 
+    // P17 review r1: a delayed retry of the earlier opt-in (same Idempotency-Key) replays it and never reverses the
+    // newer withdrawal; the same key with the other choice is a conflict; a retried withdrawal changes nothing.
+    let r = member(&app, opt_in("t-2", true), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let r = member(
+        &app,
+        wire::get_telemetry_consent_request(None, Some(ORG_A)),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        r.json()["opted_in"],
+        false,
+        "the last choice was to withdraw"
+    );
+    let r = member(&app, telemetry("t-9", event.clone()), U_OWNER_A).await;
+    assert_eq!(r.status, 400, "no event after a replayed opt-in");
+    assert_eq!(rejected("not_opted_in"), Some(3));
+    let r = member(&app, opt_in("t-7", true), U_OWNER_A).await;
+    assert_eq!((r.status, r.code().as_str()), (409, "conflict"));
+    let r = member(&app, opt_in("t-7", false), U_OWNER_A).await;
+    assert_eq!(
+        (r.status, r.json()["opted_in"].clone()),
+        (200, serde_json::json!(false))
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM consent_records WHERE organization_id = '{ORG_A}' AND user_id = '{U_OWNER_A}'
+               AND purpose = 'product_telemetry'"
+        ))
+        .await,
+        2,
+        "one record per choice, none per retry"
+    );
+
     // Consent is per member: another member of A is still not asked.
     let r = member(
         &app,

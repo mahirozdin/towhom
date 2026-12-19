@@ -196,7 +196,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | subscriptions / entitlements | organization_id or user_id, billing_source, plan, status, renewal_at, config_version |
 | credit_ledger | owner, event_id, amount_units, reservation_id, type, created_at; unique idempotency ref. Signed units, balance = sum (P15.02: reserve `-units`, capture `-used`, release `+units`; [AI gateway](ai-gateway.md#request-lifecycle-and-credits)) |
 | model_registry | model_id, provider, revision, capabilities, cost_config_version, availability |
-| consent_records / deletion_jobs | user_id, policy_version, purpose (e.g. `notification_previews`, P10.08: newest record wins, default not granted), status, at / erase workflow state |
+| consent_records / deletion_jobs | user_id, policy_version, purpose (e.g. `notification_previews`, P10.08: newest record wins, default not granted), status, at, `idempotency_digest` (SHA-256 of the request's key, unique per organization, user and purpose: a retried telemetry choice appends nothing, P17 review r1) / erase workflow state |
 
 Where these tables are used: sync cursors, `change_log`, `jobs`, `operation_dedupe`, `scheduled_actions`, `snoozes` → [sync.md](sync.md); `classifications`, `priorities`, `user_overrides`, `sender_context`, `semantic_box_matches` → [decision-engine.md](decision-engine.md); `automation_*`, `approvals` → [automation.md](automation.md); `agent_grants`, `webhook_*` → [../api/mcp.md](../api/mcp.md), [../api/webhooks.md](../api/webhooks.md); `subscriptions`, `entitlements`, `credit_ledger`, `model_registry` → [ai-gateway.md](ai-gateway.md), [../product/commercial-model.md](../product/commercial-model.md).
 

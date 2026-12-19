@@ -588,31 +588,70 @@ impl Service {
 
     /// Records the caller's own product telemetry choice (`PUT /v1/telemetry/consent`): append-only consent record
     /// and one audit record in one transaction. An agent never records it.
+    ///
+    /// Idempotent per `idempotency_key` (P17 review r1): the record carries the key's SHA-256
+    /// (`idempotency_digest`, unique per organization, user and purpose), so a retry of an earlier request (even
+    /// one delayed past a newer choice) replays that request's choice without appending a record or an audit
+    /// event: it never reverses a newer choice. The same key with the other choice is a conflict.
     pub async fn set_telemetry_consent(
         &self,
         caller: &Caller,
         opted_in: bool,
+        idempotency_key: &str,
     ) -> Result<TelemetryChoice, ServiceError> {
         if crate::agents::current_agent().is_some() {
             return Err(ServiceError::ScopeRequired);
+        }
+        if idempotency_key.is_empty() || idempotency_key.len() > crate::actions::MAX_KEY_LEN {
+            return Err(ServiceError::BadRequest("Idempotency-Key is required"));
         }
         let mut auth = self.begin(caller, Permission::OrganizationRead).await?;
         self.charge(&auth, None)?;
         let organization = auth.context.organization;
         let user = auth.context.user;
         let id = new_id()?;
-        sqlx::query(
-            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status)
-             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)",
+        let digest = Sha256::digest(idempotency_key.as_bytes()).to_vec();
+        let status = if opted_in { "granted" } else { "withdrawn" };
+        // A concurrent duplicate waits on the unique index and then finds the first attempt's record.
+        let inserted = sqlx::query(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status,
+                                          idempotency_digest)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
+             ON CONFLICT (organization_id, user_id, purpose, idempotency_digest)
+                WHERE idempotency_digest IS NOT NULL DO NOTHING",
         )
         .bind(id.to_string())
         .bind(organization.to_string())
         .bind(user.to_string())
         .bind(TELEMETRY_CONSENT_PURPOSE)
         .bind(TELEMETRY_CONSENT_VERSION)
-        .bind(if opted_in { "granted" } else { "withdrawn" })
+        .bind(status)
+        .bind(&digest)
         .execute(&mut *auth.tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            // A retry: the key's record decides; the other choice under the same key is a conflict.
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM consent_records
+                  WHERE organization_id = $1::uuid AND user_id = $2::uuid AND purpose = $3
+                    AND idempotency_digest = $4",
+            )
+            .bind(organization.to_string())
+            .bind(user.to_string())
+            .bind(TELEMETRY_CONSENT_PURPOSE)
+            .bind(&digest)
+            .fetch_optional(&mut *auth.tx)
+            .await?;
+            if stored.as_deref() != Some(status) {
+                return Err(ServiceError::Conflict);
+            }
+            auth.tx.commit().await?;
+            return Ok(TelemetryChoice {
+                opted_in,
+                version: TELEMETRY_CONSENT_VERSION,
+            });
+        }
         let event = AuditEvent::new(
             organization,
             crate::agents::audit_actor(user),

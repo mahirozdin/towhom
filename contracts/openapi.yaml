@@ -3176,7 +3176,9 @@ paths:
       description: >-
         Appends the member's own choice (opt in or decline) to the append-only consent record and audits it
         (`telemetry.consent.grant` / `telemetry.consent.withdraw`). Only the member records their own choice; an
-        agent token is 403 scope_required. Declining takes effect for the next event.
+        agent token is 403 scope_required. Declining takes effect for the next event. Idempotent per
+        Idempotency-Key: a retry (even one delayed past a newer choice) replays its first attempt's choice and
+        appends nothing, so it never reverses a newer choice; the same key with the other choice is 409 conflict.
       tags: [profile]
       x-scope: profile:write
       parameters:
@@ -3207,6 +3209,8 @@ paths:
           $ref: '#/components/responses/ScopeRequired'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
