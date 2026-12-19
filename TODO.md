@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.25, P12.28, P12.29 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.25–P14.29 |
+| P14 | IN_PROGRESS | Agents | P14.30–P14.32 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.28 |
 | P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.11–P17.19 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
@@ -511,9 +511,9 @@ P14 reuses the context builder.
 - [x] **P14.12 — MCP OAuth, stdio, 2 tools.** OAuth code flow + consent REST, `mcp-stdio`, `mail.accounts.list`/`.webhooks.create`; UI → P14.19, 6 tools → P14.20. Kritik yol.
 - [x] **P14.13 — Wire webhook delivery and the remaining emitters.** Composition root (webhook root key file, guarded transport, delivery loop) and `message.*`/`thread.*`/`account.*`/`box.updated` events via `webhooks::emit_event`, with tests. Kaynak: P14.05. Kritik yol.
 - [x] **P14.14 — Enforce body/raw scopes for agent context and AI.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P14.15 — Gate agent trash/move behind `mail:delete` or approval.** `createAction` trash/move runs on `mail:modify` with no approval (up to 100 messages), against I-08; require the high-risk `mail:delete` scope plus approval, or drop those kinds for agents, with a test. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P14.16 — Key the approval recipients and payload hashes.** `recipients_hash` and `payload_hash` are unkeyed SHA-256, against the keyed-hash rule in data-model.md; use a per-tenant keyed hash like `keyed_lookup_hash`, with a migration-safe test. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P14.17 — Isolate webhook delivery failures per row.** `deliver_due_webhooks` aborts the claimed batch on the first `deliver_one` error, leaving the rest `delivering` with attempts spent; record the failure on that row and continue, with a corrupt-`url_enc` test. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P14.15 — Gate agent trash/move behind `mail:delete` or approval.**
+- [x] **P14.16 — Key the approval recipients and payload hashes.**
+- [x] **P14.17 — Isolate webhook delivery failures per row.**
 - [x] **P14.18 — REST surface: mail, events.** Folders, messages, threads, events; tenancy → P14.25. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1418). Kaynak: P14.01. Kritik yol.
 - [x] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
 - [x] **P14.20 — Remaining MCP tools.** `mail.messages.list`/`.get`, `mail.threads.get`, `mail.events.list` over P14.18 REST, `mail.attachments.get`, `mail.messages.reply` (threaded reply draft + approval); cross-tenant tests. Kaynak: P14.12. Bağımlılık: P14.18. Kritik yol.
@@ -521,11 +521,14 @@ P14 reuses the context builder.
 - [x] **P14.22 — Stop webhook_events growth for tenants without endpoints.** Kaynak: P14 faz review (P14-R1-2).
 - [x] **P14.23 — Bound unauthenticated /oauth/authorize pending store abuse.** Kaynak: P14 faz review (P14-R1-3).
 - [x] **P14.24 — Keep the MCP pending request on a recoverable grant failure.** Kaynak: P14 faz review (P14-R1-4).
-- [x] **P14.25 — REST surface: organizations, teams, mailbox grants, policies.** OpenAPI + clients, audited; scope + cross-tenant tests each. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1425). Kaynak: P14.18. Kritik yol.
-- [x] **P14.26 — Replay events that commit out of sequence order.** `mail_read.rs:415` replay returns sequence 101 and advances the cursor while sequence 100 is still uncommitted, so event 100 is skipped for good; hold the cursor behind in-flight sequences (or gap-safe visibility), with a two-transaction test. Kaynak: P14 faz review (P14-R0-3).
-- [x] **P14.27 — Make a retried MCP reply recoverable.** `mcp.rs:1130` retry with the same draft ID and idempotency key stops at `create_draft` with a conflict when `request_approval` failed or the response was lost; resume at the approval step and return the same result, with a test. Kaynak: P14 faz review (P14-R0-4).
-- [x] **P14.28 — Let the MCP consent screen authorize a team mailbox.** `mcpConsent.ts:102` lists accounts and decides without an organization ID, so a member with only a company mailbox sees none; list and decide for the organization of the grant, with a component test. Kaynak: P14 faz review (P14-R0-6).
-- [x] **P14.29 — Let event replay return retained events without an active reader.** `GET /v1/events` with an earlier cursor omits retained events once the webhook is disabled and no events:read grant exists (`contracts/openapi.yaml:4077`), so a member must create a reader first; decide whether replay should serve retained events to an authorized member and align code and contract, with a test. Kaynak: KARAR faz review (KARAR-R1-1).
+- [x] **P14.25 — REST surface: organizations, teams, mailbox grants, policies.**
+- [x] **P14.26 — Replay events that commit out of sequence order.**
+- [x] **P14.27 — Make a retried MCP reply recoverable.**
+- [x] **P14.28 — Let the MCP consent screen authorize a team mailbox.**
+- [x] **P14.29 — Let event replay return retained events without an active reader.**
+- [ ] **P14.30 — Make a delayed grant-creation retry unable to restore revoked access.** `organizations.rs:871` only validates the idempotency key format, so a retry after another admin revoked the grant inserts a fresh grant; replay the original result or refuse, with a test. Kaynak: P14 faz review.
+- [ ] **P14.31 — Make push delivery honor user-scoped `notification_previews` policies.** `organizations.rs:1019` accepts a user-scoped preview ban that the push worker ignores (it reads organization-scoped ones only), so sender and subject are still sent; evaluate or refuse that scope, with a test. Kaynak: P14 faz review.
+- [ ] **P14.32 — Keep MCP consent usable when one organization's mailbox lookup fails.** `McpConsent.tsx:45` `Promise.all` rejects on a 404 from a revoked company membership, blocking personal grants and deny; tolerate per-organization failure, with a component test. Kaynak: P14 faz review.
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.
