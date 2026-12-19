@@ -255,6 +255,8 @@ describe('app-shell worker', () => {
       await w.lifecycle('install');
       for (const path of [
         '/v1', '/v1/messages', '/mcp', '/mcp/sse', '/api', '/api/x', '/health', '/.well-known/oauth-authorization-server',
+        // P16.18: the MCP OAuth endpoints (consent page navigation included) are backend routes too.
+        '/oauth', '/oauth/authorize', '/oauth/authorize?response_type=code', '/oauth/token', '/oauth/register',
       ]) {
         expect(await w.request(path, { mode: 'navigate' }), path).toBe('browser');
         expect(await w.request(path), path).toBe('browser');
@@ -266,7 +268,7 @@ describe('app-shell worker', () => {
   it('client routes that only share a prefix with a backend path still get the shell', async () => {
     const w = worker(MANIFEST, offline);
     await w.lifecycle('install');
-    for (const path of ['/v1x', '/mcpanel', '/healthy', '/health/x', '/apis', '/.well-known']) {
+    for (const path of ['/v1x', '/mcpanel', '/healthy', '/health/x', '/apis', '/.well-known', '/oauthx', '/oauth-help']) {
       expect(await ((await w.request(path, { mode: 'navigate' })) as Response).text(), path).toBe('cached /');
     }
   });

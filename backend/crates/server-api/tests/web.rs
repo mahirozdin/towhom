@@ -155,12 +155,15 @@ async fn api_paths_and_other_methods_are_not_bundle_requests() {
         "/api/v1/capabilities",
         "/health",
         "/.well-known/oauth-protected-resource",
+        "/oauth",
+        "/oauth/authorize",
+        "/oauth/unknown",
     ] {
         assert!(is_api_path(path), "{path}");
         assert!(respond(&root, &Method::GET, path).await.is_none(), "{path}");
     }
     // Look-alike client routes are not API paths.
-    for path in ["/v1x", "/mcpanel", "/apiary", "/healthy"] {
+    for path in ["/v1x", "/mcpanel", "/apiary", "/healthy", "/oauthx"] {
         assert!(!is_api_path(path), "{path}");
     }
     for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
