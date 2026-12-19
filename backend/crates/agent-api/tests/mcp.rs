@@ -1272,3 +1272,173 @@ fn base64_decode(text: &str) -> Vec<u8> {
         .decode(text)
         .expect("base64")
 }
+
+/// P14.27 acceptance: a retried `mail.messages.reply` is recoverable. Expected from the P14 review (P14-R0-4),
+/// docs/api/mcp.md and `.claude/rules/ai-agents.md` (idempotency keys; I-08) — not from the implementation:
+///
+/// * the approval step fails after the reply draft was saved: the retry with the same draft ID and key does not stop
+///   at a draft `conflict`, it resumes at the approval and answers a pending approval for the draft (no second
+///   draft, nothing sent);
+/// * the answer is lost: the same retry answers the same approval again (same ID, revision and hash), no second one;
+/// * the same key with another draft ID, a new key with the used draft ID, and the same key and draft with another
+///   text stay `conflict`; the saved draft is not overwritten.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_reply_resumes_at_the_approval_and_answers_the_same_result() {
+    const D2: &str = "01900000-0000-7000-8000-0000000fa003";
+    const D3: &str = "01900000-0000-7000-8000-0000000fa004";
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", ORIGINAL.to_vec());
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_streams(mail.streams(service::streams::StreamLimits::default()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![],
+    };
+    let app = mcp::router(service.clone(), config);
+    let full = mcp::MCP_PATH;
+    let (replier, _) = grant(&f, "g-retry", Audience::Mcp, &["mail:draft", "mail:send"]).await;
+    let reply = |key: &str, draft: &str, body: &str| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": draft,
+            "account_id": ACCT_A,
+            "message_id": MSG_A[0],
+            "content": { "to": ["ayse@example.test"], "cc": [], "subject": "Re: Rapor", "body_text": body },
+        })
+    };
+    let approvals = "SELECT count(*) FROM approvals";
+
+    // The approval step fails (its record cannot be written) after the reply draft was saved.
+    f.exec("ALTER TABLE approvals ADD CONSTRAINT p14_27_refuse CHECK (false) NOT VALID")
+        .await;
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rt-1", D1, "Teşekkürler,\naldım."),
+    )
+    .await;
+    assert_eq!(r.body["result"]["isError"], true, "{}", r.body);
+    assert_eq!(mail.draft_count(ORG_A, ACCT_A), 1, "{}", r.body);
+    assert_eq!(f.count(approvals).await, 0);
+    f.exec("ALTER TABLE approvals DROP CONSTRAINT p14_27_refuse")
+        .await;
+
+    // The retry resumes at the approval step.
+    let first = data(
+        &call(
+            &app,
+            full,
+            &replier,
+            "mail.messages.reply",
+            reply("rt-1", D1, "Teşekkürler,\naldım."),
+        )
+        .await,
+    );
+    assert_eq!(first["status"], "pending", "{first}");
+    assert_eq!(first["draft_id"], D1);
+    assert_eq!(first["account_id"], ACCT_A);
+    assert_eq!(mail.draft_count(ORG_A, ACCT_A), 1);
+    assert_eq!(f.count(approvals).await, 1);
+    let raw = mail
+        .raw(ORG_A, ACCT_A, &f.draft_key(D1).await)
+        .await
+        .expect("provider copy");
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    assert!(
+        text.contains("In-Reply-To: <orig-71@example.test>"),
+        "{text}"
+    );
+    let copy = service::approvals::read_draft(&raw).expect("readable").1;
+    assert_eq!(copy.to, ["ayse@example.test"]);
+    assert_eq!(copy.subject, "Re: Rapor");
+
+    // The answer was lost: the same retry answers the same approval, nothing new is written.
+    let again = data(
+        &call(
+            &app,
+            full,
+            &replier,
+            "mail.messages.reply",
+            reply("rt-1", D1, "Teşekkürler,\naldım."),
+        )
+        .await,
+    );
+    for field in [
+        "approval_id",
+        "draft_revision",
+        "payload_hash",
+        "status",
+        "expires_at",
+    ] {
+        assert_eq!(again[field], first[field], "{field}: {again} vs {first}");
+    }
+    assert_eq!(f.count(approvals).await, 1);
+    assert_eq!(mail.draft_count(ORG_A, ACCT_A), 1);
+
+    // The same key with another draft, and a new key on the used draft, stay conflicts.
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rt-1", D2, "Teşekkürler,\naldım."),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "conflict");
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rt-2", D1, "Teşekkürler,\naldım."),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "conflict");
+    // No second approval; the used draft is untouched.
+    assert_eq!(f.count(approvals).await, 1);
+    assert_eq!(
+        f.count(&format!(
+            "SELECT revision FROM provider_drafts WHERE id = '{D1}'"
+        ))
+        .await,
+        first["draft_revision"].as_i64().unwrap()
+    );
+
+    // The same key and draft with another text (after a failed approval step) is not a retry: the draft is not
+    // overwritten.
+    f.exec("ALTER TABLE approvals ADD CONSTRAINT p14_27_refuse CHECK (false) NOT VALID")
+        .await;
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rt-3", D3, "İlk metin."),
+    )
+    .await;
+    assert_eq!(r.body["result"]["isError"], true, "{}", r.body);
+    f.exec("ALTER TABLE approvals DROP CONSTRAINT p14_27_refuse")
+        .await;
+    let key = f.draft_key(D3).await;
+    let before = mail.raw(ORG_A, ACCT_A, &key).await.expect("provider copy");
+    let r = call(
+        &app,
+        full,
+        &replier,
+        "mail.messages.reply",
+        reply("rt-3", D3, "Başka bir metin."),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "conflict");
+    assert_eq!(f.draft_key(D3).await, key);
+    assert_eq!(mail.raw(ORG_A, ACCT_A, &key).await, Some(before));
+    assert_eq!(f.count(approvals).await, 1);
+}

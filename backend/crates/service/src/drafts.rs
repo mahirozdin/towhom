@@ -1293,12 +1293,82 @@ impl Service {
         let (threading, parts) =
             Self::threading_and_parts(&config, original.as_ref(), None, attachments).await?;
         let message = compose_from(&from, content, &threading, &parts)?;
-        let record = config
+        match config
             .port
             .create(&reference, draft, membership, &message)
             .await
-            .map_err(send_error)?;
-        Ok(composed(&record, &parts))
+            .map_err(send_error)
+        {
+            Ok(record) => Ok(composed(&record, &parts)),
+            Err(ServiceError::DraftConflict) => {
+                self.replayed_create(
+                    caller,
+                    key,
+                    &config,
+                    &reference,
+                    draft,
+                    membership,
+                    content,
+                    attachments,
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// P14.27: the retry of a create whose answer was lost, or whose follow-up step failed (MCP
+    /// `mail.messages.reply`: draft, then approval), answers the draft as it stands instead of `conflict` — only
+    /// when it is the same request: a plain-text draft the same member created, not held by a send, whose current
+    /// copy says exactly `content` (recipients, subject, text), and that carries no approval request other than
+    /// one the calling agent made under this same `key`. Anything else (a reused draft ID, an edited draft) stays
+    /// `DraftConflict`, and nothing is written.
+    #[allow(clippy::too_many_arguments)]
+    async fn replayed_create(
+        &self,
+        caller: &Caller,
+        key: &str,
+        config: &DraftsConfig,
+        reference: &AccountRef,
+        draft: DraftId,
+        membership: domain::id::MembershipId,
+        content: &DraftContent,
+        attachments: &[AttachmentRef],
+    ) -> Result<DraftView, ServiceError> {
+        if content.rich.is_some() || content.from.is_some() || !attachments.is_empty() {
+            return Err(ServiceError::DraftConflict);
+        }
+        let (record, held) = config
+            .port
+            .draft(reference, draft)
+            .await
+            .map_err(send_error)?
+            .ok_or(ServiceError::DraftConflict)?;
+        if held || record.created_by != membership {
+            return Err(ServiceError::DraftConflict);
+        }
+        let agent = crate::agents::current_agent().map(|a| a.grant.to_string());
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        let foreign: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM approvals WHERE draft_id = $1::uuid
+                              AND NOT (requester_type = 'agent' AND requester_id IS NOT DISTINCT FROM $2::uuid
+                                       AND idempotency_key = $3))",
+        )
+        .bind(draft.to_string())
+        .bind(agent)
+        .bind(key)
+        .fetch_one(&mut *auth.tx)
+        .await?;
+        drop(auth);
+        if foreign {
+            return Err(ServiceError::DraftConflict);
+        }
+        let current = Self::current_copy(config, reference, draft, record.revision).await?;
+        let (_, existing) = crate::approvals::read_draft(&current)?;
+        if !crate::approvals::same_text(&existing, content) {
+            return Err(ServiceError::DraftConflict);
+        }
+        Ok(composed(&record, &[]))
     }
 
     /// The threading headers (P12.18) and the attachment parts (P12.19) of a save, read transiently from the

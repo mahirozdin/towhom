@@ -388,6 +388,19 @@ async fn approval_queue_binds_previews_decides_and_redeems_once() {
             .await,
         CONFLICT,
     );
+    // P14.27: the same request under the same key (a lost answer) answers the same approval, writing nothing.
+    let replayed = e
+        .request(&sender, "r-1", &ask(D1, 1, exact.clone(), Some(3600)))
+        .await
+        .ok(wire::request_approval_decode);
+    assert_eq!(
+        (
+            replayed.approval_id.as_str(),
+            replayed.draft_revision,
+            replayed.payload_hash.as_str()
+        ),
+        (a.approval_id.as_str(), Some(2), a.payload_hash.as_str())
+    );
     is(
         &e.request(&sender, "r-stale", &ask(D1, 1, exact.clone(), None))
             .await,

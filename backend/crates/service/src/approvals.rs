@@ -275,6 +275,18 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
     ))
 }
 
+/// The draft copy `a` already says what `b` asks for: the same To and Cc addresses (case-insensitive, in order), subject and
+/// plain text (line endings and trailing white space aside). Bcc is not compared: an approval keeps the copy's own.
+pub(crate) fn same_text(a: &DraftContent, b: &DraftContent) -> bool {
+    let list =
+        |l: &[String]| -> Vec<String> { l.iter().map(|s| s.trim().to_lowercase()).collect() };
+    let text = |t: &str| t.replace("\r\n", "\n").trim_end().to_owned();
+    list(&a.to) == list(&b.to)
+        && list(&a.cc) == list(&b.cc)
+        && a.subject == b.subject
+        && text(&a.body_text) == text(&b.body_text)
+}
+
 fn audit_err(_: audit::AuditError) -> ServiceError {
     ServiceError::Internal("audit")
 }
@@ -426,15 +438,42 @@ impl Service {
             .filter(|a| a.scopes.iter().any(|s| s == SEND_SCOPE))
             .ok_or(ServiceError::ScopeRequired)?;
         self.charge(&auth, Some(account))?;
-        let repeated: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM approvals WHERE requester_id = $1::uuid AND idempotency_key = $2)",
+        let repeated: Option<String> = sqlx::query_scalar(
+            "SELECT id::text FROM approvals WHERE requester_id = $1::uuid AND idempotency_key = $2",
         )
         .bind(agent.grant.to_string())
         .bind(key)
-        .fetch_one(&mut *auth.tx)
+        .fetch_optional(&mut *auth.tx)
         .await?;
-        if repeated {
-            return Err(ServiceError::Conflict);
+        if let Some(id) = repeated {
+            // P14.27: the retry of a request whose answer was lost answers the same approval: the same draft and
+            // expiry, from the revision before the one the approval binds (REST) or from that revision itself (a
+            // composite retry that re-read the draft, MCP `mail.messages.reply`), and a copy that still says the
+            // same text. Anything else under the key is `conflict`.
+            let id: Uuid = id
+                .parse()
+                .map_err(|_| ServiceError::Internal("unreadable_id"))?;
+            let (approval, _) = load(&mut auth.tx, id, false)
+                .await?
+                .ok_or(ServiceError::Conflict)?;
+            let revision = approval.draft_revision.ok_or(ServiceError::Conflict)?;
+            if approval.draft != Some(draft)
+                || approval.account != account
+                || !(revision - 1..=revision).contains(&base_revision)
+                || approval.expires_at_ms - approval.created_at_ms != ttl * 1000
+            {
+                return Err(ServiceError::Conflict);
+            }
+            let reference = AccountRef::new(auth.context.organization, account);
+            drop(auth);
+            let current = Self::current_copy(&config, &reference, draft, revision)
+                .await
+                .map_err(|_| ServiceError::Conflict)?;
+            let (_, existing) = read_draft(&current)?;
+            if !same_text(&existing, content) {
+                return Err(ServiceError::Conflict);
+            }
+            return Ok(approval);
         }
         // P12.24: the agent's content replaces the draft but keeps the Bcc of the current copy at `base_revision`
         // exactly, so the member's blind recipients are never dropped (and the human approves them in the preview).
