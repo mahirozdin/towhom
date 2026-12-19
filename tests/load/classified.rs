@@ -102,19 +102,11 @@ fn random_hex(n: usize) -> String {
 
 // ---------------------------------------------------------------- recorded setup
 
+/// The repository root (this file is `tests/load/classified.rs`, built from `backend/bin/worker`).
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+
 /// The checkout as the release gate (`perf_budget.py release`) matches it: `<short sha>[ + local changes]`.
 fn checkout() -> String {
-    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-    };
     let sha = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let dirty = match git(&["status", "--porcelain", "--untracked-files=no"]) {
         Some(s) if s.is_empty() => "",
@@ -123,18 +115,71 @@ fn checkout() -> String {
     format!("{sha}{dirty}")
 }
 
-/// The record's build: the checkout read before the run if it is still the checkout at the end (this test binary
-/// is the worker build cargo made from it); otherwise `unknown (…)`, which the release gate never matches.
-fn measured_build(start: &str, end: &str) -> String {
+fn git(args: &[&str]) -> Option<String> {
+    Command::new("git")
+        .arg("-C")
+        .arg(REPO)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+}
+
+/// Everything this test binary is built from (P17 review r1): it links the worker and every backend crate, so its
+/// inputs are the checkout's files (tracked or not ignored) under `backend/` (sources, manifests, the lock file,
+/// cargo config), `contracts/` (compiled-in schemas), `tests/load/` and the toolchain pin. Cargo's dep-info of an
+/// integration test lists only the test's own file, so the whole tree is the conservative stand-in.
+fn build_inputs() -> Vec<std::path::PathBuf> {
+    let listed = git(&[
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "backend",
+        "contracts",
+        "tests/load",
+        "rust-toolchain.toml",
+    ])
+    .unwrap_or_default();
+    let repo = std::path::Path::new(REPO);
+    let mut inputs: Vec<std::path::PathBuf> = listed.lines().map(|l| repo.join(l)).collect();
+    inputs.dedup();
+    inputs
+}
+
+/// Whether `exe` may not be the build of the checkout: one of its inputs is newer than the binary or gone, or there
+/// are no inputs or no binary to compare (provenance unproven). A checkout switched after the build rewrites the
+/// files it changes, so they are newer than the binary.
+fn older_than_its_inputs(exe: &std::path::Path, inputs: &[std::path::PathBuf]) -> bool {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = modified(exe) else {
+        return true;
+    };
+    inputs.is_empty() || inputs.iter().any(|i| modified(i).is_none_or(|t| t > built))
+}
+
+/// Whether the running test binary is older than its inputs (`older_than_its_inputs` on `current_exe`).
+fn stale_binary() -> bool {
+    std::env::current_exe().map_or(true, |exe| older_than_its_inputs(&exe, &build_inputs()))
+}
+
+/// The record's build: the checkout read before the run if it is still the checkout at the end and the test binary
+/// (the worker build cargo made) is not older than its inputs (`stale`); otherwise `unknown (…)`, which the release
+/// gate never matches.
+fn measured_build(start: &str, end: &str, stale: bool) -> String {
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    let build = if start == end {
-        start.to_owned()
-    } else {
+    let build = if stale {
+        "unknown (the bench binary is older than its sources or build configuration)".to_owned()
+    } else if start != end {
         format!("unknown (the checkout changed during the run: {start} -> {end})")
+    } else {
+        start.to_owned()
     };
     format!("{build} (cargo test, {profile})")
 }
@@ -849,7 +894,7 @@ fn the_nearest_rank_p95_of_twenty_samples_is_the_nineteenth() {
 #[test]
 fn a_record_names_the_measured_build_not_a_later_checkout() {
     assert_eq!(
-        measured_build("abc1234", "abc1234"),
+        measured_build("abc1234", "abc1234", false),
         format!(
             "abc1234 (cargo test, {})",
             if cfg!(debug_assertions) {
@@ -859,13 +904,92 @@ fn a_record_names_the_measured_build_not_a_later_checkout() {
             }
         )
     );
-    assert!(measured_build("abc1234", "def5678").starts_with("unknown ("));
-    assert!(measured_build("abc1234", "abc1234 + local changes").starts_with("unknown ("));
+    assert!(measured_build("abc1234", "def5678", false).starts_with("unknown ("));
+    assert!(measured_build("abc1234", "abc1234 + local changes", false).starts_with("unknown ("));
+    // P17 review r1: a binary built before the checkout it runs in never names that checkout.
+    assert!(measured_build("def5678", "def5678", true).starts_with("unknown ("));
+}
+
+/// P17 review r1: built at commit A, run after a switch to a clean commit B that changes the worker, the test binary
+/// would read B at both ends; the switch rewrites the changed inputs, so they are newer than the binary.
+#[test]
+fn a_bench_binary_older_than_one_of_its_inputs_is_stale() {
+    let dir = std::env::temp_dir().join(format!("towhom-load-classified-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (exe, src, lock) = (
+        dir.join("load_classified"),
+        dir.join("lib.rs"),
+        dir.join("Cargo.lock"),
+    );
+    let at = |p: &std::path::Path, secs: u64| {
+        std::fs::write(p, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    at(&src, 1_000);
+    at(&lock, 1_000);
+    at(&exe, 2_000);
+    let inputs = [src.clone(), lock.clone()];
+    assert!(
+        !older_than_its_inputs(&exe, &inputs),
+        "built after every input"
+    );
+    at(&src, 3_000);
+    assert!(
+        older_than_its_inputs(&exe, &inputs),
+        "a worker source changed after the build"
+    );
+    at(&src, 1_000);
+    std::fs::remove_file(&lock).unwrap();
+    assert!(older_than_its_inputs(&exe, &inputs), "an input is gone");
+    assert!(
+        older_than_its_inputs(&exe, &[]),
+        "no inputs: provenance unproven"
+    );
+    assert!(
+        older_than_its_inputs(&dir.join("missing"), &[src]),
+        "no binary"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P17 review r1: the inputs of the real checkout cover the worker's sources, the crates it links, the workspace
+/// manifest and lock, the toolchain pin and the bench itself.
+#[test]
+fn the_bench_inputs_name_the_worker_sources_manifests_toolchain_and_bench() {
+    let inputs = build_inputs();
+    let repo = std::path::Path::new(REPO);
+    for required in [
+        "backend/bin/worker/src/process.rs",
+        "backend/bin/worker/Cargo.toml",
+        "backend/crates/decision-engine/src/lib.rs",
+        "backend/Cargo.toml",
+        "backend/Cargo.lock",
+        "rust-toolchain.toml",
+        "tests/load/classified.rs",
+    ] {
+        assert!(
+            inputs.contains(&repo.join(required)),
+            "{required} missing from the {} inputs",
+            inputs.len()
+        );
+    }
+    assert!(
+        !inputs
+            .iter()
+            .any(|p| p.starts_with(repo.join("backend/target"))),
+        "build output is not an input"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn provider_change_is_classified_within_the_p95_budget() {
     let start = checkout();
+    let stale = stale_binary();
     let samples = knob("TOWHOM_CHANGE_SAMPLES", 20);
     let poll_samples = knob("TOWHOM_CHANGE_POLL_SAMPLES", 3);
     let stalwart = Stalwart::start(&["alice", "bob", "carol"]).await;
@@ -904,7 +1028,7 @@ async fn provider_change_is_classified_within_the_p95_budget() {
 
     let record = json!({
         "suite": "load_classified.change", "metric": "change-to-classified",
-        "setup": setup_json(measured_build(&start, &checkout()), samples, poll_samples),
+        "setup": setup_json(measured_build(&start, &checkout(), stale), samples, poll_samples),
         "budget_p95_ms": ms(CHANGE_P95_BUDGET),
         "resolution_ms": ms(LOOK_EVERY),
         "endpoints": [idle.json(), jmap.json()],
