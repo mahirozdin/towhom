@@ -314,7 +314,7 @@ the representation's scope. Organizations, teams, mailbox grants and policies ar
   messages oldest first, paged the same way (a message-list token is `400` here). A thread of an ungranted or foreign
   account is `404`.
 - **Events** (`GET /v1/events?cursor=&limit=`): the organization's webhook outbox (`webhook_events`) after an opaque
-  cursor, ascending `sequence` (gaps), each as the webhook envelope: `id`, `type`, `schema_version`, `occurred_at`,
+  cursor, ascending `sequence` (gaps; commit order per organization, P14.26), each as the webhook envelope: `id`, `type`, `schema_version`, `occurred_at`,
   `account_id`, `sequence`, `data` (the metadata object as JSON text). Visible like a delivery's scope re-check: an
   account event only while the caller holds a live grant on it (agent: listed in its grant), a member event only for
   that member, an organization-wide event for every member. `next_cursor` is always answered (the same cursor when
