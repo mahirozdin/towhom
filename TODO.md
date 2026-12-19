@@ -21,7 +21,7 @@
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
 | P7 | DONE | Providers: MIME, IMAP/SMTP | — |
-| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.37, P8.38 |
+| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.38 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.21–P10.23, P10.12–P10.14 bilinen sorun |
 | P11 | DONE | Product UX: inbox, reader, search | — |
@@ -266,7 +266,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
-- [ ] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** `apps/client/src/store/worker.ts:23`: a second tab fails the OPFS pool install while the first holds it, and after the first closes a sign-in in the second tab still fails because SQLite WASM returns its cached rejection (`forceReinitIfPreviouslyFailed` defaults to false); pass it on retry, with a test. Kaynak: P8 faz review.
+- [x] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** `apps/client/src/store/worker.ts:23`: a second tab fails the OPFS pool install while the first holds it, and after the first closes a sign-in in the second tab still fails because SQLite WASM returns its cached rejection (`forceReinitIfPreviouslyFailed` defaults to false); pass it on retry, with a test. Kaynak: P8 faz review.
 - [ ] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** `apps/client/src/store/host.ts:133`: an unrecorded profile of the current server with unsynced drafts or a queued send is skipped whole, so its database and keys stay despite the default sign-out wipe; wipe or re-key it per the sign-out policy, with a test using the same server for the retained profile and the sign-out. Kaynak: P8 faz review.
 
 ### Kabul kriterleri
