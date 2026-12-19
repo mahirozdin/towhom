@@ -7,7 +7,7 @@
 //!   the application role still reads no other tenant's job rows), a type with nothing due drops to 0;
 //! * open provider connections per preset rise and fall with the account tasks, every connect counts in
 //!   reconnects by outcome, a rate-limited end counts, a refused cursor counts a cursor reset, a failed task counts
-//!   an error by code;
+//!   an error by code; concurrent connects and disconnects never leave the gauge on an older count (P17.21);
 //! * the worker's `GET /v1/operator/metrics` answers the operator token only (404 unconfigured, 401 otherwise), and
 //!   its exposition passes the leak scan with the organization IDs planted as canaries.
 //!
@@ -169,6 +169,68 @@ fn provider_sync_and_error_producers_record_codes_only() {
         "towhom_sync_cursor_resets_total{preset=\"gmail\"} 1\n",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert_eq!(obs.recorder().refused(), 0);
+}
+
+/// P17.21: concurrent connects and disconnects never leave the gauge at an older count. Expected from the
+/// gauge's meaning (open connections per preset), not from the implementation: once every thread has settled,
+/// the scraped value equals the connections still open, every round.
+#[test]
+fn the_connection_gauge_never_publishes_an_older_count() {
+    const THREADS: usize = 16;
+    const ROUNDS: usize = 300;
+    let obs = configured();
+    let metrics = WorkerMetrics::new(obs.clone());
+    for round in 0..ROUNDS {
+        let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+        let held: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let metrics = metrics.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    metrics.connected("gmail")
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().expect("connect"))
+            .collect();
+        assert_eq!(
+            gauge(&obs, Metric::ProviderConnections, Label::Preset, "gmail"),
+            Some(THREADS as u64),
+            "round {round}: {THREADS} open"
+        );
+        let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+        let mut held = held.into_iter();
+        let keep = held.next().expect("one kept");
+        let closers: Vec<_> = held
+            .map(|c| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    drop(c);
+                })
+            })
+            .collect();
+        barrier.wait();
+        let again = metrics.connected("gmail");
+        for h in closers {
+            h.join().expect("disconnect");
+        }
+        assert_eq!(
+            gauge(&obs, Metric::ProviderConnections, Label::Preset, "gmail"),
+            Some(2),
+            "round {round}: two open"
+        );
+        drop(keep);
+        drop(again);
+        assert_eq!(
+            gauge(&obs, Metric::ProviderConnections, Label::Preset, "gmail"),
+            Some(0),
+            "round {round}: none open"
+        );
     }
     assert_eq!(obs.recorder().refused(), 0);
 }

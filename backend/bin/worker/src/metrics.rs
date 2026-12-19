@@ -109,12 +109,12 @@ impl WorkerMetrics {
         } else {
             n.saturating_sub(1)
         };
-        let value = *n;
-        drop(map);
+        // Published under the count's lock (P17.21): two concurrent changes publish in the order they counted,
+        // so the gauge never ends on an older count than the live one.
         self.observability.recorder().set(
             Metric::ProviderConnections,
             &[(Label::Preset, code(preset))],
-            value,
+            *n,
         );
     }
 
