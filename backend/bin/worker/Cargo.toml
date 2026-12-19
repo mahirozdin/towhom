@@ -52,6 +52,17 @@ base64 = "0.22.1"
 events = { path = "../../crates/events" }
 service = { path = "../../crates/service", features = ["harness"] }
 storage = { path = "../../crates/storage", features = ["harness"] }
+# P17.13: the change → classified bench (`tests/load/classified.rs`) provisions a throwaway Stalwart with a
+# certificate generated per run and prints its record as JSON; the admin calls use plain tokio sockets.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
+
+# P17.13: the provider change → classified bench lives in the repository's `tests/load`
+# (docs/benchmarks/load-and-chaos.md).
+[[test]]
+name = "load_classified"
+path = "../../../tests/load/classified.rs"
 
 [lints]
 workspace = true

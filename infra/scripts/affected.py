@@ -36,8 +36,9 @@ FULL_FILES = {'rust-toolchain.toml', '.node-version', 'infra/scripts/verify.sh',
 CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps/client/e2e/)')
 # P17.01: the load and chaos suites (P17.04: and the restore-with-purge drill) are `[[test]]` targets of these
 # backend packages (their Cargo.toml declares the path); test_affected.py proves the table matches every declaration.
-SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine'), 'tests/chaos/': ('backend/bin/api',),
-              'tests/drill/': ('backend/bin/api',)}
+# P17.13: the provider change → classified bench is the worker's `load_classified`.
+SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine', 'backend/bin/worker'),
+              'tests/chaos/': ('backend/bin/api',), 'tests/drill/': ('backend/bin/api',)}
 
 
 def new_scope():

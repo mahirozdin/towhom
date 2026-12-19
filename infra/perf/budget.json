@@ -19,7 +19,10 @@
     "command": "cd apps/client && node_modules/.bin/playwright test -c playwright.startup.config.ts"
   },
   "load": {
-    "command": "cargo test --manifest-path backend/Cargo.toml -p api --test load_api -- --nocapture"
+    "commands": [
+      "cargo test --manifest-path backend/Cargo.toml -p api --test load_api -- --nocapture",
+      "cargo test --manifest-path backend/Cargo.toml -p worker --test load_classified -- --nocapture"
+    ]
   },
   "metrics": [
     {
@@ -109,8 +112,9 @@
     {
       "id": "change-to-classified", "metric": "Provider change → classified", "target": "≤ 5 s",
       "scope": "IDLE/EventSource-capable provider; polling providers reported separately", "budgetMs": 5000,
-      "status": "pending", "bench": [], "record": null,
-      "open": [{"id": "P17.13", "what": "Stalwart IDLE/JMAP push → classified bench"}]
+      "status": "gated", "bench": ["tests/load/classified.rs"],
+      "record": {"load": "load_classified.change"},
+      "open": [{"id": "P9.10", "what": "the selected model in the path; the bench uses a zero-cost test double (polling is reported in the record's `polling`, not judged)"}]
     },
     {
       "id": "desktop-memory", "metric": "Desktop idle / active memory", "target": "≤ 300 MB / ≤ 500 MB",
