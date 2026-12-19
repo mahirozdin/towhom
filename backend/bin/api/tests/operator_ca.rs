@@ -339,6 +339,43 @@ fn a_bad_ca_file_is_refused_naming_the_variable_without_echoing_it() {
                 &format!("{}{}", pki.ca_pem, pki.leaf_key_pem),
             ),
         ),
+        // P16.19: labels the PEM reader does not know (an encrypted key, any other block) are refused too, not
+        // skipped, even after a valid CA certificate.
+        (
+            "encrypted-key",
+            write(
+                &dir,
+                "encrypted-key.pem",
+                // The label is split so the repository secret scan (INV-SECRETS) does not read it as a key.
+                &format!(
+                    "{ca}-----BEGIN {label}-----\nc2VjcmV0LW1hcmtlcg==\n-----END {label}-----\n",
+                    ca = pki.ca_pem,
+                    label = concat!("ENCRYPTED PRIVATE", " KEY"),
+                ),
+            ),
+        ),
+        (
+            "other-block",
+            write(
+                &dir,
+                "other-block.pem",
+                &format!(
+                    "{}-----BEGIN X509 CRL-----\nc2VjcmV0LW1hcmtlcg==\n-----END X509 CRL-----\n",
+                    pki.ca_pem
+                ),
+            ),
+        ),
+        (
+            "unknown-label",
+            write(
+                &dir,
+                "unknown-label.pem",
+                &format!(
+                    "{}-----BEGIN SECRET MARKER-----\nc2VjcmV0LW1hcmtlcg==\n-----END SECRET MARKER-----\n",
+                    pki.ca_pem
+                ),
+            ),
+        ),
         (
             "broken",
             write(

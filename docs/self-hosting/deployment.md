@@ -278,7 +278,7 @@ and `TOWHOM_OIDC_CA_FILE` (API process: the sign-in token endpoint and JWKS URI)
 `CERTIFICATE` blocks (P16.17). The certificates are **added** to Mozilla's public roots, never replacing them: public
 providers keep verifying, the certificate name is still checked, and a server signed by any other CA is still refused.
 There is no plaintext or "accept any certificate" mode. A file that cannot be read, is larger than 1 MiB, is not PEM,
-holds no certificate, holds a private key or any other block, or holds a certificate that is not a usable CA stops the
+holds no certificate, holds a private key (encrypted or not) or any other labelled block, or holds a certificate that is not a usable CA stops the
 process at start with an error naming the variable (never the path or content). Remote content from mail (image proxy,
 one-click unsubscribe) never trusts these roots. The production compose does not mount the files: add them in a
 compose override, for example a read-only volume `./ca/mail-ca.pem:/etc/towhom/mail-ca.pem:ro` on `api` and `worker`

@@ -123,9 +123,9 @@ pub fn parse_egress(var: impl Fn(&str) -> Option<String>) -> Result<EgressPolicy
 const MAX_CA_FILE: u64 = 1 << 20;
 
 /// Reads an operator CA file (P16.17): the PEM file `name` points to, holding one or more `CERTIFICATE` blocks and
-/// nothing else (a private key or any other block is refused). Unset or blank → no extra roots. Every certificate
-/// must be usable as a trust anchor. The roots are added to the public roots by their users, never replacing them;
-/// there is no "accept any certificate" or plaintext mode. Errors name the variable, never the path or content.
+/// nothing else (a private key, an encrypted key or any other labelled block is refused, P16.19). Unset or blank →
+/// no extra roots. Every certificate must be usable as a trust anchor. The roots are added to the public roots by
+/// their users, never replacing them; there is no "accept any certificate" or plaintext mode. Errors name the variable, never the path or content.
 pub fn parse_ca_file(
     var: impl Fn(&str) -> Option<String>,
     name: &str,
@@ -142,6 +142,20 @@ pub fn parse_ca_file(
         return Err(format!("{name}: the file is larger than 1 MiB"));
     }
     let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
+    // The PEM reader skips labels it does not know (`ENCRYPTED PRIVATE KEY`, `TRUSTED CERTIFICATE`, …), so every
+    // `-----BEGIN <label>-----` marker is checked here first (P16.19).
+    let only_certificates = bytes.split(|b| *b == b'\n').all(|line| {
+        let line = line.trim_ascii();
+        match line.strip_prefix(b"-----BEGIN ") {
+            Some(rest) => rest == b"CERTIFICATE-----",
+            None => true,
+        }
+    });
+    if !only_certificates {
+        return Err(format!(
+            "{name}: the file must hold only CERTIFICATE blocks (no private key)"
+        ));
+    }
     let mut roots = Vec::new();
     for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&bytes) {
         let (kind, der) = section.map_err(|_| format!("{name}: the file is not valid PEM"))?;
