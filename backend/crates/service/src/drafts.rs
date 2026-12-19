@@ -1319,9 +1319,9 @@ impl Service {
 
     /// P14.27: the retry of a create whose answer was lost, or whose follow-up step failed (MCP
     /// `mail.messages.reply`: draft, then approval), answers the draft as it stands instead of `conflict` — only
-    /// when it is the same request: a plain-text draft the same member created, not held by a send, whose current
-    /// copy says exactly `content` (recipients, subject, text), and that carries no approval request other than
-    /// one the calling agent made under this same `key`. Anything else (a reused draft ID, an edited draft) stays
+    /// for an agent caller and only when it is the same request: a plain-text draft the same member created, not
+    /// held by a send, whose current copy says exactly `content` (recipients Bcc included, subject, text), and that
+    /// carries no approval request other than one the calling agent made under this same `key`. Anything else (a reused draft ID, an edited draft) stays
     /// `DraftConflict`, and nothing is written.
     #[allow(clippy::too_many_arguments)]
     async fn replayed_create(
@@ -1335,6 +1335,11 @@ impl Service {
         content: &DraftContent,
         attachments: &[AttachmentRef],
     ) -> Result<DraftView, ServiceError> {
+        // P14 review r1 (P14-R0-1): only an agent's create (REST or MCP, whose composite reply resumes here) is
+        // replayed; a first-party create of an existing draft ID stays `409` as the contract says.
+        let Some(agent) = crate::agents::current_agent() else {
+            return Err(ServiceError::DraftConflict);
+        };
         if content.rich.is_some() || content.from.is_some() || !attachments.is_empty() {
             return Err(ServiceError::DraftConflict);
         }
@@ -1347,7 +1352,7 @@ impl Service {
         if held || record.created_by != membership {
             return Err(ServiceError::DraftConflict);
         }
-        let agent = crate::agents::current_agent().map(|a| a.grant.to_string());
+        let agent = agent.grant.to_string();
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         let foreign: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM approvals WHERE draft_id = $1::uuid
@@ -1365,7 +1370,11 @@ impl Service {
         }
         let current = Self::current_copy(config, reference, draft, record.revision).await?;
         let (_, existing) = crate::approvals::read_draft(&current)?;
-        if !crate::approvals::same_text(&existing, content) {
+        let bcc =
+            |l: &[String]| -> Vec<String> { l.iter().map(|s| s.trim().to_lowercase()).collect() };
+        if !crate::approvals::same_text(&existing, content)
+            || bcc(&existing.bcc) != bcc(&content.bcc)
+        {
             return Err(ServiceError::DraftConflict);
         }
         Ok(composed(&record, &[]))

@@ -966,6 +966,34 @@ async fn blind_recipients_reach_the_provider_draft_and_are_checked() {
     );
     assert!(header(&raw, "Cc").is_empty());
 
+    // P14 review r1 (P14-R0-1): the draft ID is the natural key — the same ID again from a first-party client, with
+    // a new key and other blind recipients (To, subject and text unchanged), is `409` (contracts/openapi.yaml
+    // createDraft), and the saved copy keeps its own Bcc. The same holds for the very same request.
+    for (key, bcc) in [
+        ("k-other", vec!["baska@example.test"]),
+        ("k", vec!["gizli@örnek.test", "b@example.test"]),
+    ] {
+        let r = call(
+            app,
+            wire::create_draft_request(
+                key,
+                None,
+                org,
+                &create(D1, ACCT_A, with_bcc(&["a@example.test"], &bcc)),
+            ),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (409, "conflict"),
+            "{key}: {}",
+            r.show()
+        );
+    }
+    assert_eq!(e.raw(D1).await, raw);
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1);
+
     // Omitted bcc (older clients) = none.
     let r = call(
         app,
