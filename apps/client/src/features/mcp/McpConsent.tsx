@@ -8,7 +8,8 @@
 // not_found while the request still loads was a mailbox the member can no longer read (the server keeps the request
 // pending): the form stays with the mailboxes reloaded (P14 review r1). P14.28: a member of several organizations
 // chooses the one the grant is issued in (opening on the first holding a mailbox, personal first); the mailboxes and
-// the decision are that organization's. Logic: mcpConsent.ts.
+// the decision are that organization's. P14.32: an organization whose mailbox lookup fails is left out. Logic:
+// mcpConsent.ts.
 import { type FormEvent, useEffect, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -40,9 +41,18 @@ interface OrgMailboxes {
   readonly accounts: AccountSummary[];
 }
 
+// P14.32: one organization's mailbox lookup failing (a company membership revoked meanwhile answers 404) leaves that
+// organization out instead of blocking the screen, so the others can still approve and the request can still be
+// denied; only when every lookup fails does the load fail (with the first error, retryable when transient).
 async function loadOrgs(source: McpConsentSource, signal: AbortSignal): Promise<OrgMailboxes[]> {
   const orgs = await source.organizations(signal);
-  return Promise.all(orgs.map(async (org) => ({ org, accounts: await source.accounts(org.organization_id, signal) })));
+  const looked = await Promise.allSettled(
+    orgs.map(async (org) => ({ org, accounts: await source.accounts(org.organization_id, signal) })),
+  );
+  const usable = looked.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const failed = looked.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (usable.length === 0 && failed) throw failed.reason;
+  return usable;
 }
 
 const PROBLEM: Record<ConsentProblem, MessageKey> = {
