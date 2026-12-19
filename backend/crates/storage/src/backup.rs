@@ -20,7 +20,8 @@
 //!   the backup is inserted again (its original `requested_at`, so the 30-day deadline keeps counting) and a
 //!   restored open request takes the newer state, so a restore never loses an erase a user asked for. A user's
 //!   request in an organization the restore lacks moves into one the user still belongs to (personal first; a
-//!   removed membership when the user has no live one). The erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
+//!   removed membership when the user has no live one; a user without any membership row keeps the request's own
+//!   organization as a tombstoned placeholder, P17.17). The erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
 //!   sets above.
 //! * **Encryption.** A 256-bit operator key that never enters the database ([`BackupKey`], hex in a 0600 file).
 //!   The file is a 48-byte header (magic, format version, kind, key ID = HMAC of the key, random 16-byte nonce
@@ -1603,16 +1604,18 @@ async fn apply_replay(
 /// their oldest membership — so the erase they asked for is never dropped with that organization (P17 review r1).
 /// A live membership wins; a user the restore holds only through removed or deleted memberships (left every
 /// organization before the backup, joined a new one after it) still gets the request, in the organization of such a
-/// membership (P17 review r2). `NULL` only when the restore holds nothing the request could apply to.
+/// membership (P17 review r2). A restored user without any membership row keeps the request's own organization:
+/// [`apply_requests`] puts a tombstoned placeholder of it in place first (P17.17). `NULL` only when the restore
+/// holds nothing the request could apply to (an organization or a user erase whose user the restore lacks).
 macro_rules! request_home {
     () => {
         "CASE WHEN EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org) THEN v.org
-                WHEN v.kind = 'user' THEN (
+                WHEN v.kind = 'user' AND EXISTS (SELECT 1 FROM users u WHERE u.id = v.target) THEN coalesce((
                     SELECT m.organization_id FROM memberships m JOIN organizations o ON o.id = m.organization_id
                      WHERE m.user_id = v.target
                      ORDER BY (m.status <> 'removed' AND m.deleted_at IS NULL AND o.deleted_at IS NULL) DESC,
                               (o.kind = 'personal' AND m.role = 'owner') DESC, m.created_at, m.organization_id
-                     LIMIT 1)
+                     LIMIT 1), v.org)
            END"
     };
 }
@@ -1645,6 +1648,29 @@ async fn apply_requests(
     .execute(&mut *conn)
     .await?
     .rows_affected();
+    // A user erase whose user the restore holds without any membership row (nothing links them to an organization
+    // the restore has) keeps its own organization: a tombstoned placeholder (same ID, `deleting`, no members, the
+    // deployment's region) that only carries the request, so the erase runner still claims and completes it
+    // (P17.17). It is never live: no membership, tombstoned, and a tombstone is final.
+    sqlx::query(
+        "INSERT INTO organizations (id, kind, name, data_region, status, deleted_at)
+         SELECT DISTINCT v.org, 'personal', 'Restored deletion request',
+                coalesce((SELECT o.data_region FROM organizations o ORDER BY o.created_at, o.id LIMIT 1), 'unknown'),
+                'deleting', now()
+           FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]::uuid[])
+                AS v(id, org, kind, target)
+          WHERE v.kind = 'user'
+            AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org)
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = v.target)
+            AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = v.target)
+            AND NOT EXISTS (SELECT 1 FROM deletion_jobs d WHERE d.id = v.id)",
+    )
+    .bind(&ids)
+    .bind(col(|r| &r.organization_id))
+    .bind(col(|r| &r.target_kind))
+    .bind(col(|r| &r.target_id))
+    .execute(&mut *conn)
+    .await?;
     report.requests_restored += sqlx::query(concat!(
         "INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, state,
                                     requested_at, completed_at)
