@@ -35,7 +35,10 @@ test.afterAll(async () => {
 
 /** The process tree's memory in MB: the working set of every process the app reports. */
 async function treeMb(a: ElectronApplication): Promise<{ total: number; byType: Record<string, number> }> {
-  const metrics = await a.evaluate(({ app: e }) => e.getAppMetrics().map((m) => ({ type: m.type, kb: m.memory.workingSetSize })));
+  // Typed by hand: in the backend image's client-only install `electron` (a shell-electron dependency) has no typings.
+  type Metric = { type: string; memory: { workingSetSize: number } };
+  const metrics: { type: string; kb: number }[] = await a.evaluate(({ app: e }) =>
+    (e.getAppMetrics() as Metric[]).map((m: Metric) => ({ type: m.type, kb: m.memory.workingSetSize })));
   const byType: Record<string, number> = {};
   for (const m of metrics) byType[m.type] = Math.round(((byType[m.type] ?? 0) + m.kb / 1024) * 10) / 10;
   return { total: Math.round((metrics.reduce((s, m) => s + m.kb, 0) / 1024) * 10) / 10, byType };
@@ -80,7 +83,7 @@ test('electron: warm start to the cached inbox and process-tree memory, idle and
     const { win } = await launch();
     const m = await inboxMarks(win, 900_000);
     expect(m.seedMs, 'the first launch seeds the store').not.toBeNull();
-    electron = await (app as unknown as ElectronApplication).evaluate(() => process.versions.electron);
+    electron = String(await (app as unknown as ElectronApplication).evaluate(() => process.versions.electron));
     await close();
   }
 
