@@ -13,7 +13,10 @@
 //!   restore by a non-superuser; a failed restore leaves the target empty;
 //! * P17.04: a deletion request made after the backup is carried over by the replay set (a restore never loses
 //!   an erase the user asked for), a restored open request takes the newer state, and `verify` reports a lost one;
-//!   P17.17: also for a user the backup holds without any membership row.
+//!   P17.17: also for a user the backup holds without any membership row;
+//! * P17 review r1: a consent choice made after the backup (a telemetry withdrawal) is carried over by the replay
+//!   set with its time and idempotency digest, so a restore never re-enables a withdrawn consent; `verify` reports
+//!   a lost one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -43,6 +46,8 @@ const TEAM_JOB_A: &str = "01900000-0000-7000-8000-0000001b0007";
 const TEAM_JOB_B: &str = "01900000-0000-7000-8000-0000001b0008";
 const USER_C: &str = "01900000-0000-7000-8000-0000001b000c";
 const TEAM_JOB_C: &str = "01900000-0000-7000-8000-0000001b000d";
+const GRANT_CONSENT: &str = "01900000-0000-7000-8000-0000001b00e1";
+const WITHDRAW_CONSENT: &str = "01900000-0000-7000-8000-0000001b00e2";
 
 async fn seeded(server: &TestServer) -> PgPool {
     let seeds =
@@ -486,6 +491,98 @@ async fn deletion_requests_survive_a_restore() {
         at(&restored).await,
         at(&source).await,
         "the 30-day deadline keeps counting from the original request"
+    );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
+/// P17 review r1: a member opts in to telemetry, a full backup is taken, then the member withdraws and a newer
+/// replay set is exported. The restore must not bring the grant back without the withdrawal: the replay set carries
+/// every consent record and the restore inserts the ones it lacks (original ID, time and idempotency digest).
+#[tokio::test]
+async fn a_consent_withdrawn_after_the_backup_stays_withdrawn() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status,
+                                          recorded_at, idempotency_digest)
+             VALUES ('{GRANT_CONSENT}', '{PERSONAL_ORG}', '{USER_A}', 'product_telemetry', 'product-telemetry/1',
+                     'granted', now() - interval '1 hour', decode(repeat('a1', 32), 'hex'))"
+        )))
+        .await
+        .expect("opt in");
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status,
+                                          idempotency_digest)
+             VALUES ('{WITHDRAW_CONSENT}', '{PERSONAL_ORG}', '{USER_A}', 'product_telemetry',
+                     'product-telemetry/1', 'withdrawn', decode(repeat('b2', 32), 'hex'))"
+        )))
+        .await
+        .expect("withdraw");
+    let replay =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+    let newest = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+                "SELECT status FROM consent_records
+                  WHERE organization_id = '{PERSONAL_ORG}' AND user_id = '{USER_A}' AND purpose = 'product_telemetry'
+                  ORDER BY recorded_at DESC, id DESC LIMIT 1"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("newest consent")
+        }
+    };
+
+    // Without the replay set the grant is back, and verify says the withdrawal is lost.
+    let bare = server.fresh_db().await.expect("bare");
+    backup::restore(&bare, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    assert_eq!(newest(&bare).await, "granted");
+    let failures = backup::verify(&bare, &replay).await.expect("verify");
+    assert!(
+        failures.iter().any(|f| f.starts_with("consent_records:")),
+        "verify catches a lost consent record: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert_eq!(report.consents_restored, 1, "{report}");
+    assert_eq!(
+        newest(&restored).await,
+        "withdrawn",
+        "the withdrawal is not lost"
+    );
+    let row = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+                "SELECT x::text FROM consent_records x WHERE id = '{WITHDRAW_CONSENT}'"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("withdrawal row")
+        }
+    };
+    assert_eq!(
+        row(&restored).await,
+        row(&source).await,
+        "the same record: time and idempotency digest included"
     );
     assert_eq!(
         backup::verify(&restored, &replay).await.expect("verify"),
