@@ -3226,6 +3226,7 @@ dependencies = [
  "sqlx",
  "storage",
  "tokio",
+ "x509-parser",
  "zeroize",
 ]
 

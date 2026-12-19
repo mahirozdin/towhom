@@ -429,3 +429,92 @@ fn a_bad_ca_file_is_refused_naming_the_variable_without_echoing_it() {
     .unwrap();
     assert_eq!(roots.len(), 2);
 }
+
+/// P16.20: a certificate that is not a CA (a server's own leaf, `CA:FALSE` or no basic constraints, or a CA whose key
+/// usage forbids signing certificates) is accepted by the rustls root store but could never verify a server; the file
+/// is refused at start with the documented error ("certificate N is not a usable CA certificate") naming the
+/// variable and the certificate's position, never the path or content.
+#[test]
+fn a_ca_file_holding_a_certificate_that_is_not_a_ca_is_refused_at_start() {
+    use rcgen::KeyUsagePurpose;
+    let pki = new_pki();
+    let dir = temp_dir("not-ca");
+    let cert_pem = |is_ca: IsCa, usages: Vec<KeyUsagePurpose>| {
+        let mut params = CertificateParams::new(vec!["mail.example.test".to_owned()]).unwrap();
+        params.is_ca = is_ca;
+        params.key_usages = usages;
+        params
+            .self_signed(&KeyPair::generate().unwrap())
+            .unwrap()
+            .pem()
+    };
+    let explicit_leaf = cert_pem(IsCa::ExplicitNoCa, Vec::new());
+    let no_constraints = cert_pem(IsCa::NoCa, Vec::new());
+    let ca_without_cert_sign = cert_pem(
+        IsCa::Ca(BasicConstraints::Unconstrained),
+        vec![KeyUsagePurpose::DigitalSignature],
+    );
+    let ca_with_cert_sign = cert_pem(
+        IsCa::Ca(BasicConstraints::Unconstrained),
+        vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign],
+    );
+    let cases = [
+        ("leaf", explicit_leaf.clone(), 1),
+        ("no-constraints", no_constraints, 1),
+        ("no-cert-sign", ca_without_cert_sign, 1),
+        (
+            "ca-then-leaf",
+            format!("{}\n{explicit_leaf}", pki.ca_pem),
+            2,
+        ),
+    ];
+    for (tag, pem, position) in cases {
+        let path = write(&dir, &format!("{tag}.pem"), &pem);
+        for name in ["TOWHOM_MAIL_CA_FILE", "TOWHOM_OIDC_CA_FILE"] {
+            let e =
+                worker::config::parse_ca_file(|k: &str| (k == name).then(|| path.clone()), name)
+                    .unwrap_err();
+            assert_eq!(
+                e,
+                format!("{name}: certificate {position} is not a usable CA certificate"),
+                "{tag}"
+            );
+            assert!(!e.contains(&path), "{tag}: {e}");
+        }
+        // Both processes stop at start with that error.
+        let var = env(
+            &format!("not-ca-{tag}"),
+            1,
+            &[("TOWHOM_MAIL_CA_FILE", path.clone())],
+        );
+        let api = api::mail::parse_mail(var.clone()).map(|_| ()).unwrap_err();
+        let worker = worker::config::ProcessConfig::from_env(var)
+            .map(|_| ())
+            .unwrap_err();
+        for e in [api, worker] {
+            assert!(
+                e.starts_with("TOWHOM_MAIL_CA_FILE: certificate"),
+                "{tag}: {e}"
+            );
+        }
+        let var = env(
+            &format!("not-ca-oidc-{tag}"),
+            1,
+            &[("TOWHOM_OIDC_CA_FILE", path)],
+        );
+        let e = api::root::parse_sign_in(var).map(|_| ()).unwrap_err();
+        assert!(e.starts_with("TOWHOM_OIDC_CA_FILE: certificate"), "{e}");
+    }
+    // A CA whose key usage allows signing certificates, and the operator CA (no key usage extension), are accepted.
+    let good = write(
+        &dir,
+        "good.pem",
+        &format!("{}\n{ca_with_cert_sign}", pki.ca_pem),
+    );
+    let roots = worker::config::parse_ca_file(
+        |k: &str| (k == "TOWHOM_MAIL_CA_FILE").then(|| good.clone()),
+        "TOWHOM_MAIL_CA_FILE",
+    )
+    .unwrap();
+    assert_eq!(roots.len(), 2);
+}

@@ -39,6 +39,9 @@ storage = { path = "../../crates/storage" }
 # P16.17: the operator CA file (`TOWHOM_MAIL_CA_FILE`) is parsed as PEM and each certificate checked as a trust anchor
 # with the rustls already in the graph (Apache-2.0 / MIT / ISC).
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# P16.20: each operator CA certificate's basic constraints and key usage are read so a leaf (`CA:FALSE`) is refused
+# at start instead of failing every handshake (MIT / Apache-2.0; already in the lockfile).
+x509-parser = { version = "0.18.1", default-features = false }
 # TLS to PostgreSQL per the URL's `sslmode`, the same stack as the API process (P8.22).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }

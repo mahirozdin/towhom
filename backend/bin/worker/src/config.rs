@@ -124,7 +124,8 @@ const MAX_CA_FILE: u64 = 1 << 20;
 
 /// Reads an operator CA file (P16.17): the PEM file `name` points to, holding one or more `CERTIFICATE` blocks and
 /// nothing else (a private key, an encrypted key or any other labelled block is refused, P16.19). Unset or blank →
-/// no extra roots. Every certificate must be usable as a trust anchor. The roots are added to the public roots by
+/// no extra roots. Every certificate must be a CA usable as a trust anchor: basic constraints `CA:TRUE` and, with a
+/// key usage extension, `keyCertSign` (a server's leaf is refused at start, P16.20). The roots are added to the public roots by
 /// their users, never replacing them; there is no "accept any certificate" or plaintext mode. Errors name the variable, never the path or content.
 pub fn parse_ca_file(
     var: impl Fn(&str) -> Option<String>,
@@ -165,20 +166,43 @@ pub fn parse_ca_file(
             ));
         }
         let cert = CertificateDer::from(der);
+        let unusable = || {
+            format!(
+                "{name}: certificate {} is not a usable CA certificate",
+                roots.len() + 1
+            )
+        };
+        if !is_ca_certificate(&cert) {
+            return Err(unusable());
+        }
         rustls::RootCertStore::empty()
             .add(cert.clone())
-            .map_err(|_| {
-                format!(
-                    "{name}: certificate {} is not a usable CA certificate",
-                    roots.len() + 1
-                )
-            })?;
+            .map_err(|_| unusable())?;
         roots.push(cert);
     }
     if roots.is_empty() {
         return Err(format!("{name}: the file holds no PEM CERTIFICATE block"));
     }
     Ok(roots)
+}
+
+/// Whether `der` is a CA certificate (P16.20): a parseable X.509 certificate with basic constraints `CA:TRUE` and,
+/// when it carries a key usage extension, `keyCertSign`. A server's own leaf (`CA:FALSE` or no basic constraints) is
+/// accepted by the rustls root store but can never verify a server, so it is refused at start.
+fn is_ca_certificate(der: &[u8]) -> bool {
+    let Ok((rest, cert)) = x509_parser::parse_x509_certificate(der) else {
+        return false;
+    };
+    if !rest.is_empty() {
+        return false;
+    }
+    let ca = matches!(cert.basic_constraints(), Ok(Some(bc)) if bc.value.ca);
+    let signs_certificates = match cert.key_usage() {
+        Ok(None) => true,
+        Ok(Some(ku)) => ku.value.key_cert_sign(),
+        Err(_) => false,
+    };
+    ca && signs_certificates
 }
 
 /// Parses a root-secret file: one `v<version> = <hex, ≥ 64 digits>` per line, `#` comments and blank lines
