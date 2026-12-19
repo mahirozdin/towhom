@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.30–P14.32 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.28 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.29–P16.31 |
 | P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.11–P17.19 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -611,21 +611,24 @@ P17 runs E13/E14/E18 fully.
 - [ ] ⏸M07,M09,M12 **P16.11 — Desktop installers and official feed.** P16.07 remainder: AppImage/deb/NSIS/dmg, signing, macOS/Windows self-install + rollback, feed host, I-12 check call, `autoUpdate` on.
 - [x] **P16.12 — Web app-shell service worker.** P16.07 remainder: precache the hashed build in the P16.05 worker; tests.
 - [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (S-04). Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1613). Kritik yol.
-- [x] **P16.14 — Guard repeated update installs.** `updateLifecycle.cjs:89`: a second `check()` after an install re-copies the already-updated AppImage over `.previous`, so rollback restores the broken build; skip when `state.pending`/`state.previous` is set or the version is already installed, with a test. Kaynak: P16 faz review.
-- [x] **P16.15 — Worker passes backend paths through.** `appShellWorker.ts:24,106` excludes only `/api/`; `/v1`, `/mcp`, `/health`, `/.well-known/` navigations get the cached `/` shell on 5xx/offline instead of the real error; exclude them too, with a test. Kaynak: P16 faz review.
+- [x] **P16.14 — Guard repeated update installs.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.15 — Worker passes backend paths through.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.16 — Operator private-network allow list for egress.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P16.17 — Operator CA files for mail and OIDC.** `TOWHOM_MAIL_CA_FILE` (api + worker, IMAP/SMTP/JMAP via `TlsTrust::with_root`) and `TOWHOM_OIDC_CA_FILE` (api, `HttpsIdentityProvider` token endpoint + JWKS); added to the public roots, never replacing them; no plaintext mode; tests. Kaynak: P16.04 split (2026-12-17). Kritik yol.
-- [x] **P16.18 — Worker passes MCP OAuth routes through.** `appShellWorker.ts:25` still omits `/oauth/`, so a 502/503 on `/oauth/authorize` navigation gets the cached shell instead of the server error; exclude it too (match web.rs `is_api_path`), with a test. Kaynak: P16 faz review.
-- [x] **P16.19 — CA file parser rejects encrypted private keys.** `worker/src/config.rs:146`: a bundle with a valid CA followed by an `ENCRYPTED PRIVATE KEY` block passes startup because the PEM iterator skips that label; reject any non-certificate block for both CA variables, with a test. Kaynak: P16 faz review.
-- [x] **P16.20 — CA file parser rejects non-CA trust anchors.** `worker/src/config.rs:154`: a leaf certificate (CA:FALSE) is accepted by `RootCertStore::add` and fails only at the TLS handshake; refuse it at startup with the documented configuration error, with a test. Kaynak: P16 faz review.
+- [x] **P16.17 — Operator CA files for mail and OIDC.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.18 — Worker passes MCP OAuth routes through.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.19 — CA file parser rejects encrypted private keys.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.20 — CA file parser rejects non-CA trust anchors.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.21 — Shipped desktop/mobile builds reach a custom server.** [Detail](docs/todo/open-detail.md#p1621). Kaynak: P16.04.
 - [x] **P16.22 — Production source of message envelopes.** [Detail](docs/todo/open-detail.md#p1622). Kaynak: P16.04. Kritik yol.
-- [x] **P16.23 — Smoke teardown never deletes an existing deployment.** `infra/compose/e2e/run.sh:71`: `SELFHOST_PROJECT` naming a live project (e.g. `towhom`) lets the exit trap run `down -v` on its containers and Postgres volume; refuse a name that is not the smoke's own, or only tear down what this run created, with a test. Kaynak: P16 faz review (P16-R0-1, blocker).
-- [x] **P16.24 — Smoke overlay pins the OIDC issuer flag.** `infra/compose/e2e/compose.e2e.yaml:77`: an inherited `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED=true` makes the fixture callback (no `iss`) fail; set it explicitly in the overlay, with a test. Kaynak: P16 faz review (P16-R0-4).
-- [x] **P16.25 — Local UUIDv4 drafts migrate to UUIDv7.** `Composer.tsx:560`: drafts saved before the UUIDv7 change keep their v4 id and `POST /v1/drafts` rejects it with 400, so they never sync or send; re-key on load/dispatch, with a test. Kaynak: P16 faz review (P16-R0-5, preexisting).
-- [x] **P16.26 — Resumed server check keeps the sign-in callback error.** `App.tsx:503`: after the custom-server reload the resume flag is still set, so a denied-sign-in deep link remounts the form, which re-checks the server and replaces the error with the verified state; consume the flag once, with a test. Kaynak: P16 faz review (P16-R1-3).
-- [x] **P16.27 — Config checker matches the API's CORS origin normalization.** `infra/compose/check-config.py:81`: Python lowercases a Kelvin sign (`https://K.example`) to ASCII `k` and accepts it, while the API normalizes ASCII only and fails startup; compare with ASCII-only lowercasing, with a test. Kaynak: P16 faz review (P16-R1-4).
-- [x] **P16.28 — Failed CSP write surfaces on server selection.** `session/connect.ts:65`: when the Electron shell cannot replace `server-origin.json` (e.g. locked file on Windows) the client still saves and shows server B as verified, so after restart the CSP admits A and blocks B; report the failure and do not save B, with a test. Kaynak: P16 faz review (P16-R2-1).
+- [x] **P16.23 — Smoke teardown never deletes an existing deployment.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.24 — Smoke overlay pins the OIDC issuer flag.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.25 — Local UUIDv4 drafts migrate to UUIDv7.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.26 — Resumed server check keeps the sign-in callback error.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [ ] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
+- [ ] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
+- [ ] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
