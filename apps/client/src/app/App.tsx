@@ -195,6 +195,9 @@ export function App({
       return null;
     }
   });
+  // P16.26: the reloaded page checks that address by itself once; the first check consumes it. The form remounts
+  // later (a sign-in callback error keys it), and a remounted form must not check again and replace that error.
+  const [resumeCheck, setResumeCheck] = useState(() => resumeAddress !== null);
   useEffect(() => {
     try {
       pending?.removeItem(CONNECT_RESUME_KEY);
@@ -204,6 +207,7 @@ export function App({
   }, [pending]);
   const connect = useCallback(
     async (input: string) => {
+      setResumeCheck(false);
       try {
         return await connectToServer(input, {
           store: addresses,
@@ -518,7 +522,7 @@ export function App({
             signedIn={signedIn?.server ?? null}
             signInError={signInError}
             initialAddress={resumeAddress ?? addressText(addresses.load())}
-            autoConnect={resumeAddress !== null}
+            autoConnect={resumeCheck}
             connect={connect}
             security={security}
             approvals={approvals}

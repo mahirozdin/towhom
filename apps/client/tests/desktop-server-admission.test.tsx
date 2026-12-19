@@ -257,6 +257,43 @@ describe('the desktop app on a server address the user enters', () => {
     }
   });
 
+  it('a denied sign-in on the reloaded page keeps its error: the resumed check runs once (P16.26)', async () => {
+    // Expected: the reloaded page checks the address it was reloaded for once. A denied sign-in arriving later by deep
+    // link remounts the sign-in form with the error; the form must not check the server again and hide the error.
+    const state = { loaded: SERVER as string | null, admitted: null as string | null };
+    const { seen, fetchFn } = recordingFetch();
+    const reload = vi.fn();
+    const opened: string[] = [];
+    const listeners = new Set<(url: string) => void>();
+    const adapter: PlatformAdapter = {
+      ...desktop(state),
+      async openSystemBrowser(url: string) {
+        opened.push(url);
+      },
+      onAuthCallback(listener: (url: string) => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    sessionStorage.setItem(CONNECT_RESUME_KEY, `${SERVER}/api`);
+    const a = await mount(adapter, fetchFn, reload);
+    await a.settle();
+    expect(a.el.textContent).toContain('Selfhost Mail');
+    await a.click('Continue in your browser');
+    await a.settle();
+    expect(opened).toHaveLength(1);
+    const st = new URL(opened[0] ?? '').searchParams.get('state') ?? '';
+    const checks = seen.filter((u) => u === `${SERVER}/api/v1/capabilities`).length;
+    await act(async () => {
+      for (const l of listeners) l(`${PAGE}/auth/callback?error=access_denied&state=${encodeURIComponent(st)}`);
+    });
+    await a.settle();
+    expect(a.el.querySelector('[role="alert"]')?.textContent).toBe("Sign-in was cancelled or refused on your server's page. Try again.");
+    // finishing the sign-in verifies the server once (productSession.finishSignIn); the form never checks again
+    expect(seen.filter((u) => u === `${SERVER}/api/v1/capabilities`).length).toBe(checks + 1);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it('a page that still cannot reach the address after the reload shows an error, never reloads again', async () => {
     const state = { loaded: null as string | null, admitted: null as string | null };
     const { fetchFn } = recordingFetch();
