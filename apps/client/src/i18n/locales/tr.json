@@ -20,6 +20,7 @@
   "signin.error.unreachable": "Bu sunucuya güvenli bağlantı kurulamıyor. Adresi ve sertifikasını kontrol edin.",
   "signin.error.not_towhom": "Bu adres bir ToWhom sunucusu gibi yanıt vermiyor.",
   "signin.error.incompatible": "Bu sunucu, uygulamanın desteklemediği bir API sürümü çalıştırıyor. Uygulamayı ya da sunucuyu güncelleyin.",
+  "signin.error.not_remembered": "Bu uygulama bu sunucuyu bu cihazda tutamadı, bu yüzden kaydedilmedi. Yeniden deneyin.",
   "signin.error.denied": "Giriş, sunucunuzun sayfasında iptal edildi ya da reddedildi. Yeniden deneyin.",
   "signin.error.expired": "Bu giriş çok uzun sürdüğü için süresi doldu. Yeniden başlatın.",
   "signin.error.failed": "Bu giriş tamamlanamadı. Bu uygulamadan yeniden başlatın.",

@@ -206,7 +206,9 @@ async function mount(app: React.ReactElement) {
 }
 
 /** Signs in through the browser round trip (optionally as a public computer) and returns the app on the callback. */
-async function signedIn(store: MailRuntimeStore, seen: Seen[], opts: { publicComputer?: boolean } = {}) {
+async function signedIn(
+  store: MailRuntimeStore, seen: Seen[], opts: { publicComputer?: boolean; rememberBackend?: (origin: string | null) => Promise<void> } = {},
+) {
   const start = surface('/');
   const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} localStore={() => store} />);
   await a.click('Connect');
@@ -218,13 +220,14 @@ async function signedIn(store: MailRuntimeStore, seen: Seen[], opts: { publicCom
   await act(async () => root?.unmount());
   root = undefined;
   const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
-  const b = await mount(<App adapter={back.adapter} fetch={backend(seen)} localStore={() => store} />);
+  const adapter = opts.rememberBackend ? { ...back.adapter, rememberBackend: opts.rememberBackend } : back.adapter;
+  const b = await mount(<App adapter={adapter} fetch={backend(seen)} localStore={() => store} />);
   return { ...b, assigned: back.assigned };
 }
 
 /** Signs in, waits for the mail area and opens Settings. */
-async function openSettings(store: MailRuntimeStore, seen: Seen[]) {
-  const b = await signedIn(store, seen);
+async function openSettings(store: MailRuntimeStore, seen: Seen[], opts: Parameters<typeof signedIn>[2] = {}) {
+  const b = await signedIn(store, seen, opts);
   await b.until(() => b.button('Settings') !== undefined);
   await b.click('Settings');
   await b.until(() => b.el.querySelector('.settings [data-section="mailboxes"] li') !== null
@@ -326,6 +329,33 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
     // Sign-in starts at the new server.
     const authorize = b.assigned.find((u) => u.startsWith(`${OTHER}/v1/auth/authorize`));
     expect(authorize, b.assigned.join(', ')).toBeDefined();
+  });
+
+  it('P16.28: a switch the surface cannot keep is reported, keeps the current server and stays signed in', async () => {
+    // Expected: the surface (Electron: server-origin.json) could not remember the new server, so after a restart the
+    // page could not reach it: the switch fails on the screen, nothing is saved, nobody is signed out.
+    const dev = await storeDevice();
+    const seen: Seen[] = [];
+    const told: (string | null)[] = [];
+    const b = await openSettings(dev.store, seen, {
+      rememberBackend: async (origin) => {
+        told.push(origin);
+        throw new Error('EPERM: server-origin.json is locked');
+      },
+    });
+    const addresses = new ServerAddressStore(localStorage);
+    await b.type('#settings-server-address', OTHER);
+    await b.submit('form.settings-server');
+    await b.until(() => b.el.querySelector('[data-action="server-switch"]') !== null);
+    await b.press('[data-action="server-switch"]');
+    expect(told).toEqual([new URL(OTHER).origin]);
+    expect(b.q('.settings [role="alert"]').textContent).toBe(
+      'This app could not keep this server on this device, so it was not saved. Try again.',
+    );
+    expect(addressText(addresses.load())).toBe(SERVER);
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(seen.some((s) => s.path === '/v1/sessions/current' && s.method === 'DELETE')).toBe(false);
+    expect(b.assigned.some((u) => u.startsWith(`${OTHER}/v1/auth/authorize`))).toBe(false);
   });
 });
 

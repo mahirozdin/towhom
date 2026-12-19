@@ -20,6 +20,7 @@
   "signin.error.unreachable": "Cannot connect securely to this server. Check the address and its certificate.",
   "signin.error.not_towhom": "This address does not answer like a ToWhom server.",
   "signin.error.incompatible": "This server runs an API version this app does not support. Update the app or the server.",
+  "signin.error.not_remembered": "This app could not keep this server on this device, so it was not saved. Try again.",
   "signin.error.denied": "Sign-in was cancelled or refused on your server's page. Try again.",
   "signin.error.expired": "This sign-in took too long and expired. Start it again.",
   "signin.error.failed": "This sign-in could not be completed. Start it again from this app.",

@@ -54,8 +54,11 @@ export interface SettingsProps {
   server: ServerIdentity;
   /** Verifies another server address without remembering it (connectToServer with remember: false). */
   checkServer(input: string): Promise<ServerIdentity>;
-  /** Switches to a verified server: sign out here, then sign in there. */
-  onSwitchServer(server: ServerIdentity): void;
+  /**
+   * Switches to a verified server: sign out here, then sign in there. A rejection (P16.28: the surface could not keep
+   * the server) is shown as the check's error and nothing changed.
+   */
+  onSwitchServer(server: ServerIdentity): void | Promise<void>;
   /** Mailbox labels by account ID (default: the provider preset). */
   labels?: ReadonlyMap<string, string>;
   /** Disconnects a mailbox at the backend (`createAccountDisconnector`); omitted = no Disconnect button. */
@@ -254,7 +257,12 @@ function ServerSettings({ server, checkServer, onSwitchServer }: Pick<SettingsPr
       {state.step === 'verified' && !same ? (
         <>
           <p>{t('settings.server.switchNote')}</p>
-          <button type="button" data-action="server-switch" onClick={() => onSwitchServer(state.server)}>
+          <button type="button" data-action="server-switch" onClick={() => {
+            const token = current.current;
+            void Promise.resolve()
+              .then(() => onSwitchServer(state.server))
+              .catch((err: unknown) => token === current.current && setState({ step: 'error', message: errorMessage(err) }));
+          }}>
             {t('settings.server.switch')}
           </button>
         </>

@@ -310,7 +310,9 @@ its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
   shell to admit the chosen origin (IPC `server:admit`, `apps/shell-electron/src/serverOrigin.cjs`); the main process
   accepts only an exact `https` origin (plain `http` only on loopback), keeps it in the profile directory and adds it,
   over `https` and `wss` and nothing else, to `connect-src` of the `index.html` it serves; the page reloads once and
-  checks the server by itself, once (a sign-in error arriving later stays on the screen, P16.26). One admitted origin at a time; choosing the official backend drops it. Mobile
+  checks the server by itself, once (a sign-in error arriving later stays on the screen, P16.26). One admitted origin at a time; choosing the official backend drops it. The
+  origin is remembered (IPC `server:commit`) before the address is saved; if the shell cannot write it (e.g. a locked
+  `server-origin.json` on Windows) the sign-in check or Settings switch shows an error and saves nothing (P16.28). Mobile
   (P16.21): Capacitor serves the bundled page unchanged, so the mobile build (`TOWHOM_SURFACE=mobile`, set by
   `apps/shell-capacitor/scripts/native.cjs`) carries no static CSP meta; its first `<head>` element is the boot
   script `/csp-boot.js` (`apps/client/src/sync/csp.ts`) that writes the build's policy plus at most the remembered
