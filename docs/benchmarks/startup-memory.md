@@ -57,6 +57,8 @@ The verdict is `judgeStartup` in [`apps/client/e2e/perf-gate.ts`](../../apps/cli
   ([`apps/client/e2e/startup-baseline.json`](../../apps/client/e2e/startup-baseline.json)); the load factor is the
   same in-page CPU calibration (timed before, between and after the scenarios) over the baseline run's, never below 1;
   a time over its limit gets one fresh second run, whose verdict stands.
+- **Web warm start needs the app-shell worker** (P17.20, `warmStartWorkerGap`): a browser run whose worker did not
+  register, or in which any measured warm start was not controlled by it, fails before any verdict (it timed another start).
 - **Memory** does not follow the host's CPU load: it fails over baseline × 1.25 + 25 MB, without a load factor and
   without a second run.
 - A metric without a baseline fails. The p95 against the budget is recorded (`overBudget`) and fails the run only with
