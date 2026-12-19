@@ -1293,12 +1293,109 @@ async fn a_header_fetch_of_a_message_over_the_size_bound_reads_only_its_header_b
         head.raw(),
         b"From: Ali <ali@example.test>\r\nSubject: Big\r\n\r\n"
     );
-    // a header block without its end within the header bound is refused, not read to the message bound
+    // a header block without its end within the header bound is not read to the message bound: it degrades to the
+    // complete fields within the header bound (P16.31; earlier this was refused, which failed the whole batch)
     const { assert!(MAX_HEADER_BYTES < MAX_MESSAGE_BYTES) };
+    let endless = adapter
+        .fetch_message(&at("endless"), FetchFields::Headers)
+        .await
+        .expect("a degraded header block, not an error");
+    assert_eq!(endless.raw(), b"From: Ali <ali@example.test>\r\n\r\n");
+}
+
+// P16.31 (P16-R1-1): a header block longer than `MAX_HEADER_BYTES` (a long `Received:` / `References:` chain) no
+// longer fails the header fetch, which would fail the whole envelope batch, search hit, draft or send header read.
+// The fetch degrades per message: it yields the complete header fields within the bound (a folded field is kept or
+// dropped whole) as a well-formed header block that `mime::parse` reads; the next message is unaffected.
+#[tokio::test(flavor = "current_thread")]
+async fn an_oversized_header_block_degrades_to_its_fields_within_the_bound() {
+    use provider_core::{AccountRef, FetchFields, ProviderAdapter, ProviderKey, ProviderRef};
+    use provider_jmap::{JmapAdapter, MAX_HEADER_BYTES};
+
+    let org: domain::id::OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let cert = cert();
+    let max = usize::try_from(MAX_HEADER_BYTES).unwrap();
+    let first = "From: Ayşe Yılmaz <ayse@example.test>\r\nSubject: Çok uzun başlık\r\nMessage-ID: <big@example.test>\r\n";
+    // folded `Received:` fields (two lines each) until the block is well past the bound, then the real end
+    let received = "Received: from relay.example.test by mx.example.test;\r\n\tThu, 17 Dec 2026 10:00:00 +0000\r\n";
+    let mut big = first.as_bytes().to_vec();
+    while big.len() <= max + 64 * 1024 {
+        big.extend_from_slice(received.as_bytes());
+    }
+    big.extend_from_slice(b"X-Last: never reached\r\n\r\nbody\r\n");
+    let chunk = big.clone();
+    let server = jmap_server(cert, json!({}), move |req| {
+        if req.path().starts_with("/jmap/download/") {
+            let blob: Vec<u8> = if req.path().contains("/b-big/") {
+                chunk.clone()
+            } else {
+                b"From: Ali <ali@example.test>\r\nSubject: Small\r\n\r\nhi\r\n".to_vec()
+            };
+            // 64 KiB chunks, so the bound falls inside a chunk and inside a folded field
+            let chunks = blob
+                .chunks(64 * 1024 + 7)
+                .map(|c| (Duration::ZERO, c.to_vec()))
+                .collect();
+            return Reply {
+                status: 200,
+                headers: vec![("Content-Type".into(), "message/rfc822".into())],
+                body: Body::Chunks { chunks, hold: false },
+                delay: Duration::ZERO,
+            };
+        }
+        let mut out = Vec::new();
+        for c in calls(req) {
+            let (name, args, id) = (c[0].as_str().unwrap(), &c[1], c[2].clone());
+            assert_eq!(name, "Email/get");
+            let e = args["ids"][0].as_str().unwrap().to_owned();
+            out.push(json!([name, {"accountId": "a1", "state": "s1", "notFound": [], "list": [{
+                "id": e, "blobId": format!("b-{e}"), "threadId": "t1", "mailboxIds": {"mb-in": true},
+                "keywords": {}, "size": 4096}]}, id]));
+        }
+        responses(out)
+    })
+    .await;
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    let at = |e: &str| {
+        ProviderRef::new(
+            acct,
+            ProviderKey::Jmap(domain::provider::JmapKey {
+                account: acct.account(),
+                email_id: domain::provider::OpaqueId::new(e).unwrap(),
+            }),
+        )
+    };
+    let head = adapter
+        .fetch_message(&at("big"), FetchFields::Headers)
+        .await
+        .expect("an oversized header block degrades, it does not fail");
+    let raw = head.raw();
+    // only whole fields within the bound, closed by an empty line
+    let fields = (max - first.len()) / received.len();
+    let mut expected = first.as_bytes().to_vec();
+    for _ in 0..fields {
+        expected.extend_from_slice(received.as_bytes());
+    }
+    expected.extend_from_slice(b"\r\n");
+    assert_eq!(raw.len(), expected.len());
     assert!(
-        adapter
-            .fetch_message(&at("endless"), FetchFields::Headers)
-            .await
-            .is_err()
+        raw == expected.as_slice(),
+        "the degraded block is the whole fields within the bound"
+    );
+    assert!(raw.len() <= max + 2);
+    let parsed = mime::parse(raw, &mime::Limits::default()).expect("a well-formed header block");
+    assert_eq!(
+        parsed.headers.message_id.as_deref(),
+        Some("big@example.test")
+    );
+    // the next message of the batch is unaffected
+    let small = adapter
+        .fetch_message(&at("small"), FetchFields::Headers)
+        .await
+        .expect("the next header fetch");
+    assert_eq!(
+        small.raw(),
+        b"From: Ali <ali@example.test>\r\nSubject: Small\r\n\r\n"
     );
 }

@@ -47,6 +47,23 @@ fn header_end(bytes: &[u8], from: usize) -> Option<usize> {
     }
 }
 
+/// The degraded header block of `head` cut at `max` bytes (P16.31): the complete header fields that start and end
+/// within the first `max` bytes (a folded continuation line never ends a field early), followed by an empty line in
+/// the same line ending, so the result is still a well-formed (shorter) header block. Needs `head.len() > max`.
+fn truncate_header_block(mut head: Vec<u8>, max: usize) -> Vec<u8> {
+    let cut = (1..=max.min(head.len().saturating_sub(1)))
+        .rev()
+        .find(|&i| head[i - 1] == b'\n' && head[i] != b' ' && head[i] != b'\t')
+        .unwrap_or(0);
+    head.truncate(cut);
+    if cut >= 2 && head[cut - 2] != b'\r' {
+        head.push(b'\n');
+    } else {
+        head.extend_from_slice(b"\r\n");
+    }
+    head
+}
+
 impl<R: Resolve> JmapClient<R> {
     /// Starts the download of blob `blob_id` (status 200 checked; the body is not read yet).
     async fn open_download(&self, blob_id: &str, media_type: &str) -> Result<http::Response> {
@@ -112,7 +129,8 @@ impl<R: Resolve> JmapClient<R> {
 
     /// The header block of message blob `blob_id` (P16 review r1): reads only until the first empty line (CRLF or
     /// bare LF) and returns the bytes through it; the rest of the blob is never read. A blob that ends first is
-    /// returned whole; a header block longer than `max_header_bytes` is [`JmapError::ResponseTooLarge`].
+    /// returned whole. A header block longer than `max_header_bytes` degrades instead of failing (P16.31): reading stops
+    /// there and the complete header fields within the bound are returned as a shorter, well-formed header block.
     pub async fn download_blob_head(
         &self,
         blob_id: &str,
@@ -131,7 +149,7 @@ impl<R: Resolve> JmapClient<R> {
                 return Ok(head);
             }
             if head.len() > max {
-                return Err(JmapError::ResponseTooLarge);
+                return Ok(truncate_header_block(head, max));
             }
         }
         Ok(head)
@@ -190,7 +208,24 @@ impl<R: Resolve> JmapClient<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::header_end;
+    use super::{header_end, truncate_header_block};
+
+    #[test]
+    fn an_oversized_header_block_keeps_only_its_complete_fields() {
+        let cut = |h: &[u8], max| truncate_header_block(h.to_vec(), max);
+        // the field straddling the bound is dropped whole, the block is closed in its own line ending
+        assert_eq!(cut(b"A: 1\r\nB: 22\r\nC: 3", 9), b"A: 1\r\n\r\n");
+        assert_eq!(cut(b"A: 1\nB: 22\nC: 3", 8), b"A: 1\n\n");
+        // a folded continuation line is part of its field: never cut between them
+        assert_eq!(cut(b"A: 1\r\nB: 2\r\n 2b\r\nC: 3", 14), b"A: 1\r\n\r\n");
+        assert_eq!(
+            cut(b"A: 1\r\nB: 2\r\n 2b\r\nC: 3", 19),
+            b"A: 1\r\nB: 2\r\n 2b\r\n\r\n"
+        );
+        // a boundary exactly at the bound counts; one huge first field leaves an empty header block
+        assert_eq!(cut(b"A: 1\r\nB: 2", 6), b"A: 1\r\n\r\n");
+        assert_eq!(cut(b"Received: xxxxxxxxxxxx", 8), b"\r\n");
+    }
 
     #[test]
     fn the_header_block_ends_at_the_first_empty_line() {

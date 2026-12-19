@@ -49,7 +49,8 @@ use crate::push::{EventSource, PushEvent};
 pub const MAX_MESSAGE_BYTES: u64 = 50 << 20;
 
 /// Largest header block a header-only fetch reads (P16 review r1; engineering bound): the fetch stops at the end of
-/// the header block, so a message over [`MAX_MESSAGE_BYTES`] still yields its headers.
+/// the header block, so a message over [`MAX_MESSAGE_BYTES`] still yields its headers; a longer header block yields
+/// its complete fields within this bound instead of failing the fetch (P16.31).
 pub const MAX_HEADER_BYTES: u64 = 1 << 20;
 
 /// One mailbox as the adapter lists it: id, display name, RFC 8621 role.
