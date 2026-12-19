@@ -57,6 +57,11 @@ release records `unknown (towhom-api is older than its sources)`, so they do not
 most 10 rows per returned message from `messages` and `message_locations` on a 20 000-message corpus (before: 20 106
 and 35 110 rows for one 50-message page).
 
+Build check (`load_api`): a record carries the release commit only when `towhom-api` is newer than every source in
+its cargo dep-info and every build-configuration file the dep-info omits (P17.18): `backend/Cargo.toml` (profiles),
+`backend/Cargo.lock`, `rust-toolchain.toml`, each workspace member's `Cargo.toml` and any `.cargo/config*`. Otherwise
+the record says `unknown (towhom-api is older than its sources or build configuration)`.
+
 ### Long-lived connections (load_api)
 
 | Run | `WS /v1/live` held | API RSS before → after | RSS growth per connection | Wake p50 / p95 / max (one change, all woken) |

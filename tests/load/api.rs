@@ -77,6 +77,50 @@ fn older_than_its_sources(exe: &std::path::Path) -> bool {
             .any(|d| modified(std::path::Path::new(d)).is_none_or(|t| t > built))
 }
 
+/// The build configuration of `towhom-api` that cargo's dep-info leaves out (P17.18): the workspace manifest (its
+/// profiles), the lock file, the toolchain pin, every workspace member's manifest and any cargo config file present.
+/// A change to one of them can change the binary without touching a source.
+fn build_configuration() -> Vec<std::path::PathBuf> {
+    let backend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut config = vec![
+        backend.join("Cargo.toml"),
+        backend.join("Cargo.lock"),
+        backend.join("../rust-toolchain.toml"),
+    ];
+    for members in ["bin", "crates"] {
+        let Ok(dirs) = std::fs::read_dir(backend.join(members)) else {
+            continue;
+        };
+        for dir in dirs.flatten() {
+            let manifest = backend
+                .join(members)
+                .join(dir.file_name())
+                .join("Cargo.toml");
+            if manifest.is_file() {
+                config.push(manifest);
+            }
+        }
+    }
+    for root in [backend.clone(), backend.join("..")] {
+        for name in [".cargo/config.toml", ".cargo/config"] {
+            if root.join(name).is_file() {
+                config.push(root.join(name));
+            }
+        }
+    }
+    config
+}
+
+/// Whether `exe` may not be the build of the checkout: it is older than its sources (`older_than_its_sources`), or
+/// one of the build configuration files (`config`) is newer than the binary or gone.
+fn older_than_its_inputs(exe: &std::path::Path, config: &[std::path::PathBuf]) -> bool {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = modified(exe) else {
+        return true;
+    };
+    older_than_its_sources(exe) || config.iter().any(|c| modified(c).is_none_or(|t| t > built))
+}
+
 /// The build label of a record: `<checkout> (cargo test, <profile>)` when the checkout at the start of the run
 /// (`start`, read before the API process starts) is still the checkout when the record is written (`end`) and the
 /// binary is not older than its sources (`stale`); otherwise `unknown (…)`, which the release gate never matches
@@ -88,7 +132,7 @@ fn measured_build(start: &str, end: &str, stale: bool) -> String {
         "release"
     };
     let build = if stale {
-        "unknown (towhom-api is older than its sources)".to_owned()
+        "unknown (towhom-api is older than its sources or build configuration)".to_owned()
     } else if start != end {
         format!("unknown (the checkout changed during the run: {start} -> {end})")
     } else {
@@ -107,7 +151,10 @@ impl Build {
     fn capture() -> Self {
         Self {
             start: checkout(),
-            stale: older_than_its_sources(std::path::Path::new(env!("CARGO_BIN_EXE_towhom-api"))),
+            stale: older_than_its_inputs(
+                std::path::Path::new(env!("CARGO_BIN_EXE_towhom-api")),
+                &build_configuration(),
+            ),
         }
     }
 
@@ -192,6 +239,72 @@ fn a_binary_older_than_one_of_its_sources_is_stale() {
     std::fs::remove_file(&src).unwrap();
     assert!(older_than_its_sources(&exe), "a source is gone");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P17.18 (P17 review r2): cargo's dep-info lists only sources, not the manifests, lock file and toolchain pin
+/// that also decide the binary; a change to one of them (e.g. a profile-only edit of `backend/Cargo.toml`) after the
+/// build means the binary is not the checkout's build.
+#[test]
+fn a_binary_older_than_its_build_configuration_is_stale() {
+    let dir = std::env::temp_dir().join(format!("towhom-load-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (exe, src, manifest) = (
+        dir.join("towhom-api"),
+        dir.join("main.rs"),
+        dir.join("Cargo.toml"),
+    );
+    let at = |p: &std::path::Path, secs: u64| {
+        std::fs::write(p, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    at(&src, 1_000);
+    at(&manifest, 1_000);
+    at(&exe, 2_000);
+    std::fs::write(
+        exe.with_extension("d"),
+        format!("{}: {}\n", exe.display(), src.display()),
+    )
+    .unwrap();
+    let config = [manifest.clone()];
+    assert!(
+        !older_than_its_inputs(&exe, &config),
+        "built after its sources and configuration"
+    );
+    at(&manifest, 3_000);
+    assert!(
+        older_than_its_inputs(&exe, &config),
+        "the manifest changed after the build"
+    );
+    std::fs::remove_file(&manifest).unwrap();
+    assert!(older_than_its_inputs(&exe, &config), "the manifest is gone");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P17.18: the build configuration of the real checkout covers the workspace manifest (profiles), the lock file, the
+/// toolchain pin and the API package's own manifest.
+#[test]
+fn the_build_configuration_names_the_workspace_manifest_lock_and_toolchain() {
+    let config = build_configuration();
+    let backend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for required in [
+        backend.join("Cargo.toml"),
+        backend.join("Cargo.lock"),
+        backend.join("../rust-toolchain.toml"),
+        backend.join("bin/api/Cargo.toml"),
+        backend.join("crates/service/Cargo.toml"),
+    ] {
+        assert!(
+            config.contains(&required),
+            "{} missing from {config:?}",
+            required.display()
+        );
+    }
+    assert!(config.iter().all(|p| p.exists()), "{config:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
