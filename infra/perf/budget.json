@@ -1,12 +1,22 @@
 {
   "schema": "towhom.perf-budget/1",
-  "about": "E19 coverage of every blueprint §16.1 target (P17.02). Statuses: gated = a bench records it and its regression/budget verdict is required by `perf_budget.py release` (release.py assemble refuses without a passing report); asserted = a K2/smoke test fails over the budget, no release record (so `release --final` refuses it); pending = not measured yet, see open. Checked by `npm run perf:check`. Guide: docs/benchmarks/performance-budget.md.",
+  "about": "E19 coverage of every blueprint §16.1 target (P17.02). Statuses: gated = a bench records it and its regression/budget verdict is required by `perf_budget.py release` (release.py assemble refuses without a passing report); asserted = a K2/smoke test fails over the budget, no release record (so `release --final` refuses it); pending = not measured yet, see open. Start-up and memory records (P17.12): startup-<surface>.json of the `startup` benches. Checked by `npm run perf:check`. Guide: docs/benchmarks/performance-budget.md.",
   "recordingFields": ["cpu", "os", "build", "power", "corpus", "cache", "network", "background"],
   "client": {
     "surfaces": ["chromium", "firefox", "webkit", "electron"],
     "rows": 100000,
     "gate": "apps/client/e2e/perf-gate.ts",
     "command": "cd apps/client && node_modules/.bin/playwright test -c playwright.perf.config.ts"
+  },
+  "startup": {
+    "surfaces": {
+      "coldLoad": ["chromium", "firefox", "webkit"],
+      "warmStart": ["chromium", "firefox", "electron"],
+      "memoryIdle": ["electron"],
+      "memoryActive": ["electron"]
+    },
+    "messages": 5000,
+    "command": "cd apps/client && node_modules/.bin/playwright test -c playwright.startup.config.ts"
   },
   "load": {
     "command": "cargo test --manifest-path backend/Cargo.toml -p api --test load_api -- --nocapture"
@@ -44,16 +54,17 @@
     {
       "id": "web-first-load", "metric": "Web first load to interactive (cold, no cache)", "target": "≤ 2.5 s",
       "scope": "broadband, mid-range laptop; code-split entry bundle budget enforced in CI", "budgetMs": 2500,
-      "status": "pending",
-      "bench": ["infra/scripts/supply_chain.py"],
-      "record": null,
-      "open": [{"id": "P17.12", "what": "cold first-load bench; until then only the entry bundle ceiling (bundle:check) holds"}]
+      "status": "gated",
+      "bench": ["apps/client/e2e/startup-support.ts", "apps/client/e2e/startup.spec.ts", "infra/scripts/supply_chain.py"],
+      "record": {"startup": ["coldLoad"]},
+      "open": [{"id": "P17.14", "what": "p95 enforced on reference devices (PERF_ENFORCE_BUDGET=1)"}]
     },
     {
       "id": "web-desktop-warm-start", "metric": "Web/desktop warm start to cached inbox", "target": "≤ 1 s",
-      "scope": "service worker / packaged app", "budgetMs": 1000, "status": "pending",
-      "bench": [], "record": null,
-      "open": [{"id": "P17.12", "what": "warm start bench, web (app-shell worker) and Electron"}]
+      "scope": "service worker / packaged app", "budgetMs": 1000, "status": "gated",
+      "bench": ["apps/client/e2e/startup-support.ts", "apps/client/e2e/startup.spec.ts", "apps/client/e2e/startup-electron.spec.ts"],
+      "record": {"startup": ["warmStart"]},
+      "open": [{"id": "P17.14", "what": "p95 enforced on reference devices; Safari on the Apple Silicon Mac (WebKitGTK here has no OPFS, so no cached inbox)"}]
     },
     {
       "id": "mobile-warm-start", "metric": "Mobile warm start to cached inbox", "target": "≤ 800 ms",
@@ -87,7 +98,7 @@
       "scope": "same region, excludes provider calls", "budgetMs": 150, "status": "gated",
       "bench": ["tests/load/api.rs", "tests/load/process.rs"],
       "record": {"load": "load_api.metadata"},
-      "open": [{"id": "P17.11", "what": "folder page p95 172 ms at 100 000 messages, 32 clients (debug build)"}]
+      "open": []
     },
     {
       "id": "decision", "metric": "Decision model end-to-end after body available", "target": "≤ 250 ms",
@@ -103,9 +114,11 @@
     },
     {
       "id": "desktop-memory", "metric": "Desktop idle / active memory", "target": "≤ 300 MB / ≤ 500 MB",
-      "scope": "Electron process tree, realistic thread + composer", "budgetMs": null, "status": "pending",
-      "bench": [], "record": null,
-      "open": [{"id": "P17.12", "what": "Electron process-tree memory bench"}]
+      "scope": "Electron process tree, realistic thread + composer", "budgetMs": null,
+      "budgets": {"memoryIdle": 300, "memoryActive": 500}, "unit": "MB", "status": "gated",
+      "bench": ["apps/client/e2e/startup-support.ts", "apps/client/e2e/startup-electron.spec.ts"],
+      "record": {"startup": ["memoryIdle", "memoryActive"]},
+      "open": [{"id": "P17.14", "what": "budgets enforced on the Apple Silicon Mac and Windows reference devices (the Linux working-set sum counts shared pages once per process)"}]
     },
     {
       "id": "stability", "metric": "Stability", "target": "≥ 99.9% crash-free sessions",

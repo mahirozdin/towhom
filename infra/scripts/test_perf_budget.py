@@ -11,6 +11,9 @@
            build of another commit or with local changes, a backend p95 over its budget and a missing backend
            suite each fail; the report names every §16.1 metric with its status and open follow-ups and lists
            the pending ones as unmeasured; `--final` (the E19 verdict, P17.10) fails while any metric is pending
+  start-up (P17.12) a start-up or memory metric has the gate's STARTUP_BUDGET (MB per measurement for memory) and
+           STARTUP_SURFACES; the release needs startup-<surface>.json of every such surface with the gate's cached
+           inbox, every recording field, the release commit, a passing verdict of each metric on each of its surfaces
 Expected values come from the rules (docs/benchmarks/performance-budget.md), not the tool's output.
 """
 import json
@@ -400,6 +403,157 @@ class Release(Fixture):
     def test_dirty_tree_fails(self):
         put(self.root, 'TODO.md', TODO + 'x\n')
         self.assertIn('uncommitted changes', self.release().stderr)
+
+
+# ── P17.12: start-up and desktop memory records ──────────────────────────────────────────────────────────────────
+
+STARTUP_DOC = DOC.replace('| Mobile warm start to cached inbox |', '| Web/desktop warm start to cached inbox | ≤ 1 s | '
+                          'service worker / packaged app |\n| Desktop idle / active memory | ≤ 300 MB / ≤ 500 MB | '
+                          'Electron process tree, realistic thread + composer |\n| Mobile warm start to cached inbox |')
+STARTUP_GATE = GATE + """
+export const STARTUP_BUDGET: Record<StartupMetric, number> = {
+  coldLoad: 2500, warmStart: 1000, memoryIdle: 300, memoryActive: 500,
+};
+export const STARTUP_SURFACES: Record<StartupMetric, readonly string[]> = {
+  coldLoad: ['chromium'],
+  warmStart: ['chromium', 'electron'],
+  memoryIdle: ['electron'],
+  memoryActive: ['electron'],
+};
+"""
+STARTUP_METRICS = [
+    {'id': 'web-desktop-warm-start', 'metric': 'Web/desktop warm start to cached inbox', 'target': '≤ 1 s',
+     'scope': 'service worker / packaged app', 'budgetMs': 1000, 'status': 'gated',
+     'bench': ['apps/client/e2e/startup-support.ts'], 'record': {'startup': ['warmStart']}, 'open': []},
+    {'id': 'desktop-memory', 'metric': 'Desktop idle / active memory', 'target': '≤ 300 MB / ≤ 500 MB',
+     'scope': 'Electron process tree, realistic thread + composer', 'budgetMs': None,
+     'budgets': {'memoryIdle': 300, 'memoryActive': 500}, 'unit': 'MB', 'status': 'gated',
+     'bench': ['apps/client/e2e/startup-support.ts'], 'record': {'startup': ['memoryIdle', 'memoryActive']}, 'open': []},
+]
+
+
+def startup_record(surface, build, *, messages=10000, verdicts=None, drop=None):
+    env = {'cpu': 'x × 4', 'os': 'linux 7', 'runtime': surface, 'build': build, 'power': 'mains',
+           'corpus': 'c', 'cache': 'warm', 'network': 'broadband', 'background': 'load 1'}
+    if drop:
+        env.pop(drop)
+    if verdicts is None:
+        verdicts = [('warmStart', 'ms', 420.0, True)] + ([('memoryIdle', 'MB', 240.0, True), ('memoryActive', 'MB', 330.0, True)]
+                                                         if surface == 'electron' else [])
+    return {'surface': surface, 'messages': messages, 'env': env,
+            'verdicts': [{'metric': m, 'unit': u, 'median': med, 'p95': med + 5, 'ok': ok,
+                          'reason': 'ok' if ok else f'memory regression: median {med} {u} over baseline'}
+                         for m, u, med, ok in verdicts]}
+
+
+class StartupFixture(Fixture):
+    def setUp(self):
+        super().setUp()
+        put(self.root, pb.DOC, STARTUP_DOC)
+        put(self.root, 'apps/client/e2e/perf-gate.ts', STARTUP_GATE)
+        put(self.root, 'apps/client/e2e/startup-support.ts', '// bench\n')
+        self.registry['startup'] = {'surfaces': {'warmStart': ['chromium', 'electron'], 'memoryIdle': ['electron'],
+                                                 'memoryActive': ['electron']}, 'messages': 10000}
+        self.registry['metrics'][2:2] = json.loads(json.dumps(STARTUP_METRICS))
+        self.save()
+
+
+class StartupCheck(StartupFixture):
+    def test_complete_startup_fixture_passes(self):
+        self.assertEqual(pb.check(self.root), [])
+
+    def test_memory_budget_drift_fails(self):
+        # the MB budgets are per measurement (`budgets`), the gate's STARTUP_BUDGET must say the same
+        put(self.root, 'apps/client/e2e/perf-gate.ts', STARTUP_GATE.replace('memoryIdle: 300', 'memoryIdle: 350'))
+        self.assertIn('Desktop idle / active memory: perf-gate.ts STARTUP_BUDGET for memoryIdle is 350, registry 300',
+                      pb.check(self.root))
+        put(self.root, 'apps/client/e2e/perf-gate.ts', STARTUP_GATE.replace('warmStart: 1000', 'warmStart: 1500'))
+        self.assertIn('Web/desktop warm start to cached inbox: perf-gate.ts STARTUP_BUDGET for warmStart is 1500, '
+                      'registry 1000', pb.check(self.root))
+
+    def test_surfaces_must_match_the_gate(self):
+        put(self.root, 'apps/client/e2e/perf-gate.ts',
+            STARTUP_GATE.replace("warmStart: ['chromium', 'electron']", "warmStart: ['chromium']"))
+        self.assertIn("Web/desktop warm start to cached inbox: start-up metric warmStart is measured on ['chromium'] "
+                      "in perf-gate.ts, the registry says ['chromium', 'electron']", pb.check(self.root))
+        del self.registry['startup']['surfaces']['memoryActive']
+        self.save()
+        self.assertIn('Desktop idle / active memory: start-up metric memoryActive has no surfaces in the registry '
+                      'startup.surfaces', pb.check(self.root))
+
+    def test_unknown_startup_metric_and_shared_record_fail(self):
+        self.registry['metrics'][3]['record'] = {'startup': ['memoryIdle', 'memoryPeak']}
+        self.registry['metrics'][2]['record'] = {'startup': ['warmStart', 'memoryIdle']}
+        self.save()
+        problems = pb.check(self.root)
+        self.assertIn('Desktop idle / active memory: start-up metric memoryPeak is not in apps/client/e2e/perf-gate.ts '
+                      'STARTUP_BUDGET', problems)
+        self.assertIn('Desktop idle / active memory: start-up metric memoryIdle is already the record of '
+                      'Web/desktop warm start to cached inbox', problems)
+
+
+class StartupRelease(StartupFixture):
+    def setUp(self):
+        super().setUp()
+        sh(self.root, 'git', 'init', '-q', '-b', 'main')
+        sh(self.root, 'git', 'add', '-A')
+        sh(self.root, 'git', 'commit', '-q', '-m', 'chore: fixture')
+        self.head = sh(self.root, 'git', 'rev-parse', 'HEAD').strip()
+        self.results = os.path.join(self.tmp, 'results')
+        self.out = os.path.join(self.tmp, 'perf-report.json')
+        for s in ('chromium', 'electron'):
+            put(self.results, f'perf-{s}-run/perf-{s}.json',
+                json.dumps(client_record(s, f'{self.head[:7]} (Vite production build)')))
+            self.write_startup(s)
+        put(self.tmp, 'load.log', 'LOAD_RECORD ' + json.dumps(load_record(f'{self.head[:7]} (cargo test, release)')) + '\n')
+
+    def write_startup(self, surface, **kw):
+        build = kw.pop('build', f'{self.head[:7]} (Vite production build)')
+        put(self.results, f'startup-{surface}-run/startup-{surface}.json', json.dumps(startup_record(surface, build, **kw)))
+
+    def release(self):
+        return self.run_tool('release', '--client-results', self.results, '--load-log', os.path.join(self.tmp, 'load.log'),
+                             '--out', self.out)
+
+    def report(self):
+        with open(self.out, encoding='utf-8') as f:
+            return json.load(f)
+
+    def test_complete_startup_records_pass(self):
+        p = self.release()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        by = {m['metric']: m for m in self.report()['metrics']}
+        warm = by['Web/desktop warm start to cached inbox']['records']
+        self.assertEqual(sorted(r['surface'] for r in warm), ['chromium', 'electron'])
+        memory = by['Desktop idle / active memory']['records']
+        self.assertEqual([(r['surface'], r['metric'], r['unit'], r['median']) for r in memory],
+                         [('electron', 'memoryIdle', 'MB', 240.0), ('electron', 'memoryActive', 'MB', 330.0)])
+        self.assertEqual(self.report()['unmeasured'], ['Mobile warm start to cached inbox'])
+
+    def test_missing_startup_surface_fails(self):
+        shutil.rmtree(os.path.join(self.results, 'startup-electron-run'))
+        p = self.release()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('start-up surface electron: no startup-electron.json', p.stderr)
+
+    def test_memory_regression_blocks_release(self):
+        self.write_startup('electron', verdicts=[('warmStart', 'ms', 420.0, True), ('memoryIdle', 'MB', 240.0, True),
+                                                 ('memoryActive', 'MB', 700.0, False)])
+        p = self.release()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('electron memoryActive: memory regression: median 700.0 MB over baseline', p.stderr)
+
+    def test_missing_verdict_of_a_metric_on_its_surface_fails(self):
+        self.write_startup('electron', verdicts=[('warmStart', 'ms', 420.0, True), ('memoryIdle', 'MB', 240.0, True)])
+        self.assertIn('electron memoryActive: no verdict in startup-electron.json', self.release().stderr)
+
+    def test_smaller_cache_missing_field_or_other_build_fails(self):
+        self.write_startup('chromium', messages=500)
+        self.assertIn('chromium start-up: cached inbox of 500 messages, the gate needs 10000', self.release().stderr)
+        self.write_startup('chromium', drop='network')
+        self.assertIn('chromium start-up: recorded setup lacks network', self.release().stderr)
+        self.write_startup('chromium', build='0123abc (Vite production build)')
+        self.assertIn('chromium start-up: measured build 0123abc', self.release().stderr)
 
 
 if __name__ == '__main__':

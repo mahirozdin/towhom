@@ -1,6 +1,6 @@
 # Building your own release
 
-> Last updated: 2026-12-18 — P17.02
+> Last updated: 2026-12-19 — P17.12, P17.02
 > Source: blueprint §15.4 · Owner of: how anyone builds ToWhom from a source tag and publishes a verifiable release with their own signing key
 
 ToWhom is AGPL-3.0-only ([licensing](licensing.md)): you may build, run and redistribute it, including modified
@@ -50,6 +50,7 @@ Regressions block a release: run the client benches and the backend load suite o
 
 ```bash
 (cd apps/client && node_modules/.bin/playwright test -c playwright.perf.config.ts)   # ~17 min, four surfaces
+(cd apps/client && node_modules/.bin/playwright test -c playwright.startup.config.ts)   # start-up + memory, four surfaces
 cargo test --manifest-path backend/Cargo.toml -p api --test load_api -- --nocapture | tee ../load.log
 npm run -s perf:release -- --client-results apps/client/test-results --load-log ../load.log --out ../perf-report.json
 ```

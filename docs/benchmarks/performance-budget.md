@@ -1,6 +1,6 @@
 # Performance budget
 
-> Last updated: 2026-12-18 — P17.02
+> Last updated: 2026-12-19 — P17.12
 > Source: blueprint §16.1, E19 · Owner of: client and backend latency/memory/stability targets, reference devices, benchmark recording rules, the mobile performance gate, the regression rule, the E19 coverage registry and the release gate
 
 **Status: every value on this page is a [TARGET].** No target has been measured on a reference device yet; which
@@ -9,7 +9,8 @@ The first spike measurements (Android emulator, not a reference device) are in
 [G-01 mobile scroll and start-up](g01-mobile-scroll-startup.md) and, for the iOS simulator and macOS
 Electron, the [G-01/G-02 Apple run kit](g01-apple-run-kit.md); the client list, open, search and frame metrics on
 the development host (not a reference device) in [client performance benches](client-perf.md); the backend metadata
-API and decision-runtime load runs on the development host in [load and chaos](load-and-chaos.md); measured results are
+API and decision-runtime load runs on the development host in [load and chaos](load-and-chaos.md); web cold load, web/desktop
+warm start and Electron memory on the development host in [start-up and desktop memory](startup-memory.md); measured results are
 recorded under `docs/benchmarks/` and in the relevant ADR, never on this page.
 
 ## Targets
@@ -104,12 +105,14 @@ is not an open task or manual row. Status per metric:
 
 | Status | Meaning | Metrics |
 |---|---|---|
-| gated | a bench records it with the recording-rule setup; the release gate requires a passing record | warm list, open cached message (`openCached`, `openHtml`), simple and complex search, frame time — client benches on four surfaces; backend metadata API — `load_api.metadata` |
+| gated | a bench records it with the recording-rule setup; the release gate requires a passing record | warm list, open cached message (`openCached`, `openHtml`), simple and complex search, frame time — client benches on four surfaces; web first load (`coldLoad`, three browsers), web/desktop warm start (`warmStart`, Chromium, Firefox, Electron) and desktop idle/active memory (`memoryIdle`, `memoryActive` in MB, Electron) — start-up benches (P17.12); backend metadata API — `load_api.metadata` |
 | asserted | a K2 or smoke test fails over the budget; no release record, so `--final` does not accept it | optimistic action feedback (UX e2e), composer typing (jsdom), decision end-to-end (runtime with a test double) |
-| pending | not measured yet | web first load, web/desktop warm start, desktop memory (P17.12); provider change → classified (P17.13); mobile warm start (MV-07, MV-01); stability (P17.09 staged beta) |
+| pending | not measured yet | provider change → classified (P17.13); mobile warm start (MV-07, MV-01); stability (P17.09 staged beta) |
 
-Gated client metrics still owe the reference-device run (P17.14) and the mobile part (MV-07); the metadata page at
-100k messages is P17.11.
+Gated client metrics still owe the reference-device run (P17.14: budgets enforced, Safari's warm start, memory on the
+Apple Silicon Mac and Windows) and the mobile part (MV-07). A metric measured in another unit names its budget per
+measurement (`budgets`, e.g. `{"memoryIdle": 300, "memoryActive": 500}` with `unit` MB); `perf:check` compares them
+and each start-up metric's surfaces with `STARTUP_BUDGET` / `STARTUP_SURFACES` of `perf-gate.ts`.
 
 **Release gate.** On the tagged commit, after the client benches and the backend load suite ran:
 
@@ -117,9 +120,12 @@ Gated client metrics still owe the reference-device run (P17.14) and the mobile 
 npm run -s perf:release -- --client-results apps/client/test-results --load-log load.log --out perf-report.json
 ```
 
-`load.log` is the output of the load command in the registry (`LOAD_RECORD` lines). The gate fails on any client
-verdict that failed (regression, or budget with `PERF_ENFORCE_BUDGET=1`), a missing surface, a corpus other than
-100 000 rows, a record without one of the eight recording fields, a client or backend record of another commit or with local
+`apps/client/test-results` then holds `perf-<surface>.json` of the client benches and `startup-<surface>.json` of the
+start-up benches (P17.12; both commands are in the registry). `load.log` is the output of the load command in the
+registry (`LOAD_RECORD` lines). The gate fails on any client
+verdict that failed (regression, or budget with `PERF_ENFORCE_BUDGET=1`), a missing surface (a start-up record is required for every surface the registry's `startup.surfaces` names, and a
+verdict of each start-up metric on each of its surfaces), a corpus other than
+100 000 rows (start-up: a cached inbox other than the registry's `startup.messages`), a record without one of the eight recording fields, a client or backend record of another commit or with local
 changes (the backend `LOAD_RECORD` carries `setup.build`: the checkout read before the API process starts, `unknown (…)` when the checkout changed during the run or `towhom-api` is older than one of its sources), a backend record of another metric (each `LOAD_RECORD` names the registry `id` it measures in `metric`; `perf:check` also refuses one load suite or client metric as the record of two metrics), a backend p95 over its budget or a missing backend record. It writes `perf-report.json` either way;
 `release.py assemble --perf-report` refuses a release without a passing report of the same commit and ships it in the
 release directory ([release contents](../self-hosting/distribution.md#release-contents)).
@@ -127,5 +133,5 @@ release directory ([release contents](../self-hosting/distribution.md#release-co
 **Unmeasured is not passed.** The report lists every pending metric under `unmeasured` (and the PASS line names
 them): a beta release may ship with pending metrics, the E19 verdict may not. `perf:release -- … --final` fails while
 any metric is pending or only asserted (an asserted metric has no release record of the commit, so it is no E19
-evidence until it is gated); P17.10 judges E19 with `--final`, so E19 passes only once P17.12–P17.14, MV-07, P9.10
-and P17.09 have measured every §16.1 metric with recorded setup.
+evidence until it is gated); P17.10 judges E19 with `--final`, so E19 passes only once P17.13, P17.14, MV-07, P9.10
+and P17.09 have measured every §16.1 metric with recorded setup (P17.12 gated the start-up and memory metrics).
