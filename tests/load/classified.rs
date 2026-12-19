@@ -25,7 +25,7 @@
 //! setup. Needs Docker (Stalwart, and PostgreSQL unless `TOWHOM_TEST_DATABASE_URL` is set): without it the test
 //! fails, never passes silently.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Command;
@@ -144,9 +144,31 @@ fn build_inputs() -> Vec<std::path::PathBuf> {
     ])
     .unwrap_or_default();
     let repo = std::path::Path::new(REPO);
-    let mut inputs: Vec<std::path::PathBuf> = listed.lines().map(|l| repo.join(l)).collect();
-    inputs.dedup();
-    inputs
+    let files: Vec<std::path::PathBuf> = listed.lines().map(|l| repo.join(l)).collect();
+    let roots = ["backend", "contracts", "tests/load"].map(|r| repo.join(r));
+    with_directories(&roots, files)
+}
+
+/// `files` plus every directory that holds one, up to and including its root in `roots` (P17 review r2). Removing
+/// a file updates its directory's modification time, so a checkout switched after the build that only deletes an
+/// input (a migration the binary embeds) makes that directory newer than the binary: the file list read from the
+/// new checkout no longer names the deleted file, but its directory is still listed.
+fn with_directories(
+    roots: &[std::path::PathBuf],
+    files: Vec<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    let mut inputs: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+    for file in files {
+        if let Some(root) = roots.iter().find(|r| file.starts_with(r)) {
+            let mut dir = file.parent();
+            while let Some(d) = dir.filter(|d| d.starts_with(root)) {
+                inputs.insert(d.to_path_buf());
+                dir = d.parent();
+            }
+        }
+        inputs.insert(file);
+    }
+    inputs.into_iter().collect()
 }
 
 /// Whether `exe` may not be the build of the checkout: one of its inputs is newer than the binary or gone, or there
@@ -953,6 +975,68 @@ fn a_bench_binary_older_than_one_of_its_inputs_is_stale() {
     assert!(
         older_than_its_inputs(&dir.join("missing"), &[src]),
         "no binary"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P17 review r2: built at commit A, run after a switch to a clean commit B whose only change deletes an input (a
+/// no-op migration the binary embeds). B's file list no longer names the deleted file and every remaining file is
+/// older than the binary, but the directory that held it changed after the build: the binary is stale.
+#[test]
+fn a_bench_binary_whose_input_was_deleted_after_the_build_is_stale() {
+    let dir = std::env::temp_dir().join(format!(
+        "towhom-load-classified-deleted-{}",
+        std::process::id()
+    ));
+    let root = dir.join("backend");
+    let migrations = root.join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    let at = |p: &std::path::Path, secs: u64| {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(secs);
+        if p.is_dir() {
+            std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+        } else {
+            std::fs::write(p, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+    };
+    let (kept, extra, exe) = (
+        migrations.join("0001_schema.up.sql"),
+        migrations.join("0002_no_op.up.sql"),
+        dir.join("load_classified"),
+    );
+    at(&kept, 1_000);
+    at(&extra, 1_000);
+    at(&migrations, 1_000);
+    at(&root, 1_000);
+    at(&exe, 2_000);
+    let roots = [root.clone()];
+    assert!(
+        !older_than_its_inputs(
+            &exe,
+            &with_directories(&roots, vec![kept.clone(), extra.clone()])
+        ),
+        "built after every input of commit A"
+    );
+    // The switch to B removes the migration now, long after the build.
+    std::fs::remove_file(&extra).unwrap();
+    let inputs_of_b = with_directories(&roots, vec![kept.clone()]);
+    assert!(
+        inputs_of_b.contains(&migrations) && inputs_of_b.contains(&root),
+        "the directories of an input up to its root are inputs: {inputs_of_b:?}"
+    );
+    assert!(
+        !inputs_of_b.contains(&dir),
+        "nothing above the root is an input"
+    );
+    assert!(
+        older_than_its_inputs(&exe, &inputs_of_b),
+        "a deleted input makes the binary stale"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -101,7 +101,9 @@ capped at a third of the 90 s lease) plus one cycle.
 Build check (`load_classified`, P17 review r1): the record carries the checkout only when it is the same at the start
 and end of the run and the test binary is newer than every file (tracked or not ignored) under `backend/`,
 `contracts/`, `tests/load/` and `rust-toolchain.toml`; cargo's dep-info of an integration test names only the test's
-own file, so the trees stand in for the worker's sources and build configuration. Otherwise the record says
+own file, so the trees stand in for the worker's sources and build configuration. The directories holding those
+files (up to `backend/`, `contracts/` and `tests/load/`) count too, so a checkout switched after the build that only
+deletes an input still makes the binary stale (P17 review r2). Otherwise the record says
 `unknown (the bench binary is older than its sources or build configuration)`.
 
 ### Chaos (chaos_api)
