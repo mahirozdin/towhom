@@ -11,9 +11,9 @@
 //     provider reached (and where it holds the files placed so far), so the next save is not refused as stale.
 //   * P12.30: a conflict on the first attachment upload (another editor saved after this composer's create) stops with
 //     `conflict` and never writes this body over the newer copy.
-//   * P12.31: an attachment upload whose answer is lost re-reads the draft: when the provider draft is exactly one
-//     revision past the one the upload was made from (the upload committed), the next save continues from it instead
-//     of being refused as stale; otherwise the revision before the upload is kept.
+//   * P12.31 (P12 review r1): an attachment upload whose answer is lost keeps the revision before the upload: a
+//     committed upload and another editor's save cannot be told apart, so a draft that moved is a conflict on the next
+//     save and never written over; a draft a send holds reports held.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -192,7 +192,7 @@ describe('provider draft autosave', () => {
 
   describe('an attachment upload whose answer is lost (P12.31)', () => {
     const withFile = (): DraftInput => ({ ...draft(), attachments: [{ key: 'a', name: 'a.txt', type: 'text/plain', size: 2, data: 'aGk=' }] });
-    function lostUploadApi(o: { commit: boolean; otherEditor?: boolean; held?: boolean }) {
+    function lostUploadApi(o: { commit: boolean; otherEditor?: boolean; otherEditorOnce?: boolean; held?: boolean }) {
       const calls: { op: string; base?: number }[] = [];
       let backendRevision = 1;
       let held = false;
@@ -219,6 +219,8 @@ describe('provider draft autosave', () => {
             loseNext = false;
             if (o.commit) backendRevision += 1;
             if (o.otherEditor) backendRevision += 2;
+            // Another editor's single save: the draft is one revision past the upload's base, like a committed upload.
+            if (o.otherEditorOnce) backendRevision += 1;
             if (o.held) held = true;
             // The response never arrives (connection dropped after the backend answered, or before it ran).
             throw new TypeError('network');
@@ -230,22 +232,19 @@ describe('provider draft autosave', () => {
       return { api, calls };
     }
 
-    it('a lost answer to an upload that committed continues from the revision it made', async () => {
+    it('a lost answer to an upload that committed keeps the revision before it, so the next save reports conflict', async () => {
       const { api, calls } = lostUploadApi({ commit: true });
-      // Update 1 → 2, then the upload commits revision 3 but its answer is lost.
+      // Update 1 → 2, then the upload commits revision 3 but its answer is lost. From here this cannot be told apart
+      // from another editor's save, so the revision before the upload is kept.
       const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
-      expect(first.outcome).toBe('failed');
-      expect(first.revision).toBe(3);
-      // The next edit saves from revision 3: no 409, provider autosave stays on, and the file is placed once.
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      // The next edit is refused as stale and reports conflict (keep both and ask), never writing over revision 3.
       const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
-      expect(second.outcome).toBe('saved');
-      expect(second.revision).toBe(5);
+      expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
       expect(calls).toEqual([
         { op: 'update', base: 1 }, { op: 'upload', base: 2 }, { op: 'get' },
-        { op: 'update', base: 3 }, { op: 'upload', base: 4 },
+        { op: 'update', base: 2 }, { op: 'get' },
       ]);
-      // The save from 3 names no part of the lost upload's copy, so the file is not kept twice.
-      expect(second.attachments?.[0]?.part).toEqual({ id: '2', revision: 5 });
     });
 
     it('a lost answer to an upload that never ran keeps the revision before it', async () => {
@@ -261,6 +260,17 @@ describe('provider draft autosave', () => {
       const { api, calls } = lostUploadApi({ commit: false, otherEditor: true });
       const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
       expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
+      expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 2]);
+    });
+
+    it('a lost answer while another editor saved one revision keeps the base, so that save is never written over (P12 review r1)', async () => {
+      const { api, calls } = lostUploadApi({ commit: false, otherEditorOnce: true });
+      // Update 1 → 2; the upload never runs, but another editor saves revision 3 meanwhile.
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      // The next edit saves from 2 and is refused as stale: the other editor's revision 3 is kept.
       const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
       expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
       expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 2]);

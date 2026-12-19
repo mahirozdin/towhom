@@ -14,8 +14,8 @@
 //   * Network failures and retryable errors report `failed`; the next edit tries again. Nothing here sends (I-08).
 //     A save the provider accepted whose attachment upload then fails still reports the revision the provider draft
 //     reached (and where it holds the files placed so far), so the next save is not refused as stale (P12.25). An
-//     upload whose answer is lost re-reads the draft: one revision past the upload's base is that upload, and the
-//     next save continues from it (P12.31).
+//     upload whose answer is lost keeps the revision before it (a committed upload and another editor's save cannot
+//     be told apart), so a moved draft is a `conflict`, never written over; a held draft reports `held` (P12.31).
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -102,13 +102,13 @@ export async function autosaveProviderDraft(
         },
       );
     } catch (e) {
-      // P12.31: an upload with no answer (connection lost) may still have committed the next revision. Re-read the
-      // draft: exactly one revision past the upload's base is that upload (its parts unplaced, so the next save names
-      // none of them and uploads the file again); anything else keeps the base, and a later move stays a conflict.
+      // P12.31, P12 review r1: an upload with no answer (connection lost) may or may not have committed the next
+      // revision, and another editor's save looks the same (getDraft carries no content and an upload is not
+      // replayed by its key). The revision before the upload is kept, so a draft that moved meanwhile, whoever moved
+      // it, is a conflict on the next save and never written over; only a send holding the draft is reported.
       if (uploading && !(e instanceof ApiError)) {
         const now = await api.getDraft({ ...org, draftId: draft.draftId });
         if (now.held) reached = { ...reached, outcome: 'held' };
-        else if (now.revision === (reached.revision ?? 0) + 1) reached = { ...reached, revision: now.revision };
       }
       throw e;
     }
