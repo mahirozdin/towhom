@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-18 — P17.03, P14.20
+> Last updated: 2026-12-19 — P14.25, P17.03, P14.20
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -61,9 +61,9 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05) | public/minimal |
 | GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
 | GET/POST /v1/memberships, PATCH/DELETE /v1/memberships/{id}, POST …/accept, GET /v1/me/invitations | Members, invitations by product user ID, role change, removal (P14.01, KR40, [memberships](#memberships-and-invitations)) | org:read / org:manage / profile:read / profile:write |
-| GET/POST /v1/organizations, /teams | Creating company organizations, teams (API only in MVP; TODO P14.25) | org:read / org:manage |
-| GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access (TODO P14.25) | org:manage |
-| GET/PUT /v1/policies | Organization and user policies (TODO P14.25) | policy:manage |
+| GET/POST /v1/organizations, GET/POST /v1/teams, PUT/DELETE /v1/teams/{id}/members/{membership_id} | The caller's organizations, creating company organizations, teams and their members (API only in MVP; P14.25, [organizations](#organizations-teams-grants-policies)) | org:read / org:manage |
+| GET/POST /v1/mailbox-grants, DELETE /v1/mailbox-grants/{id} | Shared/delegated mailbox access (P14.25) | org:manage |
+| GET/PUT /v1/policies | Organization, team and user policies (P14.25) | policy:read / policy:manage |
 | POST /v1/accounts/discovery | "Other" autodiscovery: proposed preset or servers for an address (P12.12) | accounts:write |
 | GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start); `GET` (P8 review r1): the request organization's accounts the caller holds a live grant on (directly or through a team; an agent only its grant's accounts), ordered by ID, summaries only — an ungranted account is never listed; the client seeds its local store from it | accounts:read/write |
 | DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
@@ -265,6 +265,37 @@ Implemented in P14.01 (owner decision KR40, [ADR-0026](../adr/0026-membership-in
   `policy_version`, `approval_id`, `request_id`, `at` — metadata only (I-06).
 - Audited: `membership.invite`, `.accept` (actor = invitee), `.role_change`, `.remove`; replays record nothing.
 - Tests: `backend/crates/server-api/tests/memberships.rs`.
+
+### Organizations, teams, grants, policies
+
+Implemented in P14.25 (blueprint §13.2, ADR-0010; `service::organizations`; operations `listOrganizations`,
+`createOrganization`, `listTeams`, `createTeam`, `putTeamMember`, `removeTeamMember`, `listMailboxGrants`,
+`createMailboxGrant`, `revokeMailboxGrant`, `listPolicies`, `putPolicy`). All first-party only (`org:*`, `policy:*`
+are never grantable): an agent token is `403`. No migration: `towhom_app` already writes these tables, and a new
+organization is inserted in a transaction scoped to its own ID, so RLS admits exactly that row.
+
+- **Organizations**: `GET` lists the caller's active organizations (as `GET /v1/me`); `POST {name}` creates a `company`
+  organization whose only member is the caller (active owner), with the request organization's data region; while the
+  caller owns a company organization of that exact (trimmed) name it is answered instead (the user row is locked, so
+  concurrent requests cannot both create). Members join by invitation. Plan limits on creating organizations are not
+  enforced yet (plan entitlements are open, M11).
+- **Teams**: any member lists live teams with members (membership ID + `lead`/`member`); owners and admins create
+  them (unique live name; the same name answers the team) and `PUT`/`DELETE` members (active or invited memberships;
+  the same role again changes nothing). A team member reaches every account the team holds a live grant on.
+- **Mailbox grants**: owners and admins manage every grant of the organization; any other member only the grants of
+  accounts they hold a live `manage` grant on (directly or through a team). Every other account, grant or foreign
+  grantee is `404`. `POST {account_id, grantee_type, grantee_id, scope, expires_at?}`: the same live grant again
+  answers it, another expiry → `409` (revoke first), an expiry in the past → `400`. `DELETE` sets `revoked_at`; the
+  grantee is refused from the next request. Nothing at the provider changes (I-07).
+- **Policies**: one live policy per target (`organization`, `team` + `team_id`, `user` + `membership_id`) and kind;
+  `PUT` creates or replaces document and `enabled` and raises `revision` (= policy version); the same document and
+  flag again change nothing; `expected_revision` is a conditional write (`409`). Documents are JSON objects (≤ 16 KiB,
+  ≤ 4 levels): `ai_models`/`byok` are read by the AI gateway's own strict reader, `notification_previews` is
+  `{"allowed": bool}`, other kinds are stored without evaluation yet; a mismatch → `422 invalid_policy`. Owners and
+  admins list every policy, members those that apply to them (organization, their teams, their membership).
+- Audited: `organization.create`, `team.create`, `team.member_put`, `team.member_remove`, `mailbox_grant.create`,
+  `mailbox_grant.revoke`, `policy.put` (policy version = new revision); repeats that change nothing record nothing.
+- Tests: `backend/crates/server-api/tests/organizations.rs`, the operation sweep in `tests/http.rs`.
 
 ### Mail and events
 

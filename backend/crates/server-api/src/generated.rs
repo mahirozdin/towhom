@@ -3922,6 +3922,310 @@ pub struct ScheduledSendList {
     pub sends: Vec<ScheduledSend>,
 }
 
+/// The caller's organizations (P14.25), personal organization first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationList {
+    /// `organizations`
+    pub organizations: Vec<OrganizationMembership>,
+}
+
+/// A new company organization (P14.25).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationCreate {
+    /// Display name; surrounding whitespace is trimmed and it must not be empty after that.
+    pub name: String,
+}
+
+/// A member's role inside a team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TeamRole {
+    /// `lead`
+    #[serde(rename = "lead")]
+    Lead,
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+}
+
+impl TeamRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TeamRole::Lead => "lead",
+            TeamRole::Member => "member",
+        }
+    }
+}
+
+/// `TeamMember` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamMember {
+    /// `membership_id`
+    pub membership_id: String,
+    /// `role`
+    pub role: TeamRole,
+}
+
+/// One team of the organization (P14.25) with its members, product IDs only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Team {
+    /// `team_id`
+    pub team_id: String,
+    /// `name`
+    pub name: String,
+    /// `members`
+    pub members: Vec<TeamMember>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `TeamList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamList {
+    /// `teams`
+    pub teams: Vec<Team>,
+}
+
+/// `TeamCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamCreate {
+    /// Team name, unique among the organization's live teams; surrounding whitespace is trimmed.
+    pub name: String,
+}
+
+/// `TeamMemberPut` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamMemberPut {
+    /// `role`
+    pub role: TeamRole,
+}
+
+/// What a grant allows on the account: read; draft (and read); send_as / send_on_behalf (send, draft and read); manage (everything, including granting others and changing account state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MailboxGrantScope {
+    /// `read`
+    #[serde(rename = "read")]
+    Read,
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `send_as`
+    #[serde(rename = "send_as")]
+    SendAs,
+    /// `send_on_behalf`
+    #[serde(rename = "send_on_behalf")]
+    SendOnBehalf,
+    /// `manage`
+    #[serde(rename = "manage")]
+    Manage,
+}
+
+impl MailboxGrantScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MailboxGrantScope::Read => "read",
+            MailboxGrantScope::Draft => "draft",
+            MailboxGrantScope::SendAs => "send_as",
+            MailboxGrantScope::SendOnBehalf => "send_on_behalf",
+            MailboxGrantScope::Manage => "manage",
+        }
+    }
+}
+
+/// `GranteeType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GranteeType {
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+    /// `team`
+    #[serde(rename = "team")]
+    Team,
+}
+
+impl GranteeType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            GranteeType::Member => "member",
+            GranteeType::Team => "team",
+        }
+    }
+}
+
+/// One mailbox grant (P14.25); product IDs only, never an address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailboxGrant {
+    /// `grant_id`
+    pub grant_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// `grantee_type`
+    pub grantee_type: GranteeType,
+    /// The grantee membership ID or team ID, per `grantee_type`.
+    pub grantee_id: String,
+    /// `scope`
+    pub scope: MailboxGrantScope,
+    /// `granted_by_membership_id`
+    pub granted_by_membership_id: String,
+    /// The grant stops working at this time; absent = no expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Present once the grant is revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `MailboxGrantList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailboxGrantList {
+    /// `grants`
+    pub grants: Vec<MailboxGrant>,
+}
+
+/// `MailboxGrantCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailboxGrantCreate {
+    /// `account_id`
+    pub account_id: String,
+    /// `grantee_type`
+    pub grantee_type: GranteeType,
+    /// A membership ID (`member`) or team ID (`team`) of the organization.
+    pub grantee_id: String,
+    /// `scope`
+    pub scope: MailboxGrantScope,
+    /// Optional RFC 3339 expiry in the future.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// `PolicyScope` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PolicyScope {
+    /// `organization`
+    #[serde(rename = "organization")]
+    Organization,
+    /// `team`
+    #[serde(rename = "team")]
+    Team,
+    /// `user`
+    #[serde(rename = "user")]
+    User,
+}
+
+impl PolicyScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PolicyScope::Organization => "organization",
+            PolicyScope::Team => "team",
+            PolicyScope::User => "user",
+        }
+    }
+}
+
+/// `PolicyKind` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PolicyKind {
+    /// `ai_models`
+    #[serde(rename = "ai_models")]
+    AiModels,
+    /// `byok`
+    #[serde(rename = "byok")]
+    Byok,
+    /// `agent_access`
+    #[serde(rename = "agent_access")]
+    AgentAccess,
+    /// `auto_send`
+    #[serde(rename = "auto_send")]
+    AutoSend,
+    /// `external_sharing`
+    #[serde(rename = "external_sharing")]
+    ExternalSharing,
+    /// `retention`
+    #[serde(rename = "retention")]
+    Retention,
+    /// `notification_previews`
+    #[serde(rename = "notification_previews")]
+    NotificationPreviews,
+}
+
+impl PolicyKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PolicyKind::AiModels => "ai_models",
+            PolicyKind::Byok => "byok",
+            PolicyKind::AgentAccess => "agent_access",
+            PolicyKind::AutoSend => "auto_send",
+            PolicyKind::ExternalSharing => "external_sharing",
+            PolicyKind::Retention => "retention",
+            PolicyKind::NotificationPreviews => "notification_previews",
+        }
+    }
+}
+
+/// One live policy document (P14.25); `revision` is its policy version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Policy {
+    /// `policy_id`
+    pub policy_id: String,
+    /// `scope`
+    pub scope: PolicyScope,
+    /// The team, for `scope: team`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    /// The membership, for `scope: user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_id: Option<String>,
+    /// `kind`
+    pub kind: PolicyKind,
+    /// JSON text of the policy document (an object).
+    pub document: String,
+    /// `enabled`
+    pub enabled: bool,
+    /// `updated_at`
+    pub updated_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `PolicyList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyList {
+    /// `policies`
+    pub policies: Vec<Policy>,
+}
+
+/// `PolicyPut` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyPut {
+    /// `scope`
+    pub scope: PolicyScope,
+    /// Required for `scope: team`, absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    /// Required for `scope: user`, absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_id: Option<String>,
+    /// `kind`
+    pub kind: PolicyKind,
+    /// JSON text of the policy document (an object).
+    pub document: String,
+    /// `enabled`
+    pub enabled: bool,
+    /// The stored revision this change is based on; a mismatch is conflict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -5284,6 +5588,83 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/events",
         scope: "events:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "listOrganizations",
+        method: "GET",
+        path: "/v1/organizations",
+        scope: "org:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createOrganization",
+        method: "POST",
+        path: "/v1/organizations",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listTeams",
+        method: "GET",
+        path: "/v1/teams",
+        scope: "org:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createTeam",
+        method: "POST",
+        path: "/v1/teams",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "putTeamMember",
+        method: "PUT",
+        path: "/v1/teams/{team_id}/members/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "removeTeamMember",
+        method: "DELETE",
+        path: "/v1/teams/{team_id}/members/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMailboxGrants",
+        method: "GET",
+        path: "/v1/mailbox-grants",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "createMailboxGrant",
+        method: "POST",
+        path: "/v1/mailbox-grants",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "revokeMailboxGrant",
+        method: "DELETE",
+        path: "/v1/mailbox-grants/{grant_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listPolicies",
+        method: "GET",
+        path: "/v1/policies",
+        scope: "policy:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "putPolicy",
+        method: "PUT",
+        path: "/v1/policies",
+        scope: "policy:manage",
         public: false,
     },
 ];
@@ -8373,5 +8754,337 @@ pub fn list_events_request(
 
 /// Decodes the response of [`list_events_request`].
 pub fn list_events_decode(response: &Response<'_>) -> Result<EventPage, ClientError> {
+    decode(response)
+}
+
+/// The organizations the caller is an active member of. `GET /v1/organizations` · scope `org:read`.
+pub fn list_organizations_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/organizations".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_organizations_request`].
+pub fn list_organizations_decode(response: &Response<'_>) -> Result<OrganizationList, ClientError> {
+    decode(response)
+}
+
+/// Create a company organization. `POST /v1/organizations` · scope `org:manage`.
+pub fn create_organization_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &OrganizationCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/organizations".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_organization_request`].
+pub fn create_organization_decode(
+    response: &Response<'_>,
+) -> Result<OrganizationMembership, ClientError> {
+    decode(response)
+}
+
+/// The teams of the request organization. `GET /v1/teams` · scope `org:read`.
+pub fn list_teams_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/teams".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_teams_request`].
+pub fn list_teams_decode(response: &Response<'_>) -> Result<TeamList, ClientError> {
+    decode(response)
+}
+
+/// Create a team. `POST /v1/teams` · scope `org:manage`.
+pub fn create_team_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TeamCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/teams".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_team_request`].
+pub fn create_team_decode(response: &Response<'_>) -> Result<Team, ClientError> {
+    decode(response)
+}
+
+/// Add a member to a team or change their team role. `PUT /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`.
+pub fn put_team_member_request(
+    team_id: &str,
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TeamMemberPut,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!(
+            "/v1/teams/{}/members/{}",
+            encode_component(team_id),
+            encode_component(membership_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`put_team_member_request`].
+pub fn put_team_member_decode(response: &Response<'_>) -> Result<Team, ClientError> {
+    decode(response)
+}
+
+/// Remove a member from a team. `DELETE /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`.
+pub fn remove_team_member_request(
+    team_id: &str,
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!(
+            "/v1/teams/{}/members/{}",
+            encode_component(team_id),
+            encode_component(membership_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`remove_team_member_request`].
+pub fn remove_team_member_decode(response: &Response<'_>) -> Result<Team, ClientError> {
+    decode(response)
+}
+
+/// Shared and delegated mailbox access. `GET /v1/mailbox-grants` · scope `org:manage`.
+pub fn list_mailbox_grants_request(
+    account_id: Option<&str>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = account_id {
+        q.push(("account_id", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/mailbox-grants{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_mailbox_grants_request`].
+pub fn list_mailbox_grants_decode(
+    response: &Response<'_>,
+) -> Result<MailboxGrantList, ClientError> {
+    decode(response)
+}
+
+/// Grant a member or team access to a mailbox account. `POST /v1/mailbox-grants` · scope `org:manage`.
+pub fn create_mailbox_grant_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MailboxGrantCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/mailbox-grants".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_mailbox_grant_request`].
+pub fn create_mailbox_grant_decode(response: &Response<'_>) -> Result<MailboxGrant, ClientError> {
+    decode(response)
+}
+
+/// Revoke a mailbox grant. `DELETE /v1/mailbox-grants/{grant_id}` · scope `org:manage`.
+pub fn revoke_mailbox_grant_request(
+    grant_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/mailbox-grants/{}", encode_component(grant_id)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`revoke_mailbox_grant_request`].
+pub fn revoke_mailbox_grant_decode(response: &Response<'_>) -> Result<MailboxGrant, ClientError> {
+    decode(response)
+}
+
+/// The policies of the request organization. `GET /v1/policies` · scope `policy:read`.
+pub fn list_policies_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/policies".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_policies_request`].
+pub fn list_policies_decode(response: &Response<'_>) -> Result<PolicyList, ClientError> {
+    decode(response)
+}
+
+/// Set one organization, team or user policy. `PUT /v1/policies` · scope `policy:manage`.
+pub fn put_policy_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &PolicyPut,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/policies".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`put_policy_request`].
+pub fn put_policy_decode(response: &Response<'_>) -> Result<Policy, ClientError> {
     decode(response)
 }

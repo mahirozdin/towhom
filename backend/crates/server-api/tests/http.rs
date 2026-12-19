@@ -206,6 +206,10 @@ const THREAD_A: &str = "01900000-0000-7000-8000-00000007a001";
 const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
 /// P14.01: an open invitation of A (to a person outside every organization) that the sweep withdraws.
 const SWEEP_INVITATION: &str = "01900000-0000-7000-8000-00000003a0f1";
+/// P14.25: an empty team of A for the team-member operations.
+const SWEEP_TEAM: &str = "01900000-0000-7000-8000-00000005a0f1";
+/// P14.25: a live `send_as` grant of A's owner on ACCT_A3 that the sweep revokes (ACCT_A2 is disconnected earlier).
+const SWEEP_GRANT: &str = "01900000-0000-7000-8000-00000006a0f2";
 /// P14.01: the person invited by [`SWEEP_INVITATION`].
 const SWEEP_INVITEE: &str = "01900000-0000-7000-8000-0000000f0f01";
 /// P14.09: operations an agent may run in its own organization on its member's own data (no A resource named).
@@ -841,6 +845,73 @@ fn request_for(
                 payload_hash: grants.approval_hash.clone(),
             },
         ),
+        // P14.25: organizations, teams, mailbox grants and policies. The team-member operations use a seeded empty team
+        // (put, then delete in contract order); the grant goes to the owner on the named account; the revocation
+        // targets a seeded grant; the policy is an organization notification-previews policy.
+        "listOrganizations" => wire::list_organizations_request(None, org),
+        "createOrganization" => wire::create_organization_request(
+            key,
+            None,
+            org,
+            &wire::OrganizationCreate {
+                name: "Sweep Co".to_owned(),
+            },
+        ),
+        "listTeams" => wire::list_teams_request(None, org),
+        "createTeam" => wire::create_team_request(
+            key,
+            None,
+            org,
+            &wire::TeamCreate {
+                name: "Sweep".to_owned(),
+            },
+        ),
+        "putTeamMember" => wire::put_team_member_request(
+            SWEEP_TEAM,
+            "01900000-0000-7000-8000-00000003a002",
+            key,
+            None,
+            org,
+            &wire::TeamMemberPut {
+                role: wire::TeamRole::Member,
+            },
+        ),
+        "removeTeamMember" => wire::remove_team_member_request(
+            SWEEP_TEAM,
+            "01900000-0000-7000-8000-00000003a002",
+            key,
+            None,
+            org,
+        ),
+        "listMailboxGrants" => wire::list_mailbox_grants_request(Some(account), None, org),
+        "createMailboxGrant" => wire::create_mailbox_grant_request(
+            key,
+            None,
+            org,
+            &wire::MailboxGrantCreate {
+                account_id: account.to_owned(),
+                grantee_type: wire::GranteeType::Member,
+                grantee_id: "01900000-0000-7000-8000-00000003a001".to_owned(),
+                scope: wire::MailboxGrantScope::Draft,
+                expires_at: None,
+            },
+        ),
+        "revokeMailboxGrant" => wire::revoke_mailbox_grant_request(SWEEP_GRANT, key, None, org),
+        "listPolicies" => wire::list_policies_request(None, org),
+        "putPolicy" => wire::put_policy_request(
+            key,
+            None,
+            org,
+            &wire::PolicyPut {
+                scope: wire::PolicyScope::Organization,
+                team_id: None,
+                membership_id: None,
+                kind: wire::PolicyKind::NotificationPreviews,
+                document: r#"{"allowed": true}"#.to_owned(),
+                enabled: true,
+                expected_revision: None,
+            },
+        ),
         _ => return None,
     })
 }
@@ -1205,7 +1276,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
          VALUES ('{SWEEP_INVITEE}', 'https://id.example.test', 'sweep-invitee');
          INSERT INTO memberships (id, organization_id, user_id, role, status, invited_by_membership_id)
          VALUES ('{SWEEP_INVITATION}', '{ORG_A}', '{SWEEP_INVITEE}', 'member', 'invited',
-                 '01900000-0000-7000-8000-00000003a001');"
+                 '01900000-0000-7000-8000-00000003a001');
+         INSERT INTO teams (id, organization_id, name) VALUES ('{SWEEP_TEAM}', '{ORG_A}', 'Sweep team');
+         INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
+                                     scope, granted_by_membership_id)
+         VALUES ('{SWEEP_GRANT}', '{ORG_A}', '{ACCT_A3}', 'member',
+                 '01900000-0000-7000-8000-00000003a001', 'send_as', '01900000-0000-7000-8000-00000003a001');"
     ))
     .await;
     // P12.21: two declared aliases of ACCT_A3 (IMAP): one for removeSenderAlias, one already verified (as if its test
@@ -1419,6 +1495,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "inviteMember"
                     | "listAuditEvents"
                     | "listEvents"
+                    | "listOrganizations"
+                    | "createOrganization"
+                    | "listTeams"
+                    | "createTeam"
+                    | "listPolicies"
+                    | "putPolicy"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -1452,6 +1534,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "inviteMember"
                     | "listAuditEvents"
                     | "listEvents"
+                    | "listOrganizations"
+                    | "createOrganization"
+                    | "listTeams"
+                    | "createTeam"
+                    | "listPolicies"
+                    | "putPolicy"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -1711,6 +1799,14 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "listMyInvitations"
                 | "listAuditEvents"
                 | "listEvents"
+                | "listOrganizations"
+                | "createOrganization"
+                | "listTeams"
+                | "createTeam"
+                | "putTeamMember"
+                | "removeTeamMember"
+                | "listPolicies"
+                | "putPolicy"
         ) {
             let r = send(
                 &app,
@@ -1755,6 +1851,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "controlBackfill"
                 | "listFolders"
                 | "listMessages"
+                | "listMailboxGrants"
+                | "createMailboxGrant"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -1782,6 +1880,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                             | "createAiRequest"
                             | "aiSearch"
                             | "listMessages"
+                            | "createMailboxGrant"
                     ) {
                     (400, "bad_request")
                 } else {

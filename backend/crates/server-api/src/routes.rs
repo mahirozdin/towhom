@@ -289,6 +289,56 @@ pub const ROUTES: &[Declared] = &[
         id: "listAuditEvents",
         access: Access::Member(Permission::AuditReadOwn),
     },
+    // P14.25: organizations, teams, mailbox grants and policies (all first-party only). Listing and creating
+    // organizations runs in the request organization like getMe (the new company organization is written in a
+    // transaction scoped to itself, the caller its owner). Teams: any member reads, owners and admins manage. Mailbox
+    // grants: every role holds MailboxRead; the service then requires mailbox_grants.manage (owner, admin) or a live
+    // `manage` grant on the account, else 404. Policies: members read those that apply to them, owners and admins
+    // write them.
+    Declared {
+        id: "listOrganizations",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "createOrganization",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "listTeams",
+        access: Access::Member(Permission::MembersRead),
+    },
+    Declared {
+        id: "createTeam",
+        access: Access::Member(Permission::TeamsManage),
+    },
+    Declared {
+        id: "putTeamMember",
+        access: Access::Member(Permission::TeamsManage),
+    },
+    Declared {
+        id: "removeTeamMember",
+        access: Access::Member(Permission::TeamsManage),
+    },
+    Declared {
+        id: "listMailboxGrants",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createMailboxGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "revokeMailboxGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listPolicies",
+        access: Access::Member(Permission::PoliciesRead),
+    },
+    Declared {
+        id: "putPolicy",
+        access: Access::Member(Permission::PoliciesManage),
+    },
     Declared {
         id: "listAgentGrants",
         access: Access::Member(Permission::MailboxRead),

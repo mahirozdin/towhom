@@ -1648,6 +1648,121 @@ export interface ScheduledSendList {
   sends: ScheduledSend[];
 }
 
+/** The caller's organizations (P14.25), personal organization first. */
+export interface OrganizationList {
+  organizations: OrganizationMembership[];
+}
+
+/** A new company organization (P14.25). */
+export interface OrganizationCreate {
+  /** Display name; surrounding whitespace is trimmed and it must not be empty after that. */
+  name: string;
+}
+
+/** A member's role inside a team. */
+export type TeamRole = 'lead' | 'member';
+
+export interface TeamMember {
+  membership_id: string;
+  role: TeamRole;
+}
+
+/** One team of the organization (P14.25) with its members, product IDs only. */
+export interface Team {
+  team_id: string;
+  name: string;
+  members: TeamMember[];
+  created_at: string;
+  revision: number;
+}
+
+export interface TeamList {
+  teams: Team[];
+}
+
+export interface TeamCreate {
+  /** Team name, unique among the organization's live teams; surrounding whitespace is trimmed. */
+  name: string;
+}
+
+export interface TeamMemberPut {
+  role: TeamRole;
+}
+
+/** What a grant allows on the account: read; draft (and read); send_as / send_on_behalf (send, draft and read); manage (everything, including granting others and changing account state). */
+export type MailboxGrantScope = 'read' | 'draft' | 'send_as' | 'send_on_behalf' | 'manage';
+
+export type GranteeType = 'member' | 'team';
+
+/** One mailbox grant (P14.25); product IDs only, never an address. */
+export interface MailboxGrant {
+  grant_id: string;
+  account_id: string;
+  grantee_type: GranteeType;
+  /** The grantee membership ID or team ID, per `grantee_type`. */
+  grantee_id: string;
+  scope: MailboxGrantScope;
+  granted_by_membership_id: string;
+  /** The grant stops working at this time; absent = no expiry. */
+  expires_at?: string;
+  /** Present once the grant is revoked. */
+  revoked_at?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface MailboxGrantList {
+  grants: MailboxGrant[];
+}
+
+export interface MailboxGrantCreate {
+  account_id: string;
+  grantee_type: GranteeType;
+  /** A membership ID (`member`) or team ID (`team`) of the organization. */
+  grantee_id: string;
+  scope: MailboxGrantScope;
+  /** Optional RFC 3339 expiry in the future. */
+  expires_at?: string;
+}
+
+export type PolicyScope = 'organization' | 'team' | 'user';
+
+export type PolicyKind = 'ai_models' | 'byok' | 'agent_access' | 'auto_send' | 'external_sharing' | 'retention' | 'notification_previews';
+
+/** One live policy document (P14.25); `revision` is its policy version. */
+export interface Policy {
+  policy_id: string;
+  scope: PolicyScope;
+  /** The team, for `scope: team`. */
+  team_id?: string;
+  /** The membership, for `scope: user`. */
+  membership_id?: string;
+  kind: PolicyKind;
+  /** JSON text of the policy document (an object). */
+  document: string;
+  enabled: boolean;
+  updated_at: string;
+  revision: number;
+}
+
+export interface PolicyList {
+  policies: Policy[];
+}
+
+export interface PolicyPut {
+  scope: PolicyScope;
+  /** Required for `scope: team`, absent otherwise. */
+  team_id?: string;
+  /** Required for `scope: user`, absent otherwise. */
+  membership_id?: string;
+  kind: PolicyKind;
+  /** JSON text of the policy document (an object). */
+  document: string;
+  enabled: boolean;
+  /** The stored revision this change is based on; a mismatch is conflict. */
+  expected_revision?: number;
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -3234,6 +3349,152 @@ export interface ListEventsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listOrganizations. */
+export interface ListOrganizationsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createOrganization. */
+export interface CreateOrganizationOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: OrganizationCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listTeams. */
+export interface ListTeamsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createTeam. */
+export interface CreateTeamOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TeamCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of putTeamMember. */
+export interface PutTeamMemberOptions {
+  /** Team ID (UUID) from listTeams. Another tenant's or a deleted team is not_found. */
+  teamId: string;
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TeamMemberPut;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of removeTeamMember. */
+export interface RemoveTeamMemberOptions {
+  /** Team ID (UUID) from listTeams. Another tenant's or a deleted team is not_found. */
+  teamId: string;
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listMailboxGrants. */
+export interface ListMailboxGrantsOptions {
+  /** Only the grants of this mailbox account (UUID); one the caller does not manage is not_found. */
+  accountId?: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createMailboxGrant. */
+export interface CreateMailboxGrantOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MailboxGrantCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeMailboxGrant. */
+export interface RevokeMailboxGrantOptions {
+  /** Mailbox grant ID (UUID) from listMailboxGrants. Another tenant's is not_found. */
+  grantId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listPolicies. */
+export interface ListPoliciesOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of putPolicy. */
+export interface PutPolicyOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: PolicyPut;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -3445,6 +3706,28 @@ export interface ApiClient {
   getThread(options: GetThreadOptions): Promise<ThreadPage>;
   /** Cursor-based replay of safe metadata events. `GET /v1/events` · scope `events:read`. */
   listEvents(options?: ListEventsOptions): Promise<EventPage>;
+  /** The organizations the caller is an active member of. `GET /v1/organizations` · scope `org:read`. */
+  listOrganizations(options?: ListOrganizationsOptions): Promise<OrganizationList>;
+  /** Create a company organization. `POST /v1/organizations` · scope `org:manage`. */
+  createOrganization(options: CreateOrganizationOptions): Promise<OrganizationMembership>;
+  /** The teams of the request organization. `GET /v1/teams` · scope `org:read`. */
+  listTeams(options?: ListTeamsOptions): Promise<TeamList>;
+  /** Create a team. `POST /v1/teams` · scope `org:manage`. */
+  createTeam(options: CreateTeamOptions): Promise<Team>;
+  /** Add a member to a team or change their team role. `PUT /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`. */
+  putTeamMember(options: PutTeamMemberOptions): Promise<Team>;
+  /** Remove a member from a team. `DELETE /v1/teams/{team_id}/members/{membership_id}` · scope `org:manage`. */
+  removeTeamMember(options: RemoveTeamMemberOptions): Promise<Team>;
+  /** Shared and delegated mailbox access. `GET /v1/mailbox-grants` · scope `org:manage`. */
+  listMailboxGrants(options?: ListMailboxGrantsOptions): Promise<MailboxGrantList>;
+  /** Grant a member or team access to a mailbox account. `POST /v1/mailbox-grants` · scope `org:manage`. */
+  createMailboxGrant(options: CreateMailboxGrantOptions): Promise<MailboxGrant>;
+  /** Revoke a mailbox grant. `DELETE /v1/mailbox-grants/{grant_id}` · scope `org:manage`. */
+  revokeMailboxGrant(options: RevokeMailboxGrantOptions): Promise<MailboxGrant>;
+  /** The policies of the request organization. `GET /v1/policies` · scope `policy:read`. */
+  listPolicies(options?: ListPoliciesOptions): Promise<PolicyList>;
+  /** Set one organization, team or user policy. `PUT /v1/policies` · scope `policy:manage`. */
+  putPolicy(options: PutPolicyOptions): Promise<Policy>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -4180,6 +4463,90 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<EventPage>(options, 'GET', `/v1/events` + query([['cursor', opts.cursor], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    listOrganizations(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<OrganizationList>(options, 'GET', `/v1/organizations`, headers, true, opts.signal, undefined);
+    },
+    createOrganization(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<OrganizationMembership>(options, 'POST', `/v1/organizations`, headers, true, opts.signal, opts.body);
+    },
+    listTeams(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TeamList>(options, 'GET', `/v1/teams`, headers, true, opts.signal, undefined);
+    },
+    createTeam(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Team>(options, 'POST', `/v1/teams`, headers, true, opts.signal, opts.body);
+    },
+    putTeamMember(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Team>(options, 'PUT', `/v1/teams/${encodeURIComponent(opts.teamId)}/members/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, opts.body);
+    },
+    removeTeamMember(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Team>(options, 'DELETE', `/v1/teams/${encodeURIComponent(opts.teamId)}/members/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, undefined);
+    },
+    listMailboxGrants(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MailboxGrantList>(options, 'GET', `/v1/mailbox-grants` + query([['account_id', opts.accountId]]), headers, true, opts.signal, undefined);
+    },
+    createMailboxGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MailboxGrant>(options, 'POST', `/v1/mailbox-grants`, headers, true, opts.signal, opts.body);
+    },
+    revokeMailboxGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MailboxGrant>(options, 'DELETE', `/v1/mailbox-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
+    },
+    listPolicies(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<PolicyList>(options, 'GET', `/v1/policies`, headers, true, opts.signal, undefined);
+    },
+    putPolicy(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Policy>(options, 'PUT', `/v1/policies`, headers, true, opts.signal, opts.body);
     },
   };
 }

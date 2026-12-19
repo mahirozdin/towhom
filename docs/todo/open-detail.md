@@ -55,6 +55,7 @@
 ## P14.25
 
 - `GET/POST /v1/organizations` (company organization, creator becomes owner), `GET/POST /v1/teams` (+ team members), `GET/POST/DELETE /v1/mailbox-grants` (member or team grantee, scopes read/draft/send_as/send_on_behalf/manage, needs a `manage` grant or owner/admin), `GET/PUT /v1/policies` (organization/team/user policy documents of the `policies` kinds); first-party only (`org:*`, `policy:manage` never grantable), every change audited; check `towhom_app` privileges and RLS for creating an organization row (tenancy rule: migration + fresh/upgrade tests if needed). Source: blueprint §13.2, ADR-0010, [data model](../architecture/data-model.md#tenancy-model).
+- Done (2026-12-19): `service::organizations`, 11 operations in `contracts/openapi.yaml` + both clients, [REST](../api/rest.md#organizations-teams-grants-policies); no migration needed (a new organization is written in a transaction scoped to its own ID). Tests `backend/crates/server-api/tests/organizations.rs` + the `tests/http.rs` sweep.
 
 ## P16.21
 
