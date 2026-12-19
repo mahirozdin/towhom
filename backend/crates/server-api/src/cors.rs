@@ -52,8 +52,13 @@ pub fn supported_api_minors(version: &str) -> Vec<String> {
 /// lists it so the desktop app reaches a self-hosted backend (P16.04). Accepted only exactly; no other `app://` host.
 pub const DESKTOP_SHELL_ORIGIN: &str = "app://towhom";
 
+/// The official iOS app's WebView origin (apps/shell-capacitor/capacitor.config.json `iosScheme` + `hostname`): an
+/// operator lists it so the iOS app reaches a self-hosted backend (P16.30). Accepted only exactly; no other
+/// `capacitor://` host. The Android app's origin, `https://localhost`, is an ordinary HTTPS origin.
+pub const IOS_SHELL_ORIGIN: &str = "capacitor://localhost";
+
 const CONFIG_ERR: &str = "TOWHOM_CORS_ORIGINS must be `none` or a comma-separated list of exact origins \
-     (https://host[:port]; plain http only on localhost, 127.0.0.1 or [::1]; the desktop app's app://towhom)";
+     (https://host[:port]; plain http only on localhost, 127.0.0.1 or [::1]; the desktop app's app://towhom; the iOS app's capacitor://localhost)";
 
 fn valid_host(host: &str) -> bool {
     if host == "[::1]" {
@@ -74,7 +79,7 @@ fn valid_host(host: &str) -> bool {
 
 fn parse_origin(raw: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
-    if lower == DESKTOP_SHELL_ORIGIN {
+    if lower == DESKTOP_SHELL_ORIGIN || lower == IOS_SHELL_ORIGIN {
         return Some(lower);
     }
     let (scheme, rest) = lower.split_once("://")?;

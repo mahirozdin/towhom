@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.30–P16.31 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.31 |
 | P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.11–P17.21 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -630,7 +630,7 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
-- [ ] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
+- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
 - [ ] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
 
 ### Kabul kriterleri

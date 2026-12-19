@@ -107,7 +107,7 @@ services:
       TOWHOM_QUOTA_USER: ${TOWHOM_QUOTA_USER:-}
       TOWHOM_QUOTA_AGENT: ${TOWHOM_QUOTA_AGENT:-}
       TOWHOM_QUOTA_MAILBOX: ${TOWHOM_QUOTA_MAILBOX:-}
-      # Cross-origin REST access (empty = the official web origins); app://towhom admits the desktop app.
+      # Cross-origin REST access (empty = the official web origins); app://towhom admits the desktop app, capacitor://localhost the iOS app.
       TOWHOM_CORS_ORIGINS: ${TOWHOM_CORS_ORIGINS:-}
       # Product sign-in (empty = not configured: the sign-in endpoints answer 503).
       TOWHOM_OIDC_ISSUER: ${TOWHOM_OIDC_ISSUER:-}

@@ -111,6 +111,10 @@ def main():
                    ]
         code, out = run(sign_in, secrets)
         expect(code == 0, f'a complete sign-in configuration is valid: {out}')
+        # the official iOS app's WebView origin (P16.30) and the Android app's https://localhost
+        code, out = run(['TOWHOM_CORS_ORIGINS="capacitor://localhost, CAPACITOR://LOCALHOST,https://localhost,app://towhom"'],
+                        secrets)
+        expect(code == 0, f'the iOS app origin capacitor://localhost is valid: {out}')
         code, out = run(['TOWHOM_CORS_ORIGINS=none'], secrets)
         expect(code == 0, f'TOWHOM_CORS_ORIGINS=none is valid: {out}')
         code, out = run(sign_in, secrets)
@@ -165,6 +169,11 @@ def main():
                 (f'https://{MARK}.example.org/', 'origin with a path'),
                 ('*', 'wildcard'),
                 (f'app://{MARK}', 'another app:// host'),
+                (f'capacitor://{MARK}', 'another capacitor:// host'),
+                ('capacitor://localhost/', 'iOS app origin with a path'),
+                ('capacitor://localhost:8080', 'iOS app origin with a port'),
+                ('capacitor://localhost.evil.net', 'iOS app origin look-alike'),
+                ('ionic://localhost', 'another WebView scheme'),
                 (f'https://user@{MARK}.org', 'credentials'),
                 (f'https://{MARK}.org:0', 'port 0'),
                 (f'https://{MARK}.org:65536', 'port over 65535'),
