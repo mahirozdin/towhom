@@ -21,7 +21,8 @@
 //!   ([`DecisionConfig::classify_budget`]): once it is spent no further message is fetched and a model answer is
 //!   waited for only as long as the budget has left; what is not answered then is left uncommitted (`deferred`)
 //!   for the next cycle and its model requests are cancelled, so nothing deferred stays queued in the pool
-//!   (P10.20), so sends and actions of the cycle are not held up. The first message always gets its full
+//!   (P10.20); a model timeout (`pending`, also one exactly at the deadline) cancels its request too (P10.21),
+//!   so sends and actions of the cycle are not held up. The first message always gets its full
 //!   [`DecisionConfig::wait`], so every pass makes progress.
 //! * **Box rescoring** ([`run_box_rescore`]): claims the account's low-priority `box.rescore` jobs and runs
 //!   `Service::rescore_smart_box` with the production [`PoolBoxScorer`] (background lane). A pass that leaves
@@ -715,16 +716,24 @@ pub async fn run_classification_for<A: ProviderAdapter + Sync>(
                     config.wait.min(remaining())
                 };
                 let (outcome, ticket) = answer_keeping(t, wait).await;
-                if wait < config.wait && matches!(outcome, Err(ServingError::Delayed)) {
-                    // Budget spent, not a model timeout: this and the rest stay uncommitted for the next pass.
-                    // Their tickets are cancelled (P10.20): what is still queued leaves the model pool instead of
-                    // running for nobody and being submitted again next cycle.
-                    pass.deferred += (total - i) as u64;
-                    let rest = submitted.by_ref().flatten().map(|(t, _, _)| t);
-                    for t in ticket.into_iter().chain(rest) {
+                if matches!(outcome, Err(ServingError::Delayed)) {
+                    if wait < config.wait {
+                        // Budget spent, not a model timeout: this and the rest stay uncommitted for the next pass.
+                        // Their tickets are cancelled (P10.20): what is still queued leaves the model pool instead
+                        // of running for nobody and being submitted again next cycle.
+                        pass.deferred += (total - i) as u64;
+                        let rest = submitted.by_ref().flatten().map(|(t, _, _)| t);
+                        for t in ticket.into_iter().chain(rest) {
+                            t.cancel();
+                        }
+                        break;
+                    }
+                    // A model timeout (also one exactly at the pass deadline) commits the visible `pending`, and
+                    // its request is cancelled too (P10.21): the next pass submits the message again, so a late
+                    // answer would be for nobody.
+                    if let Some(t) = ticket {
                         t.cancel();
                     }
-                    break;
                 }
                 if outcome.is_ok() {
                     let ms = u64::try_from(submitted_at.elapsed().as_millis()).unwrap_or(u64::MAX);
