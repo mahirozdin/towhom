@@ -1819,3 +1819,52 @@ async fn a_draft_at_every_inline_limit_fits_the_draft_body_cap() {
     );
     assert_eq!(e.raw(D1).await, before);
 }
+
+/// P12.28: in-limit content that JSON escapes at its worst (six bytes per byte: a control character such as U+0001
+/// is written `\u0001`) next to the most inline images at their largest still fits the draft routes' body cap, so
+/// the service's own limits decide (not a `400` for malformed JSON from the transport).
+#[tokio::test(flavor = "multi_thread")]
+async fn content_at_the_worst_json_escaping_fits_the_draft_body_cap() {
+    use base64::Engine as _;
+    use service::drafts::{MAX_CONTENT_BYTES, MAX_INLINE_BYTES, MAX_INLINE_PARTS};
+    let e = env().await;
+    let app = &e.app;
+    let cids: Vec<String> = (0..MAX_INLINE_PARTS)
+        .map(|i| format!("ctl-{i:02}@towhom.invalid"))
+        .collect();
+    let html: String = cids
+        .iter()
+        .map(|c| format!("<p><img src=\"cid:{c}\"></p>"))
+        .collect();
+    let subject = "Kontrol karakterleri \u{1}";
+    let body = "\u{1}".repeat(MAX_CONTENT_BYTES - subject.len() - html.len());
+    let parts: Vec<wire::DraftInlinePart> = cids
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut image = vec![i as u8; MAX_INLINE_BYTES];
+            image[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            wire::DraftInlinePart {
+                content_id: c.clone(),
+                content_type: "image/png".to_owned(),
+                data: base64::engine::general_purpose::STANDARD.encode(&image),
+            }
+        })
+        .collect();
+    let c = wire::DraftContent {
+        body_html: Some(html.clone()),
+        inline_parts: Some(parts),
+        ..content(&[RECIPIENT], subject, &body)
+    };
+    let req = wire::create_draft_request("ctl-1", None, Some(ORG_A), &create(D1, ACCT_A, c));
+    let json_len = req.body.as_ref().expect("json").len();
+    assert!(
+        json_len > 6 * 800 * 1024,
+        "the content must be escaped to six bytes per byte: {json_len}"
+    );
+    assert!(json_len <= server_api::http::MAX_DRAFT_BODY, "{json_len}");
+    let r = call(app, req, U_OWNER_A).await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let images = draft_inline_images(e.raw(D1).await.as_bytes());
+    assert_eq!(images.len(), MAX_INLINE_PARTS);
+}

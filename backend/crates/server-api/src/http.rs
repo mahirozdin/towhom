@@ -118,19 +118,30 @@ use crate::generated as wire;
 
 /// Largest request body accepted (bytes).
 pub const MAX_BODY: usize = 64 * 1024;
-/// Largest draft request body (bytes): 1 MiB of subject, body and HTML (`service::drafts::MAX_CONTENT_BYTES`) with
-/// room for JSON escaping and 100 recipients, plus the most inline images (`service::drafts::MAX_INLINE_PARTS`) at
-/// their largest base64 length with room for their Content-ID and type (P12.27): a draft the service accepts is
-/// never refused by the transport (about 20.7 MiB).
-pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024
+/// Largest draft request body (bytes): 1 MiB of subject, body and HTML (`service::drafts::MAX_CONTENT_BYTES`) at the
+/// JSON worst case of six bytes per byte (a control character such as U+0001 is written `\u0001`, and any character
+/// may be written as `\uXXXX` escapes; P12.28), room for 100 recipients and the other fields at that worst case too,
+/// plus the most inline images (`service::drafts::MAX_INLINE_PARTS`) at their largest base64 length with room for
+/// their Content-ID and type (P12.27): a draft the service accepts is never refused by the transport (about 23.2 MiB).
+pub const MAX_DRAFT_BODY: usize = 6 * service::drafts::MAX_CONTENT_BYTES
+    + MAX_DRAFT_FIELDS
     + service::drafts::MAX_INLINE_PARTS * (MAX_INLINE_DATA_CHARS + MAX_INLINE_OVERHEAD);
+/// JSON of a draft request besides its content text and inline parts: up to 100 recipients and a sender of up to
+/// 320 bytes each at six bytes per byte, 100 attachment references, the IDs and the keys.
+const MAX_DRAFT_FIELDS: usize = 512 * 1024;
 /// Longest base64 `data` of one inline part `service::drafts::InlinePart::from_base64` accepts.
 const MAX_INLINE_DATA_CHARS: usize = service::drafts::MAX_INLINE_BYTES / 3 * 4 + 4;
 /// JSON of one inline part besides its data: keys, quotes, a 250-character Content-ID and the media type.
 const MAX_INLINE_OVERHEAD: usize = 1024;
 const _: () = assert!(
+    MAX_DRAFT_FIELDS
+        >= 6 * (service::drafts::MAX_RECIPIENTS + 1) * (service::drafts::MAX_ADDRESS_LEN + 3)
+            + service::draft_parts::MAX_PARTS * 512
+            + 16 * 1024
+);
+const _: () = assert!(
     MAX_DRAFT_BODY
-        >= 2 * service::drafts::MAX_CONTENT_BYTES
+        >= 6 * service::drafts::MAX_CONTENT_BYTES
             + service::drafts::MAX_INLINE_PARTS * MAX_INLINE_DATA_CHARS
 );
 /// Largest attachment upload body (bytes, P12.19): one file of `service::draft_parts::MAX_FILE_BYTES`; a larger
