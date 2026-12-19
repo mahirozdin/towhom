@@ -120,7 +120,8 @@ describe('Undo Send window', () => {
   });
 });
 
-const D1 = '00000000-0000-4000-8000-000000000001';
+// A UUIDv7: a local draft under a version 4 UUID is re-keyed when the store reopens (P16.25).
+const D1 = '00000000-0000-7000-8000-000000000001';
 const T = (s: number) => new Date(Date.parse('2026-12-13T10:00:00Z') + s * 1000).toISOString();
 
 async function openStore(db?: Awaited<ReturnType<typeof memDb>>, keyStore = new MemoryKeyStore()) {
