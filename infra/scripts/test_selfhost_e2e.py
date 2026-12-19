@@ -18,6 +18,9 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
   refuses a SELFHOST_PROJECT that is not the smoke's own name (e.g. `towhom`) and a project that already has
   containers, volumes or networks, both before it starts anything and without running `down`; its own fresh
   project is still torn down with `down -v`;
+* a concurrent run never tears down another run's project (P16.29): while one run holds the project, a second run on
+  the same name is refused before any docker call (it never probes, starts or takes anything down), and the first
+  run's teardown is its own single `down -v`;
 * the overlay pins TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED to `false` (P16.24): the test identity provider's callback
   carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in.
 """
@@ -253,31 +256,43 @@ def test_smoke_runs_the_e2e_and_the_default_run_skips_it():
 
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
-# records every call; answers the ownership probes (`--filter label=com.docker.compose.project=…`) from FAKE_EXISTING
+# records every call; answers the ownership probes (`--filter label=com.docker.compose.project=…`) from FAKE_EXISTING;
+# `compose … up` waits while FAKE_HOLD names an existing file (keeps a run "live" for the concurrency test)
 echo "$*" >>"$FAKE_DOCKER_LOG"
 case " $* " in
   *" --filter "*) [ -n "${FAKE_EXISTING:-}" ] && echo "$FAKE_EXISTING" ;;
+  *" up "*) while [ -n "${FAKE_HOLD:-}" ] && [ -e "$FAKE_HOLD" ]; do sleep 0.1; done ;;
 esac
 exit 0
 """
 
 
-def run_with_fake_docker(tmp, project, existing=''):
+def fake_docker_env(tmp, project, existing='', name='docker', hold=None):
     bindir = os.path.join(tmp, 'bin')
     os.makedirs(bindir, exist_ok=True)
     fake = os.path.join(bindir, 'docker')
     with open(fake, 'w') as f:
         f.write(FAKE_DOCKER)
     os.chmod(fake, 0o755)
-    log = os.path.join(tmp, 'docker.log')
+    log = os.path.join(tmp, name + '.log')
     open(log, 'w').close()
+    scratch = os.path.join(tmp, name + '-tmp')
+    os.makedirs(scratch, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('TOWHOM_', 'SELFHOST_'))}
     env.update({'PATH': bindir + os.pathsep + env.get('PATH', ''), 'FAKE_DOCKER_LOG': log, 'FAKE_EXISTING': existing,
-                'SELFHOST_SKIP_BUILD': '1', 'TMPDIR': tmp})
+                'SELFHOST_SKIP_BUILD': '1', 'TMPDIR': scratch, 'SELFHOST_LOCK_DIR': os.path.join(tmp, 'locks'),
+                'FAKE_HOLD': hold or ''})
+    os.makedirs(env['SELFHOST_LOCK_DIR'], exist_ok=True)
     if project is not None:
         env['SELFHOST_PROJECT'] = project
+    return env, log, scratch
+
+
+def run_with_fake_docker(tmp, project, existing=''):
+    env, log, scratch = fake_docker_env(tmp, project, existing)
     r = subprocess.run(['bash', os.path.join(E2E, 'run.sh')], env=env, capture_output=True, text=True, timeout=180)
     calls = open(log).read().splitlines()
+    assert os.listdir(scratch) == [], os.listdir(scratch)  # its scratch directory is removed
     return r, calls
 
 
@@ -310,7 +325,47 @@ def test_teardown_never_deletes_an_existing_deployment():
         assert r.returncode != 0, out
         d = downs(calls)
         assert len(d) == 1 and '-p towhom-selfhost-e2e ' in f'{d[0]} ' and ' down -v' in d[0], calls
-        assert set(os.listdir(tmp)) == {'bin', 'docker.log'}, os.listdir(tmp)  # its scratch directory is removed
+
+
+def test_concurrent_run_never_tears_down_the_live_one():
+    # P16.29: run A owns the default project and is inside `compose up`; its containers do not exist yet as far as
+    # the probes can see, so only the reservation stops run B. B must refuse without any docker call (no down -v that
+    # would delete A's containers and Postgres volume); A's teardown stays its own single down -v.
+    for project in (None, 'towhom-selfhost-e2e-ci2'):
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = os.path.join(tmp, 'hold')
+            open(hold, 'w').close()
+            env_a, log_a, _ = fake_docker_env(tmp, project, name='a', hold=hold)
+            a = subprocess.Popen(['bash', os.path.join(E2E, 'run.sh')], env=env_a, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            try:
+                end = time.monotonic() + 120
+                while not [c for c in open(log_a).read().splitlines() if ' up ' in f' {c} ']:
+                    assert a.poll() is None, 'run A ended before compose up: ' + a.stdout.read()
+                    assert time.monotonic() < end, 'run A never reached compose up'
+                    time.sleep(0.1)
+                env_b, log_b, scratch_b = fake_docker_env(tmp, project, name='b')
+                b = subprocess.run(['bash', os.path.join(E2E, 'run.sh')], env=env_b, capture_output=True, text=True,
+                                   timeout=180)
+                out = b.stdout + b.stderr
+                calls_b = open(log_b).read().splitlines()
+                assert b.returncode == 2, (b.returncode, out)
+                assert 'in use by another run' in out, out
+                assert calls_b == [], calls_b
+                assert os.listdir(scratch_b) == [], os.listdir(scratch_b)
+                assert downs(open(log_a).read().splitlines()) == [], 'run A was taken down while live'
+            finally:
+                os.remove(hold)
+                out_a = a.communicate(timeout=180)[0]
+            d = downs(open(log_a).read().splitlines())
+            assert a.returncode == 1, out_a  # fails at the fake bootstrap code, after up
+            assert len(d) == 1 and ' down -v' in d[0], d
+        # the reservation is released with the run: a later run on the same name proceeds to its own teardown
+        with tempfile.TemporaryDirectory() as tmp:
+            r1, c1 = run_with_fake_docker(tmp, project)
+            r2, c2 = run_with_fake_docker(tmp, project)
+            assert r1.returncode == r2.returncode == 1, (r1.stdout + r1.stderr, r2.stdout + r2.stderr)
+            assert len(downs(c1)) == 1 and len(downs(c2)) == 1, (c1, c2)
 
 
 def main():
@@ -322,6 +377,7 @@ def main():
     test_identity_provider_issues_verifiable_tokens()
     test_smoke_runs_the_e2e_and_the_default_run_skips_it()
     test_teardown_never_deletes_an_existing_deployment()
+    test_concurrent_run_never_tears_down_the_live_one()
     print('self-host e2e wiring tests passed')
 
 

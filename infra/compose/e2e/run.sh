@@ -8,11 +8,16 @@
 #   SELFHOST_KEEP_IMAGES=1 …                           # keep the images it built
 #   SELFHOST_ARTIFACTS=<dir> …                         # keep Playwright output and service logs of a failed run
 #   SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix> …    # another compose project name (default towhom-selfhost-e2e)
+#   SELFHOST_LOCK_DIR=<dir> …                          # where the project reservation lives (default /tmp)
 #
 # The teardown is `down -v` (containers and volumes), so it only ever touches a project this run created (P16.23):
 # SELFHOST_PROJECT must be the smoke's own name (towhom-selfhost-e2e or towhom-selfhost-e2e-<lowercase suffix>), and a
 # project that already has containers, volumes or networks (a live deployment, a leftover, a concurrent run) is refused
-# before anything starts and is never taken down.
+# before anything starts and is never taken down. A run first reserves its project name (P16.29): an exclusive
+# flock on $SELFHOST_LOCK_DIR/<project>.lock, held until the run exits (the kernel drops it even on a crash). A second
+# run on the same name while the first is live — whose containers may not exist yet, so the probes cannot see it — is
+# refused before any docker call, so its EXIT trap never takes the live run's containers and volumes down. The lock
+# directory is deliberately not $TMPDIR (verify sets a per-worktree TMPDIR; the Docker daemon is shared machine-wide).
 #
 # Flow: a throwaway test CA with leaf certificates for the identity provider (idp.towhom.test, localhost) and the mail server
 # (mail.towhom.test) → fresh secrets (init-secrets.sh) → settings checked (check-config.py) → `compose up --wait` of
@@ -31,6 +36,19 @@ PROJECT=${SELFHOST_PROJECT:-towhom-selfhost-e2e}
 if ! [[ "$PROJECT" =~ ^towhom-selfhost-e2e(-[a-z0-9][a-z0-9_-]*)?$ ]]; then
   echo "FAIL selfhost-e2e — SELFHOST_PROJECT=$PROJECT is not the smoke's own project name" \
     "(towhom-selfhost-e2e or towhom-selfhost-e2e-<suffix>); refusing, its teardown would delete that project's volumes" >&2
+  exit 2
+fi
+LOCK_DIR=${SELFHOST_LOCK_DIR:-/tmp}
+command -v flock >/dev/null 2>&1 ||
+  { echo "FAIL selfhost-e2e — flock (util-linux) is required to reserve the compose project $PROJECT" >&2; exit 2; }
+lock="$LOCK_DIR/$PROJECT.lock"
+# Created world-readable so another user's run can open it read-only (flock works on any open descriptor).
+[ -e "$lock" ] || (umask 022 && : >>"$lock") 2>/dev/null || true
+exec {lock_fd}<"$lock" ||
+  { echo "FAIL selfhost-e2e — cannot open the reservation $lock for compose project $PROJECT" >&2; exit 2; }
+if ! flock -n "$lock_fd"; then
+  echo "FAIL selfhost-e2e — compose project $PROJECT is in use by another run (reservation $lock is held);" \
+    "refusing to run and tear it down. Wait for it, or use SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix>" >&2
   exit 2
 fi
 for kind in ps volume network; do
