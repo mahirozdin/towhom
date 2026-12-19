@@ -59,7 +59,8 @@
 
 ## P16.21
 
-- [ ] **P16.21 — Official desktop and mobile builds reach a custom server address.** `apps/client/src/sync/csp.ts`: a shipped build's `connect-src` lists only its build-time backend (`TOWHOM_BACKEND_ORIGIN`), so the official Electron/Capacitor app's page CSP blocks every call to a self-hosted address the user enters (the P16.04 e2e builds its desktop app with the server's origin); decide how the shell admits the chosen origin (e.g. the shell serving the CSP per profile) without opening `connect-src` to any host (I-03), with a test. Kaynak: P16.04 (2026-12-18).
+- [x] **P16.21 — Official desktop and mobile builds reach a custom server address.** `apps/client/src/sync/csp.ts`: a shipped build's `connect-src` lists only its build-time backend (`TOWHOM_BACKEND_ORIGIN`), so the official Electron/Capacitor app's page CSP blocks every call to a self-hosted address the user enters (the P16.04 e2e builds its desktop app with the server's origin); decide how the shell admits the chosen origin (e.g. the shell serving the CSP per profile) without opening `connect-src` to any host (I-03), with a test. Kaynak: P16.04 (2026-12-18).
+- Done (2026-12-19): desktop was already covered by P16 review r1/r2 (`serverOrigin.cjs`). Mobile: the `TOWHOM_SURFACE=mobile` build has no static CSP meta; its first `<head>` element `/csp-boot.js` (`cspBootScript`, `apps/client/src/sync/csp.ts`) writes the build policy plus the remembered (localStorage) and checked (sessionStorage) server origin; Capacitor adapter `admitBackend`/`rememberBackend`; `native.cjs` builds the mobile surface and refuses another build (`checkClientBuild`). Tests: `apps/client/tests/mobile-csp.test.ts`, `apps/shell-capacitor/tests/policy.test.cjs`; script-inserted meta enforced in Chromium (manual probe).
 
 
 ## P16.22

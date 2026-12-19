@@ -2,7 +2,7 @@
 // Generates (or refreshes) the native project for one platform and copies the one client build into it:
 //   node scripts/native.cjs android [--build]   # Android project; --build also assembles the debug APK
 //   node scripts/native.cjs ios                 # iOS project (any host; building it needs the Mac, MV-01)
-// Steps: client build (skip with TOWHOM_SKIP_CLIENT_BUILD=1; a mobile build needs VITE_TOWHOM_BACKEND and
+// Steps: mobile client build (TOWHOM_SURFACE=mobile; skip with TOWHOM_SKIP_CLIENT_BUILD=1; it needs VITE_TOWHOM_BACKEND and
 // TOWHOM_BACKEND_ORIGIN, the page origin is https://localhost / capacitor://localhost) → policy check → `cap add` when
 // the project is missing → `cap sync` → configuration patches (src/nativePatch.cjs) and the iOS privacy manifest
 // (src/privacy.cjs) → Android permission allowlist on the app manifest → optional Gradle assembleDebug, after which
@@ -16,7 +16,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { checkConfig, checkPackage } = require('../src/policy.cjs');
+const { checkClientBuild, checkConfig, checkPackage } = require('../src/policy.cjs');
 const patch = require('../src/nativePatch.cjs');
 const privacy = require('../src/privacy.cjs');
 
@@ -51,8 +51,14 @@ const problems = [
 ];
 if (problems.length) die(`policy:\n  ${problems.join('\n  ')}`);
 
-if (process.env.TOWHOM_SKIP_CLIENT_BUILD !== '1') run('pnpm', ['--filter', 'client', 'run', 'build'], { cwd: REPO });
-if (!fs.existsSync(path.join(ROOT, '..', 'client', 'dist', 'index.html'))) die('no client build in apps/client/dist');
+// P16.21: the mobile client build sets its page CSP from a boot script that admits the user's server origin.
+if (process.env.TOWHOM_SKIP_CLIENT_BUILD !== '1') {
+  run('pnpm', ['--filter', 'client', 'run', 'build'], { cwd: REPO, env: { ...process.env, TOWHOM_SURFACE: 'mobile' } });
+}
+const indexHtml = path.join(ROOT, '..', 'client', 'dist', 'index.html');
+if (!fs.existsSync(indexHtml)) die('no client build in apps/client/dist');
+const buildProblems = checkClientBuild(fs.readFileSync(indexHtml, 'utf8'));
+if (buildProblems.length) die(`client build:\n  ${buildProblems.join('\n  ')}`);
 
 const cap = path.join(ROOT, 'node_modules', '.bin', 'cap');
 if (!fs.existsSync(path.join(ROOT, platform))) run(cap, ['add', platform]);

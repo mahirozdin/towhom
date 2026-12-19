@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-17 — P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-19 — P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -309,8 +309,13 @@ its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
   shell to admit the chosen origin (IPC `server:admit`, `apps/shell-electron/src/serverOrigin.cjs`); the main process
   accepts only an exact `https` origin (plain `http` only on loopback), keeps it in the profile directory and adds it,
   over `https` and `wss` and nothing else, to `connect-src` of the `index.html` it serves; the page reloads once and
-  checks the server by itself. One admitted origin at a time; choosing the official backend drops it. A shipped
-  mobile build's `connect-src` still lists only its build-time backend (TODO P16.21).
+  checks the server by itself. One admitted origin at a time; choosing the official backend drops it. Mobile
+  (P16.21): Capacitor serves the bundled page unchanged, so the mobile build (`TOWHOM_SURFACE=mobile`, set by
+  `apps/shell-capacitor/scripts/native.cjs`) carries no static CSP meta; its first `<head>` element is the boot
+  script `/csp-boot.js` (`apps/client/src/sync/csp.ts`) that writes the build's policy plus at most the remembered
+  origin (localStorage, after the handshake passed) and the one being checked (sessionStorage, one reload), each only
+  as an exact `https` origin (plain `http` only on loopback) over `https` and `wss`; a storage failure still writes
+  the build's policy.
 - Anyone may also build the client with their own bundle ID, push credentials and OAuth clients, within the
   [license](licensing.md).
 

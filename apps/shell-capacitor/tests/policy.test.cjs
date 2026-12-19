@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ALLOWED_PLUGINS, checkConfig, checkPackage } = require('../src/policy.cjs');
+const { ALLOWED_PLUGINS, checkClientBuild, checkConfig, checkPackage } = require('../src/policy.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
@@ -66,4 +66,28 @@ test('only allowlisted, exactly pinned plugins', () => {
   dev.devDependencies.typescript = '6.0.3';
   assert.match(checkPackage(dev).join('\n'), /typescript is not allowed/);
   for (const p of Object.values(ALLOWED_PLUGINS)) assert.ok(['official', 'community'].includes(p.kind) && p.why);
+});
+
+// P16.21: the shell ships only the mobile client build, whose boot script admits the user's server origin into the
+// page CSP; a web/desktop build (static meta, connect-src = its backend only) could never reach a custom server.
+test('client build: the mobile build with its CSP boot script first, no static CSP meta', () => {
+  const mobile = '<!doctype html>\n<!-- SPDX -->\n<html lang="en">\n  <head>\n    <script src="/csp-boot.js"></script>\n\n'
+    + '    <meta charset="UTF-8" />\n    <script type="module" crossorigin src="/assets/index-x.js"></script>\n  </head>\n'
+    + '  <body><div id="root"></div></body>\n</html>\n';
+  assert.deepEqual(checkClientBuild(mobile), []);
+  const web = mobile.replace('<script src="/csp-boot.js"></script>',
+    '<meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; connect-src &#39;self&#39;">');
+  assert.match(checkClientBuild(web).join('\n'), /not a mobile build/);
+  assert.match(checkClientBuild(web).join('\n'), /static CSP meta/);
+  const both = mobile.replace('<meta charset', '<meta http-equiv="Content-Security-Policy" content="x"><meta charset');
+  assert.match(checkClientBuild(both).join('\n'), /static CSP meta/);
+  const late = mobile.replace('<script src="/csp-boot.js"></script>\n', '').replace('</head>', '<script src="/csp-boot.js"></script></head>');
+  assert.match(checkClientBuild(late).join('\n'), /not a mobile build/);
+  assert.match(checkClientBuild('').join('\n'), /no <head>/);
+});
+
+test('native.cjs builds the client as the mobile surface and checks the build before cap sync', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'scripts', 'native.cjs'), 'utf8');
+  assert.match(src, /TOWHOM_SURFACE: 'mobile'/);
+  assert.ok(src.indexOf('checkClientBuild(') < src.indexOf("run(cap, ['sync'"));
 });

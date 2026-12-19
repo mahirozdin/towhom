@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { build as viteBuild, type InlineConfig, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { type AppShellManifest, type BuiltFile, appShellManifest } from './src/sync/appShellWorker';
-import { contentSecurityPolicy, cspBackendFromOrigin } from './src/sync/csp';
+import { CSP_BOOT_PATH, contentSecurityPolicy, cspBackendFromOrigin, cspBootScript } from './src/sync/csp';
 
 // The client talks only to the ToWhom backend (I-03). In development and in verify:smoke the Vite server
 // proxies the same-origin /api prefix to it; TOWHOM_API_URL points at the backend (default: local towhom-api).
@@ -18,15 +18,27 @@ const apiProxy = {
 
 // I-03 (P6.03): the page CSP's connect-src names only the backend — 'self' (the /api prefix) plus, for a build
 // against a backend on another origin, TOWHOM_BACKEND_ORIGIN over HTTPS + WSS. Injected as the first <head> element.
-export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN): Plugin {
+// P16.21: a mobile build (TOWHOM_SURFACE=mobile, set by apps/shell-capacitor/scripts/native.cjs) carries no static
+// meta; its first <head> element is the boot script (CSP_BOOT_PATH, src/sync/csp.ts) that writes the same policy plus
+// the server origin the user admitted, because Capacitor serves the bundled page unchanged.
+export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN, surface = process.env.TOWHOM_SURFACE): Plugin {
   const backend = cspBackendFromOrigin(backendOrigin);
+  if (surface !== undefined && surface !== '' && surface !== 'mobile') throw new Error(`unknown TOWHOM_SURFACE: ${surface}`);
+  const mobile = surface === 'mobile';
   let dev = false;
+  let build = false;
   return {
     name: 'towhom-backend-csp',
     configResolved(config) {
       dev = config.command === 'serve' && !config.isProduction;
+      build = config.command === 'build';
+    },
+    generateBundle() {
+      if (!mobile || !build) return;
+      this.emitFile({ type: 'asset', fileName: CSP_BOOT_PATH.slice(1), source: cspBootScript({ backend }) });
     },
     transformIndexHtml() {
+      if (mobile && build) return [{ tag: 'script', attrs: { src: CSP_BOOT_PATH }, injectTo: 'head-prepend' }];
       return [{
         tag: 'meta',
         attrs: { 'http-equiv': 'Content-Security-Policy', content: contentSecurityPolicy({ backend, dev }) },

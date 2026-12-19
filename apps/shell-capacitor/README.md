@@ -1,6 +1,6 @@
 # shell-capacitor — ToWhom mobile shell
 
-> Last updated: 2026-12-13 — P16.09
+> Last updated: 2026-12-19 — P16.21, P16.09
 > Source: [ADR-0001](../../docs/adr/0001-single-client-codebase.md), [ADR-0002](../../docs/adr/0002-local-store.md), [ADR-0013](../../docs/adr/0013-self-hosted-push-relay-custom-server.md), [shell rules](../../.claude/rules/shells.md) · Owner of: the Capacitor shell's files, hardening and plugin policy, and how to generate, build and test it
 
 The iOS and Android surfaces package the **one client build** of [`apps/client`](../client/README.md) (I-01). This
@@ -11,10 +11,10 @@ are and why: [client architecture → client rules](../../docs/architecture/clie
 | File | Role |
 |---|---|
 | `capacitor.config.json` | Bundled app (`webDir` = `../client/dist`, no `server.url`), navigation locked (`allowNavigation: []`: Capacitor opens every other URL outside the app), no cleartext or mixed content, no release web debugging, `CapacitorHttp`/`CapacitorCookies` off, logging off. Bundle ID `app.towhom.client` (registration: M07/M08). |
-| `src/policy.cjs` | The config rules and the plugin allowlist as pure functions (`checkConfig`, `checkPackage`). |
+| `src/policy.cjs` | The config rules, the plugin allowlist and the mobile client build check as pure functions (`checkConfig`, `checkPackage`, `checkClientBuild`). |
 | `src/nativePatch.cjs` | Idempotent configuration patches of the generated projects: `towhom://auth/callback` deep link (Android intent filter, iOS URL scheme), Android `allowBackup`/`usesCleartextTraffic` false, `PrivacyInfo.xcprivacy` in the iOS App target, Gradle 9.8.2 `-bin`, `local.properties`. |
 | `src/privacy.cjs` | Store privacy declarations from one data inventory: the iOS `PrivacyInfo.xcprivacy`, the Play data safety answers, the Android permission allowlist (P16.09). |
-| `scripts/native.cjs` | Client build → policy check → `cap add` (if missing) → `cap sync` → patches + privacy manifest → permission check → optional `assembleDebug` (+ merged-manifest permission check). |
+| `scripts/native.cjs` | Mobile client build (`TOWHOM_SURFACE=mobile`: page CSP written by the `/csp-boot.js` boot script, which admits the user's server origin, P16.21) → build + policy check → `cap add` (if missing) → `cap sync` → patches + privacy manifest → permission check → optional `assembleDebug` (+ merged-manifest permission check). |
 | `tests/*.test.cjs` | Policy (every rule proven red), patches against the real Capacitor 9 templates, client ↔ plugin name match, pins and licenses, nothing native committed. |
 
 Plugins (only these, exact pins): `@capacitor/app` (sign-in redirect), `@capacitor/browser` (sign-in and web links in

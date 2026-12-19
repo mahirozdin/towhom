@@ -76,4 +76,26 @@ function checkPackage(pkg) {
   return out;
 }
 
-module.exports = { ALLOWED_PLUGINS, RUNTIME, CLIENT_DIST, checkConfig, checkPackage };
+/** Boot script a mobile client build loads first (apps/client/src/sync/csp.ts CSP_BOOT_PATH). */
+const CSP_BOOT_SCRIPT = '/csp-boot.js';
+
+/**
+ * Violations in the client build's index.html for this shell (P16.21): it must be the mobile build
+ * (TOWHOM_SURFACE=mobile), whose first <head> element is the CSP boot script that admits the user's server origin,
+ * and must carry no static CSP meta (a second policy would keep connect-src at the build's backend). Empty = ok.
+ */
+function checkClientBuild(html) {
+  const out = [];
+  const head = /<head[^>]*>([\s\S]*?)<\/head>/i.exec(String(html ?? ''));
+  if (!head) return ['client build index.html has no <head>'];
+  const first = /^\s*(?:<!--[\s\S]*?-->\s*)*(<[^>]+>)/.exec(head[1]);
+  if (!first || !new RegExp(`^<script\\s+src="${CSP_BOOT_SCRIPT}"\\s*>$`).test(first[1])) {
+    out.push(`client build is not a mobile build: the first <head> element must be <script src="${CSP_BOOT_SCRIPT}"> (build with TOWHOM_SURFACE=mobile)`);
+  }
+  if (/<meta\s+http-equiv="Content-Security-Policy"/i.test(head[1])) {
+    out.push('client build carries a static CSP meta: a mobile build sets its policy from the boot script only');
+  }
+  return out;
+}
+
+module.exports = { ALLOWED_PLUGINS, RUNTIME, CLIENT_DIST, CSP_BOOT_SCRIPT, checkConfig, checkPackage, checkClientBuild };
