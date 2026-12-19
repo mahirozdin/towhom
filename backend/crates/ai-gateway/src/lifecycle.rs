@@ -87,6 +87,9 @@ pub enum LedgerError {
     Duplicate,
     /// The ledger could not be reached or written.
     Unavailable,
+    /// A cost kill switch stops managed spend for the organization or the deployment (P17.15,
+    /// `domain::cost_guard`); nothing was reserved.
+    Halted,
 }
 
 /// The append-only credit ledger the lifecycle reserves from and settles to (ADR-0012: reserve → settle or release,
@@ -366,6 +369,8 @@ pub enum LifecycleError {
     Duplicate,
     /// The ledger is unreachable; nothing was sent.
     LedgerUnavailable,
+    /// A cost kill switch stops managed spend (P17.15); nothing was reserved or sent.
+    Halted,
     /// The next model needs the user's permission (another provider, or away from a manual choice).
     NeedsPermission {
         /// The model that would serve.
@@ -528,6 +533,7 @@ pub(crate) fn ledger_error(e: LedgerError) -> LifecycleError {
         LedgerError::Insufficient => LifecycleError::InsufficientCredits,
         LedgerError::Duplicate => LifecycleError::Duplicate,
         LedgerError::Unavailable => LifecycleError::LedgerUnavailable,
+        LedgerError::Halted => LifecycleError::Halted,
     }
 }
 

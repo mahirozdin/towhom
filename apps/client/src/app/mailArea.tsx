@@ -18,7 +18,7 @@ import { createPlanSource } from '../features/plan/planPanel';
 import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
 import { createSenderAliasSource } from '../features/settings/senderAliases';
-import { createAccountDisconnector } from '../features/settings/settings';
+import { createAccountDisconnector, createTelemetryConsentSource } from '../features/settings/settings';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
 import type { ServerIdentity } from '../session/handshake';
@@ -98,6 +98,7 @@ export function MailArea({ api, organizationId, store, refreshKey, push, setting
       senders: createSenderAliasSource(api, o),
       developer: createDeveloperSource(api, o),
       accountData: createAccountDataSource(api, o),
+      telemetry: createTelemetryConsentSource(api, o),
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);

@@ -261,6 +261,8 @@ impl IntoResponse for ApiError {
             },
         };
         let mut res = (status, Json(body)).into_response();
+        // P17.15: `record_errors` counts it (codes only).
+        res.extensions_mut().insert(Recorded(self.error.clone()));
         if let ServiceError::RateLimited { retry_after_s } = self.error
             && let Ok(v) = HeaderValue::from_str(&retry_after_s.to_string())
         {
@@ -268,6 +270,20 @@ impl IntoResponse for ApiError {
         }
         res
     }
+}
+
+/// The service error behind a typed error response, for [`record_errors`].
+#[derive(Clone)]
+struct Recorded(ServiceError);
+
+/// P17.15: records every typed error answer into the process's metrics (`towhom.errors`, `towhom.db.lock_waits`,
+/// `towhom.security.anomalies`; `service::observability::Observability::record_error`).
+async fn record_errors(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let res = next.run(req).await;
+    if let Some(Recorded(e)) = res.extensions().get::<Recorded>() {
+        state.service.observability().record_error(e);
+    }
+    res
 }
 
 fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
@@ -3840,6 +3856,185 @@ async fn get_credits(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn telemetry_consent(c: service::observability::TelemetryChoice) -> wire::TelemetryConsent {
+    wire::TelemetryConsent {
+        opted_in: c.opted_in,
+        version: c.version.to_owned(),
+    }
+}
+
+/// `GET /v1/telemetry/consent` (P17.15): the caller's own choice, default off.
+async fn get_telemetry_consent(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::TelemetryConsent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let choice = state.service.telemetry_consent(&c).await?;
+        Ok::<_, ServiceError>(telemetry_consent(choice))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/telemetry/consent` (P17.15): the caller's own choice only.
+async fn set_telemetry_consent(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::TelemetryConsentChange>, JsonRejection>,
+) -> Reply<Json<wire::TelemetryConsent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let choice = state
+            .service
+            .set_telemetry_consent(&c, body.opted_in)
+            .await?;
+        Ok::<_, ServiceError>(telemetry_consent(choice))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/telemetry/events` (P17.15). The body is read as a raw JSON object so that every key reaches the
+/// allowlist: an unknown key (`subject`, `sender`, …) refuses the whole event instead of being dropped by a typed
+/// decoder. Values are strings or non-negative integers; anything else is a bad value.
+async fn record_telemetry_event(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<serde_json::Map<String, serde_json::Value>>, JsonRejection>,
+) -> Reply<Json<wire::TelemetryAccepted>> {
+    use service::observability::TelemetryValue;
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let event = body
+            .get("event")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let fields: Vec<(&str, TelemetryValue)> = body
+            .iter()
+            .filter(|(k, _)| k.as_str() != "event")
+            .map(|(k, v)| {
+                let value = match v {
+                    serde_json::Value::String(t) => TelemetryValue::Text(t.clone()),
+                    serde_json::Value::Number(n) => n
+                        .as_u64()
+                        .map_or(TelemetryValue::Bool(false), TelemetryValue::Int),
+                    serde_json::Value::Bool(b) => TelemetryValue::Bool(*b),
+                    // Null, arrays and objects fit no field shape: the allowlist refuses them.
+                    _ => TelemetryValue::Bool(false),
+                };
+                (k.as_str(), value)
+            })
+            .collect();
+        let accepted = state.service.record_telemetry(&c, event, &fields).await?;
+        Ok::<_, ServiceError>(wire::TelemetryAccepted {
+            event: accepted.to_owned(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// The operator check of every `operator` endpoint (P17.15): the operator token only; 404 without one configured.
+fn operator(state: &AppState, headers: &HeaderMap) -> Result<(), ServiceError> {
+    state
+        .service
+        .observability()
+        .authorize_operator(bearer(headers).as_deref())
+}
+
+/// `GET /v1/operator/metrics` (P17.15): this process's OpenMetrics exposition.
+async fn get_operator_metrics(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Response> {
+    operator(&state, &headers).map_err(|e| fail(&rid, e))?;
+    let text = state.service.observability().export();
+    let mut res = text.into_response();
+    res.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static(service::observability::OPENMETRICS_CONTENT_TYPE),
+    );
+    Ok(res)
+}
+
+fn kill_switches(trips: Vec<domain::cost_guard::Trip>) -> wire::AiKillSwitchList {
+    use domain::cost_guard::{Scope, TripReason};
+    wire::AiKillSwitchList {
+        tripped: trips
+            .into_iter()
+            .map(|t| {
+                let (scope, organization_id) = match t.scope {
+                    Scope::Deployment => (wire::AiKillSwitchScope::Deployment, None),
+                    Scope::Organization(o) => (wire::AiKillSwitchScope::Organization, Some(o)),
+                };
+                wire::AiKillSwitch {
+                    scope,
+                    organization_id,
+                    reason: match t.reason {
+                        TripReason::Cap => wire::AiKillSwitchReason::Cap,
+                        TripReason::Spike => wire::AiKillSwitchReason::Spike,
+                        TripReason::Operator => wire::AiKillSwitchReason::Operator,
+                    },
+                }
+            })
+            .collect(),
+    }
+}
+
+/// `GET /v1/operator/ai/kill-switches` (P17.15).
+async fn list_ai_kill_switches(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AiKillSwitchList>> {
+    operator(&state, &headers).map_err(|e| fail(&rid, e))?;
+    Ok(Json(kill_switches(state.service.observability().tripped())))
+}
+
+/// `POST /v1/operator/ai/kill-switches` (P17.15): kill or reset one switch of this process.
+async fn change_ai_kill_switch(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AiKillSwitchChange>, JsonRejection>,
+) -> Reply<Json<wire::AiKillSwitchList>> {
+    use domain::cost_guard::Scope;
+    let run = async {
+        operator(&state, &headers)?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let scope = match (body.scope, body.organization_id) {
+            (wire::AiKillSwitchChangeScope::Deployment, None) => Scope::Deployment,
+            (wire::AiKillSwitchChangeScope::Organization, Some(o)) => {
+                let o: OrganizationId = o
+                    .parse()
+                    .map_err(|_| ServiceError::BadRequest("organization_id must be a UUID"))?;
+                Scope::Organization(o.to_string())
+            }
+            _ => {
+                return Err(ServiceError::BadRequest(
+                    "organization_id is required for scope organization and refused for scope deployment",
+                ));
+            }
+        };
+        let obs = state.service.observability();
+        match body.action {
+            wire::AiKillSwitchChangeAction::Kill => obs.kill(scope),
+            wire::AiKillSwitchChangeAction::Reset => {
+                obs.reset(&scope);
+            }
+        }
+        Ok::<_, ServiceError>(kill_switches(obs.tripped()))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 fn ai_consent(c: service::ai_requests::AiConsent) -> wire::AiConsent {
     wire::AiConsent {
         granted: c.granted,
@@ -4798,6 +4993,16 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             put(put_byok_key).delete(revoke_byok_key),
         )
         .route("/v1/credits", get(get_credits))
+        .route(
+            "/v1/telemetry/consent",
+            get(get_telemetry_consent).put(set_telemetry_consent),
+        )
+        .route("/v1/telemetry/events", post(record_telemetry_event))
+        .route("/v1/operator/metrics", get(get_operator_metrics))
+        .route(
+            "/v1/operator/ai/kill-switches",
+            get(list_ai_kill_switches).post(change_ai_kill_switch),
+        )
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",
@@ -4822,6 +5027,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/auth/token", post(request_token))
         .route_layer(middleware::from_fn_with_state(state.clone(), agent_gate))
         .fallback(fallback)
+        .layer(middleware::from_fn_with_state(state.clone(), record_errors))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(request_id))
         .layer(middleware::from_fn(move |req: Request, next: Next| {

@@ -532,6 +532,33 @@ pub const ROUTES: &[Declared] = &[
         id: "getCredits",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P17.15: the member's own product telemetry choice and events (every role); an agent is refused in the
+    // service (consent is the member's own act).
+    Declared {
+        id: "getTelemetryConsent",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "setTelemetryConsent",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "recordTelemetryEvent",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P17.15: the deployment operator's endpoints: the operator token only, no tenant data.
+    Declared {
+        id: "getOperatorMetrics",
+        access: Access::Operator,
+    },
+    Declared {
+        id: "listAiKillSwitches",
+        access: Access::Operator,
+    },
+    Declared {
+        id: "changeAiKillSwitch",
+        access: Access::Operator,
+    },
 ];
 
 /// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).

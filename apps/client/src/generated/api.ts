@@ -1386,6 +1386,53 @@ export interface AiConsentChange {
   granted: boolean;
 }
 
+/** The member's product telemetry choice (default off). */
+export interface TelemetryConsent {
+  opted_in: boolean;
+  /** Version of the telemetry consent text the choice refers to. */
+  version: string;
+}
+
+export interface TelemetryConsentChange {
+  /** true opts in, false declines. */
+  opted_in: boolean;
+}
+
+/** One §1.6 product event. Exactly the fields the event takes, all required (activation.completed: surface, app_version; session.started: surface, app_version, days_since_install; session.crashed: surface, app_version; inbox.scan, search.latency, message.open_latency, sync.lag: surface, duration_ms; important.missed_reported: surface; override.applied: surface, count; plan.converted, plan.churned: plan). Any other key refuses the event. */
+export interface TelemetryEvent {
+  /** One of activation.completed, session.started, session.crashed, inbox.scan, search.latency, message.open_latency, sync.lag, important.missed_reported, override.applied, plan.converted, plan.churned. */
+  event: string;
+  surface?: 'web' | 'ios' | 'android' | 'macos' | 'windows' | 'linux';
+  /** major.minor.patch, digits only. */
+  app_version?: string;
+  days_since_install?: number;
+  duration_ms?: number;
+  count?: number;
+  plan?: 'free' | 'pro' | 'ai' | 'team' | 'self_hosted';
+}
+
+export interface TelemetryAccepted {
+  /** The accepted event code. */
+  event: string;
+}
+
+export interface AiKillSwitch {
+  scope: 'deployment' | 'organization';
+  organization_id?: string;
+  reason: 'cap' | 'spike' | 'operator';
+}
+
+export interface AiKillSwitchList {
+  tripped: AiKillSwitch[];
+}
+
+/** organization_id is required for scope organization and refused for scope deployment. */
+export interface AiKillSwitchChange {
+  action: 'kill' | 'reset';
+  scope: 'deployment' | 'organization';
+  organization_id?: string;
+}
+
 /** The member's explicit consent to send selected mail context to the provider of their own key. */
 export interface ByokConsentInput {
   /** The member ticked the consent; false is 403 consent_required. */
@@ -3059,6 +3106,72 @@ export interface ListModelsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getTelemetryConsent. */
+export interface GetTelemetryConsentOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setTelemetryConsent. */
+export interface SetTelemetryConsentOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TelemetryConsentChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of recordTelemetryEvent. */
+export interface RecordTelemetryEventOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: TelemetryEvent;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getOperatorMetrics. */
+export interface GetOperatorMetricsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAiKillSwitches. */
+export interface ListAiKillSwitchesOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of changeAiKillSwitch. */
+export interface ChangeAiKillSwitchOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** JSON request body. */
+  body: AiKillSwitchChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getCredits. */
 export interface GetCreditsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -3704,6 +3817,18 @@ export interface ApiClient {
   replayWebhookDelivery(options: ReplayWebhookDeliveryOptions): Promise<WebhookDelivery>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
+  /** The caller's product telemetry choice. `GET /v1/telemetry/consent` · scope `profile:read`. */
+  getTelemetryConsent(options?: GetTelemetryConsentOptions): Promise<TelemetryConsent>;
+  /** Record the caller's product telemetry choice. `PUT /v1/telemetry/consent` · scope `profile:write`. */
+  setTelemetryConsent(options: SetTelemetryConsentOptions): Promise<TelemetryConsent>;
+  /** Submit one product telemetry event (opted-in members only). `POST /v1/telemetry/events` · scope `profile:write`. */
+  recordTelemetryEvent(options: RecordTelemetryEventOptions): Promise<TelemetryAccepted>;
+  /** Scrape this process's redacted metrics (operator only). `GET /v1/operator/metrics` · scope `operator`. */
+  getOperatorMetrics(options?: GetOperatorMetricsOptions): Promise<BinaryResponse>;
+  /** The tripped managed-AI cost kill switches of this process (operator only). `GET /v1/operator/ai/kill-switches` · scope `operator`. */
+  listAiKillSwitches(options?: ListAiKillSwitchesOptions): Promise<AiKillSwitchList>;
+  /** Trip or reset a managed-AI cost kill switch (operator only). `POST /v1/operator/ai/kill-switches` · scope `operator`. */
+  changeAiKillSwitch(options: ChangeAiKillSwitchOptions): Promise<AiKillSwitchList>;
   /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
   getCredits(options?: GetCreditsOptions): Promise<CreditBalance>;
   /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
@@ -4326,6 +4451,48 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ModelList>(options, 'GET', `/v1/models`, headers, true, opts.signal, undefined);
+    },
+    getTelemetryConsent(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TelemetryConsent>(options, 'GET', `/v1/telemetry/consent`, headers, true, opts.signal, undefined);
+    },
+    setTelemetryConsent(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TelemetryConsent>(options, 'PUT', `/v1/telemetry/consent`, headers, true, opts.signal, opts.body);
+    },
+    recordTelemetryEvent(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<TelemetryAccepted>(options, 'POST', `/v1/telemetry/events`, headers, true, opts.signal, opts.body);
+    },
+    getOperatorMetrics(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      return callBinary(options, 'GET', `/v1/operator/metrics`, headers, true, opts.signal);
+    },
+    listAiKillSwitches(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      return call<AiKillSwitchList>(options, 'GET', `/v1/operator/ai/kill-switches`, headers, true, opts.signal, undefined);
+    },
+    changeAiKillSwitch(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      return call<AiKillSwitchList>(options, 'POST', `/v1/operator/ai/kill-switches`, headers, true, opts.signal, opts.body);
     },
     getCredits(opts = {}) {
       const headers: Record<string, string> = {

@@ -14,6 +14,8 @@
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | application pool size (default 16) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's OAuth client at Microsoft ([`parse_mailbox_oauth`]); unset → OAuth mailboxes are unavailable |
 //! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's Web Push identity, the same as the API process's (P10.13, `service::webpush`); both or neither. Set → the worker pushes through the Web Push gateway; unset → no Web Push |
+//! | `TOWHOM_TENANT_HASH_KEY_FILE`, `TOWHOM_OPERATOR_TOKEN_FILE` | observability, the same as the API process's (P17.15, `service::observability::parse_config`) |
+//! | `TOWHOM_WORKER_METRICS_LISTEN` | `<ip>:<port>` of the worker's operator scrape listener (`GET /v1/operator/metrics`, [`crate::metrics::serve`]); needs `TOWHOM_OPERATOR_TOKEN_FILE`; unset → no listener |
 //!
 //! An empty variable counts as unset. Errors name the variable, never its value.
 
@@ -55,6 +57,10 @@ pub struct ProcessConfig {
     pub mailbox_oauth: Option<MailboxOAuthProvider>,
     /// The instance's VAPID identity (P10.13); `None` = no Web Push.
     pub web_push: Option<service::webpush::WebPushSettings>,
+    /// Metrics, tenant hash and operator token (P17.15).
+    pub observability: Arc<service::observability::Observability>,
+    /// The operator scrape listener (P17.15); `None` = not served.
+    pub metrics_listen: Option<std::net::SocketAddr>,
 }
 
 impl std::fmt::Debug for ProcessConfig {
@@ -66,6 +72,8 @@ impl std::fmt::Debug for ProcessConfig {
             .field("max_connections", &self.max_connections)
             .field("mailbox_oauth", &self.mailbox_oauth)
             .field("web_push", &self.web_push.is_some())
+            .field("observability", &self.observability)
+            .field("metrics_listen", &self.metrics_listen)
             .finish_non_exhaustive()
     }
 }
@@ -387,6 +395,26 @@ impl ProcessConfig {
         };
         let mailbox_oauth = parse_mailbox_oauth(var)?;
         let web_push = service::webpush::WebPushSettings::from_env(var)?;
+        let observability_config = service::observability::parse_config(var, |path, name| {
+            read_secret(path, name).map(|s| s.as_str().to_owned())
+        })?;
+        let operator = observability_config.operator_token.is_some();
+        let observability = service::observability::Observability::new(observability_config)
+            .map(Arc::new)
+            .map_err(|e| format!("observability: {e}"))?;
+        let metrics_listen = match var("TOWHOM_WORKER_METRICS_LISTEN") {
+            None => None,
+            Some(_) if !operator => {
+                return Err(
+                    "TOWHOM_WORKER_METRICS_LISTEN needs TOWHOM_OPERATOR_TOKEN_FILE".to_owned(),
+                );
+            }
+            Some(v) => Some(
+                v.trim()
+                    .parse()
+                    .map_err(|_| "TOWHOM_WORKER_METRICS_LISTEN must be <ip>:<port>")?,
+            ),
+        };
         Ok(Self {
             database_url,
             vault_database_url,
@@ -399,6 +427,8 @@ impl ProcessConfig {
             max_connections,
             mailbox_oauth,
             web_push,
+            observability,
+            metrics_listen,
         })
     }
 }

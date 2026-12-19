@@ -2147,6 +2147,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

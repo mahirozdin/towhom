@@ -619,6 +619,23 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
     assert_eq!(decisions_of(&f, MSG_A[2]).await, rows("important"));
     // Push: the important new message reached the owner's device once; the important history message did not.
     assert_eq!(web.sent().len(), 1, "one push for MSG_A[2] only");
+    // P17.15: the pass recorded the decision model's latency (answered tickets), its abstain (the unreadable
+    // message committed `pending`) and the provider → classified lag of the new mail — codes and numbers only.
+    {
+        use domain::metrics::{Label, LabelValue, Metric};
+        let r = decisions.service.observability().recorder();
+        let classify = [(Label::Operation, LabelValue::code("classify"))];
+        assert_eq!(r.value(Metric::DecisionLatency, &classify), Some(2));
+        assert_eq!(r.value(Metric::DecisionAbstains, &classify), Some(1));
+        assert_eq!(
+            r.value(
+                Metric::SyncLag,
+                &[(Label::Preset, LabelValue::code("other"))]
+            ),
+            Some(1)
+        );
+        assert_eq!(r.refused(), 0);
+    }
 
     deliver_m1(&provider2);
     let pass = run_classification(

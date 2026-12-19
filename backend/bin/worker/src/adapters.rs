@@ -203,6 +203,10 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
 }
 
 impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapter<R, L> {
+    fn preset_key(&self) -> &'static str {
+        self.preset.map_or("other", PresetId::key)
+    }
+
     async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
         delegate!(self, a => MailboxAdapter::list_folders(a.as_ref(), account))
     }

@@ -66,6 +66,10 @@ tags:
     description: Organization memberships and invitations (API only in MVP, ADR-0010, ADR-0026).
   - name: audit
     description: The immutable audit trail (metadata only).
+  - name: operator
+    description: >-
+      Deployment operator endpoints (P17.15): the redacted metrics scrape and the managed-AI cost kill switches.
+      Authorized by the operator token only, never by a member or agent token.
 paths:
   /health:
     get:
@@ -3133,6 +3137,239 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/telemetry/consent:
+    get:
+      operationId: getTelemetryConsent
+      summary: The caller's product telemetry choice.
+      description: >-
+        Whether the signed-in member opted in to product telemetry (purpose `product_telemetry`; the newest recorded
+        choice counts; default off, blueprint §1.6). Telemetry is aggregate counts of a closed event set and never
+        carries mail content, subject, sender or an identifier (I-15).
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's current choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryConsent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setTelemetryConsent
+      summary: Record the caller's product telemetry choice.
+      description: >-
+        Appends the member's own choice (opt in or decline) to the append-only consent record and audits it
+        (`telemetry.consent.grant` / `telemetry.consent.withdraw`). Only the member records their own choice; an
+        agent token is 403 scope_required. Declining takes effect for the next event.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryConsentChange'
+      responses:
+        '200':
+          description: The recorded choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryConsent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/telemetry/events:
+    post:
+      operationId: recordTelemetryEvent
+      summary: Submit one product telemetry event (opted-in members only).
+      description: >-
+        One event of the closed §1.6 set, checked by the allowlist (`domain::telemetry::accept`): the caller must
+        have opted in, the event must be known and carry exactly its fields, each from its value set. Any violation
+        refuses the whole event (400 bad_request; nothing is stripped and kept) and is counted by reason. An accepted
+        event is only counted (`towhom.telemetry.events`), never stored with an identity. 404 not_found where the
+        deployment collects no telemetry (development, staging, self-hosted without it). An agent token is 403
+        scope_required.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryEvent'
+      responses:
+        '200':
+          description: The event was accepted and counted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/operator/metrics:
+    get:
+      operationId: getOperatorMetrics
+      summary: Scrape this process's redacted metrics (operator only).
+      description: >-
+        The §18.3 metric catalogue of this API process as OpenMetrics text (counters `_total`, histograms in fixed
+        millisecond buckets, `# EOF`), for the OpenTelemetry Collector's Prometheus receiver. Labels are closed codes;
+        a tenant appears only as a keyed hash (HMAC-SHA256 with the environment's tenant-hash key, first 8 bytes), and
+        no body, subject, sender, address, key or prompt is ever a label (I-06, I-10, I-15). Authorized by the
+        deployment's operator token (`TOWHOM_OPERATOR_TOKEN_FILE`), never by a member or agent token: a wrong token is
+        401, and 404 not_found where no operator token is configured. Each process exposes its own series; the worker
+        serves the same path on its own operator listener.
+      tags: [operator]
+      security:
+        - operator: []
+      x-scope: operator
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: OpenMetrics text exposition.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/openmetrics-text:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/operator/ai/kill-switches:
+    get:
+      operationId: listAiKillSwitches
+      summary: The tripped managed-AI cost kill switches of this process (operator only).
+      description: >-
+        Every tripped switch (deployment first, then organizations) with its reason (`cap`, `spike`, `operator`). A
+        tripped switch refuses every managed-AI reservation in its scope (403 ai_unavailable) until an operator resets
+        it; BYOK requests are not affected. Operator token only (see getOperatorMetrics).
+      tags: [operator]
+      security:
+        - operator: []
+      x-scope: operator
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The tripped switches.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiKillSwitchList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: changeAiKillSwitch
+      summary: Trip or reset a managed-AI cost kill switch (operator only).
+      description: >-
+        `kill` trips the deployment switch or one organization's (reason `operator`); `reset` clears it, the only way
+        a tripped switch (cap, spike or operator) clears. The state is this process's: with several API processes the
+        operator sends the change to each. Answers the tripped switches after the change. Operator token only.
+      tags: [operator]
+      security:
+        - operator: []
+      x-scope: operator
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiKillSwitchChange'
+      responses:
+        '200':
+          description: The tripped switches after the change.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiKillSwitchList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/credits:
     get:
       operationId: getCredits
@@ -4614,6 +4851,12 @@ components:
       type: http
       scheme: bearer
       description: Audience-bound ToWhom product token. Provider credentials are never exposed to any client (I-10).
+    operator:
+      type: http
+      scheme: bearer
+      description: >-
+        The deployment's operator token (`TOWHOM_OPERATOR_TOKEN_FILE`, P17.15). It reaches only the `operator`
+        endpoints and carries no member identity; a product or agent token never reaches them.
   parameters:
     XRequestId:
       name: X-Request-Id
@@ -8071,6 +8314,104 @@ components:
         granted:
           type: boolean
           description: true grants, false withdraws.
+    TelemetryConsent:
+      type: object
+      description: The member's product telemetry choice (default off).
+      required: [opted_in, version]
+      properties:
+        opted_in:
+          type: boolean
+        version:
+          type: string
+          description: Version of the telemetry consent text the choice refers to.
+    TelemetryConsentChange:
+      type: object
+      required: [opted_in]
+      properties:
+        opted_in:
+          type: boolean
+          description: true opts in, false declines.
+    TelemetryEvent:
+      type: object
+      description: >-
+        One §1.6 product event. Exactly the fields the event takes, all required (activation.completed: surface,
+        app_version; session.started: surface, app_version, days_since_install; session.crashed: surface, app_version;
+        inbox.scan, search.latency, message.open_latency, sync.lag: surface, duration_ms; important.missed_reported:
+        surface; override.applied: surface, count; plan.converted, plan.churned: plan). Any other key refuses the
+        event.
+      required: [event]
+      properties:
+        event:
+          type: string
+          maxLength: 64
+          description: >-
+            One of activation.completed, session.started, session.crashed, inbox.scan, search.latency,
+            message.open_latency, sync.lag, important.missed_reported, override.applied, plan.converted,
+            plan.churned.
+        surface:
+          type: string
+          enum: [web, ios, android, macos, windows, linux]
+        app_version:
+          type: string
+          maxLength: 20
+          description: major.minor.patch, digits only.
+        days_since_install:
+          type: integer
+          minimum: 0
+          maximum: 3650
+        duration_ms:
+          type: integer
+          minimum: 0
+          maximum: 3600000
+        count:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        plan:
+          type: string
+          enum: [free, pro, ai, team, self_hosted]
+    TelemetryAccepted:
+      type: object
+      required: [event]
+      properties:
+        event:
+          type: string
+          description: The accepted event code.
+    AiKillSwitch:
+      type: object
+      required: [scope, reason]
+      properties:
+        scope:
+          type: string
+          enum: [deployment, organization]
+        organization_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum: [cap, spike, operator]
+    AiKillSwitchList:
+      type: object
+      required: [tripped]
+      properties:
+        tripped:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiKillSwitch'
+    AiKillSwitchChange:
+      type: object
+      description: organization_id is required for scope organization and refused for scope deployment.
+      required: [action, scope]
+      properties:
+        action:
+          type: string
+          enum: [kill, reset]
+        scope:
+          type: string
+          enum: [deployment, organization]
+        organization_id:
+          type: string
+          format: uuid
     ByokConsentInput:
       type: object
       description: The member's explicit consent to send selected mail context to the provider of their own key.

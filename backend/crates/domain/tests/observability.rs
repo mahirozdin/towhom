@@ -692,3 +692,73 @@ fn operator_switch_and_metric() {
     );
     assert_eq!(g.check("any"), Ok(()));
 }
+
+#[test]
+fn the_shared_recorder_counts_refused_writes_and_never_exports_them() {
+    // P17.15: the API and the worker record into one `Recorder` per process; a write outside the allowlist is a
+    // bug at the recording site — refused, counted, never exported, and the caller's work goes on.
+    use domain::metrics::Recorder;
+    use std::sync::Arc;
+    let r = Arc::new(Recorder::new());
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let r = r.clone();
+            std::thread::spawn(move || {
+                for _ in 0..250 {
+                    r.add(
+                        Metric::TelemetryEvents,
+                        &[(Label::Operation, LabelValue::code("session.started"))],
+                        1,
+                    );
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().expect("thread");
+    }
+    assert_eq!(
+        r.value(
+            Metric::TelemetryEvents,
+            &[(Label::Operation, LabelValue::code("session.started"))]
+        ),
+        Some(1000)
+    );
+    // An organization ID as a code, free text, a missing label and the wrong instrument: refused.
+    r.add(
+        Metric::Errors,
+        &[
+            (
+                Label::Operation,
+                LabelValue::code("01900000-0000-7000-8000-00000000a0a0"),
+            ),
+            (Label::Outcome, LabelValue::code("x")),
+        ],
+        1,
+    );
+    r.add(
+        Metric::TelemetryEvents,
+        &[(Label::Operation, LabelValue::code("Renewal before Friday"))],
+        1,
+    );
+    r.add(
+        Metric::QuotaExhausted,
+        &[(Label::Operation, LabelValue::code("a"))],
+        1,
+    );
+    r.set(
+        Metric::TelemetryEvents,
+        &[(Label::Operation, LabelValue::code("a"))],
+        1,
+    );
+    assert_eq!(r.refused(), 4);
+    let text = r.export();
+    assert_eq!(
+        text,
+        "# TYPE towhom_telemetry_events counter\ntowhom_telemetry_events_total{operation=\"session.started\"} 1000\n# EOF\n"
+    );
+    assert_eq!(
+        scan_export(&text, &["01900000-0000-7000-8000-00000000a0a0"]),
+        vec![]
+    );
+}

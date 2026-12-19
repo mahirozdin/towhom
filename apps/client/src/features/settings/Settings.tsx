@@ -14,7 +14,8 @@
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
 //     or with the member's own key (BYOK); with a ByokSource the member's own keys (P12.11, AccountData.tsx: added
 //     with consent, never shown again, removable at once);
-//   - privacy: what stays blocked or out of training by design;
+//   - privacy: what stays blocked or out of training by design, and the product telemetry opt-in (P17.15: aggregate
+//     usage counts only, never mail, subject or sender; default off; shown with a TelemetryConsentSource);
 //   - agent access (P14.06, UX-15): the developer settings — agent tokens and scopes, MCP connection instructions,
 //     webhooks with secret rotation and the delivery log (features/developer/DeveloperSettings.tsx); shown only
 //     with a DeveloperSource, i.e. when the REST façade is available (ADR-0020);
@@ -46,7 +47,9 @@ import type { SenderAliasSource } from './senderAliases';
 import type { AccountDataSource, ByokSource } from './accountData';
 import type { AccountDeletion } from '../../generated/api';
 import type { PushEnableOutcome, PushRegistrar } from '../../sync/push';
-import { type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, disconnectOutcome } from './settings';
+import {
+  type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, type TelemetryConsentSource, disconnectOutcome,
+} from './settings';
 
 export interface SettingsProps {
   store: MailStoreCaller;
@@ -79,6 +82,8 @@ export interface SettingsProps {
   senders?: SenderAliasSource;
   /** The member's own model keys (`createByokSource`, P12.11); omitted = no key management. */
   byok?: ByokSource;
+  /** Product telemetry choice (`createTelemetryConsentSource`, P17.15); omitted = no telemetry switch. */
+  telemetry?: TelemetryConsentSource;
   /** Export and account deletion (`createAccountDataSource`, P12.11); omitted = no "Your data" section. */
   accountData?: AccountDataSource;
   /** Saves the export file (default: a browser download). */
@@ -188,6 +193,7 @@ export function Settings(props: SettingsProps) {
         <p>{t('settings.privacy.remoteImages')}</p>
         <p>{t('settings.privacy.noTraining')}</p>
         <p>{t('settings.privacy.choices')}</p>
+        {props.telemetry ? <TelemetrySettings source={props.telemetry} /> : null}
       </Section>
       {props.accountData ? (
         <Section id="data" title={t('settings.data.title')}>
@@ -439,6 +445,45 @@ function NotificationSettings({ source }: { source: NotificationPreviewSource | 
       {source ? <p id="settings-previews-hint">{t('settings.notifications.previewsHint')}</p> : null}
       {saveFailed ? <p role="alert">{t('settings.notifications.failed')}</p> : null}
     </>
+  );
+}
+
+function TelemetrySettings({ source }: { source: TelemetryConsentSource }) {
+  const t = useT();
+  const [state, setState] = useState<Loadable<boolean>>({ step: 'loading' });
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    const ctl = new AbortController();
+    source.get(ctl.signal).then(
+      (v) => !ctl.signal.aborted && setState({ step: 'ready', value: v === true }),
+      () => !ctl.signal.aborted && setState({ step: 'failed' }),
+    );
+    return () => ctl.abort();
+  }, [source]);
+
+  const choose = (optedIn: boolean) => {
+    setSaving(true);
+    setSaveFailed(false);
+    source.set(optedIn).then(
+      (v) => setState({ step: 'ready', value: v === true }),
+      () => setSaveFailed(true),
+    ).finally(() => setSaving(false));
+  };
+
+  return (
+    <div className="settings-telemetry" data-telemetry={state.step}>
+      {state.step === 'failed' ? <p role="alert">{t('settings.privacy.telemetry.failed')}</p> : null}
+      {state.step === 'ready' ? (
+        <label>
+          <input type="checkbox" name="product-telemetry" checked={state.value} disabled={saving}
+            aria-describedby="settings-telemetry-hint" onChange={(e) => choose(e.currentTarget.checked)} />
+          {t('settings.privacy.telemetry.label')}
+        </label>
+      ) : null}
+      <p id="settings-telemetry-hint">{t('settings.privacy.telemetry.hint')}</p>
+      {saveFailed ? <p role="alert">{t('settings.privacy.telemetry.failed')}</p> : null}
+    </div>
   );
 }
 

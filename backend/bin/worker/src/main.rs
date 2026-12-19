@@ -115,12 +115,30 @@ async fn run(config: ProcessConfig) -> ExitCode {
     };
     // P10.13: due reminders (and, once a decision model is bound, important new mail) are pushed through the
     // instance's Web Push gateway when its VAPID identity is configured.
-    let worker = worker.with_push(config.push_gateways());
+    let worker = worker
+        .with_push(config.push_gateways())
+        .with_observability(config.observability.clone());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         shutdown_signal().await;
         let _ = stop.send(true);
     });
+    // P17.15: the operator scrape listener, when configured.
+    if let Some(addr) = config.metrics_listen {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => {
+                tokio::spawn(worker::metrics::serve(
+                    listener,
+                    config.observability.clone(),
+                    stopped.clone(),
+                ));
+            }
+            Err(_) => {
+                eprintln!("towhom-worker: cannot listen on TOWHOM_WORKER_METRICS_LISTEN");
+                return ExitCode::from(1);
+            }
+        }
+    }
     // P10.12: classification and `box.rescore` jobs run once the process holds a decision model
     // (`Worker::with_decisions` over a `decision_engine::ModelPool`). The runtime binding of the selected artifact
     // comes with the model selection (P2.08 / G-06, pending M15); until then mail stays visibly unclassified and

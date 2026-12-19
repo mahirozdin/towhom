@@ -161,8 +161,34 @@ impl Service {
     ) -> Result<DispatchReport, ServiceError> {
         let config = self.push.clone().ok_or(ServiceError::Unavailable)?;
         let keys = self.accounts_config()?.keyring(organization)?;
-        push::dispatch(&self.pool, &keys, &config.gateways, account, message)
+        let report = push::dispatch(&self.pool, &keys, &config.gateways, account, message)
             .await
-            .map_err(push_error)
+            .map_err(push_error)?;
+        // P17.15: push acceptance by channel and gateway answer (`towhom.push.deliveries`).
+        for a in &report.attempts {
+            let outcome = match a.outcome {
+                push::AttemptOutcome::Delivered(push::Delivery::Accepted) => "accepted",
+                push::AttemptOutcome::Delivered(push::Delivery::Gone) => "gone",
+                push::AttemptOutcome::Delivered(push::Delivery::Failed) => "failed",
+                push::AttemptOutcome::Unavailable => "unavailable",
+                push::AttemptOutcome::Undecryptable => "undecryptable",
+                push::AttemptOutcome::Withdrawn => "withdrawn",
+            };
+            self.observability.recorder().add(
+                domain::metrics::Metric::PushDeliveries,
+                &[
+                    (
+                        domain::metrics::Label::Surface,
+                        domain::metrics::LabelValue::code(a.channel.as_str()),
+                    ),
+                    (
+                        domain::metrics::Label::Outcome,
+                        domain::metrics::LabelValue::code(outcome),
+                    ),
+                ],
+                1,
+            );
+        }
+        Ok(report)
     }
 }

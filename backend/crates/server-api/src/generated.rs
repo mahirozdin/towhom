@@ -3297,6 +3297,85 @@ pub struct AiConsentChange {
     pub granted: bool,
 }
 
+/// The member's product telemetry choice (default off).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConsent {
+    /// `opted_in`
+    pub opted_in: bool,
+    /// Version of the telemetry consent text the choice refers to.
+    pub version: String,
+}
+
+/// `TelemetryConsentChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConsentChange {
+    /// true opts in, false declines.
+    pub opted_in: bool,
+}
+
+/// One §1.6 product event. Exactly the fields the event takes, all required (activation.completed: surface, app_version; session.started: surface, app_version, days_since_install; session.crashed: surface, app_version; inbox.scan, search.latency, message.open_latency, sync.lag: surface, duration_ms; important.missed_reported: surface; override.applied: surface, count; plan.converted, plan.churned: plan). Any other key refuses the event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryEvent {
+    /// One of activation.completed, session.started, session.crashed, inbox.scan, search.latency, message.open_latency, sync.lag, important.missed_reported, override.applied, plan.converted, plan.churned.
+    pub event: String,
+    /// `surface`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<TelemetryEventSurface>,
+    /// major.minor.patch, digits only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// `days_since_install`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_since_install: Option<i64>,
+    /// `duration_ms`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    /// `count`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    /// `plan`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<TelemetryEventPlan>,
+}
+
+/// `TelemetryAccepted` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryAccepted {
+    /// The accepted event code.
+    pub event: String,
+}
+
+/// `AiKillSwitch` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKillSwitch {
+    /// `scope`
+    pub scope: AiKillSwitchScope,
+    /// `organization_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
+    /// `reason`
+    pub reason: AiKillSwitchReason,
+}
+
+/// `AiKillSwitchList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKillSwitchList {
+    /// `tripped`
+    pub tripped: Vec<AiKillSwitch>,
+}
+
+/// organization_id is required for scope organization and refused for scope deployment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiKillSwitchChange {
+    /// `action`
+    pub action: AiKillSwitchChangeAction,
+    /// `scope`
+    pub scope: AiKillSwitchChangeScope,
+    /// `organization_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
+}
+
 /// The member's explicit consent to send selected mail context to the provider of their own key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ByokConsentInput {
@@ -4692,6 +4771,164 @@ impl MessagePriorityScreener {
     }
 }
 
+/// `TelemetryEventSurface` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TelemetryEventSurface {
+    /// `web`
+    #[serde(rename = "web")]
+    Web,
+    /// `ios`
+    #[serde(rename = "ios")]
+    Ios,
+    /// `android`
+    #[serde(rename = "android")]
+    Android,
+    /// `macos`
+    #[serde(rename = "macos")]
+    Macos,
+    /// `windows`
+    #[serde(rename = "windows")]
+    Windows,
+    /// `linux`
+    #[serde(rename = "linux")]
+    Linux,
+}
+
+impl TelemetryEventSurface {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TelemetryEventSurface::Web => "web",
+            TelemetryEventSurface::Ios => "ios",
+            TelemetryEventSurface::Android => "android",
+            TelemetryEventSurface::Macos => "macos",
+            TelemetryEventSurface::Windows => "windows",
+            TelemetryEventSurface::Linux => "linux",
+        }
+    }
+}
+
+/// `TelemetryEventPlan` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TelemetryEventPlan {
+    /// `free`
+    #[serde(rename = "free")]
+    Free,
+    /// `pro`
+    #[serde(rename = "pro")]
+    Pro,
+    /// `ai`
+    #[serde(rename = "ai")]
+    Ai,
+    /// `team`
+    #[serde(rename = "team")]
+    Team,
+    /// `self_hosted`
+    #[serde(rename = "self_hosted")]
+    SelfHosted,
+}
+
+impl TelemetryEventPlan {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TelemetryEventPlan::Free => "free",
+            TelemetryEventPlan::Pro => "pro",
+            TelemetryEventPlan::Ai => "ai",
+            TelemetryEventPlan::Team => "team",
+            TelemetryEventPlan::SelfHosted => "self_hosted",
+        }
+    }
+}
+
+/// `AiKillSwitchScope` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchScope {
+    /// `deployment`
+    #[serde(rename = "deployment")]
+    Deployment,
+    /// `organization`
+    #[serde(rename = "organization")]
+    Organization,
+}
+
+impl AiKillSwitchScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchScope::Deployment => "deployment",
+            AiKillSwitchScope::Organization => "organization",
+        }
+    }
+}
+
+/// `AiKillSwitchReason` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchReason {
+    /// `cap`
+    #[serde(rename = "cap")]
+    Cap,
+    /// `spike`
+    #[serde(rename = "spike")]
+    Spike,
+    /// `operator`
+    #[serde(rename = "operator")]
+    Operator,
+}
+
+impl AiKillSwitchReason {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchReason::Cap => "cap",
+            AiKillSwitchReason::Spike => "spike",
+            AiKillSwitchReason::Operator => "operator",
+        }
+    }
+}
+
+/// `AiKillSwitchChangeAction` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchChangeAction {
+    /// `kill`
+    #[serde(rename = "kill")]
+    Kill,
+    /// `reset`
+    #[serde(rename = "reset")]
+    Reset,
+}
+
+impl AiKillSwitchChangeAction {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchChangeAction::Kill => "kill",
+            AiKillSwitchChangeAction::Reset => "reset",
+        }
+    }
+}
+
+/// `AiKillSwitchChangeScope` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiKillSwitchChangeScope {
+    /// `deployment`
+    #[serde(rename = "deployment")]
+    Deployment,
+    /// `organization`
+    #[serde(rename = "organization")]
+    Organization,
+}
+
+impl AiKillSwitchChangeScope {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiKillSwitchChangeScope::Deployment => "deployment",
+            AiKillSwitchChangeScope::Organization => "organization",
+        }
+    }
+}
+
 /// One operation of the contract: `operationId`, method, path template, scope (`x-scope`) and whether it
 /// is public (`security: []`, no token).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5460,6 +5697,48 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/models",
         scope: "ai:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getTelemetryConsent",
+        method: "GET",
+        path: "/v1/telemetry/consent",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setTelemetryConsent",
+        method: "PUT",
+        path: "/v1/telemetry/consent",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "recordTelemetryEvent",
+        method: "POST",
+        path: "/v1/telemetry/events",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "getOperatorMetrics",
+        method: "GET",
+        path: "/v1/operator/metrics",
+        scope: "operator",
+        public: false,
+    },
+    OperationSpec {
+        id: "listAiKillSwitches",
+        method: "GET",
+        path: "/v1/operator/ai/kill-switches",
+        scope: "operator",
+        public: false,
+    },
+    OperationSpec {
+        id: "changeAiKillSwitch",
+        method: "POST",
+        path: "/v1/operator/ai/kill-switches",
+        scope: "operator",
         public: false,
     },
     OperationSpec {
@@ -8058,6 +8337,171 @@ pub fn list_models_request(request_id: Option<&str>, organization_id: Option<&st
 
 /// Decodes the response of [`list_models_request`].
 pub fn list_models_decode(response: &Response<'_>) -> Result<ModelList, ClientError> {
+    decode(response)
+}
+
+/// The caller's product telemetry choice. `GET /v1/telemetry/consent` · scope `profile:read`.
+pub fn get_telemetry_consent_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/telemetry/consent".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_telemetry_consent_request`].
+pub fn get_telemetry_consent_decode(
+    response: &Response<'_>,
+) -> Result<TelemetryConsent, ClientError> {
+    decode(response)
+}
+
+/// Record the caller's product telemetry choice. `PUT /v1/telemetry/consent` · scope `profile:write`.
+pub fn set_telemetry_consent_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TelemetryConsentChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/telemetry/consent".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_telemetry_consent_request`].
+pub fn set_telemetry_consent_decode(
+    response: &Response<'_>,
+) -> Result<TelemetryConsent, ClientError> {
+    decode(response)
+}
+
+/// Submit one product telemetry event (opted-in members only). `POST /v1/telemetry/events` · scope `profile:write`.
+pub fn record_telemetry_event_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &TelemetryEvent,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/telemetry/events".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`record_telemetry_event_request`].
+pub fn record_telemetry_event_decode(
+    response: &Response<'_>,
+) -> Result<TelemetryAccepted, ClientError> {
+    decode(response)
+}
+
+/// Scrape this process's redacted metrics (operator only). `GET /v1/operator/metrics` · scope `operator`.
+pub fn get_operator_metrics_request(request_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/operator/metrics".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_operator_metrics_request`].
+pub fn get_operator_metrics_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    decode_binary(response)
+}
+
+/// The tripped managed-AI cost kill switches of this process (operator only). `GET /v1/operator/ai/kill-switches` · scope `operator`.
+pub fn list_ai_kill_switches_request(request_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/operator/ai/kill-switches".to_string(),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_ai_kill_switches_request`].
+pub fn list_ai_kill_switches_decode(
+    response: &Response<'_>,
+) -> Result<AiKillSwitchList, ClientError> {
+    decode(response)
+}
+
+/// Trip or reset a managed-AI cost kill switch (operator only). `POST /v1/operator/ai/kill-switches` · scope `operator`.
+pub fn change_ai_kill_switch_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    body: &AiKillSwitchChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/operator/ai/kill-switches".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`change_ai_kill_switch_request`].
+pub fn change_ai_kill_switch_decode(
+    response: &Response<'_>,
+) -> Result<AiKillSwitchList, ClientError> {
     decode(response)
 }
 

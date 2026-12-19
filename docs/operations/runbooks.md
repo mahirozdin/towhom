@@ -1,6 +1,6 @@
 # Incident runbooks
 
-> Last updated: 2026-12-18 — P17.06
+> Last updated: 2026-12-19 — P17.15, P17.06
 > Source: blueprint §18.3 ("incident runbooks, alerts on queue age, quota exhaustion, security anomalies and budget spikes") · Owner of: what an operator does when an alert in `infra/observability/alerts.json` fires
 
 One section per runbook slug; every alert names its section and every section names its alerts (`ops:check` O2).
@@ -55,7 +55,8 @@ operator tripped a latched switch and managed-AI calls are refused. Alert class:
 2. Compare `towhom.ai.credits` by `operation` with the previous hours: a loop (automation, agent, retry storm)
    or real growth?
 3. Fix the cause (pause the automation with its kill switch, revoke the agent token, fix the retry), then reset
-   the switch. The switch never resets by itself ([cost kill switches](observability.md#cost-kill-switches)).
+   the switch (`POST /v1/operator/ai/kill-switches` with `action: reset`, on every API process). The switch never
+   resets by itself ([cost kill switches](observability.md#cost-kill-switches)).
 4. BYOK calls are not affected (D-21).
 
 ## Stuck credit reservations

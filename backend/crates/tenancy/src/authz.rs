@@ -563,6 +563,9 @@ pub enum Access {
     Public,
     /// An active member of the request's organization whose role allows the permission.
     Member(Permission),
+    /// The deployment operator's token only (P17.15: metrics scrape, cost kill switches). No member or agent
+    /// token reaches it, and it acts in no organization's name; it answers aggregate, tenant-free state only.
+    Operator,
 }
 
 /// One operation of a surface's contract (REST operation or MCP tool).
@@ -597,6 +600,10 @@ pub fn coverage(contract: &[ContractOperation<'_>], declared: &[Declared]) -> Ve
             [d] => match (op.public, d.access) {
                 (true, Access::Member(_)) => out.push(format!(
                     "{}: public in the contract but declared member-only",
+                    op.id
+                )),
+                (true, Access::Operator) => out.push(format!(
+                    "{}: public in the contract but declared operator-only",
                     op.id
                 )),
                 (false, Access::Public) => out.push(format!(

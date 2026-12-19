@@ -23,7 +23,7 @@ use tokio::sync::watch;
 
 use crate::WorkerError;
 use crate::account::{AccountConfig, AccountWorker, Clock, revoke};
-use crate::connector::{ConnectError, Connector};
+use crate::connector::{ConnectError, Connector, MailboxAdapter};
 use crate::keys::FieldRoots;
 
 /// Process settings.
@@ -81,6 +81,7 @@ pub struct Worker<C, B> {
     running: Arc<Mutex<BTreeSet<MailboxAccountId>>>,
     decisions: Option<crate::decide::Decisions>,
     push: service::reminders::PushGateways,
+    metrics: crate::metrics::WorkerMetrics,
 }
 
 impl<C, B> std::fmt::Debug for Worker<C, B> {
@@ -123,7 +124,22 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             running: Arc::new(Mutex::new(BTreeSet::new())),
             decisions: None,
             push: service::reminders::PushGateways::default(),
+            metrics: crate::metrics::WorkerMetrics::unconfigured()?,
         })
+    }
+
+    /// P17.15: records into `observability` (the process's; the scrape listener serves it).
+    pub fn with_observability(
+        mut self,
+        observability: Arc<service::observability::Observability>,
+    ) -> Self {
+        self.metrics = crate::metrics::WorkerMetrics::new(observability);
+        self
+    }
+
+    /// The process's metrics.
+    pub fn metrics(&self) -> &crate::metrics::WorkerMetrics {
+        &self.metrics
     }
 
     /// P10.12: every account worker classifies and rescores with `decisions` (the deployment's model pool).
@@ -145,6 +161,8 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             if *shutdown.borrow() {
                 break;
             }
+            // P17.15: queue depth and age of the job queue (aggregate, no tenant).
+            self.metrics.record_queues(&self.pool).await;
             match self.claim().await {
                 Ok(leases) => {
                     for lease in leases {
@@ -179,6 +197,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             running: self.running.clone(),
             decisions: self.decisions.clone(),
             push: self.push.clone(),
+            metrics: self.metrics.clone(),
         }
     }
 
@@ -203,6 +222,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
     pub async fn drive(&self, lease: AccountLease, shutdown: watch::Receiver<bool>) -> Ended {
         let account = lease.account;
         let ended = self.drive_inner(lease, shutdown).await;
+        self.metrics.record_ended(&ended);
         self.running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -217,7 +237,11 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
     async fn drive_inner(&self, lease: AccountLease, mut shutdown: watch::Receiver<bool>) -> Ended {
         let account = AccountRef::new(lease.organization, lease.account);
         let owner = self.leases.owner().to_owned();
-        let adapter = match self.connector.connect(&account).await {
+        let connected = self.connector.connect(&account).await;
+        if let Err(e) = &connected {
+            self.metrics.record_connect_failed(e);
+        }
+        let adapter = match connected {
             Ok(a) => a,
             Err(ConnectError::Revoked) => {
                 let clock = self.clock.clone();
@@ -251,6 +275,8 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
                 return Ended::Failed(WorkerError::Provider(e.kind()));
             }
         };
+        let preset = adapter.preset_key();
+        let _connected = self.metrics.connected(preset);
         let keys = (
             self.roots.keyring(lease.organization),
             self.roots.keyring(lease.organization),
@@ -285,7 +311,8 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             worker.start().await?;
             worker.hint();
             loop {
-                worker.cycle().await?;
+                let report = worker.cycle().await?;
+                self.metrics.record_cycle(preset, &report);
                 let mut lease = worker.lease().clone();
                 self.leases
                     .renew(&mut lease, self.config.lease_ms, (self.clock)())

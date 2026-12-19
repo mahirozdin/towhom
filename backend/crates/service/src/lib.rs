@@ -66,6 +66,7 @@ pub mod mailbox_oauth;
 pub mod mcp_oauth;
 pub mod memberships;
 pub mod models;
+pub mod observability;
 pub mod organizations;
 pub mod overrides;
 pub mod privacy;
@@ -247,8 +248,17 @@ impl std::fmt::Display for ServiceError {
 impl std::error::Error for ServiceError {}
 
 impl From<sqlx::Error> for ServiceError {
-    fn from(_: sqlx::Error) -> Self {
-        Self::Internal("database")
+    fn from(e: sqlx::Error) -> Self {
+        // P17.15: a lock timeout (55P03) or deadlock (40P01) is counted in `towhom.db.lock_waits`.
+        let lock = e
+            .as_database_error()
+            .and_then(|d| d.code())
+            .is_some_and(|c| c == "55P03" || c == "40P01");
+        Self::Internal(if lock {
+            observability::DB_LOCK
+        } else {
+            "database"
+        })
     }
 }
 
@@ -305,6 +315,7 @@ pub struct Service {
     webhooks: Option<Arc<webhooks::WebhookConfig>>,
     entitlements: Arc<billing::entitlements::EntitlementMatrix>,
     abuse: Arc<billing::abuse::AbuseGuard>,
+    observability: Arc<observability::Observability>,
 }
 
 impl std::fmt::Debug for Service {
@@ -368,6 +379,10 @@ impl Service {
             webhooks: None,
             entitlements: Arc::new(billing::entitlements::EntitlementMatrix::proposed()),
             abuse: Arc::new(billing::abuse::AbuseGuard::off()),
+            observability: Arc::new(
+                observability::Observability::unconfigured()
+                    .unwrap_or_else(|e| panic!("observability: {e}")),
+            ),
         }
     }
 
@@ -462,11 +477,14 @@ impl Service {
             }
             subjects.push(Subject::Agent(a.grant));
         }
-        self.quota
-            .check(&subjects, now_ms() as u64)
-            .map_err(|e| ServiceError::RateLimited {
+        self.quota.check(&subjects, now_ms() as u64).map_err(|e| {
+            // P17.15: quota refusals per hashed tenant (`towhom.quota.exhausted`).
+            self.observability
+                .record_quota_exhausted(auth.context.organization);
+            ServiceError::RateLimited {
                 retry_after_s: e.retry_after_s,
-            })
+            }
+        })
     }
 
     /// `GET /v1/me`: the caller's profile and organizations.

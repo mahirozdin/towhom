@@ -546,6 +546,7 @@ struct Candidate {
     key: Option<ProviderKey>,
     revision: u64,
     new_mail: bool,
+    received_ms: i64,
 }
 
 /// The members (as `user_id`) holding a live grant on the account `$1`, directly or through a team.
@@ -598,6 +599,31 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
     decisions: &Decisions,
     keeper: PassLease<'_>,
 ) -> Result<ClassifyPass, WorkerError> {
+    run_classification_for(
+        pool, owner, lease, adapter, keys, decisions, keeper, "other",
+    )
+    .await
+}
+
+/// [`run_classification`] of an account of `preset` (a preset key, the `preset` label of `towhom.sync.lag`).
+///
+/// P17.15: records into the observability of `decisions.service` — `towhom.decision.latency` (submit → answer of
+/// each answered ticket), `towhom.decision.abstains` (committed but not classified: the model abstained or did not
+/// answer) and `towhom.sync.lag` (provider arrival → classified commit of new mail).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_classification_for<A: ProviderAdapter + Sync>(
+    pool: &PgPool,
+    owner: &str,
+    lease: &AccountLease,
+    adapter: &A,
+    keys: &FieldKeyring,
+    decisions: &Decisions,
+    keeper: PassLease<'_>,
+    preset: &str,
+) -> Result<ClassifyPass, WorkerError> {
+    use domain::metrics::{Label, LabelValue, Metric};
+    let recorder = decisions.service.observability().recorder().clone();
+    let classify = [(Label::Operation, LabelValue::code("classify"))];
     let client = decisions.client.as_ref();
     let config = client.config;
     let active = client.active();
@@ -632,6 +658,7 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
             key: parse_key(lease.account, r.get::<&str, _>(1)),
             revision: u64::try_from(r.get::<i64, _>(2)).map_err(|_| WorkerError::Database)?,
             new_mail: r.get::<i64, _>(3) >= now_ms - config.new_mail_window_ms,
+            received_ms: r.get::<i64, _>(3),
         });
     }
     if candidates.is_empty() || users.is_empty() {
@@ -669,7 +696,7 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
                 })
                 .map(|t| (t, truncated)),
         };
-        submitted.push(ticket);
+        submitted.push(ticket.map(|(t, truncated)| (t, truncated, std::time::Instant::now())));
     }
     pass.deferred = (candidates.len() - submitted.len()) as u64;
     let registry = TaskRegistry::taxonomy_v1();
@@ -680,7 +707,7 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
             break;
         };
         let (outcome, truncated) = match ticket {
-            Ok((t, truncated)) => {
+            Ok((t, truncated, submitted_at)) => {
                 // The first answer gets the full wait; later ones only what the budget has left.
                 let wait = if i == 0 {
                     config.wait
@@ -693,11 +720,15 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
                     // Their tickets are cancelled (P10.20): what is still queued leaves the model pool instead of
                     // running for nobody and being submitted again next cycle.
                     pass.deferred += (total - i) as u64;
-                    let rest = submitted.by_ref().flatten().map(|(t, _)| t);
+                    let rest = submitted.by_ref().flatten().map(|(t, _, _)| t);
                     for t in ticket.into_iter().chain(rest) {
                         t.cancel();
                     }
                     break;
+                }
+                if outcome.is_ok() {
+                    let ms = u64::try_from(submitted_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    recorder.observe(Metric::DecisionLatency, &classify, ms);
                 }
                 (outcome, truncated)
             }
@@ -737,7 +768,18 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
         match (committed, classified) {
             (false, _) => pass.stale += 1,
             (true, true) => pass.classified += 1,
-            (true, false) => pass.pending += 1,
+            (true, false) => {
+                pass.pending += 1;
+                recorder.add(Metric::DecisionAbstains, &classify, 1);
+            }
+        }
+        if committed && classified && c.new_mail {
+            let lag = u64::try_from(now.saturating_sub(c.received_ms)).unwrap_or(0);
+            recorder.observe(
+                Metric::SyncLag,
+                &[(Label::Preset, LabelValue::code(preset))],
+                lag,
+            );
         }
         if committed && classified && c.new_mail {
             // Push is a hint: a process without push gateways (`Unavailable`) or a failed dispatch never fails the

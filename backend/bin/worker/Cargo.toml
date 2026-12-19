@@ -44,7 +44,8 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 x509-parser = { version = "0.18.1", default-features = false }
 # TLS to PostgreSQL per the URL's `sslmode`, the same stack as the API process (P8.22).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+# P17.15: the operator scrape listener (`metrics::serve`) is a minimal HTTP/1.1 responder on a tokio socket.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]

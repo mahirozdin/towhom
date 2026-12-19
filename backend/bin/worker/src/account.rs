@@ -446,7 +446,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         };
         self.keep_lease().await?;
         // P10.18: the pass renews the lease itself before every fetch and commit and stops at its time budget.
-        crate::decide::run_classification(
+        crate::decide::run_classification_for(
             &self.pool,
             &self.owner,
             &self.lease,
@@ -457,6 +457,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 clock: &*self.clock,
                 renewal: self.renewal.as_ref().map(|(l, ms)| (&**l, *ms)),
             },
+            self.adapter.preset_key(),
         )
         .await
     }

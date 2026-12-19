@@ -220,6 +220,8 @@ const AGENT_OWN: &[&str] = &[
     "listModels",
     "getCredits",
     "getAiConsent",
+    // P17.15: its member's own product telemetry choice (read only; recording it is the member's own act).
+    "getTelemetryConsent",
     "getWorkingHours",
     "listSmartBoxes",
     "createSmartBox",
@@ -345,6 +347,39 @@ fn request_for(
         "setAiConsent" => {
             wire::set_ai_consent_request(key, None, org, &wire::AiConsentChange { granted: false })
         }
+        // P17.15: the caller's own product telemetry choice and events; the operator endpoints.
+        "getTelemetryConsent" => wire::get_telemetry_consent_request(None, org),
+        "setTelemetryConsent" => wire::set_telemetry_consent_request(
+            key,
+            None,
+            org,
+            &wire::TelemetryConsentChange { opted_in: false },
+        ),
+        "recordTelemetryEvent" => wire::record_telemetry_event_request(
+            key,
+            None,
+            org,
+            &wire::TelemetryEvent {
+                event: "important.missed_reported".to_owned(),
+                surface: Some(wire::TelemetryEventSurface::Web),
+                app_version: None,
+                days_since_install: None,
+                duration_ms: None,
+                count: None,
+                plan: None,
+            },
+        ),
+        "getOperatorMetrics" => wire::get_operator_metrics_request(None),
+        "listAiKillSwitches" => wire::list_ai_kill_switches_request(None),
+        "changeAiKillSwitch" => wire::change_ai_kill_switch_request(
+            key,
+            None,
+            &wire::AiKillSwitchChange {
+                action: wire::AiKillSwitchChangeAction::Kill,
+                scope: wire::AiKillSwitchChangeScope::Deployment,
+                organization_id: None,
+            },
+        ),
         "getAccountSnapshot" => wire::get_account_snapshot_request(account, None, None, None, org),
         "getAccountChanges" => wire::get_account_changes_request(account, cursor, None, None, org),
         "createAction" => {
@@ -1398,6 +1433,41 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             }
             continue;
         }
+        if spec.scope == "operator" {
+            // P17.15: operator endpoints answer the operator token only; this fixture configures none, so they do
+            // not exist for anybody — no token, a member's or an agent's (tests/observability.rs covers them).
+            let mut tokens: Vec<Option<String>> = vec![None, Some(owner.clone())];
+            tokens.extend(agents.iter().map(|(_, a, _)| Some(a.clone())));
+            for t in tokens {
+                let r = send(
+                    &app,
+                    request_for(
+                        spec.id,
+                        None,
+                        ACCT_A,
+                        &snapshot.cursor,
+                        &op,
+                        "k-op",
+                        &grants,
+                    )
+                    .unwrap(),
+                    t.as_deref(),
+                )
+                .await;
+                assert!(
+                    matches!(
+                        (r.status, r.error_code().as_str()),
+                        (404, "not_found") | (403, "scope_required")
+                    ),
+                    "{}: {} {}",
+                    spec.id,
+                    r.status,
+                    String::from_utf8_lossy(&r.body)
+                );
+                assert_ne!(r.status, 200);
+            }
+            continue;
+        }
         // No token, a malformed token, an unknown token: 401 with the typed error.
         for t in [None, Some("garbage"), Some("twa_unknown")] {
             let r = send(
@@ -1459,6 +1529,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         } else if spec.id == "requestApproval" {
             // Authorized and granted, then refused: approvals are requested by agents (a human sends directly).
             assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
+        } else if spec.id == "recordTelemetryEvent" {
+            // Authorized, then not served: this fixture's deployment collects no telemetry (P17.15).
+            assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
         } else if matches!(spec.id, "createAiRequest" | "aiSearch") {
             // Authorized and granted, then refused: the owner has not consented to AI processing here.
             assert_eq!(
@@ -1483,6 +1556,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listModels"
                     | "getAiConsent"
                     | "setAiConsent"
+                    | "getTelemetryConsent"
+                    | "setTelemetryConsent"
+                    | "recordTelemetryEvent"
                     | "getCredits"
                     | "getWorkingHours"
                     | "setWorkingHours"
@@ -1522,6 +1598,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listModels"
                     | "getAiConsent"
                     | "setAiConsent"
+                    | "getTelemetryConsent"
+                    | "setTelemetryConsent"
+                    | "recordTelemetryEvent"
                     | "getCredits"
                     | "getWorkingHours"
                     | "setWorkingHours"
@@ -1703,6 +1782,15 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     }
                     // AI consent is the member's own decision (P14.02): refused to any agent, whatever it names.
                     Ok(()) if org.is_none() && spec.id == "setAiConsent" => (403, "scope_required"),
+                    Ok(())
+                        if org.is_none()
+                            && matches!(
+                                spec.id,
+                                "setTelemetryConsent" | "recordTelemetryEvent"
+                            ) =>
+                    {
+                        (403, "scope_required")
+                    }
                     // P14.01: one's own invitations are the member's, refused to any agent (profile:read granted).
                     Ok(()) if org.is_none() && spec.id == "listMyInvitations" => {
                         (403, "scope_required")
@@ -1782,6 +1870,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "listModels"
                 | "getAiConsent"
                 | "setAiConsent"
+                | "getTelemetryConsent"
+                | "setTelemetryConsent"
+                | "recordTelemetryEvent"
                 | "getCredits"
                 | "getWorkingHours"
                 | "setWorkingHours"
