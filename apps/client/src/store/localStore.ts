@@ -1292,11 +1292,15 @@ export class LocalStore {
 
   /**
    * Purges the whole cache: every row in one transaction, then crypto-erase by key rotation (the old pair is dropped,
-   * so a copy of the file taken earlier no longer decrypts), then VACUUM. The store stays open and empty.
+   * so a copy of the file taken earlier no longer decrypts), then VACUUM. The store stays open and empty. The server
+   * stamp (P8.38) survives: the profile is still its server's, so work saved after the purge is never taken for a
+   * pre-stamp profile at another server's offline sign-out (KARAR review r1).
    */
   purgeAll(): Promise<void> {
     return this.serial(async () => {
+      const stamp = readSetting(this.db, SERVER_STAMP_SETTING);
       wipeRows(this.db, this.profile);
+      if (stamp !== null) writeSetting(this.db, SERVER_STAMP_SETTING, stamp);
       await this.keyStore.drop(this.profile);
       const fresh = await createKeys(this.keyStore, this.profile);
       this.keys = fresh;

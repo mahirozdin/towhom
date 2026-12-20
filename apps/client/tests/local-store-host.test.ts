@@ -249,6 +249,23 @@ describe('the server stamp decides an unrecorded profile holding a draft (P8.38)
     expect(await keyStore.load(kb)).toBeNull();
   });
 
+  it('a purged open profile keeps its stamp, so a draft saved after the purge stays at another server\'s sign-out', async () => {
+    const { client, files, deleted } = await setup();
+    await client.open(B, { persistent: true });
+    await fill(client);
+    await client.call('purgeAll');
+    await client.call('upsertAccount', account('acc-1'));
+    await client.call('saveDraft', { draftId: D, accountId: 'acc-1', to: ['ayşe@örnek.tr'], cc: [], subject: 'Temizlikten sonra', body: 'Çevrimdışı' });
+    await client.call('queueSend', D);
+    await client.close();
+    const kb = await profileKey(B);
+    expect(stampOf(files.get(profileDbFile(kb)))).toBe(await serverStamp(B.instanceId));
+    expect(await client.wipeProfiles([], A.instanceId)).toEqual([]);
+    expect(deleted).toEqual([]);
+    expect((await client.open(B, { persistent: true })).outcome).toBe('reused');
+    expect(await client.call('getDraft', D)).toMatchObject({ status: 'pending_send', subject: 'Temizlikten sonra' });
+  });
+
   it('a profile from before the stamp is stamped on its next open and then kept as another server\'s', async () => {
     const { client, files, deleted } = await setup();
     await withQueuedSend(client, B, 'Eski profil');
