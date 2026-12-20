@@ -32,13 +32,22 @@ function setup() {
   const opened: { file: string; persistent: boolean }[] = [];
   const deleted: string[] = [];
   const keyStore = new MemoryKeyStore();
+  // A transient SQLite write error injected into persistent files: `fail(sql, bind)` true makes that statement throw.
+  const faults: { fail: ((sql: string, bind: readonly unknown[]) => boolean) | null } = { fail: null };
   const handle = createStoreHost({
     async openDb(file, persistent): Promise<SqlDb> {
       opened.push({ file, persistent });
       if (!persistent) return memDb();
       let real = files.get(file);
       if (!real) files.set(file, (real = await memDb()));
-      return wrapDb(real, { close: () => undefined });
+      const db = real;
+      return wrapDb(db, {
+        close: () => undefined,
+        exec(sql, opts) {
+          if (faults.fail?.(sql, opts?.bind ?? [])) throw new Error('disk I/O error (injected)');
+          return opts ? db.exec(sql, opts) : db.exec(sql);
+        },
+      });
     },
     async deleteDb(file) {
       files.get(file)?.close();
@@ -55,7 +64,7 @@ function setup() {
   ch.port2.onmessage = async (e: MessageEvent<StoreRequest>) => ch.port2.postMessage(await handle(e.data));
   ch.port1.start();
   const client = new LocalStoreClient(ch.port1 as unknown as StorePort);
-  return { client, files, opened, deleted, keyStore };
+  return { client, files, opened, deleted, keyStore, faults };
 }
 
 async function fill(client: LocalStoreClient) {
@@ -264,6 +273,25 @@ describe('the server stamp decides an unrecorded profile holding a draft (P8.38)
     expect(deleted).toEqual([]);
     expect((await client.open(B, { persistent: true })).outcome).toBe('reused');
     expect(await client.call('getDraft', D)).toMatchObject({ status: 'pending_send', subject: 'Temizlikten sonra' });
+  });
+
+  it('a purge whose stamp write fails leaves the stamp in place, so a later draft stays at another server\'s sign-out', async () => {
+    const { client, files, deleted, faults } = await setup();
+    await client.open(B, { persistent: true });
+    await fill(client);
+    faults.fail = (sql, bind) => sql.includes('INSERT INTO settings') && bind[0] === SERVER_STAMP_SETTING;
+    await expect(client.call('purgeAll')).rejects.toThrow(/injected/);
+    faults.fail = null;
+    await client.call('upsertAccount', account('acc-2'));
+    await client.call('saveDraft', { draftId: D, accountId: 'acc-2', to: ['ayşe@örnek.tr'], cc: [], subject: 'Yazma hatasından sonra', body: 'Çevrimdışı' });
+    await client.call('queueSend', D);
+    await client.close();
+    const kb = await profileKey(B);
+    expect(stampOf(files.get(profileDbFile(kb)))).toBe(await serverStamp(B.instanceId));
+    expect(await client.wipeProfiles([], A.instanceId)).toEqual([]);
+    expect(deleted).toEqual([]);
+    expect((await client.open(B, { persistent: true })).outcome).toBe('reused');
+    expect(await client.call('getDraft', D)).toMatchObject({ status: 'pending_send', subject: 'Yazma hatasından sonra' });
   });
 
   it('a profile from before the stamp is stamped on its next open and then kept as another server\'s', async () => {

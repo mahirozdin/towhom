@@ -1294,13 +1294,12 @@ export class LocalStore {
    * Purges the whole cache: every row in one transaction, then crypto-erase by key rotation (the old pair is dropped,
    * so a copy of the file taken earlier no longer decrypts), then VACUUM. The store stays open and empty. The server
    * stamp (P8.38) survives: the profile is still its server's, so work saved after the purge is never taken for a
-   * pre-stamp profile at another server's offline sign-out (KARAR review r1).
+   * pre-stamp profile at another server's offline sign-out (KARAR review r1). It is kept inside the wipe's own
+   * transaction, so a failed write rolls the whole wipe back instead of leaving the profile unstamped (KARAR review r2).
    */
   purgeAll(): Promise<void> {
     return this.serial(async () => {
-      const stamp = readSetting(this.db, SERVER_STAMP_SETTING);
-      wipeRows(this.db, this.profile);
-      if (stamp !== null) writeSetting(this.db, SERVER_STAMP_SETTING, stamp);
+      wipeRows(this.db, this.profile, [SERVER_STAMP_SETTING]);
       await this.keyStore.drop(this.profile);
       const fresh = await createKeys(this.keyStore, this.profile);
       this.keys = fresh;
@@ -1584,13 +1583,21 @@ async function canaryOk(keys: LocalKeys, blob: Uint8Array): Promise<boolean> {
   }
 }
 
-/** Deletes every cached row in one transaction; keeps only the profile binding. */
-function wipeRows(db: SqlDb, profile: string): void {
+/**
+ * Deletes every cached row in one transaction; keeps only the profile binding and the settings named in `keep`, which
+ * are restored inside the same transaction (all of it commits or none of it does).
+ */
+function wipeRows(db: SqlDb, profile: string, keep: readonly string[] = []): void {
   transaction(db, () => {
+    const kept = keep.flatMap((k) => {
+      const v = readSetting(db, k);
+      return v === null ? [] : [[k, v] as const];
+    });
     for (const t of DATA_TABLES) {
       if (t === 'fts_messages') run(db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
       else run(db, `DELETE FROM ${t}`);
     }
     writeSetting(db, PROFILE_KEY, te.encode(profile));
+    for (const [k, v] of kept) writeSetting(db, k, v);
   });
 }
