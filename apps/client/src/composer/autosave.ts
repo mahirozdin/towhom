@@ -16,6 +16,8 @@
 //     reached (and where it holds the files placed so far), so the next save is not refused as stale (P12.25). An
 //     upload whose answer is lost keeps the revision before it (a committed upload and another editor's save cannot
 //     be told apart), so a moved draft is a `conflict`, never written over; a held draft reports `held` (P12.31).
+//     When the read that settles a lost answer fails too, the result is `unresolved`: the caller passes it back and
+//     the next save reads the draft again before writing anything, rather than forgetting the upload (P12.32).
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -36,6 +38,11 @@ export interface AutosaveResult {
   revision: number | null;
   /** P12.19: after a save, the draft's attachments with where the provider draft holds them. */
   attachments?: DraftAttachment[];
+  /**
+   * P12.32: an upload's answer was lost and the read that settles it failed too. Pass it back as
+   * `AutosaveOptions.unresolved`: the next save reads the draft before it writes.
+   */
+  unresolved?: true;
 }
 
 export interface AutosaveOptions {
@@ -44,6 +51,8 @@ export interface AutosaveOptions {
   online?: boolean;
   /** Idempotency key source (default crypto.randomUUID). */
   newKey?: () => string;
+  /** P12.32: the previous attempt left a lost upload unresolved (`AutosaveResult.unresolved`). */
+  unresolved?: boolean;
 }
 
 /** P12.20: plain or rich content (composer/content.ts). */
@@ -75,8 +84,22 @@ export async function autosaveProviderDraft(
   revision: number | null,
   o: AutosaveOptions = {},
 ): Promise<AutosaveResult> {
-  if (!isOnline(o)) return { outcome: 'offline', revision };
+  const pending = o.unresolved === true && revision !== null;
+  if (!isOnline(o)) return { outcome: 'offline', revision, ...(pending ? { unresolved: true as const } : {}) };
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
+  // P12.31: what the read after a lost upload answer means for this composer (one place for the first and retried read).
+  const settle = (now: Draft): AutosaveOutcome | null => (now.held ? 'held' : null);
+  if (pending) {
+    // P12.32: a lost upload whose recovery read failed is settled by reading again before anything is written.
+    let now: Draft;
+    try {
+      now = await api.getDraft({ ...org, draftId: draft.draftId });
+    } catch {
+      return { outcome: 'failed', revision, unresolved: true };
+    }
+    const outcome = settle(now);
+    if (outcome) return { outcome, revision };
+  }
   const key = () => `autosave-${draft.draftId}-${(o.newKey ?? (() => crypto.randomUUID()))()}`;
   // What the provider draft has reached during this attempt, kept when a later step fails (P12.25).
   let reached: AutosaveResult = { outcome: 'failed', revision };
@@ -107,8 +130,16 @@ export async function autosaveProviderDraft(
       // replayed by its key). The revision before the upload is kept, so a draft that moved meanwhile, whoever moved
       // it, is a conflict on the next save and never written over; only a send holding the draft is reported.
       if (uploading && !(e instanceof ApiError)) {
-        const now = await api.getDraft({ ...org, draftId: draft.draftId });
-        if (now.held) reached = { ...reached, outcome: 'held' };
+        let now: Draft;
+        try {
+          now = await api.getDraft({ ...org, draftId: draft.draftId });
+        } catch {
+          // P12.32: the connection is still down; the next save reads again first.
+          reached = { ...reached, unresolved: true };
+          throw e;
+        }
+        const outcome = settle(now);
+        if (outcome) reached = { ...reached, outcome };
       }
       throw e;
     }

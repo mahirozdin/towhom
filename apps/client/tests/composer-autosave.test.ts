@@ -14,6 +14,8 @@
 //   * P12.31 (P12 review r1): an attachment upload whose answer is lost keeps the revision before the upload: a
 //     committed upload and another editor's save cannot be told apart, so a draft that moved is a conflict on the next
 //     save and never written over; a draft a send holds reports held.
+//   * P12.32: when the read that settles a lost answer fails too, the result is `unresolved` and the next save reads
+//     the draft again before it writes (offline and a failed read keep it unresolved; a held draft reports held).
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -192,17 +194,25 @@ describe('provider draft autosave', () => {
 
   describe('an attachment upload whose answer is lost (P12.31)', () => {
     const withFile = (): DraftInput => ({ ...draft(), attachments: [{ key: 'a', name: 'a.txt', type: 'text/plain', size: 2, data: 'aGk=' }] });
-    function lostUploadApi(o: { commit: boolean; otherEditor?: boolean; otherEditorOnce?: boolean; held?: boolean }) {
+    function lostUploadApi(o: {
+      commit: boolean; otherEditor?: boolean; otherEditorOnce?: boolean; held?: boolean; failedReads?: number;
+    }) {
       const calls: { op: string; base?: number }[] = [];
       let backendRevision = 1;
       let held = false;
       let loseNext = true;
+      // P12.32: the connection is still down for this many draft reads after the lost answer.
+      const net = { failedReads: o.failedReads ?? 0 };
       const api: AutosaveApi = {
         createDraft: async () => {
           throw new Error('not used');
         },
         getDraft: async () => {
           calls.push({ op: 'get' });
+          if (net.failedReads > 0) {
+            net.failedReads -= 1;
+            throw new TypeError('network');
+          }
           return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held };
         },
         updateDraft: async (arg) => {
@@ -229,8 +239,37 @@ describe('provider draft autosave', () => {
           return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false, attachments: [{ part_id: '2', filename: 'a.txt', content_type: 'text/plain', size: 2 }] } as never;
         },
       };
-      return { api, calls };
+      return { api, calls, net };
     }
+
+    it('a lost answer whose recovery read also fails stays unresolved and the next save reads again first (P12.32)', async () => {
+      const { api, calls, net } = lostUploadApi({ commit: false, failedReads: 1 });
+      // Update 1 → 2, the upload's answer is lost and the recovery read fails too: the upload is not forgotten.
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+      // Offline meanwhile: nothing is requested and the upload stays unresolved.
+      const offline = await autosaveProviderDraft(api, withFile(), 2, { online: false, unresolved: true });
+      expect(offline).toEqual({ outcome: 'offline', revision: 2, unresolved: true });
+      // Still down for the read: no save is attempted before the upload is resolved.
+      net.failedReads = 1;
+      const second = await autosaveProviderDraft(api, withFile(), 2, { online: true, newKey: keys, unresolved: true });
+      expect(second).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+      expect(calls).toEqual([{ op: 'update', base: 1 }, { op: 'upload', base: 2 }, { op: 'get' }, { op: 'get' }]);
+      // Reconnected: the read runs before the save; the draft did not move, so the save continues and resolves it.
+      const third = await autosaveProviderDraft(api, withFile(), 2, { online: true, newKey: keys, unresolved: true });
+      expect(third).toMatchObject({ outcome: 'saved', revision: 4 });
+      expect(third.unresolved).toBeUndefined();
+      expect(calls.slice(4)).toEqual([{ op: 'get' }, { op: 'update', base: 2 }, { op: 'upload', base: 3 }]);
+    });
+
+    it('a draft a send holds is reported held by the retried read, without a save (P12.32)', async () => {
+      const { api, calls } = lostUploadApi({ commit: true, held: true, failedReads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys, unresolved: true });
+      expect(second).toEqual({ outcome: 'held', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1]);
+    });
 
     it('a lost answer to an upload that committed keeps the revision before it, so the next save reports conflict', async () => {
       const { api, calls } = lostUploadApi({ commit: true });
