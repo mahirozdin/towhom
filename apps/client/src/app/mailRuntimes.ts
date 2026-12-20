@@ -25,7 +25,9 @@
 // tied to a server; the same offline sign-out therefore also wipes every persistent profile on the device that no
 // record names (keys dropped, file deleted, `wipeProfiles`) — a recorded profile of another server stays. The local
 // store is a rebuildable cache (ADR-0002), so an unrecorded cache of another server is wiped rather than kept; a
-// profile still holding a draft, a queued send or an outbox action is kept (P8 review r1: that work exists only here).
+// profile of another server still holding a draft, a queued send or an outbox action is kept (P8 review r1: that work
+// exists only here). P8.38: every profile is stamped with its server, so an unrecorded profile stamped with this
+// server is wiped even with such work; one from before the stamp cannot be tied to a server and is wiped too (KR45).
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
@@ -225,7 +227,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
             // P8.36: profiles opened before the record existed (no record names them) are wiped by their file.
             if (o.store.wipeProfiles) {
               const keep = await Promise.all(o.profiles.all().map((p) => profileKey(p)));
-              await o.store.wipeProfiles(keep).catch(() => undefined);
+              await o.store.wipeProfiles(keep, o.server.instanceId).catch(() => undefined);
             }
           }
         } else if (opened) {

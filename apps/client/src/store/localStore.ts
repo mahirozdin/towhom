@@ -15,7 +15,7 @@ import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta,
 import { seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
 import { createKeys, type KeyStore } from './keyStore';
 import { DATA_TABLES, migrate } from './migrations';
-import { profileKey, type LocalProfile } from './profile';
+import { profileKey, SERVER_STAMP_SETTING, serverStamp, type LocalProfile } from './profile';
 import { queryTokenGroups, phraseMatch } from './searchText';
 import {
   FTS_FIELDS, MAX_STALE_KEYS, buildCoverage, checkSearchQuery, fieldMatch, keyRange, searchWhere, windowLow, type LocalSearchResult, type MailboxCoverage,
@@ -194,6 +194,9 @@ export class LocalStore {
     }
     if (!keys) keys = await createKeys(keyStore, key);
     if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
+    // P8.38: stamp the database with its server (a hash, plaintext), so an offline sign-out tells its own server's
+    // unrecorded profile from another server's; a profile from before the stamp gets it on its next open.
+    if (readSetting(db, SERVER_STAMP_SETTING) === null) writeSetting(db, SERVER_STAMP_SETTING, te.encode(await serverStamp(profile.instanceId)));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
     transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
     // Too many stale-keyed rows (a cache from before the time keys, or drifted instants) send every search down the

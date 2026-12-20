@@ -4,8 +4,8 @@
 // OPFS and the IndexedDB key store; the unit tests wire it to an in-memory database.
 import type { KeyStore } from './keyStore';
 import { LocalStore, type OpenOutcome, type SignOutMode } from './localStore';
-import { profileDbFile, profileKey, type LocalProfile } from './profile';
-import type { SqlDb } from './sql';
+import { profileDbFile, profileKey, SERVER_STAMP_SETTING, serverStamp, type LocalProfile } from './profile';
+import { asBytes, type SqlDb } from './sql';
 
 /** LocalStore methods callable over the protocol. */
 export const STORE_METHODS = [
@@ -28,7 +28,7 @@ export type StoreRequest =
   | { id: number; op: 'open'; profile: LocalProfile; persistent: boolean }
   | { id: number; op: 'call'; method: StoreMethod; args: unknown[] }
   | { id: number; op: 'signOut'; mode: SignOutMode }
-  | { id: number; op: 'wipeProfiles'; keep: string[] }
+  | { id: number; op: 'wipeProfiles'; keep: string[]; instanceId?: string }
   | { id: number; op: 'close' };
 
 export type StoreResponse =
@@ -58,16 +58,26 @@ function profileOfFile(name: string): string | null {
   return /^\/?(p-[0-9a-f]{32})\.sqlite3$/.exec(name)?.[1] ?? null;
 }
 
+const td = new TextDecoder();
+
 /**
- * Whether a profile database holds work that exists only on this device: a draft or queued send (`local_drafts`) or
- * an outbox action (`pending_actions`). Counted from plaintext row counts, so no key is needed. An unreadable file
- * counts as holding work (it is kept, never wiped blind).
+ * Whether an unrecorded profile database must stay on the device at an offline sign-out. It stays when it holds work
+ * that exists only here — a draft or queued send (`local_drafts`) or an outbox action (`pending_actions`) — and its
+ * server stamp names another server (P8 review r1: that work exists nowhere else). Read from plaintext rows, so no key
+ * is needed. P8.38: a profile stamped with the signing-out server is wiped whatever it holds (ADR-0002 sign-out
+ * default), and so is one from before the stamp, which cannot be tied to any server (owner decision KR45: the sign-out
+ * wipe wins). An unreadable file stays (never wiped blind).
  */
-async function holdsLocalWork(deps: HostDeps, file: string): Promise<boolean> {
+async function mustKeep(deps: HostDeps, file: string, stamp: string | null): Promise<boolean> {
   const db = await deps.openDb(file, true);
   try {
     const n = Number(db.selectValue('SELECT (SELECT count(*) FROM local_drafts) + (SELECT count(*) FROM pending_actions)'));
-    return !Number.isFinite(n) || n > 0;
+    if (!Number.isFinite(n)) return true;
+    if (n === 0) return false;
+    const v = asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [SERVER_STAMP_SETTING]));
+    if (v === null) return false;
+    const own = td.decode(v);
+    return own !== stamp;
   } catch {
     return true;
   } finally {
@@ -122,7 +132,9 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
         // file name (the keys are stored under the profile key). One failure does not stop the others.
         // P8 review r1: a profile holding a draft, a queued send or an outbox action that has not left the device is
         // kept — it may be another server's, and that work exists nowhere else (the rest of the cache is rebuildable).
+        // P8.38: `instanceId` names the signing-out server; its unrecorded profiles are wiped even with a draft.
         const keep = new Set(req.keep);
+        const stamp = req.instanceId === undefined ? null : await serverStamp(req.instanceId);
         const wiped: string[] = [];
         for (const name of (await deps.listDbs?.()) ?? []) {
           const key = profileOfFile(name);
@@ -130,7 +142,7 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
           const file = profileDbFile(key);
           try {
             if (current?.persistent && current.file === file) await closeCurrent();
-            if (await holdsLocalWork(deps, file)) continue;
+            if (await mustKeep(deps, file, stamp)) continue;
             await deps.keyStore.drop(key);
             await deps.deleteDb(file);
             wiped.push(key);

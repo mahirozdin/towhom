@@ -17,6 +17,9 @@
 //     a "public computer" session never records a profile and never wipes the persistent ones.
 //   * P8.36: that same sign-out also wipes every persistent profile no record names (one opened before the record
 //     existed: keys dropped, file deleted); a recorded profile of another server stays.
+//   * P8.38: an unrecorded profile of the signing-out server is wiped even when it holds a queued Send (the sign-out
+//     default; every profile carries its server's stamp), and so is one from before the stamp (owner decision KR45);
+//     an unrecorded profile of another server holding a queued Send stays (P8 review r1).
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +33,7 @@ import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
-import { type LocalProfile, profileDbFile, profileKey } from '../src/store/profile';
+import { type LocalProfile, profileDbFile, profileKey, SERVER_STAMP_SETTING } from '../src/store/profile';
 import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { account, memDb, wrapDb } from './store-support';
@@ -96,9 +99,9 @@ async function storeDevice() {
       log.push(`signOut ${mode ?? 'delete'}`);
       return client.signOut(mode);
     },
-    wipeProfiles: (keep: string[]) => client.wipeProfiles(keep),
+    wipeProfiles: (keep: string[], instanceId?: string) => client.wipeProfiles(keep, instanceId),
   } as unknown as MailRuntimeStore;
-  return { client, store, log, keys, deleted };
+  return { client, store, log, keys, deleted, files };
 }
 
 /** Queues a Send offline the way the composer does (store/mailbox saveDraft + queueSend). */
@@ -474,8 +477,8 @@ describe('offline sign-out and profiles opened before the record existed (P8.36)
    * `queued`, it also queued a Send that never left the device (P8 review r1: such a profile is kept, it may be another
    * server's and the draft exists nowhere else).
    */
-  async function preRecordProfile(dev: Awaited<ReturnType<typeof storeDevice>>, queued = false) {
-    await dev.client.open(PRE, { persistent: true });
+  async function preRecordProfile(dev: Awaited<ReturnType<typeof storeDevice>>, queued = false, p: LocalProfile = PRE) {
+    await dev.client.open(p, { persistent: true });
     await dev.client.call('upsertAccount', account(ACC));
     if (queued) await queueSend(dev.client, DRAFT, ACC);
     await dev.client.close();
@@ -532,23 +535,52 @@ describe('offline sign-out and profiles opened before the record existed (P8.36)
     expect(profiles.organizations(SERVER)).toEqual([]);
   });
 
-  it('keeps an unrecorded profile whose queued Send has not left the device (P8 review r1)', async () => {
-    const dev = await storeDevice();
-    await preRecordProfile(dev, true);
-    const profiles = knownProfiles(localStorage);
+  /** Signs out offline (the organization never learned) on SERVER with the device's record. */
+  async function offlineSignOut(dev: Awaited<ReturnType<typeof storeDevice>>) {
     const b = api();
     b.net.online = false;
-    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles: knownProfiles(localStorage), timers: noTimers });
     await settle();
     expect(running.organizationId).toBeNull();
     running.stop('signOut');
     await running.closed;
+  }
+
+  it('wipes an unrecorded profile of this server even when its queued Send has not left the device (P8.38)', async () => {
+    const dev = await storeDevice();
+    await preRecordProfile(dev, true);
+    await offlineSignOut(dev);
 
     const pre = await profileKey(PRE);
+    expect(dev.deleted).toEqual([profileDbFile(pre)]);
+    expect(await dev.keys.load(pre)).toBeNull();
+    expect((await dev.client.open(PRE, { persistent: true })).outcome).toBe('fresh');
+    expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
+  });
+
+  it('keeps an unrecorded profile of another server whose queued Send has not left the device (P8 review r1)', async () => {
+    const dev = await storeDevice();
+    const OTHER: LocalProfile = { instanceId: 'https://other.example.net', organizationId: ORG };
+    await preRecordProfile(dev, true, OTHER);
+    await offlineSignOut(dev);
+
+    const other = await profileKey(OTHER);
     expect(dev.deleted).toEqual([]);
-    expect(await dev.keys.load(pre)).not.toBeNull();
-    expect((await dev.client.open(PRE, { persistent: true })).outcome).toBe('reused');
+    expect(await dev.keys.load(other)).not.toBeNull();
+    expect((await dev.client.open(OTHER, { persistent: true })).outcome).toBe('reused');
     expect(await dev.client.call('getDraft', DRAFT)).toMatchObject({ status: 'pending_send' });
+  });
+
+  it('wipes a profile from before the server stamp even with a queued Send (KR45: sign-out wipe wins)', async () => {
+    const dev = await storeDevice();
+    const OTHER: LocalProfile = { instanceId: 'https://other.example.net', organizationId: ORG };
+    await preRecordProfile(dev, true, OTHER);
+    const other = await profileKey(OTHER);
+    dev.files.get(profileDbFile(other))?.exec(`DELETE FROM settings WHERE k = '${SERVER_STAMP_SETTING}'`);
+    await offlineSignOut(dev);
+
+    expect(dev.deleted).toEqual([profileDbFile(other)]);
+    expect(await dev.keys.load(other)).toBeNull();
   });
 
   it('a "public computer" offline sign-out leaves the unrecorded persistent profile alone', async () => {
