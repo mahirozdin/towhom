@@ -998,6 +998,38 @@ fn view(record: &DraftRecord, held: bool) -> DraftView {
     }
 }
 
+/// P12.34: SHA-256 of an upload request — the member, its Idempotency-Key, the draft, the base revision and the file
+/// (name, type and bytes, each length-prefixed). Only the digest is stored, never the key or the file (I-06).
+fn upload_digest(
+    membership: domain::id::MembershipId,
+    key: &str,
+    draft: DraftId,
+    base_revision: i64,
+    file: &DraftPart,
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"towhom.draft-upload.v1");
+    let (membership, draft, base) = (
+        membership.to_string(),
+        draft.to_string(),
+        base_revision.to_be_bytes(),
+    );
+    let fields: [&[u8]; 7] = [
+        membership.as_bytes(),
+        key.as_bytes(),
+        draft.as_bytes(),
+        &base,
+        file.filename.as_bytes(),
+        file.content_type.as_bytes(),
+        &file.bytes,
+    ];
+    for field in fields {
+        h.update((field.len() as u64).to_be_bytes());
+        h.update(field);
+    }
+    h.finalize().into()
+}
+
 fn composed(record: &DraftRecord, parts: &[DraftPart]) -> DraftView {
     DraftView {
         attachments: Some(describe(parts)),
@@ -1599,8 +1631,17 @@ impl Service {
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
         self.charge(&auth, Some(account))?;
         let reference = AccountRef::new(auth.context.organization, account);
+        let digest = upload_digest(auth.context.membership, key, draft, base_revision, &file);
         drop(auth);
-        let current = Self::current_copy(&config, &reference, draft, base_revision).await?;
+        let current = match Self::current_copy(&config, &reference, draft, base_revision).await {
+            Ok(current) => current,
+            Err(ServiceError::DraftConflict) => {
+                return self
+                    .replayed_upload(caller, &config, &reference, draft, base_revision, &digest)
+                    .await;
+            }
+            Err(e) => return Err(e),
+        };
         let mut parts = all_parts(&current, true)?;
         if parts.len() >= crate::draft_parts::MAX_PARTS {
             return Err(ServiceError::BadRequest("at most 100 attachments"));
@@ -1613,6 +1654,82 @@ impl Service {
             .update(&reference, draft, base_revision, &message)
             .await
             .map_err(send_error)?;
+        // P12.34: the provider holds the new copy; remember which request made it so a retry whose first answer was
+        // lost is answered instead of refused. Best effort: the upload itself succeeded, so a failure here only means
+        // that a retry would be a conflict (the behaviour before P12.34), never a second copy of the file.
+        let _ = self
+            .mark_upload(caller, draft, record.revision, &digest)
+            .await;
+        Ok(composed(&record, &parts))
+    }
+
+    /// P12.34: records that `digest` (an upload request, [`upload_digest`]) saved `revision` of `draft`.
+    async fn mark_upload(
+        &self,
+        caller: &Caller,
+        draft: DraftId,
+        revision: i64,
+        digest: &[u8; 32],
+    ) -> Result<(), ServiceError> {
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let organization = auth.context.organization;
+        sqlx::query(
+            "INSERT INTO draft_upload_marks (id, organization_id, upload_digest, upload_revision)
+             VALUES ($1::uuid, $2::uuid, $3, $4)
+             ON CONFLICT (id) DO UPDATE SET upload_digest = EXCLUDED.upload_digest,
+                                            upload_revision = EXCLUDED.upload_revision",
+        )
+        .bind(draft.to_string())
+        .bind(organization.to_string())
+        .bind(digest.as_slice())
+        .bind(revision)
+        .execute(&mut *auth.tx)
+        .await?;
+        auth.tx.commit().await?;
+        Ok(())
+    }
+
+    /// P12.34: the retry of an upload whose answer was lost. When the draft's current revision is the one this same
+    /// request (same member, key, draft, base revision and file) saved, the current copy's parts are the answer and
+    /// nothing is written; anything else (another editor's save, a later write, another file under the key) stays
+    /// `conflict`, and a draft a send holds stays `draft_busy`.
+    async fn replayed_upload(
+        &self,
+        caller: &Caller,
+        config: &DraftsConfig,
+        reference: &AccountRef,
+        draft: DraftId,
+        base_revision: i64,
+        digest: &[u8; 32],
+    ) -> Result<DraftView, ServiceError> {
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        let own: Option<bool> = sqlx::query_scalar(
+            "SELECT m.upload_digest = $2 AND m.upload_revision = $3 AND d.revision = $3
+               FROM draft_upload_marks m JOIN provider_drafts d ON d.id = m.id WHERE m.id = $1::uuid",
+        )
+        .bind(draft.to_string())
+        .bind(digest.as_slice())
+        .bind(base_revision.saturating_add(1))
+        .fetch_optional(&mut *auth.tx)
+        .await?
+        .flatten();
+        drop(auth);
+        if own != Some(true) {
+            return Err(ServiceError::DraftConflict);
+        }
+        let raw =
+            Self::current_copy(config, reference, draft, base_revision.saturating_add(1)).await?;
+        let parts = all_parts(&raw, true)?;
+        drop(raw);
+        let (record, _) = config
+            .port
+            .draft(reference, draft)
+            .await
+            .map_err(send_error)?
+            .ok_or(ServiceError::NotFound)?;
+        if record.revision != base_revision.saturating_add(1) {
+            return Err(ServiceError::DraftConflict);
+        }
         Ok(composed(&record, &parts))
     }
 

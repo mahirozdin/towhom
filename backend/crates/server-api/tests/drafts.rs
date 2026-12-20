@@ -1550,6 +1550,138 @@ Content-Transfer-Encoding: base64\r\n\r\naW1n\r\n--b1--\r\n"
     assert!(hits.is_empty(), "attachment content stored: {hits:?}");
 }
 
+/// P12.34: an upload whose answer was lost is retried with the same Idempotency-Key. The retry of the request that
+/// saved the draft's current revision is answered with that copy's parts and writes nothing; any other request — a
+/// new key, the same key with another file, or a retry after another editor's save — stays `409 conflict`, so a
+/// copy someone else wrote is never taken for this upload's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_upload_answer_is_replayed_by_its_key() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let file = b"Canary-Ek-p1234 dosya".to_vec();
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "u-1",
+            None,
+            org,
+            &create(D2, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY)),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+
+    // The upload commits revision 2; its answer is lost.
+    let r = call(
+        app,
+        upload(D2, "u-2", 1, "ek.txt", Some("text/plain"), &file),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let first = r.json();
+    assert_eq!(first["revision"], 2);
+    let committed = e.raw(D2).await;
+
+    // The retry of the same request is answered with revision 2 and the same parts; nothing is written again.
+    let r = call(
+        app,
+        upload(D2, "u-2", 1, "ek.txt", Some("text/plain"), &file),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json(), first);
+    assert_eq!(e.raw(D2).await, committed);
+    assert_eq!(parts_of(&committed).len(), 1);
+
+    // Another request from the same base is not this upload: a new key, or the same key with another file.
+    for (key, bytes) in [("u-3", file.clone()), ("u-2", b"Canary-baska".to_vec())] {
+        let r = call(
+            app,
+            upload(D2, key, 1, "ek.txt", Some("text/plain"), &bytes),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (409, "conflict"),
+            "{key}: {}",
+            r.show()
+        );
+    }
+    assert_eq!(e.raw(D2).await, committed);
+
+    // Another editor saves revision 3: the retry of the upload is a conflict from now on.
+    let r = call(
+        app,
+        wire::update_draft_request(
+            D2,
+            "u-4",
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                attachments: None,
+                original_message_id: None,
+                base_revision: 2,
+                content: content(&[RECIPIENT], SUBJECT, "baska cihaz"),
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let edited = e.raw(D2).await;
+    let r = call(
+        app,
+        upload(D2, "u-2", 1, "ek.txt", Some("text/plain"), &file),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+
+    // An upload that never ran, retried after another editor's single save from its base, is a conflict too: that
+    // save is one revision past the base like a committed upload would be, and it is never taken for one.
+    let r = call(
+        app,
+        upload(D2, "u-5", 3, "ek.txt", Some("text/plain"), &file),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json()["revision"], 4);
+    let r = call(
+        app,
+        upload(D2, "u-6", 3, "ek.txt", Some("text/plain"), &file),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+    assert_ne!(e.raw(D2).await, edited);
+    assert_eq!(parts_of(&e.raw(D2).await).len(), 2);
+
+    // Only a digest is kept, never the key or the file (I-06).
+    let marked =
+        e.f.count(&format!(
+            "SELECT count(*) FROM draft_upload_marks WHERE id = '{D2}'
+               AND octet_length(upload_digest) = 32 AND upload_revision = 4"
+        ))
+        .await;
+    assert_eq!(marked, 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rich_draft_reaches_the_provider_as_multipart_alternative() {
     use base64::Engine as _;

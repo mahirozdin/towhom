@@ -101,6 +101,20 @@ function located(list: readonly DraftAttachment[], held: readonly string[], save
   });
 }
 
+/**
+ * P12.34: the provider draft at `base` as this device knows it (the parts its local list holds there), to stream the
+ * files it lacks from `base` again after an upload whose answer was lost.
+ */
+export function heldCopy(d: Pick<DraftInput, 'draftId' | 'accountId' | 'attachments'>, base: number): Draft {
+  const kept = keptParts(d, base);
+  const byKey = new Map((d.attachments ?? []).map((a) => [a.key, a] as const));
+  const attachments = kept?.keys.map((k, i) => {
+    const a = byKey.get(k);
+    return { part_id: kept.refs[i]?.part_id ?? '', filename: a?.name ?? '', content_type: a?.type ?? '', size: a?.size ?? 0 };
+  });
+  return { draft_id: d.draftId, account_id: d.accountId, revision: base, held: false, ...(attachments ? { attachments } : {}) };
+}
+
 export interface PartsResult {
   /** The provider draft's revision after the uploads. */
   revision: number;
