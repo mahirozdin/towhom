@@ -197,6 +197,18 @@ export function startupMetricsOf(surface: string): StartupMetric[] {
   return STARTUP_METRICS.filter((m) => STARTUP_SURFACES[m].includes(surface));
 }
 
+/**
+ * P17.20 — the web warm start is defined with the app-shell worker answering the build files (startup.spec.ts): a run
+ * whose worker did not register, or in which any measured tab was not controlled by it, measured a different start and
+ * fails. `sw` is the harness's registration state, `controlled` one entry per measured warm start. Null = ok.
+ */
+export function warmStartWorkerGap(sw: string, controlled: readonly boolean[]): string | null {
+  if (sw !== 'registered') return `app-shell worker ${sw}, not registered`;
+  if (controlled.length === 0) return 'no warm start measured';
+  const n = controlled.filter(Boolean).length;
+  return n === controlled.length ? null : `app-shell worker controlled ${n}/${controlled.length} warm starts`;
+}
+
 export function judgeStartup(metric: StartupMetric, s: Stats, baseline: BaselineEntry | null | undefined, o: JudgeOptions): StartupVerdict {
   const unit = STARTUP_UNIT[metric];
   const budget = STARTUP_BUDGET[metric];

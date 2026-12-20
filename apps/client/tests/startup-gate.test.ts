@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STARTUP_BUDGET, STARTUP_METRICS, STARTUP_SURFACES, STARTUP_UNIT, judgeStartup, needsSecondRun, secondOpinion, startupMetricsOf, stats,
+  warmStartWorkerGap,
 } from '../e2e/perf-gate';
 
 const GATE = { enforceBudget: false, requireBaseline: true };
@@ -84,5 +85,26 @@ describe('judgeStartup: memory', () => {
     const v = secondOpinion(first, second)[0];
     expect(v?.ok).toBe(true);
     expect(v?.reason).toBe('ok (second run; first run: regression: median 900 ms over baseline 300 ms × load 1 × 2 + 5 ms)');
+  });
+});
+
+// P17.20 — the web warm start is measured with the app-shell worker answering the build files: a run whose worker did
+// not register, or whose measured tabs were not all controlled by it, measured something else and has no verdict.
+describe('warmStartWorkerGap: the web warm start requires the app-shell worker', () => {
+  it('passes only when the worker registered and controlled every measured warm start', () => {
+    expect(warmStartWorkerGap('registered', [true, true, true])).toBeNull();
+  });
+  it('fails a run in which no tab was controlled', () => {
+    expect(warmStartWorkerGap('registered', [false, false, false])).toBe('app-shell worker controlled 0/3 warm starts');
+  });
+  it('fails a run in which a single tab was not controlled', () => {
+    expect(warmStartWorkerGap('registered', [true, false, true])).toBe('app-shell worker controlled 2/3 warm starts');
+  });
+  it('fails a run whose worker did not register, whatever the tabs report', () => {
+    expect(warmStartWorkerGap('failed', [true, true])).toBe('app-shell worker failed, not registered');
+    expect(warmStartWorkerGap('unsupported', [])).toBe('app-shell worker unsupported, not registered');
+  });
+  it('fails a run without measured warm starts', () => {
+    expect(warmStartWorkerGap('registered', [])).toBe('no warm start measured');
   });
 });

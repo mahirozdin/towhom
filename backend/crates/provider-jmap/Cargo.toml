@@ -34,6 +34,8 @@ url = "2.5.9"
 webpki-roots = "1.0.12"
 
 [dev-dependencies]
+# a degraded header block must still parse (P16.31)
+mime = { path = "../mime" }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }

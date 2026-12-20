@@ -421,6 +421,58 @@ describe('the consent screen', () => {
     expect(vi.mocked(source.approve).mock.calls[0]?.[0]).toMatchObject({ organizationId: ORG_CO, accountIds: [ACC_CO] });
   });
 
+  it('an organization whose mailbox lookup fails is left out; the others stay usable (P14.32)', async () => {
+    // A company membership revoked between the organization list and the mailbox lookup answers 404 there: the
+    // personal organization still lists its mailboxes, approves and denies, and the failed one is not offered.
+    const accounts = vi.fn(async (org?: string) => {
+      if (org === ORG_CO) throw apiError(404, 'not_found');
+      return [acc(ACC_A, 'gmail'), acc(ACC_B, 'outlook')];
+    });
+    const source = fakeSource({ organizations: vi.fn(async () => [PERSONAL, COMPANY]), accounts });
+    const s = await mountScreen(source);
+    expect(s.q('[data-mcp-consent="form"]')).not.toBeNull();
+    expect(s.q('#mcp-consent-organization')).toBeNull();
+    await s.press(`input[name="consent-account"][value="${ACC_A}"]`);
+    await s.press('[data-action="consent-approve"]');
+    expect(vi.mocked(source.approve).mock.calls[0]?.[0]).toMatchObject({ organizationId: ORG_ME, accountIds: [ACC_A] });
+    expect(s.navigate).toHaveBeenCalledWith(CLIENT_BACK);
+    await act(async () => root?.unmount());
+    root = undefined;
+    const denying = fakeSource({ organizations: vi.fn(async () => [PERSONAL, COMPANY]), accounts });
+    const d = await mountScreen(denying);
+    await d.press('[data-action="consent-deny"]');
+    expect(denying.deny).toHaveBeenCalledTimes(1);
+    expect(d.navigate).toHaveBeenCalledWith('http://127.0.0.1:43117/callback?error=access_denied&state=s-1');
+  });
+
+  it('with three organizations a failed one drops out and the choice keeps the other two (P14.32)', async () => {
+    const ORG_X = '01900000-0000-7000-8000-0000000000c2';
+    const OTHER: OrganizationMembership = { organization_id: ORG_X, kind: 'company', name: 'Gamma GmbH', role: 'member' };
+    const accounts = vi.fn(async (org?: string) => {
+      if (org === ORG_CO) throw new TypeError('offline');
+      return org === ORG_X ? [acc(ACC_CO, 'workspace')] : [acc(ACC_A, 'gmail')];
+    });
+    const s = await mountScreen(fakeSource({ organizations: vi.fn(async () => [PERSONAL, COMPANY, OTHER]), accounts }));
+    const org = must(s.q<HTMLSelectElement>('#mcp-consent-organization'), 'organization choice');
+    expect([...org.options].map((o) => o.value)).toEqual([ORG_ME, ORG_X]);
+    expect(org.value).toBe(ORG_ME);
+  });
+
+  it('when every organization\'s mailbox lookup fails the load fails and can be retried (P14.32)', async () => {
+    let offline = true;
+    const source = fakeSource({
+      accounts: vi.fn(async () => {
+        if (offline) throw new TypeError('offline');
+        return [acc(ACC_A, 'gmail')];
+      }),
+    });
+    const s = await mountScreen(source);
+    expect(s.q('[data-mcp-consent="problem"]')?.getAttribute('data-problem')).toBe('failed');
+    offline = false;
+    await s.press('[data-action="consent-retry"]');
+    expect(s.q('[data-mcp-consent="form"]')).not.toBeNull();
+  });
+
   it('with one organization there is no choice and the decision names it', async () => {
     const source = fakeSource();
     const s = await mountScreen(source);

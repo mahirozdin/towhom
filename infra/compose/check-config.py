@@ -33,6 +33,7 @@ SUPPORTED_ROOT = {'$schema', '$id', 'title', 'description', 'type', 'propertyNam
 SUPPORTED_PROPERTY = {'type', 'description', 'default', 'pattern', 'enum', 'maxLength', 'x-towhom-format'}
 FORMATS = {'cidr-list', 'cors-origins'}
 DESKTOP_SHELL_ORIGIN = 'app://towhom'
+IOS_SHELL_ORIGIN = 'capacitor://localhost'  # the official iOS app's WebView origin (P16.30)
 LINE = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
 
 
@@ -88,7 +89,7 @@ def ascii_lower(text):
 def valid_origin(raw):
     """Mirrors `parse_origin` of server-api (backend/crates/server-api/src/cors.rs)."""
     lower = ascii_lower(raw)
-    if lower == DESKTOP_SHELL_ORIGIN:
+    if lower in (DESKTOP_SHELL_ORIGIN, IOS_SHELL_ORIGIN):
         return True
     scheme, sep, rest = lower.partition('://')
     if not sep or scheme not in ('https', 'http'):

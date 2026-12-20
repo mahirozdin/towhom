@@ -15,7 +15,7 @@ import {
   BROADBAND, SAMPLES, STARTUP_HARNESS, STARTUP_MESSAGES, type StartupRun, WARMUP, buildLabel, buildWeb, calibrate, coldLoadMarks, inboxMarks,
   interactiveMs, recordStartup, serviceWorkerState, startBroadbandServer,
 } from './startup-support';
-import { startupMetricsOf } from './perf-gate';
+import { startupMetricsOf, warmStartWorkerGap } from './perf-gate';
 
 let work = '';
 let server: Awaited<ReturnType<typeof startBroadbandServer>> | null = null;
@@ -101,6 +101,8 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       const sw = await serviceWorkerState(page);
       if (sw === 'registered') await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
       const warm = await warmStarts(context, page, url, errors);
+      // P17.20: a warm start the app-shell worker did not answer is not the measured start: no verdict from it
+      expect(warmStartWorkerGap(sw, warm.controlled), `${surface} warm start without the app-shell worker`).toBeNull();
       calibration.push(...await calibrate(calPage));
       return {
         samples: { coldLoad: cold, warmStart: warm.samples }, calibration: [...calibration],
@@ -115,7 +117,6 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
   const first = await measure();
   console.log(`startup ${surface}: measured in ${Math.round((Date.now() - t0) / 1000)} s, seeding ${Math.round((first.seedMs ?? 0) / 1000)} s`);
   if (warmToo) expect(first.seedMs, 'the first load of a fresh profile seeds the store').not.toBeNull();
-  const controlled = first.notes['controlledWarmStarts'] === SAMPLES.warmStart;
   await recordStartup({
     surface, runtime: `${surface} ${browser.version()}`, info, first,
     again: async () => {
@@ -132,6 +133,5 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       network: `broadband profile on loopback: ${BROADBAND.rttMs} ms round trip per request (+1 per new connection), ${BROADBAND.downKbps} kbit/s shared downlink, gzip; backend /api answers 503`,
     },
   });
-  if (warmToo) console.log(`startup ${surface}: app-shell worker ${first.sw}, ${controlled ? 'every' : 'not every'} warm start controlled by it`);
   expect(errors).toEqual([]);
 });

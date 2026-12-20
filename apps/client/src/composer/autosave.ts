@@ -6,13 +6,16 @@
 // send (sync/drafts.ts) brings the provider copy up to date later.
 //   * The first save creates the provider draft under the local draft ID; later saves update it from the revision this
 //     composer last saw. A create that finds the draft already at the backend (a reopened draft) continues from the
-//     backend's revision.
+//     backend's revision; a conflict on the first attachment upload after this composer's own create is reported as
+//     `conflict`, never written over (P12.30).
 //   * An update refused as stale means the draft changed elsewhere (another device): autosave stops and reports
 //     `conflict`, it never overwrites that copy (sync-send rule: draft conflicts keep both and ask). A draft held by a
 //     send reports `held`.
 //   * Network failures and retryable errors report `failed`; the next edit tries again. Nothing here sends (I-08).
 //     A save the provider accepted whose attachment upload then fails still reports the revision the provider draft
-//     reached (and where it holds the files placed so far), so the next save is not refused as stale (P12.25).
+//     reached (and where it holds the files placed so far), so the next save is not refused as stale (P12.25). An
+//     upload whose answer is lost keeps the revision before it (a committed upload and another editor's save cannot
+//     be told apart), so a moved draft is a `conflict`, never written over; a held draft reports `held` (P12.31).
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -80,15 +83,35 @@ export async function autosaveProviderDraft(
   // The files the new copy does not hold yet are streamed in after the save (P12.19).
   const saved = async (base: number | null, d: Draft): Promise<AutosaveResult> => {
     reached = { outcome: 'failed', revision: d.revision };
-    const parts = await uploadMissing(
-      { addDraftAttachment: (x) => (api.addDraftAttachment ? api.addDraftAttachment(x) : Promise.reject(new Error('no upload'))) },
-      draft, base, d, {
-        ...org, key: () => key(),
-        reached: (r) => {
-          reached = { outcome: 'failed', revision: r.revision, ...(r.attachments ? { attachments: r.attachments } : {}) };
+    let uploading = false;
+    let parts: Awaited<ReturnType<typeof uploadMissing>>;
+    try {
+      parts = await uploadMissing(
+        {
+          addDraftAttachment: (x) => {
+            uploading = true;
+            return api.addDraftAttachment ? api.addDraftAttachment(x) : Promise.reject(new Error('no upload'));
+          },
         },
-      },
-    );
+        draft, base, d, {
+          ...org, key: () => key(),
+          reached: (r) => {
+            uploading = false;
+            reached = { outcome: 'failed', revision: r.revision, ...(r.attachments ? { attachments: r.attachments } : {}) };
+          },
+        },
+      );
+    } catch (e) {
+      // P12.31, P12 review r1: an upload with no answer (connection lost) may or may not have committed the next
+      // revision, and another editor's save looks the same (getDraft carries no content and an upload is not
+      // replayed by its key). The revision before the upload is kept, so a draft that moved meanwhile, whoever moved
+      // it, is a conflict on the next save and never written over; only a send holding the draft is reported.
+      if (uploading && !(e instanceof ApiError)) {
+        const now = await api.getDraft({ ...org, draftId: draft.draftId });
+        if (now.held) reached = { ...reached, outcome: 'held' };
+      }
+      throw e;
+    }
     return { outcome: 'saved', revision: parts.revision, ...(parts.attachments ? { attachments: parts.attachments } : {}) };
   };
   const update = async (base: number): Promise<AutosaveResult> => {
@@ -100,17 +123,28 @@ export async function autosaveProviderDraft(
   };
   try {
     if (revision === null) {
+      let created: Draft | null = null;
       try {
-        const created = await api.createDraft({
+        created = await api.createDraft({
           ...org, idempotencyKey: key(),
           body: {
             draft_id: draft.draftId, account_id: draft.accountId, content: content(draft), ...original(draft),
             ...attachmentsField(draft, null),
           },
         });
-        return await saved(null, created);
       } catch (e) {
         if (!conflict(e)) throw e;
+      }
+      if (created) {
+        // Only a create refused because the draft already exists continues from the backend's revision. A 409 from the
+        // first attachment upload means another editor saved after this create: report it, never write over it (P12.30).
+        try {
+          return await saved(null, created);
+        } catch (e) {
+          if (!conflict(e)) throw e;
+          const now = await api.getDraft({ ...org, draftId: draft.draftId });
+          return { ...reached, outcome: now.held ? 'held' : 'conflict' };
+        }
       }
       const existing = await api.getDraft({ ...org, draftId: draft.draftId });
       if (existing.held) return { outcome: 'held', revision: existing.revision };

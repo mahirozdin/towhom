@@ -310,3 +310,64 @@ async fn desktop_shell_origin_is_an_exact_allowlist_entry() {
         assert_eq!(header(&h, "access-control-allow-origin"), None, "{near}");
     }
 }
+
+/// P16.30 (P16 review R3-3): the official iOS app's WebView runs on `capacitor://localhost`
+/// (apps/shell-capacitor/capacitor.config.json `iosScheme` + `hostname`), so it calls a self-hosted backend
+/// cross-origin with `Origin: capacitor://localhost`. An operator lists that exact origin like the desktop app's; no
+/// other `capacitor://` host, no port, path or look-alike is accepted, and listing it grants nothing to anyone else.
+/// (The Android app's origin `https://localhost` is an ordinary HTTPS origin.)
+#[tokio::test]
+async fn ios_shell_origin_is_an_exact_allowlist_entry() {
+    const IOS: &str = "capacitor://localhost";
+    assert_eq!(
+        parse_cors_origins("capacitor://localhost, app://towhom, https://localhost").unwrap(),
+        vec![IOS, "app://towhom", "https://localhost"]
+    );
+    assert_eq!(
+        parse_cors_origins(" CAPACITOR://LocalHost ").unwrap(),
+        vec![IOS]
+    );
+    for bad in [
+        "capacitor://localhost/",
+        "capacitor://localhost:443",
+        "capacitor://other",
+        "capacitor://localhost.evil.net",
+        "capacitor://user@localhost",
+        "capacitor://",
+        "capacitor://127.0.0.1",
+        "ionic://localhost",
+    ] {
+        let err = parse_cors_origins(bad).expect_err(bad);
+        assert!(err.contains("TOWHOM_CORS_ORIGINS"), "{bad}: {err}");
+        assert!(err.contains("capacitor://localhost"), "{bad}: {err}");
+    }
+
+    let (_fx, app) = app_with(&[IOS]).await;
+    let (status, h) = call(
+        &app,
+        "OPTIONS",
+        "/v1/accounts",
+        &[
+            ("origin", IOS),
+            ("access-control-request-method", "POST"),
+            (
+                "access-control-request-headers",
+                "authorization, content-type",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert_eq!(header(&h, "access-control-allow-origin"), Some(IOS));
+    let (_, h) = call(&app, "GET", "/v1/capabilities", &[("origin", IOS)]).await;
+    assert_eq!(header(&h, "access-control-allow-origin"), Some(IOS));
+    for near in [
+        "capacitor://localhost2",
+        "capacitor://other",
+        "https://localhost",
+        "app://towhom",
+    ] {
+        let (_, h) = call(&app, "GET", "/v1/capabilities", &[("origin", near)]).await;
+        assert_eq!(header(&h, "access-control-allow-origin"), None, "{near}");
+    }
+}

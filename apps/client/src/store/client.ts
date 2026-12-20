@@ -67,11 +67,12 @@ export class LocalStoreClient {
 
   /**
    * Wipes (keys dropped, file deleted) every persistent profile on the device whose key is not in `keep` (P8.36) and
-   * that holds no draft, queued send or outbox action (P8 review r1);
+   * that holds no draft, queued send or outbox action of another server (P8 review r1). P8.38: a profile stamped with
+   * `instanceId` (the signing-out server) or from before the stamp is wiped even with such work (KR45);
    * resolves to the wiped keys.
    */
-  wipeProfiles(keep: readonly string[]): Promise<string[]> {
-    return this.send({ op: 'wipeProfiles', keep: [...keep] });
+  wipeProfiles(keep: readonly string[], instanceId?: string): Promise<string[]> {
+    return this.send({ op: 'wipeProfiles', keep: [...keep], ...(instanceId === undefined ? {} : { instanceId }) });
   }
 }
 

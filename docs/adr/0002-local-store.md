@@ -36,7 +36,8 @@ Forces:
 - Everything is namespaced by backend instance ID and organization; changing the server address creates a separate encrypted
   local profile, and data from one instance is never sent to another.
 - Sign-out default: delete the local cache; "Keep locked offline archive" is a separate explicit option. An explicit
-  "public computer" sign-in mode keeps no persistent cache.
+  "public computer" sign-in mode keeps no persistent cache. An offline sign-out also wipes an unrecorded profile from
+  before the server stamp even when it holds an unsent draft, since it cannot be tied to a server (owner decision KR45, P8.38).
 - Purge is transactional; because secure deletion on SSDs is not guaranteed, crypto-erase by key rotation is used.
 - Local FTS5 covers normalized subject, body text and participants; local results first, with coverage stated.
 - Client schema (`accounts`, `folders`, `messages`, … `fts_messages`): [data model](../architecture/data-model.md).

@@ -9,6 +9,11 @@
 //   * nothing is ever sent (no sendDraft).
 //   * P12.25: a save the provider accepted whose attachment upload then fails reports `failed` with the revision the
 //     provider reached (and where it holds the files placed so far), so the next save is not refused as stale.
+//   * P12.30: a conflict on the first attachment upload (another editor saved after this composer's create) stops with
+//     `conflict` and never writes this body over the newer copy.
+//   * P12.31 (P12 review r1): an attachment upload whose answer is lost keeps the revision before the upload: a
+//     committed upload and another editor's save cannot be told apart, so a draft that moved is a conflict on the next
+//     save and never written over; a draft a send holds reports held.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -138,5 +143,143 @@ describe('provider draft autosave', () => {
     expect(second.revision).toBe(4);
     expect(calls.filter((c) => c.op === 'update').map((c) => (c.arg as { body: { base_revision: number } }).body.base_revision)).toEqual([1, 2]);
     expect(second.attachments?.[0]?.part).toEqual({ id: '2', revision: 4 });
+  });
+
+  it('a conflict on the first attachment upload stops with conflict and does not overwrite the newer draft (P12.30)', async () => {
+    const { api: base, calls } = fakeApi();
+    let backendRevision = 0;
+    const api: AutosaveApi = {
+      ...base,
+      createDraft: async (arg) => {
+        calls.push({ op: 'create', arg: arg as never });
+        backendRevision = 1;
+        return { draft_id: D1, account_id: 'acc-1', revision: 1, held: false, attachments: [] };
+      },
+      getDraft: async (arg) => {
+        calls.push({ op: 'get', arg: arg as never });
+        return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false };
+      },
+      addDraftAttachment: async (arg) => {
+        calls.push({ op: 'upload', arg: arg as never });
+        // Another editor saved revision 2 between this create and the upload.
+        backendRevision = 2;
+        throw conflictError();
+      },
+    };
+    const withFile: DraftInput = { ...draft(), attachments: [{ key: 'a', name: 'a.txt', type: 'text/plain', size: 2, data: 'aGk=' }] };
+    const r = await autosaveProviderDraft(api, withFile, null, { online: true, newKey: keys });
+    expect(r.outcome).toBe('conflict');
+    expect(r.revision).toBe(1);
+    expect(calls.map((c) => c.op)).toEqual(['create', 'upload', 'get']);
+    expect(calls.some((c) => c.op === 'update')).toBe(false);
+  });
+
+  it('a draft held by a send during the first attachment upload reports held (P12.30)', async () => {
+    const { api: base, calls } = fakeApi();
+    const api: AutosaveApi = {
+      ...base,
+      createDraft: async () => ({ draft_id: D1, account_id: 'acc-1', revision: 1, held: false, attachments: [] }),
+      getDraft: async () => ({ draft_id: D1, account_id: 'acc-1', revision: 2, held: true }),
+      addDraftAttachment: async () => {
+        throw conflictError();
+      },
+    };
+    const withFile: DraftInput = { ...draft(), attachments: [{ key: 'a', name: 'a.txt', type: 'text/plain', size: 2, data: 'aGk=' }] };
+    const r = await autosaveProviderDraft(api, withFile, null, { online: true, newKey: keys });
+    expect(r).toMatchObject({ outcome: 'held', revision: 1 });
+    expect(calls.some((c) => c.op === 'update')).toBe(false);
+  });
+
+  describe('an attachment upload whose answer is lost (P12.31)', () => {
+    const withFile = (): DraftInput => ({ ...draft(), attachments: [{ key: 'a', name: 'a.txt', type: 'text/plain', size: 2, data: 'aGk=' }] });
+    function lostUploadApi(o: { commit: boolean; otherEditor?: boolean; otherEditorOnce?: boolean; held?: boolean }) {
+      const calls: { op: string; base?: number }[] = [];
+      let backendRevision = 1;
+      let held = false;
+      let loseNext = true;
+      const api: AutosaveApi = {
+        createDraft: async () => {
+          throw new Error('not used');
+        },
+        getDraft: async () => {
+          calls.push({ op: 'get' });
+          return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held };
+        },
+        updateDraft: async (arg) => {
+          const b = (arg as { body: { base_revision: number } }).body.base_revision;
+          calls.push({ op: 'update', base: b });
+          if (b !== backendRevision) throw conflictError();
+          backendRevision += 1;
+          return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false, attachments: [] };
+        },
+        addDraftAttachment: async (arg) => {
+          calls.push({ op: 'upload', base: arg.baseRevision });
+          if (arg.baseRevision !== backendRevision) throw conflictError();
+          if (loseNext) {
+            loseNext = false;
+            if (o.commit) backendRevision += 1;
+            if (o.otherEditor) backendRevision += 2;
+            // Another editor's single save: the draft is one revision past the upload's base, like a committed upload.
+            if (o.otherEditorOnce) backendRevision += 1;
+            if (o.held) held = true;
+            // The response never arrives (connection dropped after the backend answered, or before it ran).
+            throw new TypeError('network');
+          }
+          backendRevision += 1;
+          return { draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false, attachments: [{ part_id: '2', filename: 'a.txt', content_type: 'text/plain', size: 2 }] } as never;
+        },
+      };
+      return { api, calls };
+    }
+
+    it('a lost answer to an upload that committed keeps the revision before it, so the next save reports conflict', async () => {
+      const { api, calls } = lostUploadApi({ commit: true });
+      // Update 1 → 2, then the upload commits revision 3 but its answer is lost. From here this cannot be told apart
+      // from another editor's save, so the revision before the upload is kept.
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      // The next edit is refused as stale and reports conflict (keep both and ask), never writing over revision 3.
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
+      expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
+      expect(calls).toEqual([
+        { op: 'update', base: 1 }, { op: 'upload', base: 2 }, { op: 'get' },
+        { op: 'update', base: 2 }, { op: 'get' },
+      ]);
+    });
+
+    it('a lost answer to an upload that never ran keeps the revision before it', async () => {
+      const { api, calls } = lostUploadApi({ commit: false });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
+      expect(second).toMatchObject({ outcome: 'saved', revision: 4 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 2]);
+    });
+
+    it('a draft that moved further (another editor) keeps the revision before the upload, so the next save reports conflict', async () => {
+      const { api, calls } = lostUploadApi({ commit: false, otherEditor: true });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
+      expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 2]);
+    });
+
+    it('a lost answer while another editor saved one revision keeps the base, so that save is never written over (P12 review r1)', async () => {
+      const { api, calls } = lostUploadApi({ commit: false, otherEditorOnce: true });
+      // Update 1 → 2; the upload never runs, but another editor saves revision 3 meanwhile.
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      // The next edit saves from 2 and is refused as stale: the other editor's revision 3 is kept.
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
+      expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 2]);
+    });
+
+    it('a draft held by a send when the answer is lost reports held', async () => {
+      const { api } = lostUploadApi({ commit: true, held: true });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first.outcome).toBe('held');
+    });
   });
 });

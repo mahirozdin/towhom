@@ -59,6 +59,24 @@ impl Gate {
             c = self.cv.wait(c).unwrap();
         }
     }
+    /// Closes the gate until the returned guard drops. Declare the guard after the pool so it drops first: a
+    /// failing assertion then opens the gate before `ModelPool::drop` joins a worker blocked on it (P10.23).
+    #[must_use]
+    fn close(self: &Arc<Self>) -> GateGuard {
+        self.set(true);
+        GateGuard(Arc::clone(self))
+    }
+}
+
+/// Opens its gate when dropped, also while a panic unwinds the test.
+struct GateGuard(Arc<Gate>);
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        // A poisoned lock means a gate user panicked; the gate must still open.
+        *self.0.closed.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.0.cv.notify_all();
+    }
 }
 
 #[derive(Clone)]
@@ -341,7 +359,7 @@ fn a_full_queue_is_overload_not_a_silent_drop() {
         &shared,
     )
     .unwrap();
-    shared.gate.set(true);
+    let closed = shared.gate.close();
     let busy = pool.submit(request("[SUBJECT] a", 1, vec![])).unwrap();
     // Wait until the worker holds the first message, then fill the queue.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -355,7 +373,7 @@ fn a_full_queue_is_overload_not_a_silent_drop() {
         pool.submit(request("[SUBJECT] d", 1, vec![])).err(),
         Some(ServingError::Overloaded)
     );
-    shared.gate.set(false);
+    drop(closed);
     for t in [busy, q1, q2] {
         t.wait().expect("queued messages are still classified");
     }
@@ -379,7 +397,7 @@ fn a_cancelled_ticket_leaves_the_queue_and_is_never_run() {
     )
     .unwrap();
     let warm = shared.calls().len();
-    shared.gate.set(true);
+    let closed = shared.gate.close();
     let busy = pool.submit(request("[SUBJECT] a", 1, vec![])).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while pool.queued() != 0 {
@@ -398,7 +416,7 @@ fn a_cancelled_ticket_leaves_the_queue_and_is_never_run() {
     // The freed slots take new requests again (capacity 3: kept + two more).
     let late = pool.submit(request("[SUBJECT] e", 5, vec![])).unwrap();
     let late_too = pool.submit(request("[SUBJECT] f", 6, vec![])).unwrap();
-    shared.gate.set(false);
+    drop(closed);
     assert_eq!(
         busy.wait().expect("held request answered").message_revision,
         1
@@ -425,6 +443,37 @@ fn a_cancelled_ticket_leaves_the_queue_and_is_never_run() {
     }
     assert!(!answered.cancel());
     assert_eq!(pool.backlog().cancelled, 2);
+}
+
+/// P10.23 (review P10-R2-3): a test that fails while the gate is closed must fail, not hang. Expected from the
+/// task text: the panic unwinds, the gate guard opens the gate before the pool drops, `ModelPool::drop` joins the
+/// worker that was blocked on the gate, and the failing thread finishes well inside the deadline.
+#[test]
+fn a_failure_with_the_gate_closed_fails_instead_of_hanging() {
+    let failing = thread::spawn(|| {
+        let shared = Shared::new();
+        let pool = start(config(1), &shared).unwrap();
+        let _closed = shared.gate.close();
+        let _held = pool.submit(request("[SUBJECT] a", 1, vec![])).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pool.queued() != 0 {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        panic!("a failing assertion while a worker is blocked on the gate");
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !failing.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "the failing test hung in ModelPool::drop"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        failing.join().is_err(),
+        "the failure is reported as a panic"
+    );
 }
 
 #[test]

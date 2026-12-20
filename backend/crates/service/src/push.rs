@@ -6,8 +6,9 @@
 //!   validated, must match the device platform's channel (web → Web Push, iOS → APNs, Android → FCM) and is stored
 //!   only field-encrypted (`events::push::Subscription::seal`).
 //! * [`Service::set_push_previews`]: the caller's opt-in (or withdrawal) for sender and subject on the lock screen,
-//!   an append-only consent record; default off. [`Service::push_previews`] reads it back with whether an
-//!   organization policy keeps every push opaque (P10.13, `GET`/`PUT /v1/me/notification-previews`).
+//!   an append-only consent record; default off. [`Service::push_previews`] reads it back with whether a
+//!   policy that applies to the caller (organization, membership or team scope) keeps every push opaque (P10.13,
+//!   `GET`/`PUT /v1/me/notification-previews`).
 //! * [`Service::dispatch_push`]: the system call the classification worker makes after a commit (wired with the
 //!   worker, P10.12): an opaque wake-up to every live device of each member whose decision for the message is
 //!   `important` (`events::push::dispatch`). It needs no client online: E07.
@@ -23,7 +24,8 @@ use crate::{Caller, Service, ServiceError};
 pub struct PushPreviews {
     /// The member's newest choice (default `false`).
     pub granted: bool,
-    /// `false` when an enabled organization policy refuses previews (every push stays opaque).
+    /// `false` when an enabled policy that applies to the member (organization-wide, their membership or one of
+    /// their teams) refuses previews (every push of theirs stays opaque).
     pub allowed_by_policy: bool,
     /// Version of the consent text the choice refers to.
     pub version: &'static str,
@@ -36,7 +38,7 @@ async fn read_previews(
 ) -> Result<PushPreviews, PushError> {
     Ok(PushPreviews {
         granted: push::previews_granted(conn, organization, user).await?,
-        allowed_by_policy: push::previews_allowed_by_policy(conn, organization).await?,
+        allowed_by_policy: push::previews_allowed_by_policy(conn, organization, user).await?,
         version: push::PREVIEWS_CONSENT_VERSION,
     })
 }

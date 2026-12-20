@@ -440,6 +440,7 @@ const MEMBERSHIP_ROWS: &[&str] = &[
     "UPDATE smart_boxes SET deleted_at = now() WHERE membership_id = $1::uuid AND deleted_at IS NULL",
     "UPDATE automation_policies SET deleted_at = now() WHERE membership_id = $1::uuid AND deleted_at IS NULL",
     "UPDATE policies SET deleted_at = now() WHERE membership_id = $1::uuid AND deleted_at IS NULL",
+    "DELETE FROM mailbox_grant_requests WHERE membership_id = $1::uuid",
     "UPDATE memberships SET status = 'removed', deleted_at = now() WHERE id = $1::uuid AND deleted_at IS NULL",
 ];
 
@@ -452,6 +453,7 @@ const ORGANIZATION_ROWS: &[&str] = &[
     "UPDATE agent_grants SET revoked_at = now() WHERE revoked_at IS NULL",
     "UPDATE devices SET revoked_at = now() WHERE revoked_at IS NULL",
     "UPDATE mailbox_grants SET revoked_at = now() WHERE revoked_at IS NULL",
+    "DELETE FROM mailbox_grant_requests",
     "DELETE FROM automation_runs",
     "DELETE FROM priorities",
     "DELETE FROM user_overrides",

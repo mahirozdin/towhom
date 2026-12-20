@@ -183,6 +183,27 @@ struct Provider {
     calls: Mutex<Vec<&'static str>>,
     /// A test clock every fetch moves forward by the step (a slow provider), if set.
     tick: Option<(Arc<AtomicI64>, i64)>,
+    /// If set, every fetch after the first waits until the model has taken more requests than the count
+    /// (P10.22): the first submitted request is then provably out of the pool's queue, not just blocked behind
+    /// a closed gate, before the pass goes on.
+    after_first: Option<(Taken, usize)>,
+    fetches: Mutex<usize>,
+}
+
+/// How many requests a [`GatedModel`] has taken from its pool (entered a fixed pass), with a signal on change.
+type Taken = Arc<(Mutex<usize>, std::sync::Condvar)>;
+
+/// Blocks until `taken` exceeds `count`; panics after a generous bound so a broken pool fails instead of hanging.
+fn wait_taken(taken: &Taken, count: usize) {
+    let (n, cv) = &**taken;
+    let (n, timeout) = cv
+        .wait_timeout_while(n.lock().unwrap(), Duration::from_secs(30), |n| *n <= count)
+        .unwrap();
+    assert!(
+        !timeout.timed_out(),
+        "the model thread never took the first request: {} taken",
+        *n
+    );
 }
 
 impl Provider {
@@ -201,12 +222,20 @@ impl Provider {
             fake,
             calls: Mutex::new(Vec::new()),
             tick: None,
+            after_first: None,
+            fetches: Mutex::new(0),
         }
     }
 
     /// Every fetch takes `step_ms` on `clock`.
     fn slow(mut self, clock: Arc<AtomicI64>, step_ms: i64) -> Self {
         self.tick = Some((clock, step_ms));
+        self
+    }
+
+    /// Every fetch after the first waits until `taken` exceeds `count` (the model thread has dequeued a request).
+    fn after_first_taken(mut self, taken: Taken, count: usize) -> Self {
+        self.after_first = Some((taken, count));
         self
     }
 
@@ -273,6 +302,14 @@ impl ProviderAdapter for Provider {
             FetchFields::Full => "fetch_full",
             FetchFields::Headers => "fetch_headers",
         });
+        let nth = {
+            let mut n = self.fetches.lock().unwrap();
+            *n += 1;
+            *n
+        };
+        if let (Some((taken, count)), true) = (&self.after_first, nth > 1) {
+            wait_taken(taken, *count);
+        }
         if let Some((clock, step)) = &self.tick {
             clock.fetch_add(*step, Ordering::SeqCst);
         }
@@ -975,6 +1012,8 @@ struct GatedModel {
     inner: BodyModel,
     gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
     seen: Arc<Mutex<Vec<String>>>,
+    /// Counts every fixed pass on entry, before the gate: the request has left the pool's queue.
+    taken: Taken,
 }
 
 impl DecisionBackend for GatedModel {
@@ -987,6 +1026,11 @@ impl DecisionBackend for GatedModel {
         registry: &TaskRegistry,
         states: &[&str],
     ) -> Result<Vec<TaskScores>, BackendError> {
+        {
+            let (n, cv) = &*self.taken;
+            *n.lock().unwrap() += 1;
+            cv.notify_all();
+        }
         let (closed, cv) = &*self.gate;
         let mut c = closed.lock().unwrap();
         while *c {
@@ -1028,7 +1072,8 @@ async fn messages_deferred_at_the_budget_do_not_stay_queued_in_the_model_pool() 
     let pool = f.app_pool().clone();
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (g, s) = (gate.clone(), seen.clone());
+    let taken: Taken = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+    let (g, s, k) = (gate.clone(), seen.clone(), taken.clone());
     let model = Arc::new(
         ModelPool::start(
             PoolConfig {
@@ -1044,12 +1089,14 @@ async fn messages_deferred_at_the_budget_do_not_stay_queued_in_the_model_pool() 
                     },
                     gate: g.clone(),
                     seen: s.clone(),
+                    taken: k.clone(),
                 }) as Box<dyn DecisionBackend>)
             },
         )
         .expect("model pool"),
     );
     let warm = seen.lock().unwrap().len();
+    let warm_taken = *taken.0.lock().unwrap();
     // The model is busy: no answer comes during the pass.
     *gate.0.lock().unwrap() = true;
     let decisions = Decisions {
@@ -1079,7 +1126,11 @@ async fn messages_deferred_at_the_budget_do_not_stay_queued_in_the_model_pool() 
         .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
         .expect("ACCT_A lease");
     // Three fetches of 10 s within a 30 s budget: all three are submitted, then the budget is spent.
-    let provider = Provider::new().slow(time.clone(), 10_000);
+    // The first request is taken by the model thread (then held at the gate) before the next fetch, so it is
+    // the busy one however late that thread starts: only the later requests can still be queued (P10.22).
+    let provider = Provider::new()
+        .slow(time.clone(), 10_000)
+        .after_first_taken(taken.clone(), warm_taken);
     deliver_m0_m2(&provider);
     deliver_m1(&provider);
     let pass = run_classification(
@@ -1109,6 +1160,119 @@ async fn messages_deferred_at_the_budget_do_not_stay_queued_in_the_model_pool() 
     );
     assert_eq!(model.backlog().cancelled, 2);
     // The busy request finishes; the deferred ones never reach the model (a sentinel after them proves it: FIFO).
+    *gate.0.lock().unwrap() = false;
+    gate.1.notify_all();
+    model
+        .classify(decision_engine::ClassifyRequest {
+            state: "[SUBJECT] sentinel".to_owned(),
+            message_revision: 1,
+            custom_labels: Vec::new(),
+            lane: decision_engine::Lane::CatchUp,
+        })
+        .expect("sentinel answered");
+    let ran = seen.lock().unwrap()[warm..].to_vec();
+    assert_eq!(ran.len(), 2, "the held message and the sentinel only");
+    assert!(ran[1].contains("sentinel"));
+}
+
+/// P10.21 (review P10-R2-1): when the time the budget has left is exactly the full answer wait, a timeout is a
+/// model timeout (the message commits the visible `pending`), not a budget cut. Expected from the task text: every
+/// timeout cancels its request too, so nothing that timed out stays queued in the model pool to run for nobody and
+/// be submitted again next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeout_exactly_at_the_pass_deadline_still_cancels_its_queued_request() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let pool = f.app_pool().clone();
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let taken: Taken = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+    let (g, s, k) = (gate.clone(), seen.clone(), taken.clone());
+    let model = Arc::new(
+        ModelPool::start(
+            PoolConfig {
+                workers: 1,
+                max_batch: 1,
+                max_wait: Duration::ZERO,
+                ..PoolConfig::default()
+            },
+            move |_| {
+                Ok(Box::new(GatedModel {
+                    inner: BodyModel {
+                        background: Arc::new(Mutex::new(0)),
+                    },
+                    gate: g.clone(),
+                    seen: s.clone(),
+                    taken: k.clone(),
+                }) as Box<dyn DecisionBackend>)
+            },
+        )
+        .expect("model pool"),
+    );
+    let warm = seen.lock().unwrap().len();
+    let warm_taken = *taken.0.lock().unwrap();
+    // The model is busy: no answer comes during the pass.
+    *gate.0.lock().unwrap() = true;
+    let decisions = Decisions {
+        service: Arc::new(f.service.clone()),
+        client: Arc::new(DecisionClient::new(
+            model.clone(),
+            calibrator(),
+            DecisionConfig {
+                wait: Duration::from_millis(300),
+                // Three fetches of 10 s leave exactly the full 300 ms wait: the deadline equals every wait.
+                classify_budget: Duration::from_millis(30_300),
+                ..DecisionConfig::default()
+            },
+        )),
+    };
+    let _open = OpenOnDrop(gate.clone());
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring");
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), OWNER).unwrap();
+    let t0 = now_ms();
+    let time = Arc::new(AtomicI64::new(t0));
+    let t = time.clone();
+    let clock = move || t.load(Ordering::SeqCst);
+    let lease = leases
+        .claim(10, 90_000, t0)
+        .await
+        .expect("claim")
+        .into_iter()
+        .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
+        .expect("ACCT_A lease");
+    // The first request is taken by the model thread (then held at the gate) before the next fetch, so it is
+    // the busy one however late that thread starts: only the later requests can still be queued (P10.22).
+    let provider = Provider::new()
+        .slow(time.clone(), 10_000)
+        .after_first_taken(taken.clone(), warm_taken);
+    deliver_m0_m2(&provider);
+    deliver_m1(&provider);
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &provider,
+        &keys,
+        &decisions,
+        PassLease {
+            clock: &clock,
+            renewal: Some((&leases, 90_000)),
+        },
+    )
+    .await
+    .expect("a bounded pass");
+    assert_eq!(provider.calls().len(), 3, "every message was fetched");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.deferred),
+        (0, 3, 0),
+        "every message got its full wait and timed out: visible pending, nothing deferred: {pass:?}"
+    );
+    assert_eq!(
+        model.queued(),
+        0,
+        "no request that timed out stays queued in the pool"
+    );
+    assert_eq!(model.backlog().cancelled, 2);
+    // The busy request finishes; the cancelled ones never reach the model (a sentinel after them proves it: FIFO).
     *gate.0.lock().unwrap() = false;
     gate.1.notify_all();
     model

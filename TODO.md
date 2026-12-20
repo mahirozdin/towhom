@@ -21,16 +21,16 @@
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
 | P7 | DONE | Providers: MIME, IMAP/SMTP | — |
-| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.37, P8.38 |
+| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.38 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.21–P10.23, P10.12–P10.14 bilinen sorun |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.28–P12.31 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.32–P12.34 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.30–P14.32 |
+| P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.29–P16.31 |
-| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.11–P17.21 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.32 |
+| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.14, P17.22 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -266,8 +266,8 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
-- [ ] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** `apps/client/src/store/worker.ts:23`: a second tab fails the OPFS pool install while the first holds it, and after the first closes a sign-in in the second tab still fails because SQLite WASM returns its cached rejection (`forceReinitIfPreviouslyFailed` defaults to false); pass it on retry, with a test. Kaynak: P8 faz review.
-- [ ] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** `apps/client/src/store/host.ts:133`: an unrecorded profile of the current server with unsynced drafts or a queued send is skipped whole, so its database and keys stay despite the default sign-out wipe; wipe or re-key it per the sign-out policy, with a test using the same server for the retained profile and the sign-out. Kaynak: P8 faz review.
+- [x] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** `apps/client/src/store/worker.ts:23`: a second tab fails the OPFS pool install while the first holds it, and after the first closes a sign-in in the second tab still fails because SQLite WASM returns its cached rejection (`forceReinitIfPreviouslyFailed` defaults to false); pass it on retry, with a test. Kaynak: P8 faz review.
+- [x] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** `apps/client/src/store/host.ts:133`: an unrecorded profile of the current server with unsynced drafts or a queued send is skipped whole, so its database and keys stay despite the default sign-out wipe; wipe or re-key it per the sign-out policy, with a test using the same server for the retained profile and the sign-out. Kaynak: P8 faz review.
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
@@ -361,9 +361,9 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.18 — Classification pass must not outrun the account lease.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.20 — Do not leave deferred messages queued in the model pool.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [ ] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** `backend/bin/worker/src/decide.rs:691`: `wait == config.wait` skips cancellation, so a ticket that times out still queued at the deadline runs for nobody and is resubmitted next pass; cancel on every timeout (P10-R2-1, minor). Kaynak: P10 faz review.
-- [ ] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** `backend/bin/worker/tests/decide.rs:1088`: the closed gate does not prove the first request was dequeued, so the queue-depth-zero assertion can fail on a delayed thread; wait until it is dequeued before the deferred wait (P10-R2-2, minor). Kaynak: P10 faz review.
-- [ ] **P10.23 — The serving regression test must not hang after its timeout.** `backend/crates/decision-engine/tests/serving.rs:386`: on a panic with the gate closed, `ModelPool::drop` joins a worker blocked on the gate; open the gate in a drop guard (P10-R2-3, minor). Kaynak: P10 faz review.
+- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** `backend/bin/worker/src/decide.rs:691`: `wait == config.wait` skips cancellation, so a ticket that times out still queued at the deadline runs for nobody and is resubmitted next pass; cancel on every timeout (P10-R2-1, minor). Kaynak: P10 faz review.
+- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** `backend/bin/worker/tests/decide.rs:1088`: the closed gate does not prove the first request was dequeued, so the queue-depth-zero assertion can fail on a delayed thread; wait until it is dequeued before the deferred wait (P10-R2-2, minor). Kaynak: P10 faz review.
+- [x] **P10.23 — The serving regression test must not hang after its timeout.** `backend/crates/decision-engine/tests/serving.rs:386`: on a panic with the gate closed, `ModelPool::drop` joins a worker blocked on the gate; open the gate in a drop guard (P10-R2-3, minor). Kaynak: P10 faz review.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
@@ -421,13 +421,16 @@ P11 surfaces Important and boxes.
 - [x] **P12.22 — Ignore a stale autodiscovery response after the address changed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1222).
 - [x] **P12.23 — Revoke sessions on every repeat account-deletion request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1223).
 - [x] **P12.24 — Keep Bcc recipients when an agent updates a draft.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.25 — Keep the provider revision after a failed attachment upload.** `apps/client/src/composer/autosave.ts:117`: `updateDraft` advances the server to revision 2, then `addDraftAttachment` fails (503/network) and the catch returns revision 1, so the next autosave sends base_revision 1, gets 409 and `Composer.tsx:825` stops provider autosave with a false conflict notice; return the advanced revision, with a test. Kaynak: P12 faz review.
-- [x] **P12.26 — Show and allow removing kept original attachments on a reopened forward draft.** `apps/client/src/features/mail/Composer.tsx:189`: a reopened draft (draft set, reply undefined) has no `originalFiles`, so `AttachmentControls` hides entries with `x.original` while they stay in `attachments` and are sent; list them with a remove control, with a test. Kaynak: P12 faz review.
-- [x] **P12.27 — Align the draft body cap with the inline-image limits.** `backend/crates/server-api/src/http.rs:118`: `MAX_DRAFT_BODY` is 4 MiB while `service::drafts` and `store/drafts.ts` allow about 12.8-17.5 MiB of base64 inline parts, so 16 inline PNGs (~250 KiB each) get 400 and the pending send fails permanently; raise the cap for draft routes or lower the inline limits, with a test. Kaynak: P12 faz review.
-- [ ] **P12.28 — Make the draft body cap tolerate JSON escaping of in-limit content.** `backend/crates/server-api/src/http.rs:122`: 50 inline images at 256 KiB plus 800 KiB of U+0001 in `body_text` fit the service's 1 MiB limit but expand to six bytes each in JSON and exceed the cap (400 malformed JSON); size the cap for worst-case escaping, with a test. Kaynak: P12 faz review.
-- [ ] **P12.29 — Update the REST transport summary's draft body cap.** `docs/api/rest.md:353` still gives the old 4 MiB draft cap while the Drafts and send section admits about 20.7 MiB; align it. Kaynak: P12 faz review.
-- [ ] **P12.30 — Stop a conflict during the first attachment upload from overwriting a newer draft.** `apps/client/src/composer/autosave.ts:117`: the catch also treats a 409 from the first `addDraftAttachment` (another editor saved revision 2) like a `createDraft` conflict and writes the stale body over it; surface the conflict instead, with a test. Kaynak: P12 faz review.
-- [ ] **P12.31 — Keep provider autosave on after a lost attachment upload response.** `apps/client/src/composer/autosave.ts:127`: the upload commits revision 3 but the response is lost, the catch returns revision 2, and the next edit gets a 409 that disables provider autosave with no other editor involved; re-read the draft revision before declaring a conflict, with a test. Kaynak: P12 faz review.
+- [x] **P12.25 — Keep the provider revision after a failed attachment upload.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1225).
+- [x] **P12.26 — Show and allow removing kept original attachments on a reopened forward draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1226).
+- [x] **P12.27 — Align the draft body cap with the inline-image limits.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1227).
+- [x] **P12.28 — Make the draft body cap tolerate JSON escaping of in-limit content.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1228).
+- [x] **P12.29 — Update the REST transport summary's draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1229).
+- [x] **P12.30 — Stop a conflict during the first attachment upload from overwriting a newer draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1230).
+- [x] **P12.31 — Keep provider autosave on after a lost attachment upload response.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1231).
+- [ ] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** `apps/client/src/composer/autosave.ts:109`: the upload commits revision 3, the connection is still down for the recovery GET, autosave returns revision 2, and after reconnecting the next PATCH gets a 409 that disables provider autosave with no other editor involved; retry the read before the next save instead of forgetting the upload, with a test. Kaynak: P12 faz review.
+- [ ] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** `backend/crates/server-api/src/http.rs:128`: 50 inline parts of 256 KiB decoded data whose base64 is half `/` become `\/` under an escaping encoder and exceed the 23.2 MiB cap (400 malformed JSON before validation); size the cap for that worst case, with a test. Kaynak: P12 faz review.
+- [ ] **P12.34 — Continue autosave from the revision a lost upload committed.** `apps/client/src/composer/autosave.ts:111`: the upload commits revision 3, the response is lost, the recovery read sees revision 3 but autosave keeps revision 2, so the next edit gets a 409 and provider autosave stops for the session; adopt the read revision when it is the upload's own, with a test. Kaynak: P12 faz review.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
@@ -528,9 +531,9 @@ P14 reuses the context builder.
 - [x] **P14.27 — Make a retried MCP reply recoverable.**
 - [x] **P14.28 — Let the MCP consent screen authorize a team mailbox.**
 - [x] **P14.29 — Let event replay return retained events without an active reader.**
-- [ ] **P14.30 — Make a delayed grant-creation retry unable to restore revoked access.** `organizations.rs:871` only validates the idempotency key format, so a retry after another admin revoked the grant inserts a fresh grant; replay the original result or refuse, with a test. Kaynak: P14 faz review.
-- [ ] **P14.31 — Make push delivery honor user-scoped `notification_previews` policies.** `organizations.rs:1019` accepts a user-scoped preview ban that the push worker ignores (it reads organization-scoped ones only), so sender and subject are still sent; evaluate or refuse that scope, with a test. Kaynak: P14 faz review.
-- [ ] **P14.32 — Keep MCP consent usable when one organization's mailbox lookup fails.** `McpConsent.tsx:45` `Promise.all` rejects on a 404 from a revoked company membership, blocking personal grants and deny; tolerate per-organization failure, with a component test. Kaynak: P14 faz review.
+- [x] **P14.30 — Make a delayed grant-creation retry unable to restore revoked access.** `organizations.rs:871` only validates the idempotency key format, so a retry after another admin revoked the grant inserts a fresh grant; replay the original result or refuse, with a test. Kaynak: P14 faz review.
+- [x] **P14.31 — Make push delivery honor user-scoped `notification_previews` policies.** `organizations.rs:1019` accepts a user-scoped preview ban that the push worker ignores (it reads organization-scoped ones only), so sender and subject are still sent; evaluate or refuse that scope, with a test. Kaynak: P14 faz review.
+- [x] **P14.32 — Keep MCP consent usable when one organization's mailbox lookup fails.** `McpConsent.tsx:45` `Promise.all` rejects on a 404 from a revoked company membership, blocking personal grants and deny; tolerate per-organization failure, with a component test. Kaynak: P14 faz review.
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.
@@ -626,9 +629,10 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.26 — Resumed server check keeps the sign-in callback error.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [ ] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
-- [ ] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
-- [ ] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
+- [x] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
+- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
+- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
+- [ ] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
@@ -676,8 +680,9 @@ P17 hardens the packaged builds.
 - [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** `backend/crates/storage/src/backup.rs:1611`: a user in the backup without membership rows who later joins a new organization and requests deletion has the request silently dropped on restore, and verify misses it; resolve the organization without relying on a backup membership. Kaynak: P17 faz review (P17-R2-1).
 - [x] **P17.18 — Load record binds binary to its build configuration.** `tests/load/api.rs:74`: `towhom-api.d` omits `backend/Cargo.toml`, so a profile-only change leaves an older API binary labeled with the release commit; include build-config inputs in the staleness check. Kaynak: P17 faz review (P17-R2-2).
 - [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** `backend/crates/service/src/privacy.rs:585`: in the KR44 branch `unmark_deleting` runs in its own transaction after the jobs are committed as `failed`, so a transient failure between the commits leaves the user locked in `deleting` with nothing to retry; do both in one per-org transaction, with a test. Kaynak: KARAR faz review (KARAR-R1-1).
-- [ ] **P17.20 — Web warm-start bench requires the app-shell worker.** `apps/client/e2e/startup.spec.ts:135`: a run whose tabs are all uncontrolled by the service worker only logs it and can still emit a passing verdict; fail the run when control is missing. Kaynak: P17 faz review (P17-R0-7).
-- [ ] **P17.21 — Provider connection gauge never publishes an older count.** `backend/bin/worker/src/metrics.rs:113`: two concurrent connects compute 1 and 2, and the older value can be published last, leaving the scrape at 1 with two open; compute and publish under one lock or from the live count. Kaynak: P17 faz review (P17-R0-8).
+- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** `apps/client/e2e/startup.spec.ts:135`: a run whose tabs are all uncontrolled by the service worker only logs it and can still emit a passing verdict; fail the run when control is missing. Kaynak: P17 faz review (P17-R0-7).
+- [x] **P17.21 — Provider connection gauge never publishes an older count.** `backend/bin/worker/src/metrics.rs:113`: two concurrent connects compute 1 and 2, and the older value can be published last, leaving the scrape at 1 with two open; compute and publish under one lock or from the live count. Kaynak: P17 faz review (P17-R0-8).
+- [ ] **P17.22 — Warm-start gate requires app-shell cache hits.** `apps/client/e2e/startup.spec.ts:105`: a service worker with a missing or empty precache manifest still registers and controls tabs, so the gate passes without the worker serving any asset; also assert the worker served the app-shell from its cache. Kaynak: P17 faz review (P17-R0-1).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.

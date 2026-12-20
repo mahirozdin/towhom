@@ -1005,3 +1005,137 @@ async fn signed_out_and_revoked_devices_get_no_push() {
         "a signed-out device gets no wake-up"
     );
 }
+
+/// P14.31 (P14 review): a `notification_previews` policy aimed at one member (scope `user`) or at a team the member
+/// is in (scope `team`) keeps that member's pushes opaque exactly like an organization-wide one — the policy API
+/// accepts those scopes, so the push worker must honour them — while members it does not apply to still get the
+/// preview they opted in to. `GET /v1/me/notification-previews` reports the same answer per member.
+#[tokio::test(flavor = "multi_thread")]
+async fn user_and_team_scoped_preview_policies_keep_that_members_push_opaque() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let gw = MockGateway::new();
+    let s: Service = f.service.clone().with_push(PushConfig {
+        gateways: PushGateways {
+            web_push: Some(gw.clone()),
+            apns: None,
+            fcm: None,
+        },
+    });
+    let owner = caller(U_OWNER_A, ORG_A);
+    let reader = caller(U_READER_A, ORG_A);
+    let acct: MailboxAccountId = id(ACCT_A);
+    f.sign_in_device(U_OWNER_A, "owner-browser").await;
+    f.sign_in_device(U_READER_A, "reader-browser").await;
+    s.register_push(&owner, "owner-browser", "web", &web(1))
+        .await
+        .expect("register owner");
+    s.register_push(&reader, "reader-browser", "web", &web(2))
+        .await
+        .expect("register reader");
+    s.set_push_previews(&owner, true).await.expect("owner in");
+    s.set_push_previews(&reader, true).await.expect("reader in");
+    for m in [MSG_A[0], MSG_A[1], MSG_A[2]] {
+        f.store_subject(ORG_A, m, "Quarterly numbers").await;
+        f.store_sender(ORG_A, ACCT_A, m, "cfo@alpha.example").await;
+    }
+    let preview = serde_json::json!({"f": "cfo@alpha.example", "s": "Quarterly numbers"});
+    let payload_of = |sub: Subscription| {
+        let sent = gw.sent();
+        let (_, bytes) = sent
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == sub)
+            .expect("a payload for the device");
+        bytes.clone()
+    };
+    let membership = |user: &str| {
+        format!(
+            "(SELECT id FROM memberships WHERE organization_id = '{ORG_A}' AND user_id = '{user}')"
+        )
+    };
+
+    // A user-scoped refusal on the reader: the reader's push is opaque, the owner keeps the preview.
+    f.exec(&format!(
+        "INSERT INTO policies (id, organization_id, scope, membership_id, kind, document) VALUES
+            ('01900000-0000-7000-8000-0000000f0901', '{ORG_A}', 'user', {}, 'notification_previews',
+             '{{\"allowed\": false}}')",
+        membership(U_READER_A)
+    ))
+    .await;
+    for u in [U_OWNER_A, U_READER_A] {
+        classify(&f, ORG_A, ACCT_A, u, MSG_A[0], 0.95).await;
+    }
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[0]))
+        .await
+        .expect("dispatch");
+    assert_eq!(r.attempts.len(), 2, "{:?}", r.attempts);
+    opaque_event("web", &payload_of(web(2)));
+    assert_eq!(
+        json(&payload_of(web(1)))["p"],
+        preview,
+        "policy not aimed at the owner"
+    );
+    let mine = s.push_previews(&reader).await.expect("reader previews");
+    assert!(mine.granted && !mine.allowed_by_policy, "{mine:?}");
+    let mine = s.push_previews(&owner).await.expect("owner previews");
+    assert!(mine.granted && mine.allowed_by_policy, "{mine:?}");
+
+    // A team-scoped refusal on a team the owner is in: now the owner's push is opaque as well.
+    f.exec(&format!(
+        "INSERT INTO teams (id, organization_id, name) VALUES
+            ('01900000-0000-7000-8000-0000000f0a01', '{ORG_A}', 'Finance');
+         INSERT INTO team_members (id, organization_id, team_id, membership_id, role) VALUES
+            ('01900000-0000-7000-8000-0000000f0a02', '{ORG_A}', '01900000-0000-7000-8000-0000000f0a01', {}, 'member');
+         INSERT INTO policies (id, organization_id, scope, team_id, kind, document) VALUES
+            ('01900000-0000-7000-8000-0000000f0902', '{ORG_A}', 'team', '01900000-0000-7000-8000-0000000f0a01',
+             'notification_previews', '{{\"allowed\": false}}')",
+        membership(U_OWNER_A)
+    ))
+    .await;
+    classify(&f, ORG_A, ACCT_A, U_OWNER_A, MSG_A[1], 0.95).await;
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[1]))
+        .await
+        .expect("dispatch");
+    assert_eq!(r.attempts.len(), 1, "{:?}", r.attempts);
+    opaque_event("web", &payload_of(web(1)));
+    assert!(
+        !s.push_previews(&owner)
+            .await
+            .expect("owner")
+            .allowed_by_policy
+    );
+
+    // A disabled or deleted member policy no longer applies; a user-scoped `{"allowed": true}` cannot lift the
+    // team's refusal (every applicable policy must allow).
+    f.exec(
+        "UPDATE policies SET enabled = false WHERE id = '01900000-0000-7000-8000-0000000f0901';
+         UPDATE policies SET deleted_at = now() WHERE id = '01900000-0000-7000-8000-0000000f0902'",
+    )
+    .await;
+    f.exec(&format!(
+        "INSERT INTO policies (id, organization_id, scope, membership_id, kind, document) VALUES
+            ('01900000-0000-7000-8000-0000000f0903', '{ORG_A}', 'user', {}, 'notification_previews',
+             '{{\"allowed\": true}}');
+         INSERT INTO policies (id, organization_id, scope, team_id, kind, document) VALUES
+            ('01900000-0000-7000-8000-0000000f0904', '{ORG_A}', 'team', '01900000-0000-7000-8000-0000000f0a01',
+             'notification_previews', '{{\"allowed\": false}}')",
+        membership(U_OWNER_A)
+    ))
+    .await;
+    for u in [U_OWNER_A, U_READER_A] {
+        classify(&f, ORG_A, ACCT_A, u, MSG_A[2], 0.95).await;
+    }
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[2]))
+        .await
+        .expect("dispatch");
+    assert_eq!(r.attempts.len(), 2, "{:?}", r.attempts);
+    assert_eq!(
+        json(&payload_of(web(2)))["p"],
+        preview,
+        "the reader's policy is off"
+    );
+    opaque_event("web", &payload_of(web(1)));
+}

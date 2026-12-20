@@ -39,3 +39,20 @@ export async function profileKey(p: LocalProfile): Promise<string> {
 export function profileDbFile(key: string): string {
   return `/${key}.sqlite3`;
 }
+
+/** Settings row (plaintext) holding a profile database's server stamp (P8.38). */
+export const SERVER_STAMP_SETTING = '_server';
+
+/**
+ * The server stamp written into every profile database (P8.38): `s-` + 32 hex of SHA-256 over the length-prefixed
+ * instance ID, so an offline sign-out can tell a profile of its own server from another server's by the file alone,
+ * without a key and without the server address ever appearing in the file.
+ */
+export async function serverStamp(instanceId: string): Promise<string> {
+  if (typeof instanceId !== 'string' || instanceId.trim() === '') throw new InvalidProfileError('instanceId');
+  const text = `server|${instanceId.length}:${instanceId}`;
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  let hex = '';
+  for (let i = 0; i < 16; i++) hex += (d[i] ?? 0).toString(16).padStart(2, '0');
+  return `s-${hex}`;
+}
