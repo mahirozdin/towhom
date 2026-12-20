@@ -2621,7 +2621,7 @@ async fn accounts_over_http() {
 }
 
 /// P12.29: the REST page's transport summary gives the request body caps the router applies, in the units the
-/// Drafts and send section uses (drafts about 23.2 MiB, attachment uploads 25 MiB, AI requests 512 KiB, every
+/// Drafts and send section uses (drafts about 39.9 MiB, attachment uploads 25 MiB, AI requests 512 KiB, every
 /// other body 64 KiB), not a stale draft cap.
 #[test]
 fn the_transport_summary_gives_the_applied_body_caps() {
@@ -2635,7 +2635,7 @@ fn the_transport_summary_gives_the_applied_body_caps() {
     const KIB: usize = 1024;
     const MIB: usize = 1024 * 1024;
     let draft = format!("drafts about {:.1} MiB", MAX_DRAFT_BODY as f64 / MIB as f64);
-    assert_eq!(draft, "drafts about 23.2 MiB");
+    assert_eq!(draft, "drafts about 39.9 MiB");
     for expected in [
         format!("limited to {} KiB", MAX_BODY / KIB),
         draft,

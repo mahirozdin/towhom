@@ -1868,3 +1868,65 @@ async fn content_at_the_worst_json_escaping_fits_the_draft_body_cap() {
     let images = draft_inline_images(e.raw(D1).await.as_bytes());
     assert_eq!(images.len(), MAX_INLINE_PARTS);
 }
+
+/// P12.33: an encoder that escapes `/` as `\/` (valid JSON) doubles base64 data that is all `/`. The most inline
+/// images at their largest, each almost all `/` in base64, next to content at the six-bytes-per-byte worst case,
+/// still fit the draft routes' body cap, so the service decides (not a `400` for malformed JSON from the transport).
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_data_with_escaped_slashes_fits_the_draft_body_cap() {
+    use base64::Engine as _;
+    use service::drafts::{MAX_CONTENT_BYTES, MAX_INLINE_BYTES, MAX_INLINE_PARTS};
+    let e = env().await;
+    let app = &e.app;
+    let cids: Vec<String> = (0..MAX_INLINE_PARTS)
+        .map(|i| format!("slash/{i:02}@towhom.invalid"))
+        .collect();
+    let html: String = cids
+        .iter()
+        .map(|c| format!("<p><img src=\"cid:{c}\"></p>"))
+        .collect();
+    let subject = "Eğik çizgi \u{1}";
+    let body = "\u{1}".repeat(MAX_CONTENT_BYTES - subject.len() - html.len());
+    let parts: Vec<wire::DraftInlinePart> = cids
+        .iter()
+        .map(|c| {
+            // 0xFF bytes are `/` in base64; only the PNG signature is not.
+            let mut image = vec![0xFF; MAX_INLINE_BYTES];
+            image[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            wire::DraftInlinePart {
+                content_id: c.clone(),
+                content_type: "image/png".to_owned(),
+                data: base64::engine::general_purpose::STANDARD.encode(&image),
+            }
+        })
+        .collect();
+    let c = wire::DraftContent {
+        body_html: Some(html.clone()),
+        inline_parts: Some(parts),
+        ..content(&[RECIPIENT], subject, &body)
+    };
+    let mut req = wire::create_draft_request("slash-1", None, Some(ORG_A), &create(D1, ACCT_A, c));
+    let json = req.body.as_mut().expect("json");
+    let slashes = json.matches('/').count();
+    *json = json.replace('/', "\\/");
+    serde_json::from_str::<serde_json::Value>(json).expect("still valid JSON");
+    let json_len = json.len();
+    assert!(
+        slashes > MAX_INLINE_PARTS * (MAX_INLINE_BYTES / 3 * 4 - 16),
+        "the inline data must be almost all `/`: {slashes}"
+    );
+    assert!(
+        json_len > 23 * 1024 * 1024 + 256 * 1024,
+        "the case must exceed the former 23.2 MiB cap: {json_len}"
+    );
+    assert!(json_len <= server_api::http::MAX_DRAFT_BODY, "{json_len}");
+    let r = call(app, req, U_OWNER_A).await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let images = draft_inline_images(e.raw(D1).await.as_bytes());
+    assert_eq!(images.len(), MAX_INLINE_PARTS);
+    assert!(
+        images
+            .iter()
+            .all(|(_, inline, b)| *inline && b.len() == MAX_INLINE_BYTES && b[100] == 0xFF)
+    );
+}
