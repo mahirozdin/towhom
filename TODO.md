@@ -25,12 +25,12 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.32–P12.34 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.35, P12.36 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.32 |
-| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.14, P17.22 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
+| P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -428,9 +428,11 @@ P11 surfaces Important and boxes.
 - [x] **P12.29 — Update the REST transport summary's draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1229).
 - [x] **P12.30 — Stop a conflict during the first attachment upload from overwriting a newer draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1230).
 - [x] **P12.31 — Keep provider autosave on after a lost attachment upload response.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1231).
-- [ ] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** `apps/client/src/composer/autosave.ts:109`: the upload commits revision 3, the connection is still down for the recovery GET, autosave returns revision 2, and after reconnecting the next PATCH gets a 409 that disables provider autosave with no other editor involved; retry the read before the next save instead of forgetting the upload, with a test. Kaynak: P12 faz review.
-- [ ] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** `backend/crates/server-api/src/http.rs:128`: 50 inline parts of 256 KiB decoded data whose base64 is half `/` become `\/` under an escaping encoder and exceed the 23.2 MiB cap (400 malformed JSON before validation); size the cap for that worst case, with a test. Kaynak: P12 faz review.
-- [ ] **P12.34 — Continue autosave from the revision a lost upload committed.** `apps/client/src/composer/autosave.ts:111`: the upload commits revision 3, the response is lost, the recovery read sees revision 3 but autosave keeps revision 2, so the next edit gets a 409 and provider autosave stops for the session; adopt the read revision when it is the upload's own, with a test. Kaynak: P12 faz review.
+- [x] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1232).
+- [x] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1233).
+- [x] **P12.34 — Continue autosave from the revision a lost upload committed.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1234).
+- [ ] **P12.35 — Keep the unresolved flag when the resume retry fails with an ApiError.** `apps/client/src/composer/autosave.ts:177`: a lost upload moved the draft R1 to R2, the retry gets a 503/429/5xx, `reached` drops `unresolved`, and the next autosave updates R1 against R2 (409, provider autosave stops); keep `unresolved: true` on any non-conflict end of the pending branch, with a test. Kaynak: P12 faz review.
+- [ ] **P12.36 — Replay the lost upload when its file was removed before the resume.** `apps/client/src/composer/autosave.ts:164`: the upload of X committed (R1 to R2) with an unresolved answer, the user removes X, the resume finds nothing to replay and updates R1 against R2 (409 reported as another editor's conflict); settle the committed upload or adopt R2 when the draft moved because of it, with a test. Kaynak: P12 faz review.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
@@ -632,7 +634,7 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
 - [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
 - [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
-- [ ] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
+- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
@@ -670,11 +672,11 @@ P17 hardens the packaged builds.
 - [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [ ] ⏸M18 **P17.08 — Penetration test.** Scope document, external test, fixes and retest; no open critical vulnerability.
 - [ ] ⏸M22 **P17.09 — Staged beta.** Cohort rollout, crash-free and override-burden metrics, findings triaged into TODO.
-- [ ] **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; E19 passes only on a passing `perf:release --final` report (no unmeasured §16.1 metric); free-tier cost go/no-go data pack.
+- [ ] ⏸M17,M18,M22,M23 ⛓P17.14 **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; E19 passes only on a passing `perf:release --final` report (no unmeasured §16.1 metric); free-tier cost go/no-go data pack.
 - [x] **P17.11 — Message list at scale within the metadata budget.** `GET /v1/messages?folder_id=…` p95 172 ms (> 150 ms §16.1) at 100 000 messages and 32 clients on the development host, debug build ([load and chaos](docs/benchmarks/load-and-chaos.md#metadata-api-load_api)); re-measure in a release build with `TOWHOM_LOAD_MESSAGES=100000 TOWHOM_LOAD_CLIENTS=32`, then fix the list query or its index if still over; record the result. Kaynak: P17.01 measurement.
 - [x] **P17.12 — Start-up and desktop memory benches.** §16.1 web cold first load to interactive (production build, broadband profile), web/desktop warm start to cached inbox (app-shell worker, packaged Electron, persisted store) and Electron idle/active memory (process tree, thread + composer): benches with recorded setup, a baseline, `record` sources in `infra/perf/budget.json` so `perf_budget.py release` gates them. Kaynak: P17.02 coverage.
 - [x] **P17.13 — Provider change → classified bench.** §16.1 ≤ 5 s: Stalwart IMAP IDLE and JMAP push → message classified (worker + decision runtime), p95 with recorded setup; polling providers reported separately; a `record` source in `infra/perf/budget.json`. Kaynak: P17.02 coverage.
-- [ ] **P17.14 — Reference-device client run.** Client benches with `PERF_ENFORCE_BUDGET=1` on the §16.1 reference devices (Apple Silicon Mac, Windows x64, Linux x64, current Chrome/Safari/Firefox), the 1M-message complex search, keyboard-navigation frames and the 120 Hz track, action feedback and composer typing in real engines; the start-up benches (`playwright.startup.config.ts`) with Safari's warm start and the Electron idle/active memory on the Mac and Windows (the Linux development host measured 542 / 570 MB working-set sum, over the 300 / 500 MB budget: docs/benchmarks/startup-memory.md); records in docs/benchmarks/client-perf.md and startup-memory.md. Kaynak: P17.02 coverage.
+- [ ] ⏸M23 **P17.14 — Reference-device client run.** Client benches with `PERF_ENFORCE_BUDGET=1` on the §16.1 reference devices (Apple Silicon Mac, Windows x64, Linux x64, current Chrome/Safari/Firefox), the 1M-message complex search, keyboard-navigation frames and the 120 Hz track, action feedback and composer typing in real engines; the start-up benches (`playwright.startup.config.ts`) with Safari's warm start and the Electron idle/active memory on the Mac and Windows (the Linux development host measured 542 / 570 MB working-set sum, over the 300 / 500 MB budget: docs/benchmarks/startup-memory.md); records in docs/benchmarks/client-perf.md and startup-memory.md. Kaynak: P17.02 coverage.
 - [x] **P17.15 — Observability wiring.** Record the `domain::metrics` catalogue in the API and worker (queue, sync, decision, webhook, push, DB lock, AI, error producers) with the tenant hash keyed per environment (HMAC-SHA256, `tenant_hash_key_ref`), an operator-only scrape endpoint in `contracts/openapi.yaml`; the `CostGuard` check before every managed reservation in the AI lifecycle with operator limits and kill/reset; telemetry ingestion endpoint through `domain::telemetry::accept` and the client opt-in setting (EN+TR, default off); `scan_export` over a seeded run with canaries. Kaynak: P17.06.
 - [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** `apps/client/src/features/reminders/Reminders.tsx:214`: with shortcuts on, `/` in the open Snooze dialog moves focus to workspace search and the dialog trap stops receiving Tab; suppress document shortcuts while the modal is open. Kaynak: P17 faz review (P17-R0-7).
 - [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** `backend/crates/storage/src/backup.rs:1611`: a user in the backup without membership rows who later joins a new organization and requests deletion has the request silently dropped on restore, and verify misses it; resolve the organization without relying on a backup membership. Kaynak: P17 faz review (P17-R2-1).
@@ -682,7 +684,7 @@ P17 hardens the packaged builds.
 - [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** `backend/crates/service/src/privacy.rs:585`: in the KR44 branch `unmark_deleting` runs in its own transaction after the jobs are committed as `failed`, so a transient failure between the commits leaves the user locked in `deleting` with nothing to retry; do both in one per-org transaction, with a test. Kaynak: KARAR faz review (KARAR-R1-1).
 - [x] **P17.20 — Web warm-start bench requires the app-shell worker.** `apps/client/e2e/startup.spec.ts:135`: a run whose tabs are all uncontrolled by the service worker only logs it and can still emit a passing verdict; fail the run when control is missing. Kaynak: P17 faz review (P17-R0-7).
 - [x] **P17.21 — Provider connection gauge never publishes an older count.** `backend/bin/worker/src/metrics.rs:113`: two concurrent connects compute 1 and 2, and the older value can be published last, leaving the scrape at 1 with two open; compute and publish under one lock or from the live count. Kaynak: P17 faz review (P17-R0-8).
-- [ ] **P17.22 — Warm-start gate requires app-shell cache hits.** `apps/client/e2e/startup.spec.ts:105`: a service worker with a missing or empty precache manifest still registers and controls tabs, so the gate passes without the worker serving any asset; also assert the worker served the app-shell from its cache. Kaynak: P17 faz review (P17-R0-1).
+- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** `apps/client/e2e/startup.spec.ts:105`: a service worker with a missing or empty precache manifest still registers and controls tabs, so the gate passes without the worker serving any asset; also assert the worker served the app-shell from its cache. Kaynak: P17 faz review (P17-R0-1).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
@@ -796,6 +798,7 @@ Scope creep into MVP.
 | M20 | Post-MVP go decision | Gates all of P19 | P19.01–P19.07 | OPEN |
 | M21 | Support model and SLA ([TBD]) | GA support | P18.02 | OPEN |
 | M22 | Recruit staged-beta cohort | Real users | P17.09 | OPEN |
+| M23 | §16.1 reference devices online for benches: Windows x64 with SSH, a Linux x64 reference device, idle Mac mini | Reference-device perf, E19 | P17.14, P17.10 | OPEN |
 
 ## Manuel doğrulama kuyruğu
 

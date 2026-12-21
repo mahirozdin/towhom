@@ -591,6 +591,8 @@ export function Composer({
   const signatureOn = !draft;
   const [autosaveNote, setAutosaveNote] = useState<AutosaveNote | null>(null);
   const providerRevision = useRef<number | null>(null);
+  // P12.32: a lost upload the last autosave could not settle; the next autosave reads the draft first.
+  const providerUnresolved = useRef(false);
   const providerStopped = useRef(false);
   const dirty = useRef(false);
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
@@ -818,8 +820,10 @@ export function Composer({
         const r = await autosaveProviderDraft(src.api, input, providerRevision.current, {
           ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
           ...(src.online ? { online: src.online() } : {}),
+          unresolved: providerUnresolved.current,
         });
         providerRevision.current = r.revision;
+        providerUnresolved.current = r.unresolved === true;
         // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
         const placed = r.attachments;
         if (placed) {

@@ -122,10 +122,11 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// JSON worst case of six bytes per byte (a control character such as U+0001 is written `\u0001`, and any character
 /// may be written as `\uXXXX` escapes; P12.28), room for 100 recipients and the other fields at that worst case too,
 /// plus the most inline images (`service::drafts::MAX_INLINE_PARTS`) at their largest base64 length with room for
-/// their Content-ID and type (P12.27): a draft the service accepts is never refused by the transport (about 23.2 MiB).
+/// their Content-ID and type (P12.27), that base64 at two bytes per character (an encoder may escape `/` as `\/`;
+/// P12.33): a draft the service accepts is never refused by the transport (about 39.9 MiB).
 pub const MAX_DRAFT_BODY: usize = 6 * service::drafts::MAX_CONTENT_BYTES
     + MAX_DRAFT_FIELDS
-    + service::drafts::MAX_INLINE_PARTS * (MAX_INLINE_DATA_CHARS + MAX_INLINE_OVERHEAD);
+    + service::drafts::MAX_INLINE_PARTS * (2 * MAX_INLINE_DATA_CHARS + MAX_INLINE_OVERHEAD);
 /// JSON of a draft request besides its content text and inline parts: up to 100 recipients and a sender of up to
 /// 320 bytes each at six bytes per byte, 100 attachment references, the IDs and the keys.
 const MAX_DRAFT_FIELDS: usize = 512 * 1024;
@@ -142,7 +143,7 @@ const _: () = assert!(
 const _: () = assert!(
     MAX_DRAFT_BODY
         >= 6 * service::drafts::MAX_CONTENT_BYTES
-            + service::drafts::MAX_INLINE_PARTS * MAX_INLINE_DATA_CHARS
+            + service::drafts::MAX_INLINE_PARTS * 2 * MAX_INLINE_DATA_CHARS
 );
 /// Largest attachment upload body (bytes, P12.19): one file of `service::draft_parts::MAX_FILE_BYTES`; a larger
 /// body is `too_large` as soon as it is seen.

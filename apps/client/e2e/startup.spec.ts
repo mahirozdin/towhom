@@ -6,16 +6,17 @@
 //   warmStart  (Chromium, Firefox; WebKitGTK has no OPFS, perf-gate.ts STARTUP_SURFACES) one context: the first load of the start-up harness seeds the persisted store and registers the app-shell
 //              worker; then every sample closes the tab and, a second later, opens the page in a new one → the cached
 //              inbox's newest rows painted, from navigation start (the worker answers the build files, the store opens
-//              from OPFS)
+//              from OPFS); every measured tab must be controlled by the worker (P17.20) and find each build file it loaded
+//              in the worker's app-shell cache (P17.22)
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import {
-  BROADBAND, SAMPLES, STARTUP_HARNESS, STARTUP_MESSAGES, type StartupRun, WARMUP, buildLabel, buildWeb, calibrate, coldLoadMarks, inboxMarks,
+  BROADBAND, SAMPLES, appShellCacheProbe, STARTUP_HARNESS, STARTUP_MESSAGES, type StartupRun, WARMUP, buildLabel, buildWeb, calibrate, coldLoadMarks, inboxMarks,
   interactiveMs, recordStartup, serviceWorkerState, startBroadbandServer,
 } from './startup-support';
-import { startupMetricsOf, warmStartWorkerGap } from './perf-gate';
+import { type AppShellCacheProbe, startupMetricsOf, warmStartCacheGap, warmStartWorkerGap } from './perf-gate';
 
 let work = '';
 let server: Awaited<ReturnType<typeof startBroadbandServer>> | null = null;
@@ -50,9 +51,10 @@ async function coldLoads(browser: Browser, origin: string, errors: string[]): Pr
  * Warm starts in the context that holds the worker and the store: each sample closes the tab, waits a second (the
  * closed tab's store Worker lets go of its OPFS access handles, as when a user reopens the app) and opens a new one.
  */
-async function warmStarts(context: BrowserContext, first: Page, url: string, errors: string[]): Promise<{ samples: number[]; controlled: boolean[] }> {
+async function warmStarts(context: BrowserContext, first: Page, url: string, errors: string[]): Promise<{ samples: number[]; controlled: boolean[]; cache: AppShellCacheProbe[] }> {
   const samples: number[] = [];
   const controlled: boolean[] = [];
+  const cache: AppShellCacheProbe[] = [];
   let page = first;
   for (let i = 0; i < SAMPLES.warmStart + WARMUP; i++) {
     await page.close();
@@ -65,10 +67,12 @@ async function warmStarts(context: BrowserContext, first: Page, url: string, err
     if (i >= WARMUP) {
       samples.push(m.inboxMs);
       controlled.push(m.controlled);
+      // after the mark, outside the timing: which build files this tab loaded and whether the worker's cache holds them
+      cache.push(await appShellCacheProbe(page));
     }
   }
   await page.close();
-  return { samples, controlled };
+  return { samples, controlled, cache };
 }
 
 test('start-up: cold first load to interactive and warm start to the cached inbox', async ({ browser }, info) => {
@@ -103,10 +107,14 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       const warm = await warmStarts(context, page, url, errors);
       // P17.20: a warm start the app-shell worker did not answer is not the measured start: no verdict from it
       expect(warmStartWorkerGap(sw, warm.controlled), `${surface} warm start without the app-shell worker`).toBeNull();
+      // P17.22: a controlling worker without a precache serves nothing: the build files must come from its cache
+      expect(warmStartCacheGap(warm.cache), `${surface} warm start not served from the app-shell cache`).toBeNull();
+      const cacheHits = warm.cache.reduce((n, p) => n + p.hits, 0);
+      const cacheFiles = warm.cache.reduce((n, p) => n + p.files, 0);
       calibration.push(...await calibrate(calPage));
       return {
         samples: { coldLoad: cold, warmStart: warm.samples }, calibration: [...calibration],
-        notes: { serviceWorker: sw, controlledWarmStarts: warm.controlled.filter(Boolean).length, warmStarts: warm.controlled.length, seedMs: first.seedMs },
+        notes: { serviceWorker: sw, controlledWarmStarts: warm.controlled.filter(Boolean).length, warmStarts: warm.controlled.length, appShellCacheHits: `${cacheHits}/${cacheFiles}`, seedMs: first.seedMs },
         seedMs: first.seedMs, sw,
       };
     } finally {
@@ -128,7 +136,7 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       build: buildLabel('Vite production build of the shipped index.html and the start-up harness, broadband loopback server'),
       corpus: `coldLoad: the shipped start page (sign-in); warmStart: ${STARTUP_MESSAGES} synthetic EN+TR messages in one persisted (OPFS) profile, threads of three, half Important (e2e/harness/startup.tsx)`,
       cache: `coldLoad: cold (a new browser context per sample: no HTTP cache, service worker or storage); warmStart: ${warmToo
-        ? `warm (same context; app-shell worker ${first.sw}, controlling ${String(first.notes['controlledWarmStarts'])}/${SAMPLES.warmStart} samples; store persisted on OPFS)`
+        ? `warm (same context; app-shell worker ${first.sw}, controlling ${String(first.notes['controlledWarmStarts'])}/${SAMPLES.warmStart} samples, app-shell cache hits ${String(first.notes['appShellCacheHits'])} build files; store persisted on OPFS)`
         : 'not measured on this engine (no OPFS)'}`,
       network: `broadband profile on loopback: ${BROADBAND.rttMs} ms round trip per request (+1 per new connection), ${BROADBAND.downKbps} kbit/s shared downlink, gzip; backend /api answers 503`,
     },

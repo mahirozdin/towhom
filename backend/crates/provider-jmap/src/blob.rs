@@ -64,6 +64,24 @@ fn truncate_header_block(mut head: Vec<u8>, max: usize) -> Vec<u8> {
     head
 }
 
+/// Appends one response chunk to the header block read so far; `Some` once the block is decided. The bound applies to
+/// where the block ends, never to where a chunk ends (P16.32): a block whose empty line ends within `max` bytes is
+/// returned whole, any longer block degrades through [`truncate_header_block`], however the response was chunked.
+fn push_head_chunk(head: &mut Vec<u8>, chunk: &[u8], max: usize) -> Option<Vec<u8>> {
+    // a terminator may straddle the chunk boundary
+    let from = head.len().saturating_sub(3);
+    head.extend_from_slice(chunk);
+    if let Some(end) = header_end(head, from).filter(|&end| end <= max) {
+        head.truncate(end);
+        return Some(std::mem::take(head));
+    }
+    // past the bound, whether or not the empty line came in this chunk: degrade (the cut reads only `head[..=max]`)
+    if head.len() > max {
+        return Some(truncate_header_block(std::mem::take(head), max));
+    }
+    None
+}
+
 impl<R: Resolve> JmapClient<R> {
     /// Starts the download of blob `blob_id` (status 200 checked; the body is not read yet).
     async fn open_download(&self, blob_id: &str, media_type: &str) -> Result<http::Response> {
@@ -141,15 +159,8 @@ impl<R: Resolve> JmapClient<R> {
         let max = usize::try_from(max_header_bytes).unwrap_or(usize::MAX);
         let mut head: Vec<u8> = Vec::new();
         while let Some(chunk) = resp.chunk(self.limits.stream_idle_timeout).await? {
-            // a terminator may straddle the chunk boundary
-            let from = head.len().saturating_sub(3);
-            head.extend_from_slice(&chunk);
-            if let Some(end) = header_end(&head, from) {
-                head.truncate(end);
-                return Ok(head);
-            }
-            if head.len() > max {
-                return Ok(truncate_header_block(head, max));
+            if let Some(done) = push_head_chunk(&mut head, &chunk, max) {
+                return Ok(done);
             }
         }
         Ok(head)
@@ -208,7 +219,60 @@ impl<R: Resolve> JmapClient<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::{header_end, truncate_header_block};
+    use super::{header_end, push_head_chunk, truncate_header_block};
+
+    /// The header block `push_head_chunk` yields for `blob` delivered in chunks of the given sizes (rest in one).
+    fn read_head(blob: &[u8], sizes: &[usize], max: usize) -> Vec<u8> {
+        let mut head = Vec::new();
+        let mut rest = blob;
+        let mut sizes = sizes.iter();
+        while !rest.is_empty() {
+            let n = sizes.next().map_or(rest.len(), |&n| n.min(rest.len()));
+            let (chunk, tail) = rest.split_at(n);
+            rest = tail;
+            if let Some(done) = push_head_chunk(&mut head, chunk, max) {
+                return done;
+            }
+        }
+        head
+    }
+
+    #[test]
+    fn the_header_bound_does_not_depend_on_chunk_boundaries() {
+        // P16.32: a block whose empty line ends just past the bound degrades the same way however it is chunked
+        let blob = b"A: 1\r\nB: 22\r\nSubject: late\r\n\r\nbody";
+        let end = 30; // through the empty line
+        assert_eq!(header_end(blob, 0), Some(end));
+        let max = end - 3; // within the bound: the A and B fields, not Subject
+        let degraded = b"A: 1\r\nB: 22\r\n\r\n".to_vec();
+        // the terminator in the chunk that crosses the bound; the bound crossed before the terminator arrives;
+        // byte by byte; and the whole blob in one chunk
+        for sizes in [
+            vec![max - 3, 64],
+            vec![max + 1, 64],
+            vec![1; blob.len()],
+            vec![],
+        ] {
+            assert_eq!(read_head(blob, &sizes, max), degraded, "chunks {sizes:?}");
+        }
+        // a block that ends exactly at the bound is whole in every chunking, trailing body bytes notwithstanding
+        for sizes in [vec![end - 1, 64], vec![1; blob.len()], vec![]] {
+            assert_eq!(
+                read_head(blob, &sizes, end),
+                &blob[..end],
+                "chunks {sizes:?}"
+            );
+        }
+        // LF-only blocks follow the same rule
+        let lf = b"A: 1\nB: 22\nSubject: late\n\nbody";
+        for sizes in [vec![22, 64], vec![1; lf.len()], vec![]] {
+            assert_eq!(
+                read_head(lf, &sizes, 24),
+                b"A: 1\nB: 22\n\n",
+                "chunks {sizes:?}"
+            );
+        }
+    }
 
     #[test]
     fn an_oversized_header_block_keeps_only_its_complete_fields() {
