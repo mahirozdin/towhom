@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.32 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
 | P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.10, P17.14, P17.22 (P17.08 ⏸M18, P17.09 ⏸M22, P17.10 needs P16.06) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -634,7 +634,7 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
 - [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
 - [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
-- [ ] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
+- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.

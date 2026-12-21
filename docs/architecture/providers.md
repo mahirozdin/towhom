@@ -405,7 +405,8 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   `response_too_large`, the caller drops the prefix); `download_blob_head` (a `Headers` fetch) reads only through
   the first empty line, bounded by `MAX_HEADER_BYTES` (1 MiB), so a message over `MAX_MESSAGE_BYTES` (50 MiB) still
   yields its envelope headers (P16 review r1); a longer header block degrades per message instead of failing: the
-  complete fields within the bound (a folded field kept or dropped whole), closed by an empty line (P16.31);
+  complete fields within the bound (a folded field kept or dropped whole), closed by an empty line (P16.31); the bound applies to where the block ends, never to how the response is chunked
+  (P16.32);
   `upload_blob` sends one body. Nothing is stored (I-06).
 - **Capabilities:** labels unless `maxMailboxesPerEmail` is 1, native thread ids, `JmapState` delta,
   EventSource push when advertised, native scheduled send when submission has `FUTURERELEASE` and
