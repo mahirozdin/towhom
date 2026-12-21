@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STARTUP_BUDGET, STARTUP_METRICS, STARTUP_SURFACES, STARTUP_UNIT, judgeStartup, needsSecondRun, secondOpinion, startupMetricsOf, stats,
-  warmStartWorkerGap,
+  warmStartCacheGap, warmStartWorkerGap,
 } from '../e2e/perf-gate';
 
 const GATE = { enforceBudget: false, requireBaseline: true };
@@ -106,5 +106,28 @@ describe('warmStartWorkerGap: the web warm start requires the app-shell worker',
   });
   it('fails a run without measured warm starts', () => {
     expect(warmStartWorkerGap('registered', [])).toBe('no warm start measured');
+  });
+});
+
+// P17.22 — a registered worker that controls the tab is not enough: with a missing or empty precache manifest it installs
+// no cache and answers nothing (appShellWorker.ts), so the build files came from the network or the HTTP cache. Every
+// measured warm start must have loaded build files and found each one in the app-shell cache the worker serves from.
+describe('warmStartCacheGap: the web warm start requires app-shell cache hits', () => {
+  it('passes only when every measured warm start found each build file it loaded in the app-shell cache', () => {
+    expect(warmStartCacheGap([{ files: 4, hits: 4 }, { files: 4, hits: 4 }])).toBeNull();
+  });
+  it('fails a worker without a precache: controlled tabs, no cache hit', () => {
+    expect(warmStartCacheGap([{ files: 4, hits: 0 }, { files: 4, hits: 0 }, { files: 4, hits: 0 }]))
+      .toBe('app-shell cache missed build files in 3/3 warm starts (0/12 hits)');
+  });
+  it('fails a run in which a single warm start missed a single file', () => {
+    expect(warmStartCacheGap([{ files: 4, hits: 4 }, { files: 4, hits: 3 }, { files: 4, hits: 4 }]))
+      .toBe('app-shell cache missed build files in 1/3 warm starts (11/12 hits)');
+  });
+  it('fails a warm start that loaded no build file: nothing shows the worker served the shell', () => {
+    expect(warmStartCacheGap([{ files: 4, hits: 4 }, { files: 0, hits: 0 }])).toBe('1/2 warm starts loaded no build file');
+  });
+  it('fails a run without measured warm starts', () => {
+    expect(warmStartCacheGap([])).toBe('no warm start measured');
   });
 });

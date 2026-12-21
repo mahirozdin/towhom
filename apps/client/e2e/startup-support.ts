@@ -14,8 +14,9 @@ import { dirname, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { expect, type Page, type TestInfo } from '@playwright/test';
+import { APP_SHELL_CACHE_PREFIX } from '../src/sync/appShellWorker';
 import {
-  type StartupBaselines, type StartupMetric, type StartupVerdict, judgeStartup, loadFactor, needsSecondRun, secondOpinion, startupMetricsOf,
+  type AppShellCacheProbe, type StartupBaselines, type StartupMetric, type StartupVerdict, judgeStartup, loadFactor, needsSecondRun, secondOpinion, startupMetricsOf,
   stats, type Stats,
 } from './perf-gate';
 import { environment } from './perf-support';
@@ -190,6 +191,34 @@ export async function inboxMarks(page: Page, timeout = 60_000): Promise<{ inboxM
 /** The service worker registration result of the harness ('registered', 'unsupported' or 'failed'). */
 export function serviceWorkerState(page: Page): Promise<string> {
   return page.evaluate(() => (globalThis as unknown as { __towhomE2E: HarnessState }).__towhomE2E.serviceWorker);
+}
+
+/**
+ * P17.22 — the build files this page loaded (same origin; not an .html page, the worker script or the backend /api) and
+ * how many of them the app-shell cache holds (`towhom-shell-*`, src/sync/appShellWorker.ts: the worker answers a
+ * precached file from it, by path). A worker without a precache manifest installs no such cache: zero hits.
+ */
+export function appShellCacheProbe(page: Page): Promise<AppShellCacheProbe> {
+  return page.evaluate(async (prefix) => {
+    const loaded = new Set<string>();
+    for (const e of performance.getEntriesByType('resource')) {
+      const u = new URL(e.name, location.href);
+      const p = u.pathname;
+      if (u.origin !== location.origin || p === '/sw.js' || p.endsWith('.html') || p === '/api' || p.startsWith('/api/')) continue;
+      loaded.add(p);
+    }
+    const shells = await Promise.all((await caches.keys()).filter((k) => k.startsWith(prefix)).map((k) => caches.open(k)));
+    let hits = 0;
+    for (const p of loaded) {
+      for (const c of shells) {
+        if (await c.match(p)) {
+          hits++;
+          break;
+        }
+      }
+    }
+    return { files: loaded.size, hits };
+  }, APP_SHELL_CACHE_PREFIX);
 }
 
 /** CPU calibration, the same fixed main-thread workload as the list benches (perf-support.ts): three timings. */
