@@ -62,6 +62,8 @@ The verdict is `judgeStartup` in [`apps/client/e2e/perf-gate.ts`](../../apps/cli
 - **…and its app-shell cache** (P17.22, `warmStartCacheGap`): a worker with a missing or empty precache manifest still
   registers and controls tabs but serves nothing, so each measured warm start must also find every build file it loaded
   in the `towhom-shell-*` cache (`appShellCacheProbe`; the report notes the hits, e.g. `90/90`); otherwise the run fails.
+  Build files are what the page itself loaded (`warmStartBuildFiles`): Firefox's own `/favicon.ico` request for a page
+  without an icon link is not one (the build ships no favicon; P17 review r1).
 - **Memory** does not follow the host's CPU load: it fails over baseline × 1.25 + 25 MB, without a load factor and
   without a second run.
 - A metric without a baseline fails. The p95 against the budget is recorded (`overBudget`) and fails the run only with

@@ -217,6 +217,31 @@ export interface AppShellCacheProbe {
   readonly hits: number;
 }
 
+/** One resource timing entry of a warm start: its URL and what initiated it. */
+export interface LoadedResource {
+  readonly name: string;
+  readonly initiatorType: string;
+}
+
+/**
+ * The build files a warm start loaded, by path, once each: same origin as `pageUrl`; not an .html page, the worker
+ * script or the backend /api; and not the browser's own `/favicon.ico` request for a page that declares no icon
+ * (Firefox makes it, initiator "other"; the build ships no such file and the page never asked for it). With an icon
+ * link the page itself loads the file, and it counts.
+ */
+export function warmStartBuildFiles(entries: readonly LoadedResource[], pageUrl: string, iconLinked: boolean): string[] {
+  const origin = new URL(pageUrl).origin;
+  const loaded = new Set<string>();
+  for (const e of entries) {
+    const u = new URL(e.name, pageUrl);
+    const p = u.pathname;
+    if (u.origin !== origin || p === '/sw.js' || p.endsWith('.html') || p === '/api' || p.startsWith('/api/')) continue;
+    if (p === '/favicon.ico' && !iconLinked) continue;
+    loaded.add(p);
+  }
+  return [...loaded];
+}
+
 /**
  * P17.22 — a worker that registered and controls the tab still serves nothing when its precache manifest is missing or
  * empty (appShellWorker.ts installs no handler): the build files then come from the network or the HTTP cache, a

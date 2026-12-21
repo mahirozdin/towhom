@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STARTUP_BUDGET, STARTUP_METRICS, STARTUP_SURFACES, STARTUP_UNIT, judgeStartup, needsSecondRun, secondOpinion, startupMetricsOf, stats,
-  warmStartCacheGap, warmStartWorkerGap,
+  warmStartBuildFiles, warmStartCacheGap, warmStartWorkerGap,
 } from '../e2e/perf-gate';
 
 const GATE = { enforceBudget: false, requireBaseline: true };
@@ -129,5 +129,36 @@ describe('warmStartCacheGap: the web warm start requires app-shell cache hits', 
   });
   it('fails a run without measured warm starts', () => {
     expect(warmStartCacheGap([])).toBe('no warm start measured');
+  });
+});
+
+// P17 review r1 — Firefox fetches /favicon.ico on its own for a page that declares no icon (resource timing initiator
+// "other"); the build ships no such file, the worker never answers it, so the probe counted it as a missed build file in
+// every Firefox warm start (6/7 hits each, 90/105 in the K2 run). Only the files the page itself loaded are build files.
+describe('warmStartBuildFiles: the build files a warm start loaded', () => {
+  const page = 'http://127.0.0.1:4000/e2e/harness/startup.html?messages=5000';
+  const firefoxWarmStart = [
+    { name: 'http://127.0.0.1:4000/assets/startup-B3.js', initiatorType: 'script' },
+    { name: 'http://127.0.0.1:4000/assets/design-D5.js', initiatorType: 'link' },
+    { name: 'http://127.0.0.1:4000/favicon.ico', initiatorType: 'other' },
+    { name: 'http://127.0.0.1:4000/assets/worker-B8.js', initiatorType: 'other' },
+  ];
+  it('leaves out the browser\'s own favicon request when the page declares no icon', () => {
+    expect(warmStartBuildFiles(firefoxWarmStart, page, false)).toEqual(['/assets/startup-B3.js', '/assets/design-D5.js', '/assets/worker-B8.js']);
+  });
+  it('keeps /favicon.ico when the page links an icon: then the page loads it and the build must ship it', () => {
+    expect(warmStartBuildFiles(firefoxWarmStart, page, true)).toContain('/favicon.ico');
+  });
+  it('leaves out other origins, pages, the worker script and the backend; counts a file once', () => {
+    expect(warmStartBuildFiles([
+      { name: 'https://cdn.example.com/x.js', initiatorType: 'script' },
+      { name: 'http://127.0.0.1:4000/sw.js', initiatorType: 'other' },
+      { name: 'http://127.0.0.1:4000/e2e/harness/startup.html', initiatorType: 'navigation' },
+      { name: 'http://127.0.0.1:4000/api/health', initiatorType: 'fetch' },
+      { name: 'http://127.0.0.1:4000/api', initiatorType: 'fetch' },
+      { name: 'http://127.0.0.1:4000/assets/a.js', initiatorType: 'script' },
+      { name: 'http://127.0.0.1:4000/assets/a.js', initiatorType: 'link' },
+      { name: 'http://127.0.0.1:4000/assets/sqlite3-k2.wasm', initiatorType: 'fetch' },
+    ], page, false)).toEqual(['/assets/a.js', '/assets/sqlite3-k2.wasm']);
   });
 });
