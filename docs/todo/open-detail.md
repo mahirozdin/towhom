@@ -100,3 +100,15 @@
 ## P12.31
 
 - [x] **P12.31 — Keep provider autosave on after a lost attachment upload response.** `apps/client/src/composer/autosave.ts:127`: the upload commits revision 3 but the response is lost, the catch returns revision 2, and the next edit gets a 409 that disables provider autosave with no other editor involved; re-read the draft revision before declaring a conflict, with a test. Kaynak: P12 faz review.
+
+## P12.32
+
+- [x] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** `apps/client/src/composer/autosave.ts:109`: the upload commits revision 3, the connection is still down for the recovery GET, autosave returns revision 2, and after reconnecting the next PATCH gets a 409 that disables provider autosave with no other editor involved; retry the read before the next save instead of forgetting the upload, with a test. Kaynak: P12 faz review.
+
+## P12.33
+
+- [x] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** `backend/crates/server-api/src/http.rs:128`: 50 inline parts of 256 KiB decoded data whose base64 is half `/` become `\/` under an escaping encoder and exceed the 23.2 MiB cap (400 malformed JSON before validation); size the cap for that worst case, with a test. Kaynak: P12 faz review.
+
+## P12.34
+
+- [x] **P12.34 — Continue autosave from the revision a lost upload committed.** `apps/client/src/composer/autosave.ts:111`: the upload commits revision 3, the response is lost, the recovery read sees revision 3 but autosave keeps revision 2, so the next edit gets a 409 and provider autosave stops for the session; adopt the read revision when it is the upload's own, with a test. Kaynak: P12 faz review.
