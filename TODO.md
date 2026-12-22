@@ -390,69 +390,7 @@ P11 surfaces Important and boxes.
 
 ## P12 — Product UX: compose, settings, onboarding
 
-- **ID:** P12
-- **Durum:** DONE
-- **Bağımlılık:** P11, P10
-- **Amaç:** Writing, settings, accessibility and onboarding complete the six-surface journeys.
-- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
-
-### Alt işler
-- [x] **P12.01 — Composer (UX-04), plain composer with To/Cc/Bcc.** Reply / Reply all / Forward, signature, provider draft autosave, offline pending send, Bcc end to end; threading headers, attachments, rich text and From aliases split into P12.18–P12.21. Record: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1201).
-- [x] **P12.02 — Compose safety and Undo Send.**
-- [x] **P12.03 — Palette, shortcuts, gestures (UX-06).**
-- [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).**
-- [x] **P12.05 — Settings (UX-12), slice 1 ([ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md)).**
-- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).**
-- [x] **P12.07 — Device security ([ADR-0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md)).**
-- [x] **P12.08 — Accessibility and Turkish.**
-- [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).**
-- [x] **P12.10 — Schedule send in the composer, reminders in the app shell, reminder push.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings with the production sources, the local store opened per ADR-0022, and every delivered section covered by component and axe tests. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1213).
-- [x] **P12.12 — Other preset: autodiscovery + manual settings.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.14 — Android journey in `verify:smoke mobile` (ADR-0023).** Optional mode: debug-only WebView-debuggable Capacitor build, backend over `adb reverse`, the P12.09 journeys in the app's WebView; FAIL with the reason when no device; never a merge gate. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P12.15 — Reset the swipe flag on pointer down.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
-- [x] **P12.16 — Guard delayed sign-out against a newer session.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.17 — Narrow the P12.06 step text to its delivered scope.** The P12.06 step list in `TODO.md:569` still names "Other IMAP/JMAP with autodiscovery" while the box is `[x]`; reword it to the delivered steps and point the Other part at P12.12 and ADR-0021. Kaynak: P12 faz review.
-- [x] **P12.18 — Threading headers in replies.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1218).
-- [x] **P12.19 — Composer attachments.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1219).
-- [x] **P12.20 — Rich text composer (ADR-0004, Lexical).** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1220).
-- [x] **P12.21 — From aliases (owner decision KR39).** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
-- [x] **P12.22 — Ignore a stale autodiscovery response after the address changed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1222).
-- [x] **P12.23 — Revoke sessions on every repeat account-deletion request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1223).
-- [x] **P12.24 — Keep Bcc recipients when an agent updates a draft.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.25 — Keep the provider revision after a failed attachment upload.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1225).
-- [x] **P12.26 — Show and allow removing kept original attachments on a reopened forward draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1226).
-- [x] **P12.27 — Align the draft body cap with the inline-image limits.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1227).
-- [x] **P12.28 — Make the draft body cap tolerate JSON escaping of in-limit content.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1228).
-- [x] **P12.29 — Update the REST transport summary's draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1229).
-- [x] **P12.30 — Stop a conflict during the first attachment upload from overwriting a newer draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1230).
-- [x] **P12.31 — Keep provider autosave on after a lost attachment upload response.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1231).
-- [x] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1232).
-- [x] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1233).
-- [x] **P12.34 — Continue autosave from the revision a lost upload committed.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1234).
-- [x] **P12.35 — Keep the unresolved flag when the resume retry fails with an ApiError.** `apps/client/src/composer/autosave.ts:177`: a lost upload moved the draft R1 to R2, the retry gets a 503/429/5xx, `reached` drops `unresolved`, and the next autosave updates R1 against R2 (409, provider autosave stops); keep `unresolved: true` on any non-conflict end of the pending branch, with a test. Kaynak: P12 faz review.
-- [x] **P12.36 — Replay the lost upload when its file was removed before the resume.** `apps/client/src/composer/autosave.ts:164`: the upload of X committed (R1 to R2) with an unresolved answer, the user removes X, the resume finds nothing to replay and updates R1 against R2 (409 reported as another editor's conflict); settle the committed upload or adopt R2 when the draft moved because of it, with a test. Kaynak: P12 faz review.
-- [x] **P12.37 — Keep a lost upload unresolved when the immediate retry gets an API error.** `apps/client/src/composer/autosave.ts`: the upload committed, its answer was lost and the same-key retry returns 503, so the recovery read is skipped, `unresolved` is lost and the next save stops on a 409. Kaynak: P12 faz review.
-
-### Kabul kriterleri
-- Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
-- UX-04/06/09/12 met (UX-12 per [ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md): also needs P10.13, P12.11, P12.13, P14.06); axe has no serious violation.
-
-### Doğrulama
-```bash
-pnpm --filter client test -- src/composer
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`apps/client/src/{composer,features}`.
-
-### Riskler
-Composer latency with huge quotes.
-
-### Handoff
-P13 adds AI; P16 packages.
+- **Durum:** DONE · 37 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p12)
 
 ## P13 — AI: context, gateway, features, injection defense
 
