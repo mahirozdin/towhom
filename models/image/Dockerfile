@@ -12,14 +12,20 @@ FROM python:3.13-slim-bookworm AS fetch
 ARG MODEL_ID
 COPY tools/model-fetch/model_fetch.py /opt/model-fetch/model_fetch.py
 COPY models/registry/${MODEL_ID}/ /opt/towhom/models/registry/${MODEL_ID}/
-RUN python3 -I /opt/model-fetch/model_fetch.py /opt/towhom/models/registry/${MODEL_ID} /models/${MODEL_ID}
+# The cache mount keeps the 1.1 GB of downloads (and unfinished ones) outside the image: a rebuild of this layer copies
+# them after checking the pins again instead of downloading for minutes (P17.26). Builds
+# that run at once share the mount; model_fetch.py locks each file in it.
+RUN --mount=type=cache,id=towhom-model-fetch,target=/var/cache/model-fetch \
+    python3 -I /opt/model-fetch/model_fetch.py --cache /var/cache/model-fetch \
+      /opt/towhom/models/registry/${MODEL_ID} /models/${MODEL_ID}
 
-FROM rust:1.100.1-slim-bookworm AS build
+# The same pinned bases as infra/images/backend.Dockerfile: one download serves both images.
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 WORKDIR /src
 COPY backend/ /src/backend/
 RUN cargo build --locked --release --manifest-path backend/Cargo.toml -p decision-engine --bin decision-model-verify
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG MODEL_ID
 ENV TOWHOM_MODEL_ENTRY=/opt/towhom/models/registry/${MODEL_ID} TOWHOM_MODEL_DIR=/models/${MODEL_ID}
 COPY --from=build /src/backend/target/release/decision-model-verify /usr/local/bin/decision-model-verify

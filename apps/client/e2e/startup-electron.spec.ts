@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { benchTurn } from './bench-turn';
 import { percentile } from './perf-gate';
 import { buildHarness, launchShell, shellEnv, virtualDisplay } from './electron-support';
 import {
@@ -56,7 +57,7 @@ async function settledMb(a: ElectronApplication, win: Page): Promise<{ mb: numbe
 
 test('electron: warm start to the cached inbox and process-tree memory, idle and with a thread + composer', async () => {
   const info = test.info();
-  test.setTimeout(1_200_000);
+  test.setTimeout(2_400_000);
   work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-startup-'));
   x = await virtualDisplay();
   const dist = join(work, 'dist');
@@ -86,6 +87,7 @@ test('electron: warm start to the cached inbox and process-tree memory, idle and
     electron = String(await (app as unknown as ElectronApplication).evaluate(() => process.versions.electron));
     await close();
   }
+  await benchTurn(); // P17.26: seeded beside the other surfaces, measured alone
 
   const measure = async (): Promise<StartupRun> => {
     const warm: number[] = [];

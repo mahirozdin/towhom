@@ -19,7 +19,12 @@
 //     autosave continues from there (P12.34). Another editor's save is a `conflict` and never written over; a held
 //     draft reports `held` (P12.31). When the retry gets no answer either, the revision before the upload is kept
 //     and a draft that moved, or a read that fails, leaves the result `unresolved`: the caller passes it back and
-//     the next save reads the draft and retries the upload by its key before writing anything (P12.32, P12.34).
+//     the next save reads the draft and retries the upload by its key before writing anything (P12.32, P12.34);
+//     it stays `unresolved` while that attempt ends in anything but a save, a conflict or a held draft (P12.35).
+//     The result also names the `lost` file: the next save replays exactly that upload first, so a file the user
+//     removed (or put others before) meanwhile is still settled, and the save that follows drops it (P12.36). It
+//     carries the parts the provider draft held before that upload (`beside`), so the answer's parts are told apart
+//     whatever the user changed in the list, and nothing already there is uploaded again (P12 review r1).
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -34,6 +39,12 @@ export const AUTOSAVE_DELAY_MS = 2000;
 
 export type AutosaveOutcome = 'saved' | 'offline' | 'conflict' | 'held' | 'failed';
 
+/** P12.36: a file whose upload has no answer yet, with what the provider draft held before it. */
+export interface LostUpload extends DraftAttachment {
+  /** P12 review r1: the parts (forwarded originals too) at the result's revision, in the provider draft's order. */
+  beside: DraftAttachment[];
+}
+
 export interface AutosaveResult {
   outcome: AutosaveOutcome;
   /** The provider draft revision this composer knows after the attempt (null = none yet). */
@@ -41,10 +52,16 @@ export interface AutosaveResult {
   /** P12.19: after a save, the draft's attachments with where the provider draft holds them. */
   attachments?: DraftAttachment[];
   /**
-   * P12.32, P12.34: an upload's answer was lost and could not be settled (the draft moved, or the read failed). Pass it
-   * back as `AutosaveOptions.unresolved`: the next save reads the draft and retries the upload by its key first.
+   * P12.32, P12.34: an upload's answer was lost and could not be settled (the draft moved, or the read or the next
+   * save's retry failed, P12.35). Pass it back as `AutosaveOptions.unresolved`: the next save reads the
+   * draft and retries the upload by its key first.
    */
   unresolved?: true;
+  /**
+   * P12.36: the file whose upload is unresolved. Pass it back as `AutosaveOptions.lost`: its upload is replayed even
+   * when the user removed the file from the draft meanwhile.
+   */
+  lost?: LostUpload;
 }
 
 export interface AutosaveOptions {
@@ -55,6 +72,8 @@ export interface AutosaveOptions {
   newKey?: () => string;
   /** P12.32: the previous attempt left a lost upload unresolved (`AutosaveResult.unresolved`). */
   unresolved?: boolean;
+  /** P12.36: the file of that upload (`AutosaveResult.lost`). */
+  lost?: LostUpload | undefined;
 }
 
 /** P12.20: plain or rich content (composer/content.ts). */
@@ -87,7 +106,9 @@ export async function autosaveProviderDraft(
   o: AutosaveOptions = {},
 ): Promise<AutosaveResult> {
   const pending = o.unresolved === true && revision !== null;
-  if (!isOnline(o)) return { outcome: 'offline', revision, ...(pending ? { unresolved: true as const } : {}) };
+  // What a result says while the lost upload it was given is not settled yet.
+  const open = { unresolved: true as const, ...(o.lost ? { lost: o.lost } : {}) };
+  if (!isOnline(o)) return { outcome: 'offline', revision, ...(pending ? open : {}) };
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const key = () => `autosave-${draft.draftId}-${(o.newKey ?? (() => crypto.randomUUID()))()}`;
   // P12.34: an upload's Idempotency-Key names the request (draft, file, base revision), so its retry is the same
@@ -98,13 +119,14 @@ export async function autosaveProviderDraft(
   // The files the new copy does not hold yet are streamed in after the save (P12.19).
   const saved = async (base: number | null, d: Draft, src: DraftInput = draft): Promise<AutosaveResult> => {
     reached = { outcome: 'failed', revision: d.revision };
-    let uploading = false;
+    // The file whose upload has no answer yet.
+    let uploading: DraftAttachment | null = null;
+    let beside: DraftAttachment[] = [];
     let parts: Awaited<ReturnType<typeof uploadMissing>>;
     try {
       parts = await uploadMissing(
         {
           addDraftAttachment: async (x) => {
-            uploading = true;
             if (!api.addDraftAttachment) throw new Error('no upload');
             try {
               return await api.addDraftAttachment(x);
@@ -117,9 +139,15 @@ export async function autosaveProviderDraft(
           },
         },
         src, base, d, {
-          ...org, key: uploadKey,
+          ...org,
+          key: (a, at) => {
+            uploading = a;
+            return uploadKey(a, at);
+          },
           reached: (r) => {
-            uploading = false;
+            uploading = null;
+            const at = new Map((r.attachments ?? []).map((a) => [a.key, a] as const));
+            beside = r.held.flatMap((k) => at.get(k) ?? []);
             reached = { outcome: 'failed', revision: r.revision, ...(r.attachments ? { attachments: r.attachments } : {}) };
           },
         },
@@ -129,17 +157,19 @@ export async function autosaveProviderDraft(
       // told apart from here (getDraft carries no content), so the revision before the upload is kept and a draft
       // that moved is left `unresolved`: the next save retries the upload by its key before it writes (P12.34), and
       // only a send holding the draft is reported now.
-      if (uploading && !(e instanceof ApiError)) {
+      const file = uploading as DraftAttachment | null;
+      if (file && !(e instanceof ApiError)) {
+        const lost: LostUpload = { ...file, beside };
         let now: Draft;
         try {
           now = await api.getDraft({ ...org, draftId: draft.draftId });
         } catch {
           // P12.32: the connection is still down; the next save reads again first.
-          reached = { ...reached, unresolved: true };
+          reached = { ...reached, unresolved: true, lost };
           throw e;
         }
         if (now.held) reached = { ...reached, outcome: 'held' };
-        else if (now.revision !== reached.revision) reached = { ...reached, unresolved: true };
+        else if (now.revision !== reached.revision) reached = { ...reached, unresolved: true, lost };
       }
       throw e;
     }
@@ -158,23 +188,38 @@ export async function autosaveProviderDraft(
     try {
       now = await api.getDraft({ ...org, draftId: draft.draftId });
     } catch {
-      return { outcome: 'failed', revision, unresolved: true };
+      return { outcome: 'failed', revision, ...open };
     }
     if (now.held) return { outcome: 'held', revision };
     if (now.revision !== revision) {
       // P12.34: the draft moved. The uploads are retried from `revision` by their keys first: the backend answers the
       // one that committed from its own revision, so the save continues from there; another editor's save is a
       // conflict and is never written over.
+      // P12.36: only the lost file is replayed, after the parts the provider draft held at `revision` (P12 review r1:
+      // as they were then, forwarded originals included): the draft's list may have changed since (a file removed,
+      // another put before it), and the update below brings the provider draft up to it.
+      const { lost } = o;
+      const replay: DraftInput = lost
+        ? { ...draft, attachments: [...lost.beside.filter((a) => a.original !== undefined || a.part?.revision === revision), lost] }
+        : draft;
+      // The draft's own files with where the provider draft holds them; a removed file is not among them.
+      const own = (placed: DraftAttachment[] | undefined): { attachments?: DraftAttachment[] } => {
+        if (!placed || !draft.attachments) return {};
+        const at = new Map(placed.map((a) => [a.key, a] as const));
+        return { attachments: draft.attachments.map((a) => at.get(a.key) ?? a) };
+      };
       try {
-        const resumed = await saved(revision, heldCopy(draft, revision));
-        const src: DraftInput = resumed.attachments ? { ...draft, attachments: resumed.attachments } : draft;
-        return await update(resumed.revision ?? revision, src);
+        const resumed = await saved(revision, heldCopy(replay, revision), replay);
+        return await update(resumed.revision ?? revision, { ...draft, ...own(resumed.attachments) });
       } catch (e) {
         if (conflict(e)) {
           const again = await api.getDraft({ ...org, draftId: draft.draftId }).catch(() => null);
           return { outcome: again?.held ? 'held' : 'conflict', revision: reached.revision };
         }
-        return reached;
+        // P12.35: any other error (429, 5xx, no answer) settles nothing: the next save retries by the key again.
+        // P12.36: the lost file stays named until its upload is settled (the revision moved past it).
+        const still = reached.revision === revision ? open : { unresolved: true as const };
+        return { ...(reached.outcome === 'failed' ? still : {}), ...reached, ...own(reached.attachments) };
       }
     }
   }

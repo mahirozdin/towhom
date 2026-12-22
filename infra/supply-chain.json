@@ -118,6 +118,11 @@
         "id": "GHSA-xm6h-2993-3ch9",
         "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
         "until": "2027-01-09"
+      },
+      {
+        "id": "GHSA-rwwr-mcmf-whxp",
+        "reason": "npm plist 3.1.1, dev-only via @capacitor/cli 9.1.1 (native-run, xcode > simple-plist; all require plist ^3, also in @capacitor/cli 9.2.0). The advisory is in parseBinary, the binary property-list parser first shipped in plist 5.0.0; 3.1.1 has only the XML parser, so the vulnerable code is not installed, and the fix (5.0.1) is an ESM-only major outside the required range. Nothing from it ships in the client or the mobile binaries. Review: remove when plist leaves the lockfile or reaches 5.0.1; never keep it for plist 5.0.0.",
+        "until": "2027-03-22"
       }
     ]
   },

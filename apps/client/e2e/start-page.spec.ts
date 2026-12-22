@@ -2,7 +2,8 @@
 // verify:smoke (P4.05): a real browser opens the start page served by Vite and waits for the backend check.
 // SMOKE_EXPECT_BACKEND (default ok) is the state the run expects; infra/smoke/run.sh also runs it with the
 // backend stopped and requires the default run to FAIL there, so the smoke cannot pass without a backend.
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './network-change';
 
 const expected = process.env.SMOKE_EXPECT_BACKEND ?? 'ok';
 

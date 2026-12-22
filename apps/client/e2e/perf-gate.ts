@@ -211,9 +211,9 @@ export function warmStartWorkerGap(sw: string, controlled: readonly boolean[]): 
 
 /** What one warm start loaded: same-origin build files (not the page, the worker script or the backend), and hits. */
 export interface AppShellCacheProbe {
-  /** Build files the page loaded. */
+  /** Build files the warm start loaded. */
   readonly files: number;
-  /** Of those, the files the app-shell cache (`towhom-shell-<version>`) holds, the cache the worker answers them from. */
+  /** Of those, the files answered from the app-shell cache (`towhom-shell-<version>`; `warmStartCacheProbe`). */
   readonly hits: number;
 }
 
@@ -243,9 +243,21 @@ export function warmStartBuildFiles(entries: readonly LoadedResource[], pageUrl:
 }
 
 /**
+ * P17.24 — which build files of one warm start the worker answered from the app-shell cache. The cache holding a file is
+ * not enough: a worker that forwards the request leaves it there too. `network` is what the server was asked for during
+ * this warm start; it serves the build `no-store` there (startup-support.ts `startBroadbandServer`), so a forwarded file
+ * cannot hide in the HTTP cache. A hit is held by the cache and was not asked for; a file only the server saw (loaded by
+ * the store Worker, outside the page's timeline) is a loaded file and a miss.
+ */
+export function warmStartCacheProbe(loaded: readonly string[], held: readonly string[], network: readonly string[]): AppShellCacheProbe {
+  const files = [...new Set([...loaded, ...network])];
+  return { files: files.length, hits: files.filter((f) => held.includes(f) && !network.includes(f)).length };
+}
+
+/**
  * P17.22 — a worker that registered and controls the tab still serves nothing when its precache manifest is missing or
  * empty (appShellWorker.ts installs no handler): the build files then come from the network or the HTTP cache, a
- * different start. Each measured warm start must have loaded build files and found every one in the app-shell cache.
+ * different start. Each measured warm start must have loaded build files, every one answered from the app-shell cache.
  * One probe per measured warm start. Null = ok.
  */
 export function warmStartCacheGap(probes: readonly AppShellCacheProbe[]): string | null {

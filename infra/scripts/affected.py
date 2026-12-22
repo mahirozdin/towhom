@@ -5,6 +5,7 @@ only what a change touches; the full suite runs in the nightly layer).
 
   python3 infra/scripts/affected.py --since <sha>      # shell assignments for verify.sh (eval)
   python3 infra/scripts/affected.py --since <sha> --json
+                                                      # and smoke.sh --since (AFF_SMOKE, P17.26)
   python3 infra/scripts/affected.py --suite tests/load/api.rs   # "<package dir>\t<test name>" (verify.sh task)
 
 Changed files = `git diff --name-only <sha>...HEAD` + uncommitted + untracked. Every path must map to a known
@@ -40,11 +41,38 @@ CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps
 SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine', 'backend/bin/worker'),
               'tests/chaos/': ('backend/bin/api',), 'tests/drill/': ('backend/bin/api',)}
 
+# P17.26: the scenarios of verify:smoke (infra/smoke/run.sh), in its order: `app` = the default Playwright run and the
+# backend-down proof, `corpus` = reader corpus gate, `surfaces` = UX e2e, `bench` = performance and start-up benches,
+# `selfhost` = fresh self-host e2e with its image builds.
+SMOKE_ORDER = ['app', 'corpus', 'surfaces', 'bench', 'selfhost']
+# First match wins; a path no line matches runs every scenario.
+SMOKE_RULES = [(re.compile(p), set(s.split())) for p, s in [
+    (r'\.md$|^docs/|^\.github/|^\.claude/|^spikes/|^(\.gitignore|\.gitattributes|\.env\.example|LICENSE|NOTICE)$', ''),
+    (r'^infra/scripts/(smoke\.sh|webkit_host\.sh)$', 'app corpus surfaces bench selfhost'),
+    (r'^infra/(scripts|observability|perf|deployment|dev|release)/|^infra/supply-chain\.json$|^infra/smoke/mobile\.sh$', ''),
+    (r'^infra/(compose|images)/|^models/|^tools/model-fetch/|^\.dockerignore$', 'selfhost'),
+    (r'^tools/|^tests/(load|chaos|drill|security|injection-suite)/', ''),
+    (r'^backend/(crates|bin)/[^/]+/(tests|fuzz|benches)/', ''),
+    (r'^backend/', 'app selfhost'),
+    (r'^apps/shell-capacitor/|^apps/client/tests/|^apps/client/src/.*\.test\.[cm]?[jt]sx?$', ''),
+    (r'^apps/client/(e2e/.*-android\.spec\.ts|e2e/android-support\.ts|playwright\.mobile\.config\.ts)$', ''),
+    (r'^apps/client/(e2e/selfhost\.spec\.ts|playwright\.selfhost\.config\.ts)$', 'selfhost'),
+    (r'^apps/client/(e2e/html-corpus(-electron)?\.spec\.ts|e2e/corpus-support\.ts|playwright\.corpus\.config\.ts)$', 'corpus'),
+    (r'^apps/client/(e2e/(perf|startup)(-electron)?\.spec\.ts|e2e/(perf|startup)-(support\.ts|baseline\.json)|e2e/bench-turn\.ts'
+     r'|e2e/harness/(perf|startup)\.(tsx|html)|playwright\.(perf|startup)\.config\.ts)$', 'bench'),
+    (r'^apps/client/playwright\.surfaces\.config\.ts$', 'surfaces'),
+    (r'^apps/client/playwright\.config\.ts$', 'app'),
+]]
+
+
+def smoke_scope(path):
+    return next((s for rule, s in SMOKE_RULES if rule.search(path)), set(SMOKE_ORDER))
+
 
 def new_scope():
     return {'full': False, 'reason': '', 'files': 0, 'gates': set(ALWAYS), 'rust': set(), 'rust_all': False,
             'client': False, 'client_tests': 'none', 'client_build': False, 'license': False, 'shells': set(),
-            'tools': set()}
+            'tools': set(), 'smoke': set()}
 
 
 def full(scope, reason):
@@ -58,6 +86,7 @@ def classify(files, crate_dirs):
     s = new_scope()
     s['files'] = len(files)
     for f in files:
+        s['smoke'] |= smoke_scope(f)
         if f in FULL_FILES:
             full(s, f)
             continue
@@ -290,6 +319,7 @@ def to_shell(s, since):
         'AFF_CLIENT_TESTS': s['client_tests'], 'AFF_CLIENT_BUILD': '1' if s['client_build'] else '0',
         'AFF_LICENSE': '1' if s['license'] else '0', 'AFF_SHELLS': ' '.join(sorted(s['shells'])),
         'AFF_TOOLS': ' '.join(sorted(s['tools'])),
+        'AFF_SMOKE': ' '.join(n for n in SMOKE_ORDER if s['full'] or n in s['smoke']),
     }
     return '\n'.join(f"{k}='{v.replace(chr(39), '')}'" for k, v in vals.items())
 

@@ -1,23 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Fetch a decision-model artifact at its pinned revision and keep only files that match their pins (P9.02).
 
-    python3 model_fetch.py <registry entry dir> <destination dir> [--base-url https://huggingface.co]
+    python3 model_fetch.py <registry entry dir> <destination dir> [--cache <dir>] [--base-url https://huggingface.co]
     python3 model_fetch.py --list <registry entry dir>
 
 Reads `<entry>/manifest.json` (schema `towhom-model-artifact/1`, see models/registry/README.md) and downloads
 every pinned file from `<base>/<repo>/resolve/<revision>/<path>` into the destination. A file whose size or
 SHA-256 differs from the pin is deleted and the run fails (exit 1); an already present file that matches is kept.
-A path that leaves the destination, a missing pin or a non-commit revision is refused before any request (exit 2).
+A download that breaks off is continued where it stopped; `--cache` keeps the files (named by their SHA-256, checked on
+every use) and unfinished downloads for the next run; runs that share it take turns per file (`<sha256>.lock`). A path that leaves the destination, a missing pin or a non-commit revision is refused before any request (exit 2).
 The runtime checks the same pins again at load (`decision_engine::ModelArtifact::load`). Standard library only.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
+import shutil
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -25,6 +32,7 @@ SCHEMA = 'towhom-model-artifact/1'
 HEX40 = re.compile(r'^[0-9a-f]{40}$')
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 CHUNK = 1 << 20
+TRIES = 5
 
 
 class ManifestError(Exception):
@@ -82,9 +90,79 @@ def url_of(base, m, rel):
     return f'{base.rstrip("/")}/{m["source"]["repo"]}/resolve/{m["source"]["revision"]}/{rel}'
 
 
-def fetch(entry, dest, base):
+def download(url, part, pin, wait):
+    """Download `url` into `part`, continuing after what it already holds; None, or the reason it is still not whole.
+    A connection that fails or ends early is retried from there (TRIES in all); a refused request is not."""
+    reason = None
+    for attempt in range(TRIES):
+        if attempt:
+            time.sleep(attempt * wait)
+        have = part.stat().st_size if part.exists() else 0
+        if have >= pin['size']:  # leftover of another run: its digest decides
+            return None
+        headers = {'User-Agent': 'towhom-model-fetch'}
+        if have:
+            headers['Range'] = f'bytes={have}-'
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as resp:
+                # a server that ignores the range answers 200 with the whole file
+                with open(part, 'ab' if have and resp.status == 206 else 'wb') as out:
+                    for chunk in iter(lambda: resp.read(CHUNK), b''):
+                        out.write(chunk)
+        except urllib.error.HTTPError as e:
+            reason = f'download failed: {e}'
+            if e.code < 500:
+                break
+            continue
+        except (OSError, http.client.HTTPException) as e:  # URLError is an OSError
+            reason = f'download failed: {e}'
+            continue
+        got = part.stat().st_size
+        if got >= pin['size']:
+            return None
+        reason = f'size {got} != pinned {pin["size"]}'
+    return reason
+
+
+@contextlib.contextmanager
+def file_lock(path):
+    """Hold `path` alone among all processes and containers on this host; it ends with the process that holds it."""
+    with open(path, 'w') as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def place(url, pin, target, cache, wait):
+    """Put one pinned file at `target`, through `cache` when there is one; None, or the reason it could not."""
+    kept = cache / pin['sha256'] if cache else target
+    part = kept.with_name(kept.name + '.part')
+    if not cache or not kept.exists() or matches(kept, pin):
+        reason = download(url, part, pin, wait)
+        if reason:
+            if not cache:
+                part.unlink(missing_ok=True)
+            return reason
+        reason = matches(part, pin)
+        if reason:
+            part.unlink(missing_ok=True)
+            kept.unlink(missing_ok=True)
+            return reason
+        os.replace(part, kept)
+    if cache:
+        copy = target.with_name(target.name + '.part')
+        shutil.copyfile(kept, copy)
+        os.replace(copy, target)
+    return None
+
+
+def fetch(entry, dest, base, cache=None, wait=2.0):
+    """Put every pinned file into `dest`. With `cache` the downloads are kept there, one file per SHA-256, and copied
+    from it; an unfinished download stays there too, so the next run continues it."""
     m = load_manifest(entry)
     dest = Path(dest)
+    if cache:
+        cache = Path(cache)
+        cache.mkdir(parents=True, exist_ok=True)
     failures = []
     for pin in m['files']:
         rel = pin['path']
@@ -93,23 +171,12 @@ def fetch(entry, dest, base):
             print(f'ok (present) {rel}')
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_name(target.name + '.part')
-        try:
-            req = urllib.request.Request(url_of(base, m, rel), headers={'User-Agent': 'towhom-model-fetch'})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(part, 'wb') as out:
-                for chunk in iter(lambda: resp.read(CHUNK), b''):
-                    out.write(chunk)
-        except OSError as e:  # URLError / HTTPError are OSError
-            part.unlink(missing_ok=True)
-            failures.append(f'{rel}: download failed: {e}')
-            continue
-        reason = matches(part, pin)
+        # another run on the same cache (a parallel image build) downloads the same files: wait for it, then look
+        with file_lock(cache / (pin['sha256'] + '.lock')) if cache else contextlib.nullcontext():
+            reason = place(url_of(base, m, rel), pin, target, cache, wait)
         if reason:
-            part.unlink(missing_ok=True)
-            target.unlink(missing_ok=True)
             failures.append(f'{rel}: {reason}')
             continue
-        os.replace(part, target)
         print(f'ok {rel} {pin["sha256"]}')
     for f in failures:
         print(f'model-fetch: {f}', file=sys.stderr)
@@ -120,6 +187,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--list', action='store_true', help='print url, size and sha256 of every pin and exit')
     ap.add_argument('--base-url', default='https://huggingface.co')
+    ap.add_argument('--cache', help='directory that keeps the downloads between runs')
+    ap.add_argument('--retry-wait', type=float, default=2.0, metavar='S', help='seconds before the first retry, more before each next one')
     ap.add_argument('entry')
     ap.add_argument('dest', nargs='?')
     a = ap.parse_args(argv)
@@ -131,7 +200,7 @@ def main(argv=None):
             return 0
         if not a.dest:
             ap.error('destination directory required')
-        return fetch(a.entry, a.dest, a.base_url)
+        return fetch(a.entry, a.dest, a.base_url, a.cache, a.retry_wait)
     except (ManifestError, json.JSONDecodeError, OSError) as e:
         print(f'model-fetch: {e}', file=sys.stderr)
         return 2

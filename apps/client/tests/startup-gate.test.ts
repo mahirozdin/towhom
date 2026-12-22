@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STARTUP_BUDGET, STARTUP_METRICS, STARTUP_SURFACES, STARTUP_UNIT, judgeStartup, needsSecondRun, secondOpinion, startupMetricsOf, stats,
-  warmStartBuildFiles, warmStartCacheGap, warmStartWorkerGap,
+  warmStartBuildFiles, warmStartCacheGap, warmStartCacheProbe, warmStartWorkerGap,
 } from '../e2e/perf-gate';
 
 const GATE = { enforceBudget: false, requireBaseline: true };
@@ -129,6 +129,33 @@ describe('warmStartCacheGap: the web warm start requires app-shell cache hits', 
   });
   it('fails a run without measured warm starts', () => {
     expect(warmStartCacheGap([])).toBe('no warm start measured');
+  });
+});
+
+// P17.24 — Cache Storage holding a file does not show the worker answered from it: a worker that forwards the request
+// leaves the file in the cache all the same. The warm start's server lets no HTTP cache keep a build file, so a forwarded
+// one reaches it: a hit is a file the app-shell cache holds and the server was not asked for.
+describe('warmStartCacheProbe: a hit was answered from the app-shell cache, not only held by it', () => {
+  const loaded = ['/assets/startup-B3.js', '/assets/design-D5.js'];
+  it('counts the files the cache holds and the server never saw', () => {
+    expect(warmStartCacheProbe(loaded, loaded, [])).toEqual({ files: 2, hits: 2 });
+  });
+  it('a worker that forwards every request has no hit, although the cache holds every file', () => {
+    const probe = warmStartCacheProbe(loaded, loaded, loaded);
+    expect(probe).toEqual({ files: 2, hits: 0 });
+    expect(warmStartCacheGap([probe])).toBe('app-shell cache missed build files in 1/1 warm starts (0/2 hits)');
+  });
+  it('a single forwarded file is a miss, however often the server was asked for it', () => {
+    expect(warmStartCacheProbe(loaded, loaded, ['/assets/design-D5.js', '/assets/design-D5.js'])).toEqual({ files: 2, hits: 1 });
+  });
+  it('a file the cache does not hold is a miss even when the server was not asked for it', () => {
+    expect(warmStartCacheProbe(loaded, ['/assets/startup-B3.js'], [])).toEqual({ files: 2, hits: 1 });
+  });
+  it('a build file only the server saw (loaded by the store Worker, not in the page timeline) counts as a miss', () => {
+    expect(warmStartCacheProbe(loaded, [...loaded, '/assets/sqlite3-k2.wasm'], ['/assets/sqlite3-k2.wasm'])).toEqual({ files: 3, hits: 2 });
+  });
+  it('a start that loaded nothing has no file and no hit', () => {
+    expect(warmStartCacheProbe([], loaded, [])).toEqual({ files: 0, hits: 0 });
   });
 });
 

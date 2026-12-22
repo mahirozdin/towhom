@@ -10,7 +10,8 @@
 //     still in Important and, carrying `reply_expected` too, still in Awaiting Reply;
 //   * Possibly missed lists scored needs-review mail of the last 7 days, 14 days on request;
 //   * a failed correction changes nothing and says so; Turkish texts; no provider action is queued (I-07).
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './network-change';
 
 const HARNESS = '/e2e/harness/action-views.html';
 

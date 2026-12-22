@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from functools import partial
 from pathlib import Path
@@ -31,12 +32,47 @@ FILES = {
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """Serves files with byte ranges, as Hugging Face does. `log` holds (path, Range) of every request; the first
+    `cuts` answers end after half of their body (a download that dies on the way)."""
+
+    log: list = []
+    cuts = 0
+    pause = 0.0  # seconds between the halves of a body
+
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        rng = self.headers.get('Range')
+        Quiet.log.append((self.path.rsplit('/', 1)[-1], rng))
+        try:
+            data = Path(self.translate_path(self.path)).read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+        start = int(rng.removeprefix('bytes=').rstrip('-')) if rng else 0
+        self.send_response(206 if rng else 200)
+        if rng:
+            self.send_header('Content-Range', f'bytes {start}-{len(data) - 1}/{len(data)}')
+        body = data[start:]
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if Quiet.cuts > 0:
+            Quiet.cuts -= 1
+            body = body[:len(body) // 2]
+            self.close_connection = True
+        if Quiet.pause:
+            half = len(body) // 2
+            self.wfile.write(body[:half])
+            self.wfile.flush()
+            time.sleep(Quiet.pause)
+            body = body[half:]
+        self.wfile.write(body)
 
 
 class ModelFetchTest(unittest.TestCase):
     def setUp(self):
+        Quiet.log, Quiet.cuts, Quiet.pause = [], 0, 0.0
         self.tmp = Path(tempfile.mkdtemp(prefix='model-fetch-'))
         served = self.tmp / 'served' / 'example' / 'fixture' / 'resolve' / REV
         for rel, data in FILES.items():
@@ -68,9 +104,73 @@ class ModelFetchTest(unittest.TestCase):
             'source': {'kind': 'huggingface', 'repo': 'example/fixture', 'revision': REV},
             'files': files}))
 
-    def run_tool(self):
+    def run_tool(self, *extra):
         return subprocess.run([sys.executable, '-I', str(SCRIPT), str(self.entry), str(self.dest),
-                               '--base-url', self.base], capture_output=True, text=True, timeout=60)
+                               '--base-url', self.base, '--retry-wait', '0', *extra], capture_output=True, text=True, timeout=60)
+
+    def test_a_cache_serves_the_next_run_without_a_request(self):
+        # P17.26: the image build keeps the 1.1 GB of weights in a BuildKit cache mount, outside the image layers
+        cache = self.tmp / 'cache'
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(Quiet.log), len(FILES))
+        subprocess.run(['rm', '-rf', str(self.dest)], check=True)
+        Quiet.log = []
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Quiet.log, [])
+        # only the pinned files, whatever else the cache holds
+        self.assertEqual({str(p.relative_to(self.dest)) for p in self.dest.rglob('*') if p.is_file()}, set(FILES))
+        for rel, data in FILES.items():
+            self.assertEqual((self.dest / rel).read_bytes(), data)
+
+    def test_runs_that_share_a_cache_wait_for_each_other(self):
+        # two image builds on one BuildKit daemon share the cache mount: the second must neither write into the first
+        # one's unfinished download nor lose it, and finds the file ready instead of downloading it again
+        cache = self.tmp / 'cache'
+        Quiet.pause = 0.4
+        dests = [self.tmp / f'out-{i}' for i in range(3)]
+        runs = [subprocess.Popen([sys.executable, '-I', str(SCRIPT), str(self.entry), str(d), '--base-url', self.base,
+                                  '--retry-wait', '0', '--cache', str(cache)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for d in dests]
+        errors = [r.communicate(timeout=60)[1] for r in runs]
+        self.assertEqual([r.returncode for r in runs], [0, 0, 0], errors)
+        for dest in dests:
+            for rel, data in FILES.items():
+                self.assertEqual((dest / rel).read_bytes(), data)
+        self.assertEqual(sorted(p for p, _ in Quiet.log), sorted(rel.rsplit('/', 1)[-1] for rel in FILES))
+
+    def test_a_corrupt_cached_file_is_downloaded_again(self):
+        cache = self.tmp / 'cache'
+        self.run_tool('--cache', str(cache))
+        data = FILES['model.safetensors']
+        (cache / hashlib.sha256(data).hexdigest()).write_bytes(b'x' * len(data))
+        subprocess.run(['rm', '-rf', str(self.dest)], check=True)
+        Quiet.log = []
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([p for p, _ in Quiet.log], ['model.safetensors'])
+        self.assertEqual((self.dest / 'model.safetensors').read_bytes(), data)
+
+    def test_a_download_that_breaks_off_continues_where_it_stopped(self):
+        Quiet.cuts = 1
+        r = self.run_tool('--cache', str(self.tmp / 'cache'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        half = len(FILES['model.safetensors']) // 2
+        self.assertEqual(Quiet.log[:2], [('model.safetensors', None), ('model.safetensors', f'bytes={half}-')])
+        self.assertEqual((self.dest / 'model.safetensors').read_bytes(), FILES['model.safetensors'])
+
+    def test_a_run_that_gave_up_leaves_its_part_for_the_next_run_only_in_the_cache(self):
+        cache = self.tmp / 'cache'
+        Quiet.cuts = 1000
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([p for p in self.dest.rglob('*') if p.is_file()], [])
+        Quiet.log, Quiet.cuts = [], 0
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(Quiet.log[0][1], 'the second run asks for the rest only')
+        self.assertEqual((self.dest / 'model.safetensors').read_bytes(), FILES['model.safetensors'])
 
     def test_pinned_files_are_fetched_and_kept(self):
         r = self.run_tool()

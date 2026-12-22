@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-19 — P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-22 — P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -191,7 +191,7 @@ Restore-with-purge drill: [`infra/deployment/backup_drill.sh`](../../infra/deplo
 restores the backup into a scratch database with it and runs `verify`. It measures RPO (replay capture − backup
 capture: what restoring this backup loses, deletions excepted) and RTO (inspect + restore + replay + verify), prints
 `drill rpo_ms=… rto_ms=…` and fails (exit 1) when either misses its target, so drilling the latest scheduled backup
-also checks the backup interval. Tested end to end by `backend/bin/api/tests/backup_drill.rs` and the P17.04 drill
+also checks the backup interval. On Bash before 5.0 the RTO is measured in whole seconds. Tested end to end by `backend/bin/api/tests/backup_drill.rs` and the P17.04 drill
 `tests/drill/restore_purge.rs` (backup → delete a user → restore → purge re-applied). Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
 the operator's.
 

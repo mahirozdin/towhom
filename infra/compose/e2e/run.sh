@@ -7,6 +7,7 @@
 #   SELFHOST_SKIP_BUILD=1 bash infra/compose/e2e/run.sh  # reuse towhom-*:local (or TOWHOM_*_IMAGE)
 #   SELFHOST_KEEP_IMAGES=1 …                           # keep the images it built
 #   SELFHOST_ARTIFACTS=<dir> …                         # keep Playwright output and service logs of a failed run
+#   SELFHOST_BUILT_MARK=<file> …                       # created once the images are built (verify:smoke waits for it)
 #   SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix> …    # another compose project name (default towhom-selfhost-e2e)
 #
 # The teardown is `down -v` (containers and volumes), so it only ever touches a project this run created (P16.23):
@@ -162,6 +163,7 @@ if [ "${SELFHOST_SKIP_BUILD:-0}" != 1 ]; then
   built=1
   dc build >"$scratch/build.log" 2>&1 || fail "docker compose build" "$scratch/build.log"
 fi
+if [ -n "${SELFHOST_BUILT_MARK:-}" ]; then touch "$SELFHOST_BUILT_MARK"; fi
 
 # 2. fresh stack
 step "starting the stack on https://localhost:$TOWHOM_HTTPS_PORT (egress $TOWHOM_E2E_EGRESS_SUBNET)"

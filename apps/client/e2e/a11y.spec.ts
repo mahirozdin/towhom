@@ -19,8 +19,9 @@
 //     Enter runs a command, Escape closes it and gives the focus back; the shortcut dialog opens from the palette;
 //   * a modal dialog keeps the keyboard inside: Tab and Shift+Tab never leave the open palette or shortcut dialog.
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
+import { ridesOutNetworkChange, test } from './network-change';
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -78,7 +79,7 @@ for (const [name, query, width] of SCREENS) {
 for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
   test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
     const context = await browser.newContext({ locale: browserLocale });
-    const page = await context.newPage();
+    const page = ridesOutNetworkChange(await context.newPage());
     await page.goto('/');
     await expect(page.locator('#app-root')).toHaveAttribute('data-backend', /^(ok|down)$/, { timeout: 15_000 });
     await expect(page.locator('html')).toHaveAttribute('lang', lang);

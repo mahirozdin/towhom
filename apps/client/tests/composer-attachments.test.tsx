@@ -11,6 +11,8 @@
 //   * the provider draft save names the parts it keeps; a file the provider draft does not hold yet is uploaded
 //     once, as the raw bytes with its name percent-encoded, from the revision the save produced; a later save keeps
 //     it by its part ID instead of uploading it again; a removed file is no longer named;
+//   * P17.23: a replayed upload's answer gives each file its own part even when the provider holds the files in another
+//     order than the list, so an uploaded file is never swapped for a forwarded one;
 //   * a queued send uploads the draft's files before it pins the revision, so the send is of the copy with them;
 //   * the local draft rules refuse files that do not match their size, empty or oversized files, original parts
 //     without an original, and more than the limits.
@@ -29,7 +31,7 @@ import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import { dispatchPendingSends, type DraftApi, type DraftQueue } from '../src/sync/drafts';
-import type { AddDraftAttachmentOptions, Draft } from '../src/generated/api';
+import { ApiError, type AddDraftAttachmentOptions, type Draft } from '../src/generated/api';
 import { account, memDb, wrapDb } from './store-support';
 
 const D1 = '00000000-0000-4000-8000-0000000000d1';
@@ -323,6 +325,139 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
     const again = await render({ store: caller(store), accountId: 'acc-1', own: [ME], draft: saved as LocalDraft });
     expect(again.el.querySelector('[data-part="attachments"]')?.textContent).toContain('Rapor şubat.pdf');
     await again.unmount();
+  });
+
+  it('removing a file whose upload answer was lost does not stop the provider autosave (P12.36)', async () => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let revision = 0;
+    let mark = '';
+    let lost = 2; // The upload commits, but its answer and the retry's never arrive.
+    const stale = () => new ApiError({ status: 409, code: 'conflict', message: 'stale', retryable: false } as never);
+    const api: AutosaveApi = {
+      createDraft: async () => {
+        ops.push('create');
+        revision = 1;
+        return draftAt(1);
+      },
+      getDraft: async () => draftAt(revision),
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}:${a.body.attachments?.length}`);
+        if (a.body.base_revision !== revision) throw stale();
+        revision += 1;
+        return draftAt(revision);
+      },
+      addDraftAttachment: async (a) => {
+        ops.push(`upload@${a.baseRevision}`);
+        if (a.baseRevision === revision) {
+          revision += 1;
+          mark = a.idempotencyKey;
+        } else if (a.idempotencyKey !== mark) throw stale();
+        if (lost > 0) {
+          lost -= 1;
+          throw new TypeError('network');
+        }
+        return draftAt(revision, ['a']);
+      },
+    };
+    const note = async (outcome: string) => {
+      for (let i = 0; i < 100 && !host?.querySelector(`[data-autosave="${outcome}"]`); i++) await settle();
+      expect(host?.querySelector('[data-autosave]')?.getAttribute('data-autosave')).toBe(outcome);
+    };
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', 'can@partner.com');
+    await ui.attach(fileOf('rapor.pdf', bytes('%PDF')));
+    await note('failed');
+    expect(ops).toEqual(['create', 'upload@1', 'upload@1']);
+    await ui.click('[data-attachment] [data-action="remove-attachment"]');
+    await note('saved');
+    expect(ops.slice(3)).toEqual(['upload@1', 'update@2:0']);
+    await ui.unmount();
+  });
+
+  // P17.23: the provider order is not the list's order, so the replayed answer's parts are matched by file, not place.
+  it.each([
+    ['nothing else changes', null, ['yerel-a.pdf', 'fatura.pdf', 'yerel-c.pdf']],
+    ['the original is deselected again', 'input[data-original-part="2"]', ['yerel-a.pdf', 'yerel-c.pdf']],
+    ['the first local file is removed', '[data-attachment]:nth-child(1) [data-action="remove-attachment"]', ['fatura.pdf', 'yerel-c.pdf']],
+  ])('a replayed upload never swaps an uploaded file for a forwarded one: %s (P17.23)', async (_name, change, expected) => {
+    const store = await openStore();
+    const files: Record<string, string> = { 'fatura.pdf': 'B-original', 'yerel-a.pdf': 'A-local', 'yerel-c.pdf': 'C-local' };
+    const uploads: string[] = [];
+    const orders: string[][] = [];
+    let held: { name: string; text: string }[] = [];
+    let revision = 0;
+    let mark = '';
+    let lose = 2; // C's upload commits, but its answer and the retry's never arrive.
+    const stale = () => new ApiError({ status: 409, code: 'conflict', message: 'stale', retryable: false } as never);
+    const write = (next: typeof held) => {
+      held = next;
+      revision += 1;
+      orders.push(held.map((h) => h.name));
+    };
+    const compose = (refs: readonly { source: string; part_id: string }[] = []) => write(refs.map((r) => {
+      const kept = r.source === 'original' ? { name: 'fatura.pdf', text: 'B-original' } : held[Number(r.part_id) - 2];
+      if (!kept || (r.source === 'original' && r.part_id !== '2')) throw new Error(`unknown part ${r.source}:${r.part_id}`);
+      return kept;
+    }));
+    const answer = () => draftAt(revision, held.map((h) => h.name));
+    const api: AutosaveApi = {
+      createDraft: async (a) => {
+        compose(a.body.attachments);
+        return answer();
+      },
+      getDraft: async () => ({ draft_id: D1, account_id: 'acc-1', revision, held: false }),
+      updateDraft: async (a) => {
+        if (a.body.base_revision !== revision) throw stale();
+        compose(a.body.attachments);
+        return answer();
+      },
+      addDraftAttachment: async (a) => {
+        const name = decodeURIComponent(a.attachmentName);
+        uploads.push(name);
+        if (a.baseRevision === revision) {
+          write([...held, { name, text: new TextDecoder().decode(a.body as Uint8Array) }]);
+          mark = a.idempotencyKey;
+        } else if (a.idempotencyKey !== mark) throw stale();
+        if (name === 'yerel-c.pdf' && lose > 0) {
+          lose -= 1;
+          throw new TypeError('network');
+        }
+        return answer();
+      },
+    };
+    const note = async (outcome: string) => {
+      for (let i = 0; i < 100 && !host?.querySelector(`[data-autosave="${outcome}"]`); i++) await settle();
+      expect(host?.querySelector('[data-autosave]')?.getAttribute('data-autosave')).toBe(outcome);
+    };
+    const forwarded = { ...original, attachments: original.attachments?.slice(0, 1) ?? [] };
+    const ui = await render({
+      store: caller(store), accountId: 'acc-1', own: [ME], signature: '', reply: { mode: 'forward', original: forwarded },
+      autosave: { api, online: () => true }, autosaveDelayMs: 300,
+    });
+    await ui.click('input[data-original-part="2"]');
+    await ui.attach(fileOf('yerel-a.pdf', bytes('A-local', [])));
+    await ui.click('input[data-original-part="2"]');
+    await ui.attach(fileOf('yerel-c.pdf', bytes('C-local', [])));
+    await note('failed');
+    // One save, whose provider order (B, A, C) is not the list's (A, B, C).
+    expect(orders).toEqual([['fatura.pdf'], ['fatura.pdf', 'yerel-a.pdf'], ['fatura.pdf', 'yerel-a.pdf', 'yerel-c.pdf']]);
+
+    if (change) await ui.click(change);
+    else await ui.type('#composer-to', 'can@partner.com');
+    await note('saved');
+    const want = expected.map((name) => ({ name, text: files[name] }));
+    expect(held).toEqual(want);
+    // Only the lost upload was replayed.
+    expect(uploads).toEqual(['yerel-a.pdf', 'yerel-c.pdf', 'yerel-c.pdf', 'yerel-c.pdf']);
+
+    // The save after it names the parts at their new places.
+    await ui.type('#composer-to', 'ali@example.com');
+    for (let i = 0; i < 100 && orders.length < 5; i++) await settle();
+    expect(orders).toHaveLength(5);
+    expect(held).toEqual(want);
+    expect(uploads).toHaveLength(4);
+    await ui.unmount();
   });
 
   it('a file over the limit is refused and says so', async () => {

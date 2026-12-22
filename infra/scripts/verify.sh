@@ -188,7 +188,7 @@ case "$mode" in
         for t in ${AFF_TOOLS:-}; do run "tool test $t" npm --prefix "$t" run -s test; done
       fi
     }
-    lane_rust() {  # clippy and test share target/, so they stay sequential; cargo test runs tests in parallel threads
+    lane_rust() {  # clippy and test share target/, so they stay sequential; rust_tests.py runs the test binaries in parallel
       local pk=(--workspace)
       if scoped; then
         if [ "$AFF_RUST" = none ]; then
@@ -202,7 +202,9 @@ case "$mode" in
       CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt
       # --locked: a Cargo.lock that does not match the manifests fails instead of being rewritten (P4.10)
       CARGO_TAIL=(--locked "${pk[@]}" --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
-      CARGO_TAIL=(--locked "${pk[@]}");                              cargo_step "cargo test" test
+      # P17.26: cargo builds the test binaries, rust_tests.py runs them several at a time (doctests included)
+      if ! rust_present || ! have cargo; then CARGO_TAIL=(); cargo_step "cargo test" test  # its SKIP / FAIL line
+      else run "cargo test" python3 infra/scripts/rust_tests.py --manifest-path backend/Cargo.toml --locked "${pk[@]}"; fi
     }
     lane_client() {  # fresh checkout → frozen install first; vitest runs files in worker threads (vite.config.ts)
       if scoped && [ "$AFF_CLIENT" != 1 ]; then

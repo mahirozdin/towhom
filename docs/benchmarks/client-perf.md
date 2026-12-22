@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-18 — P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-22 — P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -19,7 +19,8 @@ this page holds measurements, never targets.
   state. Seeded through the Worker protocol: **100,000 synthetic messages** (English + Turkish words, deterministic
   generator, never real mail) in one live mailbox, inbox + archive (every tenth message archived), each with a sealed
   envelope indexed for search, half classified Important, 30 % unread, 20 % with attachments; a cached body (plain
-  text) on the even messages among the newest 400. Seeding takes 2–5 minutes per surface (it is not measured); the four-surface run takes about 17 minutes.
+  text) on the even messages among the newest 400. Seeding takes 1.5–5 minutes per surface (it is not measured). `verify:smoke` seeds the
+  surfaces side by side and measures them one after the other ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts), P17.26).
 - Bodies the device has not cached come from an in-page source that answers at once with the golden-corpus
   newsletter ([`tests/html-corpus/corpus.ts`](../../tests/html-corpus/corpus.ts)): the open measures caching, sanitizing
   and laying out realistic HTML, not the network. No backend; the server search is unavailable.

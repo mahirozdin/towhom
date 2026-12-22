@@ -25,12 +25,12 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.35, P12.36 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.37 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
-| P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.26–P17.32; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -431,8 +431,9 @@ P11 surfaces Important and boxes.
 - [x] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1232).
 - [x] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1233).
 - [x] **P12.34 — Continue autosave from the revision a lost upload committed.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1234).
-- [ ] **P12.35 — Keep the unresolved flag when the resume retry fails with an ApiError.** `apps/client/src/composer/autosave.ts:177`: a lost upload moved the draft R1 to R2, the retry gets a 503/429/5xx, `reached` drops `unresolved`, and the next autosave updates R1 against R2 (409, provider autosave stops); keep `unresolved: true` on any non-conflict end of the pending branch, with a test. Kaynak: P12 faz review.
-- [ ] **P12.36 — Replay the lost upload when its file was removed before the resume.** `apps/client/src/composer/autosave.ts:164`: the upload of X committed (R1 to R2) with an unresolved answer, the user removes X, the resume finds nothing to replay and updates R1 against R2 (409 reported as another editor's conflict); settle the committed upload or adopt R2 when the draft moved because of it, with a test. Kaynak: P12 faz review.
+- [x] **P12.35 — Keep the unresolved flag when the resume retry fails with an ApiError.** `apps/client/src/composer/autosave.ts:177`: a lost upload moved the draft R1 to R2, the retry gets a 503/429/5xx, `reached` drops `unresolved`, and the next autosave updates R1 against R2 (409, provider autosave stops); keep `unresolved: true` on any non-conflict end of the pending branch, with a test. Kaynak: P12 faz review.
+- [x] **P12.36 — Replay the lost upload when its file was removed before the resume.** `apps/client/src/composer/autosave.ts:164`: the upload of X committed (R1 to R2) with an unresolved answer, the user removes X, the resume finds nothing to replay and updates R1 against R2 (409 reported as another editor's conflict); settle the committed upload or adopt R2 when the draft moved because of it, with a test. Kaynak: P12 faz review.
+- [ ] **P12.37 — Keep a lost upload unresolved when the immediate retry gets an API error.** `apps/client/src/composer/autosave.ts`: the upload committed, its answer was lost and the same-key retry returns 503, so the recovery read is skipped, `unresolved` is lost and the next save stops on a 409. Kaynak: P12 faz review.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
@@ -675,20 +676,26 @@ P17 hardens the packaged builds.
 - [ ] ⏸M17,M18,M22,M23 ⛓P17.14 **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; E19 passes only on a passing `perf:release --final` report (no unmeasured §16.1 metric); free-tier cost go/no-go data pack.
 - [x] **P17.11 — Message list at scale within the metadata budget.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.12 — Start-up and desktop memory benches.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.13 — Provider change → classified bench.** §16.1 ≤ 5 s: Stalwart IMAP IDLE and JMAP push → message classified (worker + decision runtime), p95 with recorded setup; polling providers reported separately; a `record` source in `infra/perf/budget.json`. Kaynak: P17.02 coverage.
+- [x] **P17.13 — Provider change → classified bench.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [ ] ⏸M23 **P17.14 — Reference-device client run.** Client benches with `PERF_ENFORCE_BUDGET=1` on the §16.1 reference devices (Apple Silicon Mac, Windows x64, Linux x64, current Chrome/Safari/Firefox), the 1M-message complex search, keyboard-navigation frames and the 120 Hz track, action feedback and composer typing in real engines; the start-up benches (`playwright.startup.config.ts`) with Safari's warm start and the Electron idle/active memory on the Mac and Windows (the Linux development host measured 542 / 570 MB working-set sum, over the 300 / 500 MB budget: docs/benchmarks/startup-memory.md); records in docs/benchmarks/client-perf.md and startup-memory.md. Kaynak: P17.02 coverage.
 - [x] **P17.15 — Observability wiring.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** `apps/client/src/features/reminders/Reminders.tsx:214`: with shortcuts on, `/` in the open Snooze dialog moves focus to workspace search and the dialog trap stops receiving Tab; suppress document shortcuts while the modal is open. Kaynak: P17 faz review (P17-R0-7).
+- [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.18 — Load record binds binary to its build configuration.** `tests/load/api.rs:74`: `towhom-api.d` omits `backend/Cargo.toml`, so a profile-only change leaves an older API binary labeled with the release commit; include build-config inputs in the staleness check. Kaynak: P17 faz review (P17-R2-2).
+- [x] **P17.18 — Load record binds binary to its build configuration.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** `apps/client/e2e/startup.spec.ts:135`: a run whose tabs are all uncontrolled by the service worker only logs it and can still emit a passing verdict; fail the run when control is missing. Kaynak: P17 faz review (P17-R0-7).
-- [x] **P17.21 — Provider connection gauge never publishes an older count.** `backend/bin/worker/src/metrics.rs:113`: two concurrent connects compute 1 and 2, and the older value can be published last, leaving the scrape at 1 with two open; compute and publish under one lock or from the live count. Kaynak: P17 faz review (P17-R0-8).
-- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** `apps/client/e2e/startup.spec.ts:105`: a service worker with a missing or empty precache manifest still registers and controls tabs, so the gate passes without the worker serving any asset; also assert the worker served the app-shell from its cache. Kaynak: P17 faz review (P17-R0-1).
-- [ ] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** Kritik yol. `apps/client/src/composer/attachments.ts:109`: in a forward, deselect original B, add local A, reselect B, add local C before autosave; the provider order is B, A, C. If C commits but its response and the retry's are lost, the next autosave matches the held list by position, gives A the part of B and replaces A with a second B. Match parts by identity, with this sequence as the test. Kaynak: P12 faz review (P12 r0, codex_2), dropped by the chain's review bug and recovered 2026-12-22.
-- [ ] **P17.24 — Warm-start gate proves the worker served the files.** `apps/client/e2e/startup-support.ts:214`: `appShellCacheProbe` counts a file as a hit when Cache Storage holds it, even if the worker forwarded the request to the network; assert the measured responses came from the app-shell cache (P17.22 asked for this). Kaynak: P17 faz review (P17 r0, codex), recovered 2026-12-22.
-- [ ] **P17.25 — Backup drill works or refuses clearly before Bash 5.** `infra/deployment/backup_drill.sh:40`: `EPOCHREALTIME` exists from Bash 5.0; on 4.4 `set -u` aborts the drill at the first `now_ms`, after the replay capture and before the restore. Add a fallback clock or check the version first. Kaynak: P14 faz review (P14 r2, codex), recovered 2026-12-22.
-- [ ] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min.
+- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.21 — Provider connection gauge never publishes an older count.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.24 — Warm-start gate proves the worker served the files.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [ ] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min. Built 2026-12-22; open until those runs are measured.
+- [ ] **P17.27 — Attachment replay test independent of the autosave timer.** `apps/client/tests/composer-attachments.test.tsx:436` uses a real 300 ms timer, so under load an autosave of A alone breaks the expected write list at line 444. Kaynak: P17 faz review.
+- [ ] **P17.28 — Backup drill test passes on a real Bash 4.** `tests/drill/restore_purge.rs:257` requires at least 1 ms before the old-Bash imitation, while the whole-second clock can report `rto_ms=0`. Kaynak: P17 faz review.
+- [ ] **P17.29 — Bash 4 drill never passes an exceeded RTO.** `infra/deployment/backup_drill.sh:44` drops fractions, so 1,800 ms measures as 1,000 ms and passes a 1 s target. Kaynak: P17 faz review.
+- [ ] **P17.30 — Red smoke lane shows every failure.** `infra/smoke/run.sh:101` can cut the details of a later Playwright failure from both the first 120 lines and the tail. Kaynak: P17 faz review.
+- [ ] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** The fresh self-host e2e failed when `dockerd` stopped during an image build (BuildKit RPC EOF); it passed on the final gate's rerun (2026-12-22). A host timer stops Docker every 5 minutes while no container runs, and a build in progress does not count. Keep one labelled `--rm` container open for the whole selfhost lane in `infra/compose/e2e/run.sh`, with a test. Kaynak: P17 faz review.
+- [ ] **P17.32 — Old and new model fetch scripts never share a partial file.** `models/image/Dockerfile:18`: builds from 7edc80d and f237dae share `<sha256>.part`, and the second rename fails with `FileNotFoundError`. Kaynak: P17 faz review.
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.

@@ -161,9 +161,77 @@ for listing, want in (('', 'no Android device'), ('R58M\tunauthorized\n', 'unaut
         check(f'smoke mobile without a ready device ({want}) → FAIL with the reason',
               r.returncode == 1 and 'FAIL smoke mobile' in out and want in out and 'PASS smoke' not in out, out)
 
+# P17.26: lanes run side by side, `wait_lane` gives each one's own status, and the exit trap ends every process a lane
+# started (also a grandchild) after letting it clean up.
+LANES = r'''
+slow() { trap 'sleep 0.5; echo cleaned > "$PIDS/cleaned"; exit 0' TERM; bash -c 'echo $$ > "$PIDS/child"; exec sleep 300' & wait; }
+meet() { touch "$PIDS/$1"; for _ in $(seq 1 50); do [ -e "$PIDS/$2" ] && return 0; sleep 0.1; done; return 1; }
+bad() { echo "why it broke"; return 7; }
+start_lane one meet one two
+start_lane two meet two one
+start_lane bad bad
+start_lane slow slow
+wait_lane one && wait_lane two && echo "lanes met"
+wait_lane bad || echo "bad=$?"
+echo "log: $(cat "$(lane_log bad)")"
+for _ in $(seq 1 50); do [ -s "$PIDS/child" ] && break; sleep 0.1; done
+'''
+with tempfile.TemporaryDirectory() as root:
+    pids = os.path.join(root, 'pids')
+    os.makedirs(pids)
+    make_repo(root, flow=f'export PIDS={pids}\n' + LANES)
+    r = run(root)
+    out = r.stdout + r.stderr
+    check('lanes run in parallel', 'lanes met' in r.stdout, out)
+    check('a red lane keeps its status and log', 'bad=7' in r.stdout and 'log: why it broke' in r.stdout, out)
+    check('the exit trap lets a lane clean up', os.path.exists(os.path.join(pids, 'cleaned')), out)
+    check('the exit trap ends the processes of a lane', os.path.exists(os.path.join(pids, 'child'))
+          and not alive(os.path.join(pids, 'child')), out)
+
+# P17 review r2: a Playwright lane that goes on after a failed test ends far from the error, so the report of a red lane
+# shows every failure block, not only the end of its log. The real finish_lane of infra/smoke/run.sh runs here.
+finish = open(RUN_SH).read()
+finish = finish[finish.index('finish_lane() {'):]
+finish = finish[:finish.index('\n}\n') + 3]
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='RED=()\n' + finish + r'''
+long() { printf '[3/51] a\n  1) [chromium] › e2e/x.spec.ts:9:3 › planted\n\n    Error: the reason\n'; seq 1 200; return 1; }
+start_lane ui long
+finish_lane ui "the e2e failed" "all fine"
+[ "${RED[*]}" = ui ] && echo "red kept"
+''')
+    r = run(root)
+    check('a red lane shows the error of its failed test', 'Error: the reason' in r.stdout and 'red kept' in r.stdout
+          and '\n200\n' in r.stdout and '\n150\n' not in r.stdout, r.stdout + r.stderr)
+
+# P17.26: `verify:smoke -- --since <sha>` hands the flow the scenarios affected.py names, and only an answer that names
+# none skips the run; a broken answer means every scenario.
+for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus selfhost'),
+                           ("AFF_FULL='0'\nAFF_SMOKE=''", None),
+                           ('RAISE', 'app corpus surfaces bench selfhost'), ('', 'app corpus surfaces bench selfhost')):
+    with tempfile.TemporaryDirectory() as root:
+        make_repo(root, flow='echo "scope=[$SMOKE_SCOPE]"\n')
+        open(os.path.join(root, 'infra', 'scripts', 'affected.py'), 'w').write(
+            'raise SystemExit(3)\n' if answer == 'RAISE' else f'import sys\nassert sys.argv[1:] == ["--since", "abc123"]\nprint({answer!r})\n')
+        r = run(root, '--since', 'abc123')
+        check(f'--since with {answer!r}', r.returncode == 0 and (f'scope=[{want_scope}]' in r.stdout if want_scope else
+              'scope=' not in r.stdout and 'SKIP smoke' in r.stdout and 'PASS smoke' not in r.stdout), r.stdout + r.stderr)
+        r = run(root)
+        check('without --since every scenario runs', 'scope=[app corpus surfaces bench selfhost]' in r.stdout, r.stdout)
+        r = run(root, '--since')
+        check('--since without a commit → FAIL', r.returncode == 1 and 'scope=' not in r.stdout, r.stdout)
+
+# The real flow runs every scenario affected.py can name, and names no other.
+import re  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, HERE)
+import affected  # noqa: E402
+check('run.sh handles every scenario of affected.py',
+      set(re.findall(r'\bwant (\w+)', open(RUN_SH).read())) == set(affected.SMOKE_ORDER), RUN_SH)
+
 if failures:
     print('FAIL test_smoke.py')
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (10 scenarios)')
+print('PASS test_smoke.py (17 scenarios)')

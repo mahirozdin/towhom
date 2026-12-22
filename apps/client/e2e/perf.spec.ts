@@ -7,10 +7,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import type { PreviewServer } from 'vite';
 import { buildHarness, CLIENT } from './electron-support';
 import { HARNESS, ROWS, runBench } from './perf-support';
+import { test } from './network-change';
 
 /** The build's backend: a loopback origin nothing listens on (the harness never reaches a backend). */
 const BACKEND = 'http://127.0.0.1:9';
@@ -24,7 +25,7 @@ test.afterAll(async () => {
 });
 
 test('list, open, search and scroll frame within budget and baseline (100k messages)', async ({ page, browser }, info) => {
-  test.setTimeout(1_500_000);
+  test.setTimeout(2_400_000);
   const surface = info.project.name;
   work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-perf-'));
   const dist = join(work, 'dist');

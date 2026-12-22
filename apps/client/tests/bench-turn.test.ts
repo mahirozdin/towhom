@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P17.26 — turn-taking of the benches in verify:smoke (e2e/bench-turn.ts): the surfaces seed side by side, but each one
+// measures alone — after `open` (the functional e2e and the image build are over), after every surface has seeded, and
+// after every surface before it in the list has ended.
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { benchTurn } from '../e2e/bench-turn';
+
+let dir = '';
+const mark = (name: string) => writeFileSync(join(dir, name), '');
+const turn = (id: string, timeoutMs = 5_000) => benchTurn({ dir, id, timeoutMs, pollMs: 5 });
+const settled = async (p: Promise<void>) => {
+  const pending = Symbol('pending');
+  return (await Promise.race([p, new Promise((r) => setTimeout(() => r(pending), 60))])) !== pending;
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'bench-turn-'));
+  writeFileSync(join(dir, 'order'), 'a\nb\nc\n');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('benchTurn', () => {
+  it('is no wait at all outside verify:smoke', async () => {
+    await benchTurn({ dir: undefined, id: undefined });
+  });
+
+  it('waits for the gate and for every other surface to finish seeding', async () => {
+    const a = turn('a');
+    expect(await settled(a)).toBe(false);
+    expect(existsSync(join(dir, 'ready-a'))).toBe(true);
+    mark('ready-b');
+    mark('ready-c');
+    expect(await settled(a)).toBe(false); // the functional e2e still run
+    mark('open');
+    await a;
+  });
+
+  it('measures one surface at a time, in the listed order', async () => {
+    mark('open');
+    const c = turn('c');
+    const b = turn('b');
+    await turn('a');
+    expect(await settled(b)).toBe(false);
+    mark('done-a');
+    await b;
+    expect(await settled(c)).toBe(false);
+    mark('done-b');
+    await c;
+  });
+
+  it('does not wait for the seeding of a surface that ended without it (a crashed bench)', async () => {
+    mark('open');
+    mark('done-b');
+    mark('ready-c');
+    await turn('a');
+  });
+
+  it('fails instead of measuring beside another surface when its turn never comes', async () => {
+    mark('open');
+    await expect(turn('b', 40)).rejects.toThrow(/bench turn of b.*a/);
+  });
+
+  it('refuses a surface the run does not know', async () => {
+    await expect(turn('x')).rejects.toThrow(/not in/);
+  });
+});

@@ -12,9 +12,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { expect, type ElectronApplication, type Page } from '@playwright/test';
 import { buildHarness, launchShell, shellEnv, virtualDisplay } from './electron-support';
 import { E2EBackend } from './fake-backend';
+import { test } from './network-change';
 
 const ACCOUNT = 'acc-e2e';
 const HARNESS = '/e2e/harness/offline.html';

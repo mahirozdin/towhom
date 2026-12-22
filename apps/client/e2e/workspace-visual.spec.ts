@@ -2,8 +2,9 @@
 // P11.02, P11.18 — UX-02 visual regression of the mail workspace: light, dark, compact density, right-to-left
 // (mirrored), two and one pane. The baselines are Chromium on Linux (playwright.config.ts); the behaviour runs on four
 // surfaces (workspace.spec.ts, workspace-electron.spec.ts, workspace-support.ts).
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { HARNESS, open } from './workspace-support';
+import { test } from './network-change';
 
 // Visual regression baselines (Chromium on Linux, e2e/workspace-visual.spec.ts-snapshots/). Update deliberately with
 // `playwright test e2e/workspace-visual.spec.ts --update-snapshots` and review the images.

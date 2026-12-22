@@ -36,8 +36,15 @@ ts_ms() {
 
 # Wall clock in ms since the epoch, from bash itself: `date +%s%3N` reads the seconds and the fraction at
 # different instants in some implementations (uutils) and steps back by up to a second.
+# Bash before 5.0 has no EPOCHREALTIME: whole seconds then (the RTO is within a second of the real one).
 now_ms() {
-  local t=${EPOCHREALTIME/[.,]/}
+  local t=${EPOCHREALTIME:-}
+  if [ -z "$t" ]; then
+    t=$(date +%s) || return 1
+    echo $((t * 1000))
+    return 0
+  fi
+  t=${t/[.,]/}
   echo $((10#$t / 1000))
 }
 

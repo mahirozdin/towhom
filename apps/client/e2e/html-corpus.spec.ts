@@ -7,8 +7,8 @@
 //   * the 31 escape probes through the reader run no script, reach no beacon and navigate nothing; a clicked web link
 //     only reaches the host's system-browser path;
 //   * the same probes unprotected on a plain page fire on that engine (the control: detection is live).
-import { test } from '@playwright/test';
 import { CORPUS, checkCase, checkProbesControl, checkProbesFull, startBeacon, type Beacon } from './corpus-support';
+import { test } from './network-change';
 
 let beacon: Beacon;
 test.beforeAll(async () => {
