@@ -491,6 +491,89 @@ describe('provider draft autosave', () => {
       expect(ops(calls).slice(4)).toEqual([{ op: 'get' }, { op: 'update', base: 2 }]);
     });
 
+    describe('beside files the provider draft already holds (P12 review r1)', () => {
+      const original = { key: 'o', name: 'o.pdf', type: 'application/pdf', size: 5, original: '2' };
+      const have = (key: string, id: string, revision: number) => ({ ...file(key), part: { id, revision } });
+      // A provider draft that keeps its parts by name, in order: an upload is the last part, a save names what it keeps.
+      function provider(start: { revision: number; parts: string[] }) {
+        const state = { ...start, uploads: 0, lose: 0, refuse: false };
+        let mark = '';
+        const answer = () => ({
+          draft_id: D1, account_id: 'acc-1', revision: state.revision, held: false,
+          attachments: state.parts.map((filename, i) => ({ part_id: String(i + 2), filename, content_type: 'text/plain', size: 2 })),
+        }) as never;
+        const api: AutosaveApi = {
+          createDraft: async () => {
+            throw new Error('not used');
+          },
+          getDraft: async () => ({ draft_id: D1, account_id: 'acc-1', revision: state.revision, held: false }),
+          updateDraft: async (arg) => {
+            if (arg.body.base_revision !== state.revision) throw conflictError();
+            const refs = arg.body.attachments ?? [];
+            state.parts = refs.map((r) => (r.source === 'original' ? 'o.pdf' : state.parts[Number(r.part_id) - 2] ?? '?'));
+            state.revision += 1;
+            return answer();
+          },
+          addDraftAttachment: async (arg) => {
+            state.uploads += 1;
+            if (state.refuse && arg.idempotencyKey !== mark) throw refusal(503, 'unavailable');
+            if (arg.baseRevision === state.revision) {
+              state.parts = [...state.parts, arg.attachmentName];
+              state.revision += 1;
+              mark = arg.idempotencyKey;
+            } else if (arg.idempotencyKey !== mark) throw conflictError();
+            if (state.lose > 0 && arg.attachmentName === 'x.txt') {
+              state.lose -= 1;
+              throw new TypeError('network');
+            }
+            return answer();
+          },
+        };
+        return { api, state };
+      }
+      type Files = NonNullable<DraftInput['attachments']>;
+      /** Saves `before` with x's upload and its retry unanswered, then `after(…)` while every new upload is refused. */
+      async function lostThen(start: { revision: number; parts: string[] }, before: Files, after: (l: Files) => Files) {
+        const { api, state } = provider(start);
+        state.lose = 2;
+        const first = await autosaveProviderDraft(api, { ...draft(), attachments: before }, start.revision, { online: true, newKey: keys });
+        expect(first).toMatchObject({ outcome: 'failed', unresolved: true, lost: { key: 'x' } });
+        state.refuse = true;
+        const uploads = state.uploads;
+        const second = await autosaveProviderDraft(api, { ...draft(), attachments: after(first.attachments ?? []) }, first.revision, {
+          online: true, newKey: keys, unresolved: true, lost: first.lost,
+        });
+        // Only the lost upload is replayed; nothing the provider draft holds is streamed in again.
+        expect(state.uploads - uploads).toBe(1);
+        expect(second).toMatchObject({ outcome: 'saved', revision: state.revision });
+        return { parts: state.parts, second };
+      }
+
+      it('a kept original part stays beside the recovered file', async () => {
+        const { parts, second } = await lostThen({ revision: 1, parts: ['o.pdf'] }, [original, file('x')], (l) => l);
+        expect(parts).toEqual(['o.pdf', 'x.txt']);
+        expect(second.attachments?.map((a) => a.part)).toEqual([undefined, { id: '3', revision: 4 }]);
+      });
+
+      it('an original part removed before the resume is dropped, the recovered file is kept', async () => {
+        const { parts } = await lostThen({ revision: 1, parts: ['o.pdf'] }, [original, file('x')], (l) => l.filter((a) => a.key !== 'o'));
+        expect(parts).toEqual(['x.txt']);
+      });
+
+      it('an uploaded file removed before the resume is dropped, the others are kept', async () => {
+        const { parts } = await lostThen(
+          { revision: 1, parts: ['b.txt', 'c.txt'] }, [have('b', '2', 1), have('c', '3', 1), file('x')], (l) => l.filter((a) => a.key !== 'b'),
+        );
+        expect(parts).toEqual(['c.txt', 'x.txt']);
+      });
+
+      it('files uploaded in another order than the list are still told apart', async () => {
+        // a is streamed in after b, so the provider draft holds b, a, x while the list says a, b, x.
+        const { parts } = await lostThen({ revision: 1, parts: ['b.txt'] }, [file('a'), have('b', '2', 1), file('x')], (l) => l.filter((a) => a.key !== 'b'));
+        expect(parts).toEqual(['a.txt', 'x.txt']);
+      });
+    });
+
     it('a draft held by a send when the answer is lost reports held', async () => {
       const { api } = lostUploadApi({ commit: true, held: true });
       const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });

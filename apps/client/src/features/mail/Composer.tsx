@@ -47,7 +47,7 @@ import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
 import { type OriginalAddresses, type SendReview, replyAllRecipients, sendReview } from '../../composer/guards';
 import { type PasteResult, inlineForSend, outgoingHtml, sanitizePlainPaste } from '../../composer/paste';
-import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, autosaveProviderDraft } from '../../composer/autosave';
+import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, type AutosaveResult, autosaveProviderDraft } from '../../composer/autosave';
 import {
   type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
 } from '../../composer/reply';
@@ -594,7 +594,7 @@ export function Composer({
   // P12.32: a lost upload the last autosave could not settle; the next autosave reads the draft first.
   const providerUnresolved = useRef(false);
   // P12.36: that upload's file, kept here too because the user may remove it from the draft before it is settled.
-  const providerLost = useRef<DraftAttachment | undefined>(undefined);
+  const providerLost = useRef<AutosaveResult['lost']>(undefined);
   const providerStopped = useRef(false);
   const dirty = useRef(false);
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));

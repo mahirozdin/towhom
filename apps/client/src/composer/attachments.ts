@@ -120,6 +120,8 @@ export interface PartsResult {
   revision: number;
   /** The attachments with where the provider draft now holds them. */
   attachments: DraftAttachment[] | undefined;
+  /** The local keys of the parts the provider draft now holds, in its order (not always the list's). */
+  held: readonly string[];
 }
 
 /**
@@ -136,12 +138,12 @@ export async function uploadMissing(
   o: { organizationId?: string; key: (a: DraftAttachment, revision: number) => string; reached?: (r: PartsResult) => void },
 ): Promise<PartsResult> {
   const kept = keptParts(d, base);
-  if (!kept || !d.attachments) return { revision: saved.revision, attachments: d.attachments };
+  if (!kept || !d.attachments) return { revision: saved.revision, attachments: d.attachments, held: [] };
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const held = [...kept.keys];
   let list = located(d.attachments, held, saved);
   let revision = saved.revision;
-  o.reached?.({ revision, attachments: list });
+  o.reached?.({ revision, attachments: list, held: [...held] });
   for (const a of d.attachments) {
     if (held.includes(a.key) || a.data === undefined) continue;
     const next = await api.addDraftAttachment({
@@ -156,7 +158,7 @@ export async function uploadMissing(
     held.push(a.key);
     list = located(list, held, next);
     revision = next.revision;
-    o.reached?.({ revision, attachments: list });
+    o.reached?.({ revision, attachments: list, held: [...held] });
   }
-  return { revision, attachments: list };
+  return { revision, attachments: list, held };
 }
