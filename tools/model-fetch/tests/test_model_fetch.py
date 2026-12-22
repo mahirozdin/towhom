@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import http.server
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,28 @@ class ModelFetchTest(unittest.TestCase):
             for rel, data in FILES.items():
                 self.assertEqual((dest / rel).read_bytes(), data)
         self.assertEqual(sorted(p for p, _ in Quiet.log), sorted(rel.rsplit('/', 1)[-1] for rel in FILES))
+
+    def test_an_unfinished_download_of_a_script_without_the_lock_is_left_alone(self):
+        # P17.32: the script before the lock (7edc80d) writes `<sha256>.part` in the same cache mount, unlocked. While a
+        # build of an older checkout is half way through, a build of this one must not continue, rename or delete that file.
+        cache = self.tmp / 'cache'
+        cache.mkdir()
+        data = FILES['model.safetensors']
+        kept = cache / hashlib.sha256(data).hexdigest()
+        old_part = kept.with_name(kept.name + '.part')
+        half = len(data) // 2
+        with open(old_part, 'wb') as old:
+            old.write(data[:half])
+            old.flush()
+            r = self.run_tool('--cache', str(cache))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(Quiet.log[0], ('model.safetensors', None), 'bytes of the other script are not continued')
+            self.assertTrue(old_part.exists(), 'the old script renames it when it is done')
+            self.assertEqual(old_part.read_bytes(), data[:half])
+            old.write(data[half:])
+        os.replace(old_part, kept)
+        self.assertEqual(kept.read_bytes(), data)
+        self.assertEqual((self.dest / 'model.safetensors').read_bytes(), data)
 
     def test_a_corrupt_cached_file_is_downloaded_again(self):
         cache = self.tmp / 'cache'
