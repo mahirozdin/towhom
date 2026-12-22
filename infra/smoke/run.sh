@@ -97,8 +97,17 @@ finish_lane() {
     echo "smoke: PASS $3 (${SECONDS}s)"
   else
     echo "FAIL smoke $1 — $2"
-    # Playwright prints a failure where it happens and goes on: show those blocks, the end of the log may be far away
-    grep -E -A 25 '^ +[0-9]+\) \[' "$(lane_log "$1")" | head -n 120 || true
+    # Playwright prints a failure where it happens and goes on: show those blocks, the end of the log may be far away.
+    # A failure starts with "  1) [project] › file:line:col › title"; a config without projects (self-host) has no "[project] › ".
+    # A block ends at the next failure, progress line or summary; the limit is per failure, so none hides a later one (P17.30)
+    awk -v max=80 '
+      function finish() { if (n > max) printf "    … (%d more lines of this failure)\n", n - max; n = blank = 0 }
+      /^ +[0-9]+\) .*:[0-9]+:[0-9]+ › / { finish(); block = 1 }
+      /^\[/ || /^  [0-9]+ [a-z]/ { finish(); block = 0 }
+      !block { next }
+      /^ *$/ { blank++; next }
+      { for (; blank > 0; blank--) if (++n <= max) print ""; if (++n <= max) print }
+      END { finish() }' "$(lane_log "$1")" || true
     echo "── log (last 40 lines) ──"
     tail -n 40 "$(lane_log "$1")"
     RED+=("$1")

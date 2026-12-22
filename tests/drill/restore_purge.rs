@@ -89,6 +89,28 @@ fn measured(o: &Output) -> (u64, u64) {
     (field("rpo_ms="), field("rto_ms="))
 }
 
+/// Whether the `bash` the drill runs on has a sub-second clock (`EPOCHREALTIME`, from Bash 5.0).
+fn bash_has_ms_clock() -> bool {
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg("echo \"${EPOCHREALTIME:-}\"")
+        .output()
+        .expect("bash runs");
+    assert!(o.status.success(), "{}", text(&o));
+    !o.stdout.trim_ascii().is_empty()
+}
+
+/// An RTO the drill can really measure, within the target. The drill starts processes, so a sub-second clock always
+/// sees at least 1 ms; the whole-second clock sees 0 when it starts and ends within the same second.
+fn rto_plausible(rto_ms: u64, ms_clock: bool) -> bool {
+    rto_ms <= RTO_TARGET_MS
+        && if ms_clock {
+            rto_ms >= 1
+        } else {
+            rto_ms.is_multiple_of(1000)
+        }
+}
+
 /// Snapshot time text → ms since the epoch, through the drill script's own parser (sourced, not run).
 fn ts_ms(ts: &str) -> String {
     let o = Command::new("bash")
@@ -166,6 +188,105 @@ fn drill_clock_works_without_epochrealtime() {
         (before - 1000..=now()).contains(&ms),
         "{ms} is not the current time ({before})"
     );
+}
+
+/// On a real Bash 4 the drill can finish within one clock second and report 0; with a sub-second clock 0 is a
+/// broken measurement.
+#[test]
+fn zero_rto_is_plausible_only_on_the_whole_second_clock() {
+    for (rto_ms, ms_clock, ok) in [
+        (0, false, true),
+        (0, true, false),
+        (1, true, true),
+        (1, false, false),
+        (1000, false, true),
+        (1500, false, false),
+        (RTO_TARGET_MS, true, true),
+        (RTO_TARGET_MS, false, true),
+        (RTO_TARGET_MS + 1, true, false),
+        (RTO_TARGET_MS + 1000, false, false),
+    ] {
+        assert_eq!(
+            rto_plausible(rto_ms, ms_clock),
+            ok,
+            "{rto_ms} ms, sub-second clock: {ms_clock}"
+        );
+    }
+}
+
+/// The whole-second clock can miss almost a second (1,800 ms counts as 1 s from x.1 to x+1.9), so on it the drill
+/// passes only when the target holds for the longest RTO the reading allows. The sub-second clock gets no margin.
+#[test]
+fn whole_second_clock_never_passes_an_exceeded_rto() {
+    let dir = std::env::temp_dir().join(format!("towhom-rto-drill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // Stand-ins as shell functions: a backup binary that only prints its summary, and a clock that reads 100 s at
+    // the start and 100 s + CLOCK_DELTA_S once `verify` has run.
+    let fakes = dir.join("fakes.sh");
+    std::fs::write(
+        &fakes,
+        r#"unset EPOCHREALTIME
+if [ -n "${CLOCK_FIXED_US:-}" ]; then EPOCHREALTIME=$CLOCK_FIXED_US; fi
+fake_backup() {
+  if [ "$1" = verify ]; then : >"$CLOCK_LATE"; fi
+  echo "fake $1, captured 2026-12-19 10:00:00+00: 1 tables"
+}
+date() {
+  if [ "$*" != +%s ]; then command date "$@"
+  elif [ -e "$CLOCK_LATE" ]; then echo $((100 + CLOCK_DELTA_S))
+  else echo 100; fi
+}
+"#,
+    )
+    .expect("fakes");
+    let late = dir.join("late");
+    let run = |clock: (&str, &str), target: &str| {
+        std::fs::remove_file(&late).ok();
+        drill(
+            "source",
+            "scratch",
+            &dir.join("key"),
+            &dir.join("backup"),
+            &[
+                ("BASH_ENV", fakes.to_str().expect("utf-8 path")),
+                ("TOWHOM_BACKUP_BIN", "fake_backup"),
+                ("CLOCK_LATE", late.to_str().expect("utf-8 path")),
+                clock,
+                ("DRILL_RTO_TARGET_S", target),
+            ],
+        )
+    };
+    for (delta_s, target_s, code) in [
+        ("0", "1", 0), // under 1 s
+        ("1", "1", 1), // 0–2 s: may be 1,800 ms
+        ("1", "2", 0), // under 2 s
+        ("2", "2", 1),
+        ("0", "0", 1),
+        ("14399", "14400", 0),
+        ("14400", "14400", 1),
+    ] {
+        let o = run(("CLOCK_DELTA_S", delta_s), target_s);
+        let what = format!("{delta_s} s read, {target_s} s target: {}", text(&o));
+        assert_eq!(o.status.code(), Some(code), "{what}");
+        assert_eq!(
+            measured(&o).1,
+            delta_s.parse::<u64>().unwrap() * 1000,
+            "{what}"
+        );
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(
+            stderr.contains("RTO ") && stderr.contains(&format!("over the {target_s}s target")),
+            code == 1,
+            "{what}"
+        );
+    }
+    let o = run(("CLOCK_FIXED_US", "100.000000"), "0");
+    assert!(
+        o.status.success(),
+        "no margin on the sub-second clock: {}",
+        text(&o)
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 async fn holds(db: &PgPool, sql: &str) -> bool {
@@ -254,7 +375,11 @@ async fn restore_with_purge_drill() {
         (20..=RPO_TARGET_MS).contains(&rpo_ms),
         "RPO is the backup's age at the replay capture: {rpo_ms} ms"
     );
-    assert!((1..=RTO_TARGET_MS).contains(&rto_ms), "RTO {rto_ms} ms");
+    let ms_clock = bash_has_ms_clock();
+    assert!(
+        rto_plausible(rto_ms, ms_clock),
+        "RTO {rto_ms} ms, sub-second clock: {ms_clock}"
+    );
     println!("restore-with-purge drill: RPO {rpo_ms} ms, RTO {rto_ms} ms");
 
     // Purge re-applied: nothing of user B is live again.
@@ -356,7 +481,7 @@ async fn restore_with_purge_drill() {
     assert!(o.status.success(), "{}", text(&o));
     let (_, rto_ms) = measured(&o);
     assert!(
-        rto_ms <= RTO_TARGET_MS && rto_ms % 1000 == 0,
+        rto_plausible(rto_ms, false),
         "whole-second RTO: {rto_ms} ms"
     );
 

@@ -36,7 +36,8 @@ ts_ms() {
 
 # Wall clock in ms since the epoch, from bash itself: `date +%s%3N` reads the seconds and the fraction at
 # different instants in some implementations (uutils) and steps back by up to a second.
-# Bash before 5.0 has no EPOCHREALTIME: whole seconds then (the RTO is within a second of the real one).
+# Bash before 5.0 has no EPOCHREALTIME: whole seconds then (the RTO is within a second of the real one, and the
+# target check allows for that second).
 now_ms() {
   local t=${EPOCHREALTIME:-}
   if [ -z "$t" ]; then
@@ -122,10 +123,17 @@ if [ "$rpo_ms" -gt $((rpo_target * 1000)) ]; then
   echo "FAIL backup drill — RPO $(seconds "$rpo_ms")s over the ${rpo_target}s target: back up more often" >&2
   miss=1
 fi
-if [ "$rto_ms" -gt $((rto_target * 1000)) ]; then
-  echo "FAIL backup drill — RTO $(seconds "$rto_ms")s over the ${rto_target}s target" >&2
+# Whole-second clock: the real RTO is under one second more than the reading, so only that bound can pass.
+rto_margin_ms=0
+rto_note=
+if [ -z "${EPOCHREALTIME:-}" ]; then
+  rto_margin_ms=1000
+  rto_note=" (whole-second clock: up to 1s more)"
+fi
+if [ $((rto_ms + rto_margin_ms)) -gt $((rto_target * 1000)) ]; then
+  echo "FAIL backup drill — RTO $(seconds "$rto_ms")s$rto_note over the ${rto_target}s target" >&2
   miss=1
 fi
 [ "$miss" -eq 0 ] || exit 1
 echo "PASS backup drill — restore + replay + verify in $((SECONDS - start))s;" \
-  "RPO $(seconds "$rpo_ms")s (target ${rpo_target}s), RTO $(seconds "$rto_ms")s (target ${rto_target}s)"
+  "RPO $(seconds "$rpo_ms")s (target ${rpo_target}s), RTO $(seconds "$rto_ms")s$rto_note (target ${rto_target}s)"

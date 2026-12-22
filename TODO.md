@@ -25,12 +25,12 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.37 |
+| P12 | DONE | Product UX: compose, settings | — |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
-| P17 | IN_PROGRESS | Hardening, beta | P17.26–P17.32; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.26, P17.33, P17.34, P17.35; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -390,69 +390,7 @@ P11 surfaces Important and boxes.
 
 ## P12 — Product UX: compose, settings, onboarding
 
-- **ID:** P12
-- **Durum:** IN_PROGRESS
-- **Bağımlılık:** P11, P10
-- **Amaç:** Writing, settings, accessibility and onboarding complete the six-surface journeys.
-- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
-
-### Alt işler
-- [x] **P12.01 — Composer (UX-04), plain composer with To/Cc/Bcc.** Reply / Reply all / Forward, signature, provider draft autosave, offline pending send, Bcc end to end; threading headers, attachments, rich text and From aliases split into P12.18–P12.21. Record: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1201).
-- [x] **P12.02 — Compose safety and Undo Send.**
-- [x] **P12.03 — Palette, shortcuts, gestures (UX-06).**
-- [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).**
-- [x] **P12.05 — Settings (UX-12), slice 1 ([ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md)).**
-- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).**
-- [x] **P12.07 — Device security ([ADR-0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md)).**
-- [x] **P12.08 — Accessibility and Turkish.**
-- [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).**
-- [x] **P12.10 — Schedule send in the composer, reminders in the app shell, reminder push.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings with the production sources, the local store opened per ADR-0022, and every delivered section covered by component and axe tests. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1213).
-- [x] **P12.12 — Other preset: autodiscovery + manual settings.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.14 — Android journey in `verify:smoke mobile` (ADR-0023).** Optional mode: debug-only WebView-debuggable Capacitor build, backend over `adb reverse`, the P12.09 journeys in the app's WebView; FAIL with the reason when no device; never a merge gate. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P12.15 — Reset the swipe flag on pointer down.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
-- [x] **P12.16 — Guard delayed sign-out against a newer session.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.17 — Narrow the P12.06 step text to its delivered scope.** The P12.06 step list in `TODO.md:569` still names "Other IMAP/JMAP with autodiscovery" while the box is `[x]`; reword it to the delivered steps and point the Other part at P12.12 and ADR-0021. Kaynak: P12 faz review.
-- [x] **P12.18 — Threading headers in replies.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1218).
-- [x] **P12.19 — Composer attachments.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1219).
-- [x] **P12.20 — Rich text composer (ADR-0004, Lexical).** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1220).
-- [x] **P12.21 — From aliases (owner decision KR39).** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
-- [x] **P12.22 — Ignore a stale autodiscovery response after the address changed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1222).
-- [x] **P12.23 — Revoke sessions on every repeat account-deletion request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1223).
-- [x] **P12.24 — Keep Bcc recipients when an agent updates a draft.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P12.25 — Keep the provider revision after a failed attachment upload.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1225).
-- [x] **P12.26 — Show and allow removing kept original attachments on a reopened forward draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1226).
-- [x] **P12.27 — Align the draft body cap with the inline-image limits.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1227).
-- [x] **P12.28 — Make the draft body cap tolerate JSON escaping of in-limit content.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1228).
-- [x] **P12.29 — Update the REST transport summary's draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1229).
-- [x] **P12.30 — Stop a conflict during the first attachment upload from overwriting a newer draft.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1230).
-- [x] **P12.31 — Keep provider autosave on after a lost attachment upload response.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1231).
-- [x] **P12.32 — Keep a lost attachment upload unresolved when the recovery read also fails.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1232).
-- [x] **P12.33 — Include JSON escaping of inline image data in the draft body cap.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1233).
-- [x] **P12.34 — Continue autosave from the revision a lost upload committed.** Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1234).
-- [x] **P12.35 — Keep the unresolved flag when the resume retry fails with an ApiError.** `apps/client/src/composer/autosave.ts:177`: a lost upload moved the draft R1 to R2, the retry gets a 503/429/5xx, `reached` drops `unresolved`, and the next autosave updates R1 against R2 (409, provider autosave stops); keep `unresolved: true` on any non-conflict end of the pending branch, with a test. Kaynak: P12 faz review.
-- [x] **P12.36 — Replay the lost upload when its file was removed before the resume.** `apps/client/src/composer/autosave.ts:164`: the upload of X committed (R1 to R2) with an unresolved answer, the user removes X, the resume finds nothing to replay and updates R1 against R2 (409 reported as another editor's conflict); settle the committed upload or adopt R2 when the draft moved because of it, with a test. Kaynak: P12 faz review.
-- [ ] **P12.37 — Keep a lost upload unresolved when the immediate retry gets an API error.** `apps/client/src/composer/autosave.ts`: the upload committed, its answer was lost and the same-key retry returns 503, so the recovery read is skipped, `unresolved` is lost and the next save stops on a 409. Kaynak: P12 faz review.
-
-### Kabul kriterleri
-- Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
-- UX-04/06/09/12 met (UX-12 per [ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md): also needs P10.13, P12.11, P12.13, P14.06); axe has no serious violation.
-
-### Doğrulama
-```bash
-pnpm --filter client test -- src/composer
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`apps/client/src/{composer,features}`.
-
-### Riskler
-Composer latency with huge quotes.
-
-### Handoff
-P13 adds AI; P16 packages.
+- **Durum:** DONE · 37 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p12)
 
 ## P13 — AI: context, gateway, features, injection defense
 
@@ -689,13 +627,16 @@ P17 hardens the packaged builds.
 - [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.24 — Warm-start gate proves the worker served the files.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [ ] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min. Built 2026-12-22; open until those runs are measured.
-- [ ] **P17.27 — Attachment replay test independent of the autosave timer.** `apps/client/tests/composer-attachments.test.tsx:436` uses a real 300 ms timer, so under load an autosave of A alone breaks the expected write list at line 444. Kaynak: P17 faz review.
-- [ ] **P17.28 — Backup drill test passes on a real Bash 4.** `tests/drill/restore_purge.rs:257` requires at least 1 ms before the old-Bash imitation, while the whole-second clock can report `rto_ms=0`. Kaynak: P17 faz review.
-- [ ] **P17.29 — Bash 4 drill never passes an exceeded RTO.** `infra/deployment/backup_drill.sh:44` drops fractions, so 1,800 ms measures as 1,000 ms and passes a 1 s target. Kaynak: P17 faz review.
-- [ ] **P17.30 — Red smoke lane shows every failure.** `infra/smoke/run.sh:101` can cut the details of a later Playwright failure from both the first 120 lines and the tail. Kaynak: P17 faz review.
-- [ ] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** The fresh self-host e2e failed when `dockerd` stopped during an image build (BuildKit RPC EOF); it passed on the final gate's rerun (2026-12-22). A host timer stops Docker every 5 minutes while no container runs, and a build in progress does not count. Keep one labelled `--rm` container open for the whole selfhost lane in `infra/compose/e2e/run.sh`, with a test. Kaynak: P17 faz review.
-- [ ] **P17.32 — Old and new model fetch scripts never share a partial file.** `models/image/Dockerfile:18`: builds from 7edc80d and f237dae share `<sha256>.part`, and the second rename fails with `FileNotFoundError`. Kaynak: P17 faz review.
+- [ ] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min. Built 2026-12-22; open until three green gates in a row are measured (a red gate does not count): [verification.md](docs/development/verification.md#k2-time-budget).
+- [x] **P17.27 — Attachment replay test independent of the autosave timer.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.28 — Backup drill test passes on a real Bash 4.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.30 — Red smoke lane shows every failure.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.32 — Old and new model fetch scripts never share a partial file.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [ ] **P17.33 — An old model build cannot remove the cache file a new build verified.** The older script's failed verification deletes the shared final file between the new script's rename and copy (`tools/model-fetch/model_fetch.py:155`). Kaynak: P17 faz review.
+- [ ] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** With `FORCE_COLOR=1` the ANSI prefix hides the failure header from `infra/smoke/run.sh:105`. Kaynak: P17 faz review.
+- [ ] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); the cause is not found. Kaynak: P17 faz review.
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.

@@ -21,6 +21,8 @@
 //     and a draft that moved, or a read that fails, leaves the result `unresolved`: the caller passes it back and
 //     the next save reads the draft and retries the upload by its key before writing anything (P12.32, P12.34);
 //     it stays `unresolved` while that attempt ends in anything but a save, a conflict or a held draft (P12.35).
+//     A retry answered with an error other than a conflict (429, 5xx) settles the lost answer no more than one with
+//     no answer, and is treated the same (P12.37).
 //     The result also names the `lost` file: the next save replays exactly that upload first, so a file the user
 //     removed (or put others before) meanwhile is still settled, and the save that follows drops it (P12.36). It
 //     carries the parts the provider draft held before that upload (`beside`), so the answer's parts are told apart
@@ -121,6 +123,8 @@ export async function autosaveProviderDraft(
     reached = { outcome: 'failed', revision: d.revision };
     // The file whose upload has no answer yet.
     let uploading: DraftAttachment | null = null;
+    // P12.37: whether a request of that upload got no answer, so it may have committed whatever its retry says.
+    let unanswered = false;
     let beside: DraftAttachment[] = [];
     let parts: Awaited<ReturnType<typeof uploadMissing>>;
     try {
@@ -128,12 +132,14 @@ export async function autosaveProviderDraft(
         {
           addDraftAttachment: async (x) => {
             if (!api.addDraftAttachment) throw new Error('no upload');
+            unanswered = false;
             try {
               return await api.addDraftAttachment(x);
             } catch (e) {
               if (e instanceof ApiError) throw e;
               // P12.34: no answer (connection lost). The same request again (same key) is either done now or
               // answered from the revision the first one committed; a draft another editor moved stays a conflict.
+              unanswered = true;
               return await api.addDraftAttachment(x);
             }
           },
@@ -153,12 +159,13 @@ export async function autosaveProviderDraft(
         },
       );
     } catch (e) {
-      // P12.31, P12 review r1: the retry had no answer either. A committed upload and another editor's save cannot be
-      // told apart from here (getDraft carries no content), so the revision before the upload is kept and a draft
-      // that moved is left `unresolved`: the next save retries the upload by its key before it writes (P12.34), and
-      // only a send holding the draft is reported now.
+      // P12.31, P12 review r1: the retry settled nothing either (no answer, or an error that is not a conflict,
+      // P12.37). A committed upload and another editor's save cannot be told apart from here (getDraft carries no
+      // content), so the revision before the upload is kept and a draft that moved is left `unresolved`: the next
+      // save retries the upload by its key before it writes (P12.34), and only a send holding the draft is reported
+      // now.
       const file = uploading as DraftAttachment | null;
-      if (file && !(e instanceof ApiError)) {
+      if (file && unanswered && !conflict(e)) {
         const lost: LostUpload = { ...file, beside };
         let now: Draft;
         try {

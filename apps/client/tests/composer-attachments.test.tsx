@@ -18,7 +18,7 @@
 //     without an original, and more than the limits.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Composer, type ComposerProps } from '../src/features/mail/Composer';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { attachFile, fromBase64, toBase64 } from '../src/composer/attachments';
@@ -65,7 +65,36 @@ let host: HTMLDivElement | null = null;
 afterEach(() => {
   host?.remove();
   host = null;
+  vi.restoreAllMocks();
 });
+
+/**
+ * P17.27: the composer's autosave timer, run only when the test says so. Timers of exactly HELD_DELAY_MS are held, all
+ * others stay real. The delay is shorter than one settle(), so an autosave that escaped the hold would run between two
+ * edits every time, not only on a loaded machine.
+ */
+const HELD_DELAY_MS = 7;
+function holdAutosave() {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const held = new Map<unknown, () => void>();
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== HELD_DELAY_MS) return realSet(run, ms, ...args);
+    const handle = {};
+    held.set(handle, run);
+    return handle;
+  }) as never);
+  vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: never) => {
+    if (!held.delete(handle)) realClear(handle);
+  }) as never);
+  /** The user stopped typing: runs the one autosave that is due. */
+  return async () => {
+    const due = [...held.values()];
+    expect(due).toHaveLength(1);
+    held.clear();
+    await act(async () => due[0]?.());
+  };
+}
 
 const settle = () => act(async () => {
   let last = '';
@@ -375,6 +404,165 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
     await ui.unmount();
   });
 
+  // P12 review r1: a provider save still waiting for an answer is not overtaken by the next one, which would start from
+  // the revision before it and be refused as another editor's.
+  it.each([
+    ['the recovery read of a lost upload', true, ['update@1:0', 'upload@2', 'upload@2', 'get', 'get', 'upload@2', 'update@3:1']],
+    ['the upload', false, ['update@1:0', 'upload@2', 'update@3:1']],
+  ])('edits made while the autosave waits for %s are saved after it, never refused as stale', async (_name, lose, expected) => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let revision = 0;
+    let mark = '';
+    let uploads = 0;
+    let body = '';
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const stale = () => new ApiError({ status: 409, code: 'conflict', message: 'stale', retryable: false } as never);
+    const api: AutosaveApi = {
+      createDraft: async () => {
+        revision = 1;
+        return draftAt(1);
+      },
+      getDraft: async () => {
+        ops.push('get');
+        await gate;
+        return draftAt(revision);
+      },
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}:${a.body.attachments?.length}`);
+        if (a.body.base_revision !== revision) throw stale();
+        revision += 1;
+        body = a.body.content.body_text;
+        return draftAt(revision, a.body.attachments?.length ? ['rapor.pdf'] : []);
+      },
+      addDraftAttachment: async (a) => {
+        ops.push(`upload@${a.baseRevision}`);
+        uploads += 1;
+        if (lose && uploads === 2) throw new ApiError({ status: 503, code: 'unavailable', message: 'busy', retryable: true } as never);
+        if (a.baseRevision === revision) {
+          revision += 1;
+          mark = a.idempotencyKey;
+        } else if (a.idempotencyKey !== mark) throw stale();
+        if (lose && uploads === 1) throw new TypeError('network');
+        if (!lose) await gate;
+        return draftAt(revision, ['rapor.pdf']);
+      },
+    };
+    const waitFor = async (check: () => boolean | Promise<boolean>) => {
+      for (let i = 0; i < 100 && !(await check()); i++) await settle();
+      expect(await check()).toBe(true);
+    };
+    const note = () => host?.querySelector('[data-autosave]')?.getAttribute('data-autosave');
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', 'can@partner.com');
+    await waitFor(() => note() === 'saved');
+    await ui.attach(fileOf('rapor.pdf', bytes('%PDF')));
+    await waitFor(() => ops.at(-1) === (lose ? 'get' : 'upload@2'));
+    // Two more autosaves come due while that answer is outstanding: both reach the local draft at once.
+    for (const text of ['ilk', 'son']) {
+      await ui.type('#composer-body', text);
+      await waitFor(async () => (await store.getDraft(D1))?.body === text);
+      await settle();
+    }
+    release();
+    for (let i = 0; i < 50 && revision < 4; i++) await settle();
+    await settle();
+    expect(ops).toEqual(expected);
+    expect(note()).toBe('saved');
+    expect(body).toBe('son');
+    await ui.unmount();
+  });
+
+  // P12 review r2: a save waiting for its turn is not dropped because Save (or the send review) took the composer out of
+  // editing meanwhile; the first answer here is a 503 that wrote nothing, so the waiting save goes from revision 1.
+  it.each([
+    ['Save', 'saved'],
+    ['Send, then Back to editing', 'review'],
+    ['Send, then Undo', 'undo'],
+  ])('an autosave waiting for its turn still reaches the provider after %s', async (_name, way) => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const api: AutosaveApi = {
+      createDraft: async () => draftAt(1),
+      getDraft: async () => draftAt(1),
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}:${a.body.content.body_text}`);
+        if (ops.length > 1) return draftAt(2);
+        await gate;
+        throw new ApiError({ status: 503, code: 'unavailable', message: 'busy', retryable: true } as never);
+      },
+    };
+    const note = () => host?.querySelector('[data-autosave]')?.getAttribute('data-autosave');
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', undoSendSeconds: 30, autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', way === 'undo' ? 'can@acme.com.tr' : 'can@partner.com' /* an outside address: Send asks for a review */);
+    for (let i = 0; i < 100 && note() !== 'saved'; i++) await settle();
+    for (const text of ['ilk', 'son']) {
+      await ui.type('#composer-body', text);
+      for (let i = 0; i < 100 && (await store.getDraft(D1))?.body !== text; i++) await settle();
+      await settle();
+    }
+    expect(ops).toEqual(['update@1:ilk']);
+    if (way === 'saved') {
+      await ui.click('.composer-actions button[type="button"]');
+    } else {
+      await act(async () => {
+        ui.el.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      await settle();
+      expect(ui.el.querySelector(way === 'review' ? '[data-action="confirm-send"]' : '[data-action="undo-send"]')).not.toBeNull();
+    }
+    release();
+    for (let i = 0; i < 10; i++) await settle();
+    if (way !== 'saved') {
+      expect(ops).toEqual(['update@1:ilk']); // nothing is written while the message is on its way out
+      await ui.click(way === 'review' ? '[data-action="review-back"]' : '[data-action="undo-send"]');
+    }
+    for (let i = 0; i < 50 && ops.length < 2; i++) await settle();
+    await settle();
+    expect(ops).toEqual(['update@1:ilk', 'update@1:son']);
+    await ui.unmount();
+  });
+
+  it('a conflict reported while a later save waits stays shown, and that save writes nothing (P12 review r1)', async () => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const api: AutosaveApi = {
+      createDraft: async () => draftAt(1),
+      getDraft: async () => draftAt(2),
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}`);
+        await gate;
+        throw new ApiError({ status: 409, code: 'conflict', message: 'stale', retryable: false } as never);
+      },
+    };
+    const note = () => host?.querySelector('[data-autosave]')?.getAttribute('data-autosave');
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', 'can@partner.com');
+    for (let i = 0; i < 100 && note() !== 'saved'; i++) await settle();
+    for (const text of ['ilk', 'son']) {
+      await ui.type('#composer-body', text);
+      for (let i = 0; i < 100 && (await store.getDraft(D1))?.body !== text; i++) await settle();
+      await settle();
+    }
+    release();
+    for (let i = 0; i < 20 && note() !== 'conflict'; i++) await settle();
+    await settle();
+    expect(note()).toBe('conflict');
+    expect(ops).toEqual(['update@1']);
+    await ui.unmount();
+  });
+
   // P17.23: the provider order is not the list's order, so the replayed answer's parts are matched by file, not place.
   it.each([
     ['nothing else changes', null, ['yerel-a.pdf', 'fatura.pdf', 'yerel-c.pdf']],
@@ -430,21 +618,31 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
       for (let i = 0; i < 100 && !host?.querySelector(`[data-autosave="${outcome}"]`); i++) await settle();
       expect(host?.querySelector('[data-autosave]')?.getAttribute('data-autosave')).toBe(outcome);
     };
+    const listed = async (name: string) => {
+      for (let i = 0; i < 100 && !host?.textContent?.includes(name); i++) await settle();
+      expect(host?.textContent).toContain(name);
+    };
     const forwarded = { ...original, attachments: original.attachments?.slice(0, 1) ?? [] };
+    const autosaveNow = holdAutosave();
     const ui = await render({
       store: caller(store), accountId: 'acc-1', own: [ME], signature: '', reply: { mode: 'forward', original: forwarded },
-      autosave: { api, online: () => true }, autosaveDelayMs: 300,
+      autosave: { api, online: () => true }, autosaveDelayMs: HELD_DELAY_MS,
     });
     await ui.click('input[data-original-part="2"]');
     await ui.attach(fileOf('yerel-a.pdf', bytes('A-local', [])));
+    await listed('yerel-a.pdf');
     await ui.click('input[data-original-part="2"]');
     await ui.attach(fileOf('yerel-c.pdf', bytes('C-local', [])));
+    await listed('yerel-c.pdf');
+    expect(orders).toEqual([]); // nothing is saved before the edits are complete, however long they took (P17.27)
+    await autosaveNow();
     await note('failed');
     // One save, whose provider order (B, A, C) is not the list's (A, B, C).
     expect(orders).toEqual([['fatura.pdf'], ['fatura.pdf', 'yerel-a.pdf'], ['fatura.pdf', 'yerel-a.pdf', 'yerel-c.pdf']]);
 
     if (change) await ui.click(change);
     else await ui.type('#composer-to', 'can@partner.com');
+    await autosaveNow();
     await note('saved');
     const want = expected.map((name) => ({ name, text: files[name] }));
     expect(held).toEqual(want);
@@ -453,6 +651,7 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
 
     // The save after it names the parts at their new places.
     await ui.type('#composer-to', 'ali@example.com');
+    await autosaveNow();
     for (let i = 0; i < 100 && orders.length < 5; i++) await settle();
     expect(orders).toHaveLength(5);
     expect(held).toEqual(want);

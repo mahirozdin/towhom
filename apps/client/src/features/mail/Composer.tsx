@@ -84,7 +84,8 @@ export interface ComposerFields {
 
 export type ComposerStatus =
   | { readonly step: 'editing' }
-  | { readonly step: 'saving' }
+  /** `send`: the local save before a send (or its queueing), not the Save button's. */
+  | { readonly step: 'saving'; readonly send?: true }
   | { readonly step: 'saved' }
   | { readonly step: 'review'; readonly review: SendReview }
   | { readonly step: 'holding'; readonly until: number }
@@ -93,6 +94,16 @@ export type ComposerStatus =
   /** P12.10: queued with a send time; waits on this device until the backend takes it, then at the backend. */
   | { readonly step: 'scheduled'; readonly at: number }
   | { readonly step: 'error'; readonly problem: DraftProblem | 'failed' };
+
+/** The message is on its way out: from Send until it is queued, sent back to editing, undone or refused. */
+function isSending(s: ComposerStatus): boolean {
+  return (s.step === 'saving' && s.send === true) || s.step === 'review' || s.step === 'holding' || isQueued(s);
+}
+
+/** Queued: from here the send dispatcher brings the provider draft up to date itself. */
+function isQueued(s: ComposerStatus): boolean {
+  return s.step === 'queued' || s.step === 'scheduled';
+}
 
 export function problemMessage(p: DraftProblem | 'failed'): MessageKey {
   return `mail.compose.error.${p}`;
@@ -596,6 +607,13 @@ export function Composer({
   // P12.36: that upload's file, kept here too because the user may remove it from the draft before it is settled.
   const providerLost = useRef<AutosaveResult['lost']>(undefined);
   const providerStopped = useRef(false);
+  // P12 review r1: provider saves run one at a time (each starts from the revision and parts the one before it
+  // reached); of the saves waiting for their turn only the newest runs.
+  const providerTurn = useRef<Promise<void>>(Promise.resolve());
+  const providerNewest = useRef(0);
+  const providerParts = useRef(new Map<string, DraftAttachment['part']>());
+  // P12 review r2: the save whose turn came during a send; it runs if the message comes back instead of being queued.
+  const providerHeld = useRef<(() => Promise<void>) | null>(null);
   const dirty = useRef(false);
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
   const [aiOpen, setAiOpen] = useState(false);
@@ -714,9 +732,9 @@ export function Composer({
   };
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const editing = status.step === 'editing';
-  const latest = useRef({ fields, signature, editing, attachments, inline, richTail });
+  const latest = useRef({ fields, signature, editing, status, attachments, inline, richTail });
   useEffect(() => {
-    latest.current = { fields, signature, editing, attachments, inline, richTail };
+    latest.current = { fields, signature, editing, status, attachments, inline, richTail };
   });
   // The saved body: the user's text, then (new messages) the signature, then the quoted history. A reopened rich draft
   // keeps what it saved after its document (P12.20).
@@ -777,7 +795,7 @@ export function Composer({
       setStatus({ step: 'error', problem: 'bad_send_time' });
       return;
     }
-    setStatus({ step: 'saving' });
+    setStatus({ step: 'saving', send: true });
     queueSend(store, draftId, undoS * 1000, sendAt ?? undefined).then((d) => {
       queuedDraft.current = d;
       if (d.sendAt) {
@@ -813,32 +831,48 @@ export function Composer({
         return; // an address still being typed: nothing to save yet
       }
       dirty.current = false;
-      saveDraft(store, input).then(async () => {
-        const src = autosaveRef.current;
-        if (!src?.api || providerStopped.current || !latest.current.editing) {
-          setAutosaveNote('local');
-          return;
-        }
-        const r = await autosaveProviderDraft(src.api, input, providerRevision.current, {
-          ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
-          ...(src.online ? { online: src.online() } : {}),
-          unresolved: providerUnresolved.current,
-          lost: providerLost.current,
-        });
-        providerRevision.current = r.revision;
-        providerUnresolved.current = r.unresolved === true;
-        providerLost.current = r.lost;
-        // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
-        const placed = r.attachments;
-        if (placed) {
-          const at = new Map(placed.map((a) => [a.key, a.part] as const));
-          setAttachments((cur) => cur?.map((a) => {
-            const part = at.get(a.key);
+      saveDraft(store, input).then(() => {
+        const turn = ++providerNewest.current;
+        const stopped = providerStopped.current;
+        const run = async () => {
+          if (turn !== providerNewest.current) return; // a newer save is waiting and holds the later content
+          if (providerStopped.current && !stopped) return; // stopped while this one waited: keep that note shown
+          const src = autosaveRef.current;
+          // Only a send holds a save back: after Save (or a failed one) this content is still due at the provider.
+          const { status: at } = latest.current;
+          if (!src?.api || providerStopped.current || isSending(at)) {
+            if (src?.api && !providerStopped.current && !isQueued(at)) providerHeld.current = run;
+            setAutosaveNote('local');
+            return;
+          }
+          // The parts the save before this one placed, which the input was read too early to name.
+          const files = input.attachments?.map((a) => {
+            const part = providerParts.current.get(a.key);
             return part ? { ...a, part } : a;
-          }));
-        }
-        if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
-        setAutosaveNote(r.outcome);
+          });
+          const r = await autosaveProviderDraft(src.api, { ...input, ...(files ? { attachments: files } : {}) }, providerRevision.current, {
+            ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
+            ...(src.online ? { online: src.online() } : {}),
+            unresolved: providerUnresolved.current,
+            lost: providerLost.current,
+          });
+          providerRevision.current = r.revision;
+          providerUnresolved.current = r.unresolved === true;
+          providerLost.current = r.lost;
+          // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
+          const placed = r.attachments;
+          if (placed) {
+            const at = new Map(placed.map((a) => [a.key, a.part] as const));
+            providerParts.current = at;
+            setAttachments((cur) => cur?.map((a) => {
+              const part = at.get(a.key);
+              return part ? { ...a, part } : a;
+            }));
+          }
+          if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
+          setAutosaveNote(r.outcome);
+        };
+        providerTurn.current = providerTurn.current.then(run).catch(() => undefined);
       }, () => {
         dirty.current = true;
       });
@@ -846,6 +880,16 @@ export function Composer({
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store, attachments, inline]);
+
+  const sending = isSending(status);
+  const dispatched = isQueued(status);
+  useEffect(() => {
+    if (dispatched) providerHeld.current = null;
+    const held = providerHeld.current;
+    if (sending || !held) return;
+    providerHeld.current = null;
+    providerTurn.current = providerTurn.current.then(held).catch(() => undefined);
+  }, [sending, dispatched]);
 
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
   const schedNow = clock();
@@ -981,7 +1025,7 @@ export function Composer({
           setStatus({ step: 'error', problem: 'bad_attachment' });
           return;
         }
-        setStatus({ step: 'saving' });
+        setStatus({ step: 'saving', send: true });
         save(f).then(() => {
           const review = sendReview({
             to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),

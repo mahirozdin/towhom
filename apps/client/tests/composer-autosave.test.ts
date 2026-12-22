@@ -23,6 +23,8 @@
 //     `unresolved`, so the save after it retries by the key again instead of being refused as stale.
 //   * P12.36: the lost file is handed back with the unresolved result, so the next save replays that upload first even
 //     when the user removed the file (or put others before it) meanwhile; the save then drops the file.
+//   * P12.37: an immediate retry the backend answers with an error that settles nothing (429, 5xx) leaves the lost
+//     answer open like a retry with no answer: the draft is read, and the next save continues from the upload's revision.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -398,6 +400,60 @@ describe('provider draft autosave', () => {
         expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 3]);
       },
     );
+
+    it.each([[503, 'unavailable'], [429, 'rate_limited'], [500, 'internal']])(
+      'a committed upload whose immediate retry is refused with %i stays unresolved and the next save continues (P12.37)',
+      async (status, code) => {
+        const { api, calls, refuse } = lostUploadApi({ commit: true });
+        // The upload commits revision 3 and its answer is lost; the retry's error says nothing about it.
+        refuse.uploads.push(refusal(status, code));
+        const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+        expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true, lost: { key: 'a', beside: [] } });
+        const second = await autosaveProviderDraft(api, { ...withFile(), body: 'yeni' }, first.revision, { online: true, newKey: keys, unresolved: first.unresolved === true, lost: first.lost });
+        expect(second).toMatchObject({ outcome: 'saved', revision: 4 });
+        expect(second.unresolved).toBeUndefined();
+        expect(ops(calls)).toEqual([
+          { op: 'update', base: 1 }, { op: 'upload', base: 2 }, { op: 'upload', base: 2 }, { op: 'get' },
+          { op: 'get' }, { op: 'upload', base: 2 }, { op: 'update', base: 3 },
+        ]);
+        expect(new Set(calls.filter((c) => c.op === 'upload').map((c) => c.key)).size).toBe(1);
+      },
+    );
+
+    it('a refused immediate retry whose recovery read fails too stays unresolved (P12.37)', async () => {
+      const { api, refuse } = lostUploadApi({ commit: true, failedReads: 1 });
+      refuse.uploads.push(refusal(503, 'unavailable'));
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true, lost: { key: 'a' } });
+    });
+
+    it('a refused immediate retry of a draft a send holds reports held (P12.37)', async () => {
+      const { api, refuse } = lostUploadApi({ commit: true, held: true });
+      refuse.uploads.push(refusal(503, 'unavailable'));
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'held', revision: 2 });
+      expect(first.unresolved).toBeUndefined();
+    });
+
+    it('another editor\'s save behind a refused immediate retry is a conflict at the next save, never written over (P12.37)', async () => {
+      const { api, calls, refuse } = lostUploadApi({ commit: false, otherEditorOnce: true });
+      refuse.uploads.push(refusal(503, 'unavailable'));
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys, unresolved: true, lost: first.lost });
+      expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1]);
+    });
+
+    it('a refused immediate retry of an upload that never ran leaves nothing open and the next save uploads it (P12.37)', async () => {
+      const { api, refuse } = lostUploadApi({ commit: false });
+      refuse.uploads.push(refusal(503, 'unavailable'));
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2 });
+      expect(first.unresolved).toBeUndefined();
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys });
+      expect(second).toMatchObject({ outcome: 'saved', revision: 4 });
+    });
 
     it('a resume whose save is refused after the upload was settled stays unresolved and continues from its revision (P12.35)', async () => {
       const { api, calls, refuse } = lostUploadApi({ commit: true, failedUploads: 1 });

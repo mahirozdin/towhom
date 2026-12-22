@@ -204,6 +204,37 @@ finish_lane ui "the e2e failed" "all fine"
     check('a red lane shows the error of its failed test', 'Error: the reason' in r.stdout and 'red kept' in r.stdout
           and '\n200\n' in r.stdout and '\n150\n' not in r.stdout, r.stdout + r.stderr)
 
+# P17.30: no failure hides a later one. Twelve failed tests, the first with a 300-line error, each followed by a passing test
+# that prints a lot (the layout of Playwright's line reporter): every failure keeps its error, and only the
+# very long one is cut.
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='RED=()\n' + finish + r'''
+many() {
+  local i
+  for i in $(seq 1 12); do
+    printf '[%s/24] [chromium] › e2e/x.spec.ts:%s:1 › planted\n  %s) [chromium] › e2e/x.spec.ts:%s:1 › planted ───\n\n' $((2 * i - 1)) "$i" "$i" "$i"
+    printf '    Error: reason %s.\n\n' "$i"
+    if [ "$i" = 1 ]; then seq -f '    diff %g' 1 300; else seq -f '    call log %g' 1 30; fi
+    printf '\n        at x.spec.ts:%s:7\n\n\n' "$i"
+    printf '[%s/24] [chromium] › e2e/y.spec.ts:%s:1 › fine\n[chromium] › e2e/y.spec.ts:%s:1 › fine\n' $((2 * i)) "$i" "$i"
+    seq -f 'noise of a passing test %g' 1 50
+  done
+  printf '  12 failed\n'
+  seq -f '    [chromium] › e2e/x.spec.ts:%g:1 › planted ───' 1 12
+  printf '  12 passed (1.0s)\n'
+  return 1
+}
+start_lane ui many
+finish_lane ui "the e2e failed" "all fine"
+''')
+    r = run(root)
+    blocks = r.stdout.split('── log (last 40 lines) ──')[0]
+    check('a red lane shows every failure', all(f'Error: reason {i}.\n' in blocks for i in range(1, 13)), r.stdout + r.stderr)
+    check('a red lane shows where every failure happened', all(f'at x.spec.ts:{i}:7\n' in blocks for i in range(2, 13)), blocks)
+    check('a very long failure is cut and says so', 'diff 70\n' in blocks and 'diff 300\n' not in blocks
+          and '(226 more lines of this failure)' in blocks, blocks)
+    check('the failure blocks hold no output of other tests', 'noise of a passing test' not in blocks, blocks)
+
 # P17.26: `verify:smoke -- --since <sha>` hands the flow the scenarios affected.py names, and only an answer that names
 # none skips the run; a broken answer means every scenario.
 for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus selfhost'),
@@ -234,4 +265,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (17 scenarios)')
+print('PASS test_smoke.py (18 scenarios)')

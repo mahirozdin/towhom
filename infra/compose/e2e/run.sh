@@ -20,6 +20,9 @@
 # fixed machine-wide and not configurable (P16 review r1): neither $TMPDIR (verify sets a per-worktree one) nor any
 # override decides it, because two runs that lock different files would both pass and one could take the other down.
 #
+# From before the build to the end of the teardown one idle container ($PROJECT-keepalive-<random>) stays open (P17.31): the host
+# stops dockerd every 5 minutes while no container runs, and a running image build does not count as one.
+#
 # Flow: a throwaway test CA with leaf certificates for the identity provider (idp.towhom.test, localhost) and the mail server
 # (mail.towhom.test) → fresh secrets (init-secrets.sh) → settings checked (check-config.py) → `compose up --wait` of
 # compose.yaml + e2e/compose.e2e.yaml on free loopback ports and a free egress subnet → Stalwart provisioned
@@ -108,12 +111,29 @@ PY
 export TOWHOM_E2E_EGRESS_SUBNET
 dc() { docker compose -p "$PROJECT" -f "$COMPOSE_DIR/compose.yaml" -f "$HERE/compose.e2e.yaml" "$@"; }
 
+# Nothing shows whose a container of a known name is, and the reservation above binds only runs of this script. So the
+# name is this run's own, and drop_keepalive never removes another job's container or a killed run's (that one ends by itself).
+KEEPALIVE="$PROJECT-keepalive-$(rand)"
+# the identity provider's image, which the stack needs anyway
+KEEPALIVE_IMAGE=$(sed -n 's/^ *image: \(node:[^ ]*@sha256:[0-9a-f]*\) *$/\1/p' "$HERE/compose.e2e.yaml")
+drop_keepalive() { docker rm -f "$KEEPALIVE" >/dev/null 2>&1 || true; }
+start_keepalive() {  # tried three times: dockerd may be stopping right now; its socket starts it again
+  for _ in 1 2 3; do
+    drop_keepalive  # what a failed try of this run left behind
+    # ends by itself after 2 hours, so a killed run does not keep dockerd up for good
+    docker run -d --rm --init --name "$KEEPALIVE" --label t3.project=towhom --network none --entrypoint "" \
+      "$KEEPALIVE_IMAGE" sleep 7200 >>"$scratch/keepalive.log" 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
 built=0
 cleanup() {
   dc down -v --remove-orphans >/dev/null 2>&1 || true
   if [ "$built" = 1 ] && [ "${SELFHOST_KEEP_IMAGES:-0}" != 1 ]; then
     docker image rm "$TOWHOM_BACKEND_IMAGE" "$TOWHOM_PROXY_IMAGE" "$TOWHOM_DECISION_MODEL_IMAGE" >/dev/null 2>&1 || true
   fi
+  drop_keepalive  # last: the teardown needs dockerd too
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -132,6 +152,7 @@ fail() {
   exit 1
 }
 step() { echo "selfhost-e2e: $1"; }
+start_keepalive || fail "could not start the keepalive container" "$scratch/keepalive.log"
 
 # 1. test CA and leaf certificates (EC P-256), the CA alone is what api and worker are told to trust
 step "test CA and certificates"
@@ -192,8 +213,11 @@ step "Playwright: web client + Electron shell sign in, connect, read, send"
 (cd "$CLIENT" && SELFHOST_URL="https://localhost:$TOWHOM_HTTPS_PORT" SELFHOST_BOOTSTRAP_CODE="$code" \
   SELFHOST_MAIL_USER=alice@towhom.test SELFHOST_MAIL_PASSWORD="$E2E_MAIL_PASSWORD" SELFHOST_SEED_SUBJECT="$seed_subject" \
   SELFHOST_SEED_TOKEN="$token" SELFHOST_OUTPUT_DIR="$scratch/pw" \
-  node_modules/.bin/playwright test -c playwright.selfhost.config.ts) >"$scratch/playwright.log" 2>&1 ||
-  fail "Playwright: the self-host e2e failed" "$scratch/playwright.log"
+  node_modules/.bin/playwright test -c playwright.selfhost.config.ts) >"$scratch/playwright.log" 2>&1 || {
+  # the whole log, not its end: verify:smoke picks every failed test's error block out of this output (P17.30)
+  cat "$scratch/playwright.log"
+  fail "Playwright: the self-host e2e failed"
+}
 grep -E '^selfhost ' "$scratch/playwright.log" || true
 
 # 5. both sends reached the mailbox over SMTP submission (checked over IMAPS, outside the apps)
