@@ -596,6 +596,11 @@ export function Composer({
   // P12.36: that upload's file, kept here too because the user may remove it from the draft before it is settled.
   const providerLost = useRef<AutosaveResult['lost']>(undefined);
   const providerStopped = useRef(false);
+  // P12 review r1: provider saves run one at a time (each starts from the revision and parts the one before it
+  // reached); of the saves waiting for their turn only the newest runs.
+  const providerTurn = useRef<Promise<void>>(Promise.resolve());
+  const providerNewest = useRef(0);
+  const providerParts = useRef(new Map<string, DraftAttachment['part']>());
   const dirty = useRef(false);
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
   const [aiOpen, setAiOpen] = useState(false);
@@ -813,32 +818,45 @@ export function Composer({
         return; // an address still being typed: nothing to save yet
       }
       dirty.current = false;
-      saveDraft(store, input).then(async () => {
-        const src = autosaveRef.current;
-        if (!src?.api || providerStopped.current || !latest.current.editing) {
-          setAutosaveNote('local');
-          return;
-        }
-        const r = await autosaveProviderDraft(src.api, input, providerRevision.current, {
-          ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
-          ...(src.online ? { online: src.online() } : {}),
-          unresolved: providerUnresolved.current,
-          lost: providerLost.current,
-        });
-        providerRevision.current = r.revision;
-        providerUnresolved.current = r.unresolved === true;
-        providerLost.current = r.lost;
-        // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
-        const placed = r.attachments;
-        if (placed) {
-          const at = new Map(placed.map((a) => [a.key, a.part] as const));
-          setAttachments((cur) => cur?.map((a) => {
-            const part = at.get(a.key);
+      saveDraft(store, input).then(() => {
+        const turn = ++providerNewest.current;
+        const stopped = providerStopped.current;
+        const run = async () => {
+          if (turn !== providerNewest.current) return; // a newer save is waiting and holds the later content
+          if (providerStopped.current && !stopped) return; // stopped while this one waited: keep that note shown
+          const src = autosaveRef.current;
+          if (!src?.api || providerStopped.current || !latest.current.editing) {
+            setAutosaveNote('local');
+            return;
+          }
+          // The parts the save before this one placed, which the input was read too early to name.
+          const files = input.attachments?.map((a) => {
+            const part = providerParts.current.get(a.key);
             return part ? { ...a, part } : a;
-          }));
-        }
-        if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
-        setAutosaveNote(r.outcome);
+          });
+          const r = await autosaveProviderDraft(src.api, { ...input, ...(files ? { attachments: files } : {}) }, providerRevision.current, {
+            ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
+            ...(src.online ? { online: src.online() } : {}),
+            unresolved: providerUnresolved.current,
+            lost: providerLost.current,
+          });
+          providerRevision.current = r.revision;
+          providerUnresolved.current = r.unresolved === true;
+          providerLost.current = r.lost;
+          // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
+          const placed = r.attachments;
+          if (placed) {
+            const at = new Map(placed.map((a) => [a.key, a.part] as const));
+            providerParts.current = at;
+            setAttachments((cur) => cur?.map((a) => {
+              const part = at.get(a.key);
+              return part ? { ...a, part } : a;
+            }));
+          }
+          if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
+          setAutosaveNote(r.outcome);
+        };
+        providerTurn.current = providerTurn.current.then(run).catch(() => undefined);
       }, () => {
         dirty.current = true;
       });
