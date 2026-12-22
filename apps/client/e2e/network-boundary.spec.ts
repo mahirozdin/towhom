@@ -3,7 +3,8 @@
 // WebSocket or EventSource to a mail provider host is refused by connect-src (a securitypolicyviolation, not a DNS
 // error), while the same-origin /api prefix is allowed. Runs in verify:smoke next to start-page.spec.ts; it does
 // not need the backend to be up.
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './network-change';
 
 test('CSP connect-src refuses a provider host and allows the backend prefix', async ({ page }) => {
   await page.goto('/');

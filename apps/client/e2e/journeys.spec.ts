@@ -3,10 +3,11 @@
 // playwright.surfaces.config.ts): sign-in + connect in the shipped app, read → compose → send on the mail harness, and
 // the surface's capabilities against the published matrix. Scenarios and expectations: journeys-support.ts; the
 // Electron shell: journeys-electron.spec.ts.
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import {
   MAIL_HARNESS, type MatrixSurface, ProductBackend, mailBackend, publishedMatrix, readComposeSend, reportedCapabilities, signInAndConnect,
 } from './journeys-support';
+import { test } from './network-change';
 
 test('journey: sign in, connect a mailbox, sign out — shipped app', async ({ page }) => {
   test.setTimeout(90_000);

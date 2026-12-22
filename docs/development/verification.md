@@ -83,7 +83,9 @@ script, so the test agent only runs it and reads the result:
 `SKIP smoke`); without `--since` all of them run (nightly, CI, release). The functional scenarios and the self-host e2e
 run side by side while the eight bench surfaces build and seed; the benches measure one surface at a time, after the
 functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)). A
-red lane does not stop the other functional lanes; the benches then do not run. Measured 2026-12-22 in two groups:
+red lane does not stop the other functional lanes and prints each failed test's error; the benches then do not run.
+A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
+[network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
 
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the

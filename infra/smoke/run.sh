@@ -97,6 +97,8 @@ finish_lane() {
     echo "smoke: PASS $3 (${SECONDS}s)"
   else
     echo "FAIL smoke $1 — $2"
+    # Playwright prints a failure where it happens and goes on: show those blocks, the end of the log may be far away
+    grep -E -A 25 '^ +[0-9]+\) \[' "$(lane_log "$1")" | head -n 120 || true
     echo "── log (last 40 lines) ──"
     tail -n 40 "$(lane_log "$1")"
     RED+=("$1")

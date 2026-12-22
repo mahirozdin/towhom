@@ -7,10 +7,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import type { PreviewServer } from 'vite';
 import { buildHarness, CLIENT } from './electron-support';
 import { HARNESS, ROWS, runBench } from './perf-support';
+import { test } from './network-change';
 
 /** The build's backend: a loopback origin nothing listens on (the harness never reaches a backend). */
 const BACKEND = 'http://127.0.0.1:9';

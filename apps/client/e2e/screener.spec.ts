@@ -9,7 +9,8 @@
 //     kind (`screener_allow` / `screener_deny`) with an idempotency key;
 //   * nothing is deleted or moved: the provider inbox still holds every message and no provider action is queued;
 //   * off again: every message shows again; a failed decision says so (EN + TR) and changes nothing.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './network-change';
 
 const HARNESS = '/e2e/harness/screener.html';
 

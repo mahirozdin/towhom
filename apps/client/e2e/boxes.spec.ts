@@ -15,7 +15,8 @@
 //   * boxes reorder by drag and drop and by Move up / Move down; the order is stored on the device;
 //   * deleting a box removes the box only: the inbox still holds every message, no provider action is queued (I-07);
 //   * Turkish: an unusable description is reported and nothing is created; clarification texts are Turkish.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './network-change';
 
 const HARNESS = '/e2e/harness/boxes.html';
 

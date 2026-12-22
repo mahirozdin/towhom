@@ -7,7 +7,8 @@
 //   * a web link opens only on click, through the platform's system-browser path; a javascript: link opens nothing;
 //   * one-click unsubscribe asks first, cancel sends nothing, confirm sends the message ID once; never offered in Spam;
 //   * no script runs in a frame, no request leaves for a mail-supplied host, no provider action is written (I-08).
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './network-change';
 
 const HARNESS = '/e2e/harness/reader.html';
 

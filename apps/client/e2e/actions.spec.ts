@@ -2,9 +2,9 @@
 // P11.06 — optimistic actions in the browsers (Chromium, Firefox, WebKit: projects of playwright.surfaces.config.ts);
 // the scenarios and their expectations (and the second run of an over-budget action): actions-support.ts; the Electron
 // shell: actions-electron.spec.ts.
-import { test } from '@playwright/test';
 import { HARNESS, SCENARIOS } from './actions-support';
 import { withSecondOpinion } from './perf-gate';
+import { test } from './network-change';
 
 for (const s of SCENARIOS) {
   test(s.name, async ({ page }) => {

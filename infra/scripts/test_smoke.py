@@ -188,6 +188,22 @@ with tempfile.TemporaryDirectory() as root:
     check('the exit trap ends the processes of a lane', os.path.exists(os.path.join(pids, 'child'))
           and not alive(os.path.join(pids, 'child')), out)
 
+# P17 review r2: a Playwright lane that goes on after a failed test ends far from the error, so the report of a red lane
+# shows every failure block, not only the end of its log. The real finish_lane of infra/smoke/run.sh runs here.
+finish = open(RUN_SH).read()
+finish = finish[finish.index('finish_lane() {'):]
+finish = finish[:finish.index('\n}\n') + 3]
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='RED=()\n' + finish + r'''
+long() { printf '[3/51] a\n  1) [chromium] › e2e/x.spec.ts:9:3 › planted\n\n    Error: the reason\n'; seq 1 200; return 1; }
+start_lane ui long
+finish_lane ui "the e2e failed" "all fine"
+[ "${RED[*]}" = ui ] && echo "red kept"
+''')
+    r = run(root)
+    check('a red lane shows the error of its failed test', 'Error: the reason' in r.stdout and 'red kept' in r.stdout
+          and '\n200\n' in r.stdout and '\n150\n' not in r.stdout, r.stdout + r.stderr)
+
 # P17.26: `verify:smoke -- --since <sha>` hands the flow the scenarios affected.py names, and only an answer that names
 # none skips the run; a broken answer means every scenario.
 for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus selfhost'),
@@ -218,4 +234,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (16 scenarios)')
+print('PASS test_smoke.py (17 scenarios)')
