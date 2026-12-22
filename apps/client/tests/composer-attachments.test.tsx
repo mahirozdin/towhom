@@ -447,6 +447,60 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
     await ui.unmount();
   });
 
+  // P12 review r2: a save waiting for its turn is not dropped because Save (or the send review) took the composer out of
+  // editing meanwhile; the first answer here is a 503 that wrote nothing, so the waiting save goes from revision 1.
+  it.each([
+    ['Save', 'saved'],
+    ['Send, then Back to editing', 'review'],
+    ['Send, then Undo', 'undo'],
+  ])('an autosave waiting for its turn still reaches the provider after %s', async (_name, way) => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const api: AutosaveApi = {
+      createDraft: async () => draftAt(1),
+      getDraft: async () => draftAt(1),
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}:${a.body.content.body_text}`);
+        if (ops.length > 1) return draftAt(2);
+        await gate;
+        throw new ApiError({ status: 503, code: 'unavailable', message: 'busy', retryable: true } as never);
+      },
+    };
+    const note = () => host?.querySelector('[data-autosave]')?.getAttribute('data-autosave');
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', undoSendSeconds: 30, autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', way === 'undo' ? 'can@acme.com.tr' : 'can@partner.com' /* an outside address: Send asks for a review */);
+    for (let i = 0; i < 100 && note() !== 'saved'; i++) await settle();
+    for (const text of ['ilk', 'son']) {
+      await ui.type('#composer-body', text);
+      for (let i = 0; i < 100 && (await store.getDraft(D1))?.body !== text; i++) await settle();
+      await settle();
+    }
+    expect(ops).toEqual(['update@1:ilk']);
+    if (way === 'saved') {
+      await ui.click('.composer-actions button[type="button"]');
+    } else {
+      await act(async () => {
+        ui.el.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      await settle();
+      expect(ui.el.querySelector(way === 'review' ? '[data-action="confirm-send"]' : '[data-action="undo-send"]')).not.toBeNull();
+    }
+    release();
+    for (let i = 0; i < 10; i++) await settle();
+    if (way !== 'saved') {
+      expect(ops).toEqual(['update@1:ilk']); // nothing is written while the message is on its way out
+      await ui.click(way === 'review' ? '[data-action="review-back"]' : '[data-action="undo-send"]');
+    }
+    for (let i = 0; i < 50 && ops.length < 2; i++) await settle();
+    await settle();
+    expect(ops).toEqual(['update@1:ilk', 'update@1:son']);
+    await ui.unmount();
+  });
+
   it('a conflict reported while a later save waits stays shown, and that save writes nothing (P12 review r1)', async () => {
     const store = await openStore();
     const ops: string[] = [];
