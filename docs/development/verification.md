@@ -44,7 +44,8 @@ or a missing step script is a `FAIL`, never a skip.
   median ≤ 15 min; a red gate does not count, because a failed scenario stops early. Gates of 2026-12-22 since the
   change, batch start to last exit with reruns: P17 r2 30.9 min (red: selfhost, twice), chain close 16.6 min (green
   after one selfhost rerun), P12 r1 8.3 min (red: the WebKit benches stopped at launch and measured nothing), P12 r2
-  10.1 min (green). So the current row is one green gate, and it skipped the Rust steps (no Rust touched).
+  10.1 min (green), P17 r0 about 24.5 min at load average 72–88 (red: three start-up benches, two of them only for a
+  bench-turn limit that now counts per step). So no row of green gates is running; the one green gate skipped the Rust steps.
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
