@@ -189,6 +189,21 @@ interface HarnessState {
   controlled(): boolean;
 }
 
+/** What a page without its inbox mark shows: no rows (the store's answer is missing or an error) or no frame (rows, no mark). */
+function inboxFacts(page: Page): Promise<string> {
+  const facts = page.evaluate(async () => {
+    const list = document.querySelector('[data-inbox]');
+    const frame = await Promise.race([
+      new Promise<string>((r) => requestAnimationFrame(() => r('drawn'))), new Promise<string>((r) => setTimeout(() => r('none within 2 s'), 2_000)),
+    ]);
+    return JSON.stringify({
+      inbox: list?.getAttribute('data-inbox') ?? 'not rendered', rows: document.querySelectorAll('.inbox-row').length,
+      alerts: [...document.querySelectorAll('[role="alert"]')].map((x) => x.textContent), page: document.visibilityState, frame, sinceNavigationMs: Math.round(performance.now()),
+    });
+  }).catch((e: unknown) => String(e));
+  return Promise.race([facts, new Promise<string>((r) => setTimeout(() => r('the page did not answer within 10 s'), 10_000))]);
+}
+
 /** Waits for the harness's cached inbox and returns its marks (relative ms and wall-clock ms) and load facts. */
 export async function inboxMarks(page: Page, timeout = 60_000): Promise<{ inboxMs: number; inboxAt: number; seedMs: number | null; controlled: boolean }> {
   // the store either opens (data-ready) or fails (data-failed holds the error): never wait out the timeout on a failure
@@ -198,7 +213,9 @@ export async function inboxMarks(page: Page, timeout = 60_000): Promise<{ inboxM
   const h = await page.waitForFunction(() => {
     const s = (globalThis as unknown as { __towhomE2E?: HarnessState }).__towhomE2E;
     return s?.marks.inboxMs != null ? { ...s.marks, seedMs: s.timings.seedMs, controlled: s.controlled() } : null;
-  }, undefined, { timeout });
+  }, undefined, { timeout }).catch(async (e: unknown) => {
+    throw new Error(`the store opened, but the inbox was not marked as painted: ${await inboxFacts(page)}`, { cause: e });
+  });
   return (await h.jsonValue()) as { inboxMs: number; inboxAt: number; seedMs: number | null; controlled: boolean };
 }
 
