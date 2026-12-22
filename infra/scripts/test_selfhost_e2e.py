@@ -453,7 +453,7 @@ def test_a_red_playwright_run_reaches_the_smoke_lane_whole():
 def test_one_container_stays_open_for_the_whole_run():
     # P17.31: the host stops dockerd when `docker ps -q` is empty, and a build is no container
     project = own_project()
-    keep = f'{project}-keepalive'
+    names = set()
     try:
         for failures in (0, 1, 99):
             with tempfile.TemporaryDirectory() as tmp:
@@ -470,6 +470,12 @@ def test_one_container_stays_open_for_the_whole_run():
             runs = [i for i, c in enumerate(calls) if c.startswith('run ')]
             builds = [i for i, c in enumerate(calls) if c.endswith(' build')]
             assert runs, calls
+            # P17 review r1: the project's labels do not show whose a container of a known name is, so the name is this
+            # run's own (random) and nothing but it is ever removed by name
+            keep = re.search(r' --name (\S+)', calls[runs[0]]).group(1)
+            assert re.fullmatch(re.escape(project) + '-keepalive-[0-9a-f]{16,}', keep) and keep not in names, (keep, names)
+            names.add(keep)
+            assert {c.split()[-1] for c in calls if c.startswith('rm ')} == {keep}, calls
             # it is the last thing to go: after the stack and the built images
             assert calls[-1].startswith('rm -f') and calls[-1].endswith(' ' + keep), calls
             assert downs(calls), calls

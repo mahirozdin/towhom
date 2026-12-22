@@ -133,7 +133,7 @@ client benches against `apps/client/e2e/startup-baseline.json` (memory: baseline
 `SELFHOST_PROJECT` other than `towhom-selfhost-e2e[-<suffix>]` or a project that already has containers, volumes or
 networks is refused before anything starts, so the teardown never reaches an existing deployment; since P16.29 a run
 reserves its project name with an exclusive `flock` on `/tmp/<project>.lock` (a fixed, not configurable path) held for
-the whole run, so a concurrent run on the same name is refused before any docker call and never tears the live one down; since P17.31 one idle container, `<project>-keepalive`, stays open from before the build to the
+the whole run, so a concurrent run on the same name is refused before any docker call and never tears the live one down; since P17.31 one idle container, `<project>-keepalive-<random>` (never a name another job could hold), stays open from before the build to the
 end of the teardown, because the host stops Docker every 5 minutes while no container runs and a build does not count): the production compose from scratch plus a test
 identity provider and a provisioned Stalwart; the official web client (Chromium) and the Electron shell
 (`apps/client/playwright.selfhost.config.ts`, [e2e/selfhost.spec.ts](../../apps/client/e2e/selfhost.spec.ts)) sign in —
