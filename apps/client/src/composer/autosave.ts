@@ -19,7 +19,8 @@
 //     autosave continues from there (P12.34). Another editor's save is a `conflict` and never written over; a held
 //     draft reports `held` (P12.31). When the retry gets no answer either, the revision before the upload is kept
 //     and a draft that moved, or a read that fails, leaves the result `unresolved`: the caller passes it back and
-//     the next save reads the draft and retries the upload by its key before writing anything (P12.32, P12.34).
+//     the next save reads the draft and retries the upload by its key before writing anything (P12.32, P12.34);
+//     it stays `unresolved` while that attempt ends in anything but a save, a conflict or a held draft (P12.35).
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -41,8 +42,9 @@ export interface AutosaveResult {
   /** P12.19: after a save, the draft's attachments with where the provider draft holds them. */
   attachments?: DraftAttachment[];
   /**
-   * P12.32, P12.34: an upload's answer was lost and could not be settled (the draft moved, or the read failed). Pass it
-   * back as `AutosaveOptions.unresolved`: the next save reads the draft and retries the upload by its key first.
+   * P12.32, P12.34: an upload's answer was lost and could not be settled (the draft moved, or the read or the next
+   * save's retry failed, P12.35). Pass it back as `AutosaveOptions.unresolved`: the next save reads the
+   * draft and retries the upload by its key first.
    */
   unresolved?: true;
 }
@@ -174,7 +176,8 @@ export async function autosaveProviderDraft(
           const again = await api.getDraft({ ...org, draftId: draft.draftId }).catch(() => null);
           return { outcome: again?.held ? 'held' : 'conflict', revision: reached.revision };
         }
-        return reached;
+        // P12.35: any other error (429, 5xx, no answer) settles nothing: the next save retries by the key again.
+        return reached.outcome === 'failed' ? { ...reached, unresolved: true } : reached;
       }
     }
   }

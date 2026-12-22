@@ -19,6 +19,8 @@
 //   * P12.34: an upload is retried under the same Idempotency-Key, which the backend answers from the revision the
 //     request committed: a lost answer to a committed upload continues from that revision (at once, or by the next
 //     save when the retry is lost too) instead of stopping with a conflict; another editor's save is still refused.
+//   * P12.35: when the next save's retry is refused with an error that settles nothing (429, 5xx), the result stays
+//     `unresolved`, so the save after it retries by the key again instead of being refused as stale.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -210,6 +212,8 @@ describe('provider draft autosave', () => {
       const answer = () => ({ draft_id: D1, account_id: 'acc-1', revision: backendRevision, held: false, attachments: [{ part_id: '2', filename: 'a.txt', content_type: 'text/plain', size: 2 }] }) as never;
       // P12.32: the connection is still down for this many draft reads (and upload retries) after the lost answer.
       const net = { failedReads: o.failedReads ?? 0, failedUploads: o.failedUploads ?? 0 };
+      // P12.35: errors the backend answers the next upload retries and saves with (nothing is written).
+      const refuse: { uploads: ApiError[]; updates: ApiError[] } = { uploads: [], updates: [] };
       const api: AutosaveApi = {
         createDraft: async () => {
           throw new Error('not used');
@@ -225,6 +229,8 @@ describe('provider draft autosave', () => {
         updateDraft: async (arg) => {
           const b = (arg as { body: { base_revision: number } }).body.base_revision;
           calls.push({ op: 'update', base: b });
+          const refused = refuse.updates.shift();
+          if (refused) throw refused;
           if (b !== backendRevision) throw conflictError();
           backendRevision += 1;
           // The new copy keeps the parts the save names, renumbered from section 2.
@@ -238,6 +244,8 @@ describe('provider draft autosave', () => {
             net.failedUploads -= 1;
             throw new TypeError('network');
           }
+          const refused = loseNext ? undefined : refuse.uploads.shift();
+          if (refused) throw refused;
           if (arg.baseRevision !== backendRevision) {
             // The backend answers the retry of the request that saved the current revision; anything else is stale.
             if (!held && mark && mark.key === arg.idempotencyKey && mark.revision === backendRevision && arg.baseRevision === backendRevision - 1) {
@@ -263,7 +271,7 @@ describe('provider draft autosave', () => {
           return answer();
         },
       };
-      return { api, calls, net, revision: () => backendRevision };
+      return { api, calls, net, refuse, revision: () => backendRevision };
     }
     const ops = (calls: { op: string; base?: number }[]) => calls.map(({ op, base }) => (base === undefined ? { op } : { op, base }));
 
@@ -366,6 +374,49 @@ describe('provider draft autosave', () => {
       // as stale, so revision 3 is reported as a conflict and no save is made over it.
       const second = await autosaveProviderDraft(api, { ...withFile(), body: 'yeni' }, first.revision, { online: true, newKey: keys, unresolved: true });
       expect(second).toMatchObject({ outcome: 'conflict', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1]);
+    });
+
+    const refusal = (status: number, code: string) => new ApiError({ status, code, message: code, retryable: true } as never);
+
+    it.each([[503, 'unavailable'], [429, 'rate_limited'], [500, 'internal']])(
+      'a resume whose upload retry is refused with %i stays unresolved and the save after it continues (P12.35)',
+      async (status, code) => {
+        const { api, calls, refuse } = lostUploadApi({ commit: true, failedUploads: 1 });
+        const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+        expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+        // The upload committed revision 3; the retry's error says nothing about it.
+        refuse.uploads.push(refusal(status, code));
+        const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys, unresolved: first.unresolved === true });
+        expect(second).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+        // What the composer does next: it passes the flag back, and the save continues from revision 3.
+        const third = await autosaveProviderDraft(api, { ...withFile(), body: 'yeni' }, second.revision, { online: true, newKey: keys, unresolved: second.unresolved === true });
+        expect(third).toMatchObject({ outcome: 'saved', revision: 4 });
+        expect(third.unresolved).toBeUndefined();
+        expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 3]);
+      },
+    );
+
+    it('a resume whose save is refused after the upload was settled stays unresolved and continues from its revision (P12.35)', async () => {
+      const { api, calls, refuse } = lostUploadApi({ commit: true, failedUploads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      refuse.updates.push(refusal(503, 'unavailable'));
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys, unresolved: true });
+      expect(second).toMatchObject({ outcome: 'failed', revision: 3, unresolved: true });
+      const third = await autosaveProviderDraft(api, { ...withFile(), attachments: second.attachments ?? [] }, second.revision, { online: true, newKey: keys, unresolved: true });
+      expect(third).toMatchObject({ outcome: 'saved', revision: 4 });
+      expect(third.unresolved).toBeUndefined();
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 3, 3]);
+    });
+
+    it('another editor\'s save after a refused resume is still a conflict, never written over (P12.35)', async () => {
+      const { api, calls, refuse } = lostUploadApi({ commit: false, otherEditorOnce: true, failedUploads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      refuse.uploads.push(refusal(503, 'unavailable'));
+      const second = await autosaveProviderDraft(api, withFile(), first.revision, { online: true, newKey: keys, unresolved: true });
+      expect(second).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+      const third = await autosaveProviderDraft(api, withFile(), second.revision, { online: true, newKey: keys, unresolved: true });
+      expect(third).toEqual({ outcome: 'conflict', revision: 2 });
       expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1]);
     });
 
