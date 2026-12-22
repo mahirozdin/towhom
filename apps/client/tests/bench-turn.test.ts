@@ -73,6 +73,19 @@ describe('benchTurn', () => {
     await c;
   });
 
+  it('counts the seeding of a surface before it as a step, though that surface still has to measure (P17 review r2)', async () => {
+    const limit = 1_000;
+    mark('open');
+    const c = turn('c', limit);
+    for (const step of ['ready-a', 'ready-b']) {
+      await new Promise((r) => setTimeout(r, limit * 0.6));
+      mark(step);
+    }
+    mark('done-a');
+    mark('done-b');
+    await c;
+  });
+
   it('refuses a surface the run does not know', async () => {
     await expect(turn('x')).rejects.toThrow(/not in/);
   });
