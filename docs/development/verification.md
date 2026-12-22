@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-22 — P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-23 — P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -40,6 +40,11 @@ or a missing step script is a `FAIL`, never a skip.
   whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
 - **Whole gate** (P17.26): `verify:batch` + `verify:smoke` ≤ 15 minutes, both with `--since <phase base sha>`.
+  Median before: 27 min (73 runs, 8–22 December). The last three chain gates of 2026-12-22, batch start to last exit
+  with reruns: 16.6 min (chain close; full batch, one selfhost rerun), 8.3 min (P12 r1; smoke red, the WebKit benches
+  stopped at launch), 10.1 min (P12 r2; green): median 10.1 min. The two P12 runs touched no Rust, so their batch
+  skipped it; the slowest batch since the change (343 s) plus the P12 r2 smoke (500 s) is 14.1 min. A red run that is
+  repeated can still pass 15 min (P17 r2: 30.9 min with its smoke rerun).
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
