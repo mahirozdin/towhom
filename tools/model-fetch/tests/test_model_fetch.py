@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import subprocess
@@ -19,6 +20,7 @@ import time
 import unittest
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent
@@ -163,11 +165,33 @@ class ModelFetchTest(unittest.TestCase):
         self.assertEqual(kept.read_bytes(), data)
         self.assertEqual((self.dest / 'model.safetensors').read_bytes(), data)
 
+    def test_a_failed_verification_of_an_older_script_does_not_remove_the_file_this_run_verified(self):
+        # P17.33: an older script that downloaded a bad copy deletes `<sha256>`, and the one before the lock (7edc80d) does
+        # it at any moment: here right after this run verified its file and before it copies it out of the cache
+        spec = importlib.util.spec_from_file_location('model_fetch', SCRIPT)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        cache = self.tmp / 'cache'
+        copyfile = tool.shutil.copyfile
+        copies = []
+
+        def old_build_fails_first(src, dst):
+            for data in FILES.values():
+                (cache / hashlib.sha256(data).hexdigest()).unlink(missing_ok=True)
+            copies.append(src)
+            return copyfile(src, dst)
+
+        with mock.patch.object(tool.shutil, 'copyfile', old_build_fails_first):
+            self.assertEqual(tool.fetch(self.entry, self.dest, self.base, cache, 0), 0)
+        self.assertEqual(len(copies), len(FILES))
+        for rel, data in FILES.items():
+            self.assertEqual((self.dest / rel).read_bytes(), data)
+
     def test_a_corrupt_cached_file_is_downloaded_again(self):
         cache = self.tmp / 'cache'
         self.run_tool('--cache', str(cache))
         data = FILES['model.safetensors']
-        (cache / hashlib.sha256(data).hexdigest()).write_bytes(b'x' * len(data))
+        (cache / (hashlib.sha256(data).hexdigest() + '.locked')).write_bytes(b'x' * len(data))
         subprocess.run(['rm', '-rf', str(self.dest)], check=True)
         Quiet.log = []
         r = self.run_tool('--cache', str(cache))

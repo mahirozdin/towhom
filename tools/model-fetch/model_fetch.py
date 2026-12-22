@@ -7,9 +7,9 @@
 Reads `<entry>/manifest.json` (schema `towhom-model-artifact/1`, see models/registry/README.md) and downloads
 every pinned file from `<base>/<repo>/resolve/<revision>/<path>` into the destination. A file whose size or
 SHA-256 differs from the pin is deleted and the run fails (exit 1); an already present file that matches is kept.
-A download that breaks off is continued where it stopped; `--cache` keeps the files (named by their SHA-256, checked on
-every use) and unfinished downloads for the next run; runs that share it take turns per file (`<sha256>.lock`) and
-write to `<sha256>.locked.part`, which no script from before the lock touches. A path that leaves the destination, a missing pin or a non-commit revision is refused before any request (exit 2).
+A download that breaks off is continued where it stopped; `--cache` keeps the files (`<sha256>.locked`, checked on
+every use) and unfinished downloads (`<sha256>.locked.part`) for the next run; runs that share it take turns per file
+(`<sha256>.lock`). Older scripts keep, rename and delete `<sha256>` and `<sha256>.part`: this one uses neither. A path that leaves the destination, a missing pin or a non-commit revision is refused before any request (exit 2).
 The runtime checks the same pins again at load (`decision_engine::ModelArtifact::load`). Standard library only.
 """
 from __future__ import annotations
@@ -135,9 +135,10 @@ def file_lock(path):
 
 def place(url, pin, target, cache, wait):
     """Put one pinned file at `target`, through `cache` when there is one; None, or the reason it could not."""
-    kept = cache / pin['sha256'] if cache else target
-    # `<sha256>.part` in the cache belongs to scripts from before the lock (builds of older checkouts, P17.32)
-    part = kept.with_name(kept.name + ('.locked.part' if cache else '.part'))
+    # `<sha256>` and `<sha256>.part` in the cache belong to the scripts of older checkouts: one that fails its check
+    # deletes both, without a lock before f237dae (P17.32, P17.33)
+    kept = cache / (pin['sha256'] + '.locked') if cache else target
+    part = kept.with_name(kept.name + '.part')
     if not cache or not kept.exists() or matches(kept, pin):
         reason = download(url, part, pin, wait)
         if reason:
