@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { benchTurn } from './bench-turn';
 import {
   BROADBAND, SAMPLES, appShellCacheProbe, STARTUP_HARNESS, STARTUP_MESSAGES, type StartupRun, WARMUP, buildLabel, buildWeb, calibrate, coldLoadMarks, inboxMarks,
   interactiveMs, recordStartup, serviceWorkerState, startBroadbandServer,
@@ -81,7 +82,7 @@ async function warmStarts(context: BrowserContext, first: Page, warm: BroadbandS
 }
 
 test('start-up: cold first load to interactive and warm start to the cached inbox', async ({ browser }, info) => {
-  test.setTimeout(1_200_000);
+  test.setTimeout(2_400_000);
   const surface = info.project.name;
   work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-startup-'));
   const dist = join(work, 'dist');
@@ -93,24 +94,37 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
   const url = `${warmSrv.origin}${STARTUP_HARNESS}?messages=${STARTUP_MESSAGES}`;
   const errors: string[] = [];
 
+  const warmToo = startupMetricsOf(surface).includes('warmStart');
+  // the warm profile: the first load seeds the store and installs the app-shell worker (its precache over the same link)
+  const seedProfile = async () => {
+    const context = await browser.newContext({ viewport: VIEWPORT });
+    try {
+      const page = await context.newPage();
+      page.on('pageerror', (e) => errors.push(`warm start: ${e.message}`));
+      await page.goto(url);
+      const { seedMs } = await inboxMarks(page, 900_000);
+      const sw = await serviceWorkerState(page);
+      if (sw === 'registered') await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+      return { context, page, seedMs, sw };
+    } catch (e) {
+      await context.close();
+      throw e;
+    }
+  };
+  let profile = warmToo ? await seedProfile() : null;
+  await benchTurn(); // P17.26: seeded beside the other surfaces, measured alone
+
   const calPage = await browser.newPage();
   const calibration = [...await calibrate(calPage)];
-  const warmToo = startupMetricsOf(surface).includes('warmStart');
   const measure = async (): Promise<StartupRun & { seedMs: number | null; sw: string }> => {
     const cold = await coldLoads(browser, origin, errors);
     calibration.push(...await calibrate(calPage));
     if (!warmToo) {
       return { samples: { coldLoad: cold }, calibration: [...calibration], notes: { warmStart: 'not measured: no persisted store on this engine (perf-gate.ts STARTUP_SURFACES)' }, seedMs: null, sw: 'not measured' };
     }
-    // the warm profile: first load seeds the store and installs the app-shell worker (its precache over the same link)
-    const context = await browser.newContext({ viewport: VIEWPORT });
+    const { context, page, seedMs, sw } = profile ?? await seedProfile(); // a second run starts from a fresh profile
+    profile = null;
     try {
-      const page = await context.newPage();
-      page.on('pageerror', (e) => errors.push(`warm start: ${e.message}`));
-      await page.goto(url);
-      const first = await inboxMarks(page, 900_000);
-      const sw = await serviceWorkerState(page);
-      if (sw === 'registered') await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
       const warm = await warmStarts(context, page, warmSrv, url, errors);
       // P17.20: a warm start the app-shell worker did not answer is not the measured start: no verdict from it
       expect(warmStartWorkerGap(sw, warm.controlled), `${surface} warm start without the app-shell worker`).toBeNull();
@@ -122,8 +136,8 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       calibration.push(...await calibrate(calPage));
       return {
         samples: { coldLoad: cold, warmStart: warm.samples }, calibration: [...calibration],
-        notes: { serviceWorker: sw, controlledWarmStarts: warm.controlled.filter(Boolean).length, warmStarts: warm.controlled.length, appShellCacheHits: `${cacheHits}/${cacheFiles}`, seedMs: first.seedMs },
-        seedMs: first.seedMs, sw,
+        notes: { serviceWorker: sw, controlledWarmStarts: warm.controlled.filter(Boolean).length, warmStarts: warm.controlled.length, appShellCacheHits: `${cacheHits}/${cacheFiles}`, seedMs },
+        seedMs, sw,
       };
     } finally {
       await context.close();
@@ -131,7 +145,7 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
   };
   const t0 = Date.now();
   const first = await measure();
-  console.log(`startup ${surface}: measured in ${Math.round((Date.now() - t0) / 1000)} s, seeding ${Math.round((first.seedMs ?? 0) / 1000)} s`);
+  console.log(`startup ${surface}: measured in ${Math.round((Date.now() - t0) / 1000)} s after seeding for ${Math.round((first.seedMs ?? 0) / 1000)} s`);
   if (warmToo) expect(first.seedMs, 'the first load of a fresh profile seeds the store').not.toBeNull();
   await recordStartup({
     surface, runtime: `${surface} ${browser.version()}`, info, first,

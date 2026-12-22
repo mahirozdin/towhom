@@ -22,6 +22,7 @@ import { cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page, type TestInfo } from '@playwright/test';
+import { benchTurn } from './bench-turn';
 import { type Baselines, METRICS, type Metric, judge, loadFactor, needsSecondRun, secondOpinion, stats } from './perf-gate';
 
 export const HARNESS = '/e2e/harness/perf.html';
@@ -292,6 +293,7 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
+  await benchTurn(); // P17.26: seeded beside the other surfaces, measured alone
   const gate = ROWS === GATE_ROWS;
   const recordBaseline = gate && process.env['PERF_RECORD_BASELINE'] === '1';
   const baselines = readBaselines();

@@ -39,7 +39,18 @@ if [ -n "${STUB_FAIL:-}" ] && [[ "$line" == *"$STUB_FAIL"* ]]; then
   echo "src/planted.ts  1:10  error  Unexpected any  @typescript-eslint/no-explicit-any"
   exit 1
 fi
+# the Rust test runner (P17.26) asks for the built test binaries as JSON, then runs them; the doctests come from cargo
+case "$line" in
+  "cargo test"*--no-run*) echo "{\"reason\":\"compiler-artifact\",\"executable\":\"$HOME/suite\",\"profile\":{\"test\":true},\"target\":{\"name\":\"suite\"},\"manifest_path\":\"$HOME/backend/Cargo.toml\"}" ;;
+  "cargo test"*--doc*) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s" ;;
+esac
 exit 0
+'''
+
+# The one test binary the stub cargo "builds".
+SUITE = '''#!/usr/bin/env bash
+echo 'ran suite' >> "$STUB_LOG"
+echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
 '''
 
 EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
@@ -52,6 +63,9 @@ EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:che
 def make_repo(root, tools=('npm', 'cargo', 'pnpm')):
     os.makedirs(os.path.join(root, 'infra', 'scripts'))
     shutil.copy(os.path.join(HERE, 'verify.sh'), os.path.join(root, 'infra', 'scripts', 'verify.sh'))
+    shutil.copy(os.path.join(HERE, 'rust_tests.py'), os.path.join(root, 'infra', 'scripts', 'rust_tests.py'))
+    open(os.path.join(root, 'suite'), 'w').write(SUITE)
+    os.chmod(os.path.join(root, 'suite'), 0o755)
     os.makedirs(os.path.join(root, 'backend'))
     open(os.path.join(root, 'backend', 'Cargo.toml'), 'w').write('[workspace]\n')
     os.makedirs(os.path.join(root, 'apps', 'client'))
@@ -95,7 +109,9 @@ def test_all_green():
         assert 'pnpm install --frozen-lockfile' in calls, calls
         # P4.10: frozen lockfiles — cargo refuses a stale Cargo.lock in every K2 (I-13 supply chain).
         assert 'cargo clippy --manifest-path backend/Cargo.toml --locked --workspace --all-targets -- -D warnings' in calls, calls
-        assert 'cargo test --manifest-path backend/Cargo.toml --locked --workspace' in calls, calls
+        assert 'cargo test --manifest-path backend/Cargo.toml --locked --workspace --no-run' in calls, calls
+        # P17.26: cargo only builds the test binaries; rust_tests.py runs each of them, several at a time.
+        assert calls.count('ran suite') == 1, calls
         # The license audit reads node_modules, so it runs after the install; the bundle budget after the build.
         order = [ln for ln in calls.splitlines() if ln.startswith(('pnpm install', 'npm run -s license:audit',
                                                                     'pnpm -r run build', 'npm run -s bundle:check'))]

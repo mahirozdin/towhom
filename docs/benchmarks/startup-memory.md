@@ -1,6 +1,6 @@
 # Start-up and desktop memory benches
 
-> Last updated: 2026-12-22 — P17.24 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-22 — P17.26, P17.24 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P17.12, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the web cold-load, web/desktop warm-start and Electron memory benches, their setup, their regression gate and baseline, and the numbers measured on the development host
 
 **Question:** how long does the web app take from a cold first load to being usable, how long does the web app or the
@@ -26,8 +26,8 @@ hold idle and with a thread and the composer open — and does a change make any
   signed-in app starts — the store Worker with the surface's key store opening a **persisted** profile (OPFS), the
   app-shell worker registered through the surface adapter (web; Electron has none), the real `MailWorkspace` (search
   on). The first load of a profile seeds **5,000 synthetic messages** (English + Turkish words, deterministic, never
-  real mail; threads of three, half Important, inbox + archive) through the Worker protocol: 1–2 minutes on OPFS, not
-  measured. Every body comes at once from the golden-corpus newsletter, so an open thread and a reply's quoted history
+  real mail; threads of three, half Important, inbox + archive) through the Worker protocol: 1–3 minutes on OPFS, not
+  measured, and before the cold loads since P17.26 (`verify:smoke` seeds all surfaces at once, then measures one at a time). Every body comes at once from the golden-corpus newsletter, so an open thread and a reply's quoted history
   hold realistic HTML.
 - **Why a harness for the warm start.** The shipped app keeps its session tokens in memory only
   ([`productSession.ts`](../../apps/client/src/session/productSession.ts)), so a restart of the shipped app ends at the sign-in screen, never at a cached inbox; the harness is the

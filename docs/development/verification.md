@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-19 — P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-22 — P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -28,11 +28,17 @@ or a missing step script is a `FAIL`, never a skip.
 ## K2 time budget
 
 - Target: `verify:batch` **≤ ~10 minutes**. Since P4.04 it runs three lanes in parallel — gates, Rust
-  (fmt → clippy → test, sequential because they share `target/`; `cargo test` runs tests in parallel threads) and
+  (fmt → clippy → test, sequential because they share `target/`) and
   client (frozen `pnpm install` → lint → typecheck → test → build; Vitest runs files in worker threads, half the
   cores) — and prints `TOTAL verify:batch <s>s`; above `VERIFY_BUDGET_S` (default 600) it prints `OVER BUDGET`.
   If it grows past that, parallelize further before accepting it: heavy integration and performance runs as
   separate steps. K1 needs no parallelization (narrow target).
+- **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
+  runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
+  (`EXCLUSIVE`: `load_api`, `load_inference`, `preprocess`, `fuzz_smoke`, `serving`) run alone after the pool;
+  `load_classified`, which mostly waits, runs beside everything. A binary that fails, dies or prints no test summary
+  fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
+- **Whole gate** (P17.26): `verify:batch` + `verify:smoke` ≤ 15 minutes, both with `--since <phase base sha>`.
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
@@ -70,6 +76,15 @@ script, so the test agent only runs it and reads the result:
 | App exists, smoke wired | Runs the flow; exit status of the flow |
 | `verify:smoke -- mobile` (P12.14) | Runs `infra/smoke/mobile.sh` instead of `run.sh`; FAIL with the reason when no single Android device is ready; unknown mode → FAIL |
 
+**Lanes and scope** (P17.26). Five scenarios: `app` (start page, CSP, offline, accessibility, backend down), `corpus`,
+`surfaces`, `bench`, `selfhost`. `npm run verify:smoke -- --since <phase base sha>` runs those whose inputs changed
+(`SMOKE_RULES` in [`affected.py`](../../infra/scripts/affected.py); an unknown path runs all, nothing touched prints
+`SKIP smoke`); without `--since` all of them run (nightly, CI, release). The functional scenarios and the self-host e2e
+run side by side while the eight bench surfaces build and seed; the benches measure one surface at a time, after the
+functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)). A
+red lane does not stop the other functional lanes; the benches then do not run. Measured 2026-12-22 in two groups:
+`app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
+
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the
 fake-provider stub (`--fake-provider`, `GET /health` only) on a free loopback port → start the Vite client on a
 second free port, proxying the same-origin `/api` prefix to that backend (I-03) → Playwright (headless Chromium,
@@ -99,7 +114,7 @@ the [capability matrix](../product/capability-matrix.md) ([ADR-0023](../adr/0023
 (`apps/client/playwright.perf.config.ts`, [client performance benches](../benchmarks/client-perf.md)): 100k-message
 list, open, search and scroll frame on the four surfaces, one worker; a median over the baseline × load factor × 2 + 5 ms (in-page CPU
 calibration) or a missing baseline fails, the p95 against the [TARGET] budget is recorded (enforced only with `PERF_ENFORCE_BUDGET=1`); this step
-takes about 17 minutes (seeding 100k messages per surface). Since P17.12 the start-up and desktop memory benches
+took about 9 minutes before P17.26 (seeding 100k messages per surface). Since P17.12 the start-up and desktop memory benches
 follow (`apps/client/playwright.startup.config.ts`, [start-up and desktop memory](../benchmarks/startup-memory.md)): web
 cold first load to interactive over a broadband profile (three browsers), web/desktop warm start to a persisted cached
 inbox (Chromium, Firefox, Electron) and Electron process-tree memory idle and with a thread + composer, gated like the
@@ -114,7 +129,8 @@ identity provider and a provisioned Stalwart; the official web client (Chromium)
 (`apps/client/playwright.selfhost.config.ts`, [e2e/selfhost.spec.ts](../../apps/client/e2e/selfhost.spec.ts)) sign in —
 the first with the `TOWHOM_BOOTSTRAP_CODE` migrate printed, Electron through the `towhom://auth/callback` deep link
 from `app://towhom` —, connect Stalwart over IMAP/SMTP implicit TLS, read the seeded message and send one each; both
-come back into the INBOX and are found over IMAPS. About 4 minutes with built images.
+come back into the INBOX and are found over IMAPS. About 4 minutes with built images; the images keep the Rust dependencies in their own
+layer and the model download in a BuildKit cache mount (P17.26).
 
 **Android mode** (`npm run verify:smoke -- mobile`, P12.14, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md); optional, never part of the default run, K2, CI or a merge gate, ADR-0018): [infra/smoke/mobile.sh](../../infra/smoke/mobile.sh) checks for exactly one ready device (`ANDROID_SERIAL` picks one; no adb / no device / unauthorized / several devices → FAIL with the reason), then [e2e/journeys-android.spec.ts](../../apps/client/e2e/journeys-android.spec.ts) (`playwright.mobile.config.ts`) builds the journey test build into the debug-only Capacitor variant ([smokeVariant.cjs](../../apps/shell-capacitor/src/smokeVariant.cjs): WebView debugging on, its own application ID `app.towhom.client.smoke`, cleartext to loopback only; the shipped configuration keeps refusing debugging), installs it fresh, serves the fake backends on the host over `adb reverse`, and runs the P12.09 journeys plus the Android capability column in the app's WebView; the app and the reverse port are removed afterwards. First device run 2026-12-17: API 35 x86_64 emulator, about 4 minutes, PASS (it found the Keystore plugin-proxy hang fixed in P12.14).
 

@@ -1,6 +1,6 @@
 # Phase workflow
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-22 — P17.26, P0.02
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: how ToWhom work is executed — entry points, the phase chain, one phase, review, fix loop, decision layer, product decisions
 
 ToWhom is built by owner-started phase workflows, not an autonomous loop. `/isler` and `/faz` are the owner's
@@ -43,7 +43,7 @@ enter the chain; `/isler` lists those manual items instead.
 2. **Per-task mini check** of *only that task's diff* against its acceptance criterion + the invariants: "is
    anything violated, with evidence?" No style advice. Fixed at once; what survives becomes a phase-end finding.
 3. **Phase end — once:**
-   - **Test agent** (runs commands only, fixes nothing): `npm run verify:batch` (K2) + `npm run verify:smoke`
+   - **Test agent** (runs commands only, fixes nothing): `npm run verify:batch -- --since <phase base>` (K2) + `npm run verify:smoke -- --since <phase base>`
      (really starts the app or service and drives the acceptance flows; no mobile emulator at phase end — the
      mobile gate is the fast local checks). A failing test is re-run once; one that passes the second time is
      reported as flaky, not red. Long-lived servers go through the machine's resource manager.

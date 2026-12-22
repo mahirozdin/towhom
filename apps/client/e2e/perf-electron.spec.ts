@@ -25,7 +25,7 @@ test.afterAll(async () => {
 
 test('electron: list, open, search and scroll frame within budget and baseline (100k messages)', async () => {
   const info = test.info();
-  test.setTimeout(1_500_000);
+  test.setTimeout(2_400_000);
   work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-perf-'));
   x = await virtualDisplay();
   const dist = join(work, 'dist');

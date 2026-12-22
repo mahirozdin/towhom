@@ -10,7 +10,9 @@
 #     (prevents a permanent fake gate: once there is an app, smoke must be wired)
 #   app exists and smoke is wired                                       → run it, exit with its status
 #
-# Modes: `npm run verify:smoke` runs infra/smoke/run.sh (the phase-end gate). `npm run verify:smoke -- mobile` runs
+# Modes: `npm run verify:smoke` runs infra/smoke/run.sh, the phase-end gate
+# (all scenarios); `-- --since <sha>` only those whose inputs changed since <sha> (affected.py, P17.26: the phase gate, as
+# verify:batch --since; no --since in the nightly and release runs). `npm run verify:smoke -- mobile` runs
 # infra/smoke/mobile.sh instead: the optional Android journey on a booted emulator or connected phone (P12.14,
 # ADR-0023); it FAILs with the reason when no device is ready and is never part of the default run or a merge gate.
 set -euo pipefail
@@ -21,15 +23,34 @@ if [ ! -d backend/bin/api ] && [ ! -f apps/client/package.json ]; then
   echo "SKIP smoke — no runnable app yet (wired in TODO P4)"
   exit 0
 fi
+[ "${1:-}" = "--" ] && shift
 MODE=${1:-}
+SINCE=""
+SMOKE_SCOPE="app corpus surfaces bench selfhost"  # affected.py SMOKE_ORDER
 case "$MODE" in
   "") FLOW=infra/smoke/run.sh ;;
+  --since | --since=*)
+    FLOW=infra/smoke/run.sh
+    SINCE=${MODE#--since}; SINCE=${SINCE#=}; SINCE=${SINCE:-${2:-}}
+    [ -n "$SINCE" ] || { echo "FAIL smoke — --since needs a commit"; exit 1; } ;;
   mobile) FLOW=infra/smoke/mobile.sh ;;
-  *) echo "FAIL smoke — unknown mode '$MODE' (usage: verify:smoke [mobile])"; exit 1 ;;
+  *) echo "FAIL smoke — unknown mode '$MODE' (usage: verify:smoke [--since <sha> | mobile])"; exit 1 ;;
 esac
 if [ ! -f "$FLOW" ]; then
   echo "FAIL smoke — app exists but smoke is not wired (add $FLOW; TODO P4 / P12.14)"
   exit 1
+fi
+
+if [ -n "$SINCE" ]; then
+  # the scope counts only when affected.py answered it; anything else runs every scenario
+  if aff=$(python3 infra/scripts/affected.py --since "$SINCE" 2>/dev/null) && grep -q '^AFF_SMOKE=' <<<"$aff"; then
+    SMOKE_SCOPE=$(eval "$aff"; echo "$AFF_SMOKE")
+  fi
+  if [ -z "$SMOKE_SCOPE" ]; then
+    echo "SKIP smoke — nothing it runs changed since ${SINCE:0:12}"
+    exit 0
+  fi
+  echo "SCOPE smoke since ${SINCE:0:12}: $SMOKE_SCOPE"
 fi
 
 SMOKE_TMP=$(mktemp -d -t towhom-smoke.XXXXXX)
@@ -89,8 +110,36 @@ server_logs() {
   done
 }
 
+# start_lane NAME COMMAND… — run a command or function of the flow in the background, in its own process group, output in
+# `lane_log NAME`; wait_lane NAME — its exit status. The exit trap ends the lanes still running.
+declare -A LANES=()
+lane_log() { echo "$SMOKE_TMP/lane-$1.log"; }
+start_lane() {
+  local name=$1; shift
+  set -m
+  ("$@") >"$(lane_log "$name")" 2>&1 &
+  LANES[$name]=$!
+  set +m
+}
+wait_lane() {
+  local rc=0
+  wait "${LANES[$1]}" || rc=$?
+  unset "LANES[$1]"
+  return "$rc"
+}
+stop_lanes() {  # TERM, up to 60 s to clean up (the self-host stack's `down -v`), then KILL
+  local pid _
+  for pid in "${LANES[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  for pid in "${LANES[@]}"; do
+    for _ in $(seq 1 300); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2; done
+    kill -KILL -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+}
+
 stop_all() {
   local s
+  stop_lanes
   for s in "${STARTED[@]:-}"; do [ -n "$s" ] && _stop_one "$s"; done
   rm -rf "$SMOKE_TMP"
 }
@@ -101,4 +150,5 @@ trap stop_all EXIT
 # No paid external call, no real account, no public publish: those are K4 items in TODO.md.
 # shellcheck source=/dev/null
 source "$FLOW" || { echo "FAIL smoke"; exit 1; }
+echo "TOTAL verify:smoke ${SECONDS}s"
 echo "PASS smoke"

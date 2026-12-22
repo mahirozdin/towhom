@@ -134,6 +134,46 @@ def test_ops_inputs_run_the_gate_tests():
     assert 'gates:test' not in scope('docs/operations/observability.md')['gates']
 
 
+ALL_SMOKE = {'app', 'corpus', 'surfaces', 'bench', 'selfhost'}
+
+
+def test_smoke_runs_only_the_touched_surfaces():
+    # P17.26: verify:smoke -- --since <sha> runs the scenarios whose inputs changed; the product code of the client
+    # reaches all of them, the backend's only the app start and the self-host stack.
+    def smoke(*files):
+        s = scope(*files)
+        return ALL_SMOKE if s['full'] else s['smoke']
+
+    for f in ['TODO.md', 'docs/adr/x.svg', '.github/workflows/ci.yml', 'spikes/g01/a.ts', 'infra/scripts/next_task.py',
+              'infra/observability/alerts.json', 'infra/deployment/backup_drill.sh', 'tests/drill/restore_purge.rs',
+              'tests/security/security.py', 'tests/load/api.rs', 'tests/injection-suite/cases.json',
+              'backend/crates/storage/tests/vault.rs', 'apps/client/tests/composer.test.tsx',
+              'apps/client/src/reader/x.test.tsx', 'apps/shell-capacitor/src/a.ts', 'tools/license-audit/a.py',
+              'apps/client/e2e/journeys-android.spec.ts', 'infra/smoke/mobile.sh']:
+        assert smoke(f) == set(), (f, smoke(f))
+    for f in ['backend/crates/storage/src/lib.rs', 'backend/bin/api/src/main.rs', 'backend/migrations/0001.sql',
+              'backend/Cargo.lock']:
+        assert smoke(f) == {'app', 'selfhost'}, (f, smoke(f))
+    for f in ['infra/compose/compose.yaml', 'infra/images/proxy.Dockerfile', 'models/image/Dockerfile', '.dockerignore',
+              'tools/model-fetch/model_fetch.py', 'apps/client/e2e/selfhost.spec.ts', 'apps/client/playwright.selfhost.config.ts']:
+        assert smoke(f) == {'selfhost'}, (f, smoke(f))
+    for f in ['apps/client/e2e/perf-electron.spec.ts', 'apps/client/e2e/startup-support.ts', 'apps/client/e2e/perf-baseline.json',
+              'apps/client/e2e/harness/startup.tsx', 'apps/client/playwright.perf.config.ts', 'apps/client/e2e/bench-turn.ts']:
+        assert smoke(f) == {'bench'}, (f, smoke(f))
+    assert smoke('apps/client/e2e/corpus-support.ts') == {'corpus'}
+    assert smoke('apps/client/playwright.surfaces.config.ts') == {'surfaces'}
+    # shipped code, shared test support, the contract, the smoke itself and anything unknown: every scenario
+    for f in ['apps/client/src/reader/x.tsx', 'apps/client/index.html', 'apps/client/vite.config.ts', 'apps/client/package.json',
+              'apps/client/e2e/electron-support.ts', 'apps/client/e2e/perf-gate.ts', 'apps/client/e2e/inbox.spec.ts',
+              'apps/shell-electron/src/shell.cjs', 'contracts/openapi.yaml', 'pnpm-lock.yaml', 'tests/html-corpus/corpus.ts',
+              'infra/smoke/run.sh', 'infra/scripts/smoke.sh', 'infra/scripts/webkit_host.sh', 'infra/new-thing/x',
+              'infra/scripts/affected.py', 'mystery/file']:
+        assert smoke(f) == ALL_SMOKE, (f, smoke(f))
+    assert smoke('TODO.md', 'models/image/Dockerfile', 'apps/client/e2e/perf.spec.ts') == {'selfhost', 'bench'}
+    assert "AFF_SMOKE='app selfhost'" in affected.to_shell(scope('backend/crates/mime/src/a.rs'), 'abc')
+    assert "AFF_SMOKE='app corpus surfaces bench selfhost'" in affected.to_shell(scope('mystery/file'), 'abc')
+
+
 def test_unknown_or_toolchain_paths_are_full():
     for f in ['mystery/file', 'rust-toolchain.toml', 'package.json', 'infra/scripts/verify.sh', 'backend/README.txt',
               'backend/crates/brand-new/src/lib.rs']:
