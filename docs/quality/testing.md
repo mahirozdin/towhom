@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-23 — P17.28
+> Last updated: 2026-12-23 — P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -25,7 +25,8 @@ Restore with purge (P16.02, P17.04): `backend/crates/storage/tests/backup.rs` (r
 hard deletes and deletion requests) and the drill `tests/drill/restore_purge.rs` (`[[test]] drill_restore_purge` of
 `api`: backup → delete a user → `infra/deployment/backup_drill.sh` → purge re-applied, RPO/RTO measured against the
 proposed 1 h / 4 h; [observability → backup and recovery](../operations/observability.md#backup-and-recovery).
-An RTO of 0 ms passes only on a Bash without `EPOCHREALTIME` (before 5.0), whose drill clock counts whole seconds).
+An RTO of 0 ms passes only on a Bash without `EPOCHREALTIME` (before 5.0), whose drill clock counts whole seconds;
+there the target check adds one second, so an exceeded RTO never passes).
 
 Migration harness (P5.02, `storage` feature `harness`, [`harness.rs`](../../backend/crates/storage/src/harness.rs);
 test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), part of `cargo test`):

@@ -214,6 +214,81 @@ fn zero_rto_is_plausible_only_on_the_whole_second_clock() {
     }
 }
 
+/// The whole-second clock can miss almost a second (1,800 ms counts as 1 s from x.1 to x+1.9), so on it the drill
+/// passes only when the target holds for the longest RTO the reading allows. The sub-second clock gets no margin.
+#[test]
+fn whole_second_clock_never_passes_an_exceeded_rto() {
+    let dir = std::env::temp_dir().join(format!("towhom-rto-drill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // Stand-ins as shell functions: a backup binary that only prints its summary, and a clock that reads 100 s at
+    // the start and 100 s + CLOCK_DELTA_S once `verify` has run.
+    let fakes = dir.join("fakes.sh");
+    std::fs::write(
+        &fakes,
+        r#"unset EPOCHREALTIME
+if [ -n "${CLOCK_FIXED_US:-}" ]; then EPOCHREALTIME=$CLOCK_FIXED_US; fi
+fake_backup() {
+  if [ "$1" = verify ]; then : >"$CLOCK_LATE"; fi
+  echo "fake $1, captured 2026-12-19 10:00:00+00: 1 tables"
+}
+date() {
+  if [ "$*" != +%s ]; then command date "$@"
+  elif [ -e "$CLOCK_LATE" ]; then echo $((100 + CLOCK_DELTA_S))
+  else echo 100; fi
+}
+"#,
+    )
+    .expect("fakes");
+    let late = dir.join("late");
+    let run = |clock: (&str, &str), target: &str| {
+        std::fs::remove_file(&late).ok();
+        drill(
+            "source",
+            "scratch",
+            &dir.join("key"),
+            &dir.join("backup"),
+            &[
+                ("BASH_ENV", fakes.to_str().expect("utf-8 path")),
+                ("TOWHOM_BACKUP_BIN", "fake_backup"),
+                ("CLOCK_LATE", late.to_str().expect("utf-8 path")),
+                clock,
+                ("DRILL_RTO_TARGET_S", target),
+            ],
+        )
+    };
+    for (delta_s, target_s, code) in [
+        ("0", "1", 0), // under 1 s
+        ("1", "1", 1), // 0–2 s: may be 1,800 ms
+        ("1", "2", 0), // under 2 s
+        ("2", "2", 1),
+        ("0", "0", 1),
+        ("14399", "14400", 0),
+        ("14400", "14400", 1),
+    ] {
+        let o = run(("CLOCK_DELTA_S", delta_s), target_s);
+        let what = format!("{delta_s} s read, {target_s} s target: {}", text(&o));
+        assert_eq!(o.status.code(), Some(code), "{what}");
+        assert_eq!(
+            measured(&o).1,
+            delta_s.parse::<u64>().unwrap() * 1000,
+            "{what}"
+        );
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(
+            stderr.contains("RTO ") && stderr.contains(&format!("over the {target_s}s target")),
+            code == 1,
+            "{what}"
+        );
+    }
+    let o = run(("CLOCK_FIXED_US", "100.000000"), "0");
+    assert!(
+        o.status.success(),
+        "no margin on the sub-second clock: {}",
+        text(&o)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 async fn holds(db: &PgPool, sql: &str) -> bool {
     sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS ({sql})")))
         .fetch_one(db)
