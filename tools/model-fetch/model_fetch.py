@@ -8,12 +8,14 @@ Reads `<entry>/manifest.json` (schema `towhom-model-artifact/1`, see models/regi
 every pinned file from `<base>/<repo>/resolve/<revision>/<path>` into the destination. A file whose size or
 SHA-256 differs from the pin is deleted and the run fails (exit 1); an already present file that matches is kept.
 A download that breaks off is continued where it stopped; `--cache` keeps the files (named by their SHA-256, checked on
-every use) and unfinished downloads for the next run. A path that leaves the destination, a missing pin or a non-commit revision is refused before any request (exit 2).
+every use) and unfinished downloads for the next run; runs that share it take turns per file (`<sha256>.lock`). A path that leaves the destination, a missing pin or a non-commit revision is refused before any request (exit 2).
 The runtime checks the same pins again at load (`decision_engine::ModelArtifact::load`). Standard library only.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import http.client
 import json
@@ -122,6 +124,37 @@ def download(url, part, pin, wait):
     return reason
 
 
+@contextlib.contextmanager
+def file_lock(path):
+    """Hold `path` alone among all processes and containers on this host; it ends with the process that holds it."""
+    with open(path, 'w') as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def place(url, pin, target, cache, wait):
+    """Put one pinned file at `target`, through `cache` when there is one; None, or the reason it could not."""
+    kept = cache / pin['sha256'] if cache else target
+    part = kept.with_name(kept.name + '.part')
+    if not cache or not kept.exists() or matches(kept, pin):
+        reason = download(url, part, pin, wait)
+        if reason:
+            if not cache:
+                part.unlink(missing_ok=True)
+            return reason
+        reason = matches(part, pin)
+        if reason:
+            part.unlink(missing_ok=True)
+            kept.unlink(missing_ok=True)
+            return reason
+        os.replace(part, kept)
+    if cache:
+        copy = target.with_name(target.name + '.part')
+        shutil.copyfile(kept, copy)
+        os.replace(copy, target)
+    return None
+
+
 def fetch(entry, dest, base, cache=None, wait=2.0):
     """Put every pinned file into `dest`. With `cache` the downloads are kept there, one file per SHA-256, and copied
     from it; an unfinished download stays there too, so the next run continues it."""
@@ -138,26 +171,12 @@ def fetch(entry, dest, base, cache=None, wait=2.0):
             print(f'ok (present) {rel}')
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        kept = cache / pin['sha256'] if cache else target
-        part = kept.with_name(kept.name + '.part')
-        if not cache or not kept.exists() or matches(kept, pin):
-            reason = download(url_of(base, m, rel), part, pin, wait)
-            if reason:
-                if not cache:
-                    part.unlink(missing_ok=True)
-                failures.append(f'{rel}: {reason}')
-                continue
-            reason = matches(part, pin)
-            if reason:
-                part.unlink(missing_ok=True)
-                kept.unlink(missing_ok=True)
-                failures.append(f'{rel}: {reason}')
-                continue
-            os.replace(part, kept)
-        if cache:
-            copy = target.with_name(target.name + '.part')
-            shutil.copyfile(kept, copy)
-            os.replace(copy, target)
+        # another run on the same cache (a parallel image build) downloads the same files: wait for it, then look
+        with file_lock(cache / (pin['sha256'] + '.lock')) if cache else contextlib.nullcontext():
+            reason = place(url_of(base, m, rel), pin, target, cache, wait)
+        if reason:
+            failures.append(f'{rel}: {reason}')
+            continue
         print(f'ok {rel} {pin["sha256"]}')
     for f in failures:
         print(f'model-fetch: {f}', file=sys.stderr)

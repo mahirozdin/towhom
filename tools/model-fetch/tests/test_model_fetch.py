@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from functools import partial
 from pathlib import Path
@@ -36,6 +37,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
     log: list = []
     cuts = 0
+    pause = 0.0  # seconds between the halves of a body
 
     def log_message(self, *a):
         pass
@@ -59,12 +61,18 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
             Quiet.cuts -= 1
             body = body[:len(body) // 2]
             self.close_connection = True
+        if Quiet.pause:
+            half = len(body) // 2
+            self.wfile.write(body[:half])
+            self.wfile.flush()
+            time.sleep(Quiet.pause)
+            body = body[half:]
         self.wfile.write(body)
 
 
 class ModelFetchTest(unittest.TestCase):
     def setUp(self):
-        Quiet.log, Quiet.cuts = [], 0
+        Quiet.log, Quiet.cuts, Quiet.pause = [], 0, 0.0
         self.tmp = Path(tempfile.mkdtemp(prefix='model-fetch-'))
         served = self.tmp / 'served' / 'example' / 'fixture' / 'resolve' / REV
         for rel, data in FILES.items():
@@ -115,6 +123,22 @@ class ModelFetchTest(unittest.TestCase):
         self.assertEqual({str(p.relative_to(self.dest)) for p in self.dest.rglob('*') if p.is_file()}, set(FILES))
         for rel, data in FILES.items():
             self.assertEqual((self.dest / rel).read_bytes(), data)
+
+    def test_runs_that_share_a_cache_wait_for_each_other(self):
+        # two image builds on one BuildKit daemon share the cache mount: the second must neither write into the first
+        # one's unfinished download nor lose it, and finds the file ready instead of downloading it again
+        cache = self.tmp / 'cache'
+        Quiet.pause = 0.4
+        dests = [self.tmp / f'out-{i}' for i in range(3)]
+        runs = [subprocess.Popen([sys.executable, '-I', str(SCRIPT), str(self.entry), str(d), '--base-url', self.base,
+                                  '--retry-wait', '0', '--cache', str(cache)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for d in dests]
+        errors = [r.communicate(timeout=60)[1] for r in runs]
+        self.assertEqual([r.returncode for r in runs], [0, 0, 0], errors)
+        for dest in dests:
+            for rel, data in FILES.items():
+                self.assertEqual((dest / rel).read_bytes(), data)
+        self.assertEqual(sorted(p for p, _ in Quiet.log), sorted(rel.rsplit('/', 1)[-1] for rel in FILES))
 
     def test_a_corrupt_cached_file_is_downloaded_again(self):
         cache = self.tmp / 'cache'

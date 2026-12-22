@@ -13,7 +13,8 @@ ARG MODEL_ID
 COPY tools/model-fetch/model_fetch.py /opt/model-fetch/model_fetch.py
 COPY models/registry/${MODEL_ID}/ /opt/towhom/models/registry/${MODEL_ID}/
 # The cache mount keeps the 1.1 GB of downloads (and unfinished ones) outside the image: a rebuild of this layer copies
-# them after checking the pins again instead of downloading for minutes (P17.26).
+# them after checking the pins again instead of downloading for minutes (P17.26). Builds
+# that run at once share the mount; model_fetch.py locks each file in it.
 RUN --mount=type=cache,id=towhom-model-fetch,target=/var/cache/model-fetch \
     python3 -I /opt/model-fetch/model_fetch.py --cache /var/cache/model-fetch \
       /opt/towhom/models/registry/${MODEL_ID} /models/${MODEL_ID}
