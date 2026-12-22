@@ -192,8 +192,11 @@ step "Playwright: web client + Electron shell sign in, connect, read, send"
 (cd "$CLIENT" && SELFHOST_URL="https://localhost:$TOWHOM_HTTPS_PORT" SELFHOST_BOOTSTRAP_CODE="$code" \
   SELFHOST_MAIL_USER=alice@towhom.test SELFHOST_MAIL_PASSWORD="$E2E_MAIL_PASSWORD" SELFHOST_SEED_SUBJECT="$seed_subject" \
   SELFHOST_SEED_TOKEN="$token" SELFHOST_OUTPUT_DIR="$scratch/pw" \
-  node_modules/.bin/playwright test -c playwright.selfhost.config.ts) >"$scratch/playwright.log" 2>&1 ||
-  fail "Playwright: the self-host e2e failed" "$scratch/playwright.log"
+  node_modules/.bin/playwright test -c playwright.selfhost.config.ts) >"$scratch/playwright.log" 2>&1 || {
+  # the whole log, not its end: verify:smoke picks every failed test's error block out of this output (P17.30)
+  cat "$scratch/playwright.log"
+  fail "Playwright: the self-host e2e failed"
+}
 grep -E '^selfhost ' "$scratch/playwright.log" || true
 
 # 5. both sends reached the mailbox over SMTP submission (checked over IMAPS, outside the apps)

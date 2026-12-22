@@ -23,7 +23,10 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
   run's teardown is its own single `down -v`; the reservation is the fixed /tmp/<project>.lock, so runs that ask for
   different lock directories still share it (P16 review r1);
 * the overlay pins TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED to `false` (P16.24): the test identity provider's callback
-  carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in.
+  carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in;
+* a red Playwright run reaches the smoke lane whole (P17.30): run.sh, driven to that step with fakes, and the real
+  finish_lane of infra/smoke/run.sh report both failed tests, however long the output of the second one is (the
+  self-host config has no projects, so its failure headers carry no `[project]`).
 """
 
 import base64
@@ -31,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -262,6 +266,7 @@ FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "$*" >>"$FAKE_DOCKER_LOG"
 case " $* " in
   *" --filter "*) [ -n "${FAKE_EXISTING:-}" ] && echo "$FAKE_EXISTING" ;;
+  *" logs --no-color migrate "*) echo "${FAKE_CODE:-}" ;;
   *" up "*) while [ -n "${FAKE_HOLD:-}" ] && [ -e "$FAKE_HOLD" ]; do sleep 0.1; done ;;
 esac
 exit 0
@@ -394,6 +399,53 @@ def test_concurrent_run_never_tears_down_the_live_one():
         drop_reservation(project)
 
 
+# Playwright's line reporter with both self-host tests red; the second failure prints 100 lines after its error.
+FAKE_PLAYWRIGHT = r"""#!/usr/bin/env bash
+for i in 1 2; do
+  printf '[%s/2] e2e/selfhost.spec.ts:%s:1 › planted\n  %s) e2e/selfhost.spec.ts:%s:1 › planted ───\n\n' "$i" "$i" "$i" "$i"
+  printf '    Error: reason %s.\n\n' "$i"
+  if [ "$i" = 2 ]; then seq -f '    call log %g' 1 100; fi
+  printf '\n        at selfhost.spec.ts:%s:7\n\n\n' "$i"
+done
+printf '  2 failed\n'
+exit 1
+"""
+
+
+def test_a_red_playwright_run_reaches_the_smoke_lane_whole():
+    project = own_project()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # run.sh in a copy of the tree whose Playwright and mail provisioning are fakes
+            tree = os.path.join(tmp, 'tree')
+            shutil.copytree(os.path.join(ROOT, 'infra', 'compose'), os.path.join(tree, 'infra', 'compose'))
+            open(os.path.join(tree, 'infra', 'compose', 'e2e', 'provision.py'), 'w').close()
+            bindir = os.path.join(tree, 'apps', 'client', 'node_modules', '.bin')
+            os.makedirs(bindir)
+            with open(os.path.join(bindir, 'playwright'), 'w') as f:
+                f.write(FAKE_PLAYWRIGHT)
+            os.chmod(os.path.join(bindir, 'playwright'), 0o755)
+            env, _, _ = fake_docker_env(tmp, project)
+            env['FAKE_CODE'] = 'TOWHOM_BOOTSTRAP_CODE=twb_fake'
+            r = subprocess.run(['bash', os.path.join(tree, 'infra', 'compose', 'e2e', 'run.sh')], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+            assert r.returncode == 1 and 'Playwright: the self-host e2e failed' in r.stdout, r.stdout
+            lane = os.path.join(tmp, 'lane.log')
+            with open(lane, 'w') as f:
+                f.write(r.stdout)
+            smoke = open(os.path.join(ROOT, 'infra', 'smoke', 'run.sh')).read()
+            finish = smoke[smoke.index('finish_lane() {'):]
+            finish = finish[:finish.index('\n}\n') + 3]
+            report = subprocess.run(
+                ['bash', '-c', 'RED=(); wait_lane() { return 1; }; lane_log() { echo "$LANE"; }\n' + finish +
+                 'finish_lane selfhost red green'], env={**os.environ, 'LANE': lane}, capture_output=True, text=True,
+                timeout=30).stdout.split('── log (last 40 lines) ──')[0]
+            for needle in ('Error: reason 1.', 'at selfhost.spec.ts:1:7', 'Error: reason 2.', 'more lines of this failure'):
+                assert needle in report, (needle, report, r.stdout)
+    finally:
+        drop_reservation(project)
+
+
 def main():
     if subprocess.run(['docker', 'compose', 'version'], capture_output=True).returncode != 0:
         print('FAIL test_selfhost_e2e: Docker Compose is required (docker compose version failed)')
@@ -404,6 +456,7 @@ def main():
     test_smoke_runs_the_e2e_and_the_default_run_skips_it()
     test_teardown_never_deletes_an_existing_deployment()
     test_concurrent_run_never_tears_down_the_live_one()
+    test_a_red_playwright_run_reaches_the_smoke_lane_whole()
     print('self-host e2e wiring tests passed')
 
 
