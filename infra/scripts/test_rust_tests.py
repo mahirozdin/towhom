@@ -76,7 +76,9 @@ def make(d, suites, build_rc=0, doc_rc=0):
 
 
 def run(d, *args, **env):
-    e = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], TMPDIR=d, **env)
+    e = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], TMPDIR=d)
+    e.pop('TOWHOM_TEST_DATABASE_URL', None)  # the caller's shared server would make every case sequential
+    e.update(env)
     args = args or ('--locked', '--workspace')
     return subprocess.run([sys.executable, os.path.join(HERE, 'rust_tests.py'), '--manifest-path', 'backend/Cargo.toml', *args],
                           capture_output=True, text=True, env=e, cwd=d, timeout=60)
@@ -119,6 +121,21 @@ def test_long_waiting_suite_starts_first_and_does_not_hold_back_the_exclusive_on
         assert r.returncode == 0, r.stdout + r.stderr
         got, _ = runs(d)
         assert overlap(got[long], got['a']) and overlap(got[long], got[exclusive]), got
+
+
+def test_suites_on_one_shared_server_run_one_at_a_time():
+    # PostgreSQL roles belong to the whole server: two migrations that both find `towhom_app` missing both create it and
+    # the second fails. With a server of its own per suite (no TOWHOM_TEST_DATABASE_URL) nothing is shared.
+    long, exclusive = sorted(rust_tests.BACKGROUND)[0], sorted(rust_tests.EXCLUSIVE)[0]
+    with tempfile.TemporaryDirectory() as d:
+        make(d, {'a': {'sleep': 0.3}, 'b': {'sleep': 0.3}, 'c': {'sleep': 0.3}, exclusive: {}, long: {'sleep': 0.6}})
+        r = run(d, TOWHOM_TEST_JOBS='3', TOWHOM_TEST_DATABASE_URL='postgres://shared.invalid/postgres')
+        assert r.returncode == 0, r.stdout + r.stderr
+        got, n = runs(d)
+        assert n == 5, got
+        order = sorted(got.values())
+        assert not any(overlap(x, y) for x, y in zip(order, order[1:])), got
+        assert '6 suites, 12 tests passed' in r.stdout and '1 at a time' in r.stdout, r.stdout
 
 
 def test_the_longest_pool_suites_start_first():

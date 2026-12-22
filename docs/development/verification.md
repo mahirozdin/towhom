@@ -36,7 +36,8 @@ or a missing step script is a `FAIL`, never a skip.
 - **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
   runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
   (`EXCLUSIVE`: `load_api`, `load_inference`, `preprocess`, `fuzz_smoke`, `serving`) run alone after the pool;
-  `load_classified`, which mostly waits, runs beside everything. A binary that fails, dies or prints no test summary
+  `load_classified`, which mostly waits, runs beside everything. With `TOWHOM_TEST_DATABASE_URL` (one shared server,
+  whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
 - **Whole gate** (P17.26): `verify:batch` + `verify:smoke` ≤ 15 minutes, both with `--since <phase base sha>`.
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.

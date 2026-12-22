@@ -13,6 +13,10 @@ test binary cargo reports, from its package directory as cargo does, plus the do
   pool        every other suite, TOWHOM_TEST_JOBS at a time (default: a third of the CPUs, 2–8), FIRST ones first
   EXCLUSIVE   suites that assert tight times: one at a time, after the pool has drained
 
+With TOWHOM_TEST_DATABASE_URL every database suite uses that one server, and roles belong to the whole server: two
+migrations at once would both create `towhom_app` and one would fail. Then every suite runs one at a time, as
+`cargo test` does (TOWHOM_TEST_JOBS is ignored); without it each suite starts a server of its own.
+
 It drops nothing: a binary that fails, dies or prints no libtest summary fails the run, and so does a build without
 test binaries. Prints the output of red suites last, then the totals and the slowest suites.
 """
@@ -108,11 +112,13 @@ def main(args):
         env = dict(os.environ, CARGO_MANIFEST_DIR=pkg)
         return run_one(f'{os.path.basename(pkg)} {name}', [exe], cwd=pkg, env=env)
 
-    background = [s for s in suites if s[1] in BACKGROUND]
+    shared_server = bool(os.environ.get('TOWHOM_TEST_DATABASE_URL'))
+    side = set() if shared_server else BACKGROUND
+    background = [s for s in suites if s[1] in side]
     exclusive = [s for s in suites if s[1] in EXCLUSIVE]
-    pool = sorted((s for s in suites if s[1] not in BACKGROUND | EXCLUSIVE),
+    pool = sorted((s for s in suites if s[1] not in side | EXCLUSIVE),
                   key=lambda s: FIRST.index(s[1]) if s[1] in FIRST else len(FIRST))
-    jobs = int(os.environ.get('TOWHOM_TEST_JOBS') or default_jobs())
+    jobs = 1 if shared_server else int(os.environ.get('TOWHOM_TEST_JOBS') or default_jobs())
     results = []
     with concurrent.futures.ThreadPoolExecutor(max(1, len(background))) as back, \
             concurrent.futures.ThreadPoolExecutor(jobs) as front:
