@@ -21,6 +21,8 @@
 //     save when the retry is lost too) instead of stopping with a conflict; another editor's save is still refused.
 //   * P12.35: when the next save's retry is refused with an error that settles nothing (429, 5xx), the result stays
 //     `unresolved`, so the save after it retries by the key again instead of being refused as stale.
+//   * P12.36: the lost file is handed back with the unresolved result, so the next save replays that upload first even
+//     when the user removed the file (or put others before it) meanwhile; the save then drops the file.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -203,7 +205,7 @@ describe('provider draft autosave', () => {
       commit: boolean; otherEditor?: boolean; otherEditorOnce?: boolean; held?: boolean; failedReads?: number;
       failedUploads?: number;
     }) {
-      const calls: { op: string; base?: number; key?: string }[] = [];
+      const calls: { op: string; base?: number; key?: string; refs?: unknown[] }[] = [];
       let backendRevision = 1;
       let held = false;
       let loseNext = true;
@@ -228,7 +230,7 @@ describe('provider draft autosave', () => {
         },
         updateDraft: async (arg) => {
           const b = (arg as { body: { base_revision: number } }).body.base_revision;
-          calls.push({ op: 'update', base: b });
+          calls.push({ op: 'update', base: b, refs: (arg as { body: { attachments?: unknown[] } }).body.attachments ?? [] });
           const refused = refuse.updates.shift();
           if (refused) throw refused;
           if (b !== backendRevision) throw conflictError();
@@ -418,6 +420,75 @@ describe('provider draft autosave', () => {
       const third = await autosaveProviderDraft(api, withFile(), second.revision, { online: true, newKey: keys, unresolved: true });
       expect(third).toEqual({ outcome: 'conflict', revision: 2 });
       expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1]);
+    });
+
+    const file = (key: string) => ({ key, name: `${key}.txt`, type: 'text/plain', size: 2, data: 'aGk=' });
+
+    it('a lost upload whose file was removed before the resume is replayed, and the save drops the file (P12.36)', async () => {
+      const { api, calls, revision } = lostUploadApi({ commit: true, failedUploads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true, lost: { key: 'a' } });
+      expect(revision()).toBe(3);
+      // The user removes the file: revision 3 is still this composer's own upload, not another editor's save.
+      const second = await autosaveProviderDraft(api, { ...draft(), attachments: [] }, first.revision, { online: true, newKey: keys, unresolved: true, lost: first.lost });
+      expect(second).toEqual({ outcome: 'saved', revision: 4, attachments: [] });
+      expect(ops(calls).slice(4)).toEqual([{ op: 'get' }, { op: 'upload', base: 2 }, { op: 'update', base: 3 }]);
+      expect(new Set(calls.filter((c) => c.op === 'upload').map((c) => c.key)).size).toBe(1);
+      expect(calls.at(-1)?.refs).toEqual([]);
+    });
+
+    it('a file added in place of the removed one is uploaded after the lost upload is settled (P12.36)', async () => {
+      const { api, calls } = lostUploadApi({ commit: true, failedUploads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      const second = await autosaveProviderDraft(api, { ...draft(), attachments: [file('b')] }, first.revision, { online: true, newKey: keys, unresolved: true, lost: first.lost });
+      expect(second).toMatchObject({ outcome: 'saved', revision: 5 });
+      expect(second.attachments?.map((a) => [a.key, a.part])).toEqual([['b', { id: '2', revision: 5 }]]);
+      expect(ops(calls).slice(4)).toEqual([
+        { op: 'get' }, { op: 'upload', base: 2 }, { op: 'update', base: 3 }, { op: 'upload', base: 4 },
+      ]);
+    });
+
+    it('the lost file stays known through offline, a failed read and a refused retry after its removal (P12.36)', async () => {
+      const { api, calls, net, refuse } = lostUploadApi({ commit: true, failedUploads: 1 });
+      const removed: DraftInput = { ...draft(), attachments: [file('b')] };
+      let r = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      const again = (online = true) => autosaveProviderDraft(api, removed, r.revision, { online, newKey: keys, unresolved: r.unresolved === true, lost: r.lost });
+      const open = { revision: 2, unresolved: true, lost: { key: 'a' } };
+      r = await again(false);
+      expect(r).toMatchObject({ outcome: 'offline', ...open });
+      net.failedReads = 1;
+      r = await again();
+      expect(r).toMatchObject({ outcome: 'failed', ...open });
+      refuse.uploads.push(refusal(503, 'unavailable'));
+      r = await again();
+      expect(r).toMatchObject({ outcome: 'failed', ...open });
+      // The result speaks of the draft's own files, never of the removed one.
+      expect(r.attachments?.map((a) => a.key)).toEqual(['b']);
+      net.failedUploads = 2;
+      r = await again();
+      expect(r).toMatchObject({ outcome: 'failed', ...open });
+      r = await again();
+      expect(r).toMatchObject({ outcome: 'saved', revision: 5 });
+      expect(r.unresolved).toBeUndefined();
+      expect(r.lost).toBeUndefined();
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1, 3]);
+    });
+
+    it('another editor\'s save is still a conflict after the lost file was removed (P12.36)', async () => {
+      const { api, calls } = lostUploadApi({ commit: false, otherEditorOnce: true, failedUploads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      const second = await autosaveProviderDraft(api, { ...draft(), attachments: [] }, first.revision, { online: true, newKey: keys, unresolved: true, lost: first.lost });
+      expect(second).toEqual({ outcome: 'conflict', revision: 2 });
+      expect(calls.filter((c) => c.op === 'update').map((c) => c.base)).toEqual([1]);
+    });
+
+    it('a lost upload that never ran is not made once its file was removed (P12.36)', async () => {
+      const { api, calls } = lostUploadApi({ commit: false, failedReads: 1, failedUploads: 1 });
+      const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
+      expect(first).toMatchObject({ outcome: 'failed', revision: 2, unresolved: true });
+      const second = await autosaveProviderDraft(api, { ...draft(), attachments: [] }, first.revision, { online: true, newKey: keys, unresolved: true, lost: first.lost });
+      expect(second).toEqual({ outcome: 'saved', revision: 3, attachments: [] });
+      expect(ops(calls).slice(4)).toEqual([{ op: 'get' }, { op: 'update', base: 2 }]);
     });
 
     it('a draft held by a send when the answer is lost reports held', async () => {

@@ -29,7 +29,7 @@ import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import { dispatchPendingSends, type DraftApi, type DraftQueue } from '../src/sync/drafts';
-import type { AddDraftAttachmentOptions, Draft } from '../src/generated/api';
+import { ApiError, type AddDraftAttachmentOptions, type Draft } from '../src/generated/api';
 import { account, memDb, wrapDb } from './store-support';
 
 const D1 = '00000000-0000-4000-8000-0000000000d1';
@@ -323,6 +323,54 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
     const again = await render({ store: caller(store), accountId: 'acc-1', own: [ME], draft: saved as LocalDraft });
     expect(again.el.querySelector('[data-part="attachments"]')?.textContent).toContain('Rapor şubat.pdf');
     await again.unmount();
+  });
+
+  it('removing a file whose upload answer was lost does not stop the provider autosave (P12.36)', async () => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let revision = 0;
+    let mark = '';
+    let lost = 2; // The upload commits, but its answer and the retry's never arrive.
+    const stale = () => new ApiError({ status: 409, code: 'conflict', message: 'stale', retryable: false } as never);
+    const api: AutosaveApi = {
+      createDraft: async () => {
+        ops.push('create');
+        revision = 1;
+        return draftAt(1);
+      },
+      getDraft: async () => draftAt(revision),
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}:${a.body.attachments?.length}`);
+        if (a.body.base_revision !== revision) throw stale();
+        revision += 1;
+        return draftAt(revision);
+      },
+      addDraftAttachment: async (a) => {
+        ops.push(`upload@${a.baseRevision}`);
+        if (a.baseRevision === revision) {
+          revision += 1;
+          mark = a.idempotencyKey;
+        } else if (a.idempotencyKey !== mark) throw stale();
+        if (lost > 0) {
+          lost -= 1;
+          throw new TypeError('network');
+        }
+        return draftAt(revision, ['a']);
+      },
+    };
+    const note = async (outcome: string) => {
+      for (let i = 0; i < 100 && !host?.querySelector(`[data-autosave="${outcome}"]`); i++) await settle();
+      expect(host?.querySelector('[data-autosave]')?.getAttribute('data-autosave')).toBe(outcome);
+    };
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', 'can@partner.com');
+    await ui.attach(fileOf('rapor.pdf', bytes('%PDF')));
+    await note('failed');
+    expect(ops).toEqual(['create', 'upload@1', 'upload@1']);
+    await ui.click('[data-attachment] [data-action="remove-attachment"]');
+    await note('saved');
+    expect(ops.slice(3)).toEqual(['upload@1', 'update@2:0']);
+    await ui.unmount();
   });
 
   it('a file over the limit is refused and says so', async () => {
