@@ -18,7 +18,7 @@
 //     without an original, and more than the limits.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Composer, type ComposerProps } from '../src/features/mail/Composer';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { attachFile, fromBase64, toBase64 } from '../src/composer/attachments';
@@ -65,7 +65,36 @@ let host: HTMLDivElement | null = null;
 afterEach(() => {
   host?.remove();
   host = null;
+  vi.restoreAllMocks();
 });
+
+/**
+ * P17.27: the composer's autosave timer, run only when the test says so. Timers of exactly HELD_DELAY_MS are held, all
+ * others stay real. The delay is shorter than one settle(), so an autosave that escaped the hold would run between two
+ * edits every time, not only on a loaded machine.
+ */
+const HELD_DELAY_MS = 7;
+function holdAutosave() {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const held = new Map<unknown, () => void>();
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== HELD_DELAY_MS) return realSet(run, ms, ...args);
+    const handle = {};
+    held.set(handle, run);
+    return handle;
+  }) as never);
+  vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: never) => {
+    if (!held.delete(handle)) realClear(handle);
+  }) as never);
+  /** The user stopped typing: runs the one autosave that is due. */
+  return async () => {
+    const due = [...held.values()];
+    expect(due).toHaveLength(1);
+    held.clear();
+    await act(async () => due[0]?.());
+  };
+}
 
 const settle = () => act(async () => {
   let last = '';
@@ -589,21 +618,31 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
       for (let i = 0; i < 100 && !host?.querySelector(`[data-autosave="${outcome}"]`); i++) await settle();
       expect(host?.querySelector('[data-autosave]')?.getAttribute('data-autosave')).toBe(outcome);
     };
+    const listed = async (name: string) => {
+      for (let i = 0; i < 100 && !host?.textContent?.includes(name); i++) await settle();
+      expect(host?.textContent).toContain(name);
+    };
     const forwarded = { ...original, attachments: original.attachments?.slice(0, 1) ?? [] };
+    const autosaveNow = holdAutosave();
     const ui = await render({
       store: caller(store), accountId: 'acc-1', own: [ME], signature: '', reply: { mode: 'forward', original: forwarded },
-      autosave: { api, online: () => true }, autosaveDelayMs: 300,
+      autosave: { api, online: () => true }, autosaveDelayMs: HELD_DELAY_MS,
     });
     await ui.click('input[data-original-part="2"]');
     await ui.attach(fileOf('yerel-a.pdf', bytes('A-local', [])));
+    await listed('yerel-a.pdf');
     await ui.click('input[data-original-part="2"]');
     await ui.attach(fileOf('yerel-c.pdf', bytes('C-local', [])));
+    await listed('yerel-c.pdf');
+    expect(orders).toEqual([]); // nothing is saved before the edits are complete, however long they took (P17.27)
+    await autosaveNow();
     await note('failed');
     // One save, whose provider order (B, A, C) is not the list's (A, B, C).
     expect(orders).toEqual([['fatura.pdf'], ['fatura.pdf', 'yerel-a.pdf'], ['fatura.pdf', 'yerel-a.pdf', 'yerel-c.pdf']]);
 
     if (change) await ui.click(change);
     else await ui.type('#composer-to', 'can@partner.com');
+    await autosaveNow();
     await note('saved');
     const want = expected.map((name) => ({ name, text: files[name] }));
     expect(held).toEqual(want);
@@ -612,6 +651,7 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
 
     // The save after it names the parts at their new places.
     await ui.type('#composer-to', 'ali@example.com');
+    await autosaveNow();
     for (let i = 0; i < 100 && orders.length < 5; i++) await settle();
     expect(orders).toHaveLength(5);
     expect(held).toEqual(want);

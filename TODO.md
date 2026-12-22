@@ -30,7 +30,7 @@
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
-| P17 | IN_PROGRESS | Hardening, beta | P17.26–P17.32; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.26, P17.28–P17.32; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -690,7 +690,7 @@ P17 hardens the packaged builds.
 - [x] **P17.24 — Warm-start gate proves the worker served the files.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [ ] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min. Built 2026-12-22; open until three green gates in a row are measured (a red gate does not count): [verification.md](docs/development/verification.md#k2-time-budget).
-- [ ] **P17.27 — Attachment replay test independent of the autosave timer.** `apps/client/tests/composer-attachments.test.tsx:436` uses a real 300 ms timer, so under load an autosave of A alone breaks the expected write list at line 444. Kaynak: P17 faz review.
+- [x] **P17.27 — Attachment replay test independent of the autosave timer.** `apps/client/tests/composer-attachments.test.tsx:436` uses a real 300 ms timer, so under load an autosave of A alone breaks the expected write list at line 444. Kaynak: P17 faz review.
 - [ ] **P17.28 — Backup drill test passes on a real Bash 4.** `tests/drill/restore_purge.rs:257` requires at least 1 ms before the old-Bash imitation, while the whole-second clock can report `rto_ms=0`. Kaynak: P17 faz review.
 - [ ] **P17.29 — Bash 4 drill never passes an exceeded RTO.** `infra/deployment/backup_drill.sh:44` drops fractions, so 1,800 ms measures as 1,000 ms and passes a 1 s target. Kaynak: P17 faz review.
 - [ ] **P17.30 — Red smoke lane shows every failure.** `infra/smoke/run.sh:101` can cut the details of a later Playwright failure from both the first 120 lines and the tail. Kaynak: P17 faz review.
