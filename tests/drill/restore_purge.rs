@@ -89,6 +89,28 @@ fn measured(o: &Output) -> (u64, u64) {
     (field("rpo_ms="), field("rto_ms="))
 }
 
+/// Whether the `bash` the drill runs on has a sub-second clock (`EPOCHREALTIME`, from Bash 5.0).
+fn bash_has_ms_clock() -> bool {
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg("echo \"${EPOCHREALTIME:-}\"")
+        .output()
+        .expect("bash runs");
+    assert!(o.status.success(), "{}", text(&o));
+    !o.stdout.trim_ascii().is_empty()
+}
+
+/// An RTO the drill can really measure, within the target. The drill starts processes, so a sub-second clock always
+/// sees at least 1 ms; the whole-second clock sees 0 when it starts and ends within the same second.
+fn rto_plausible(rto_ms: u64, ms_clock: bool) -> bool {
+    rto_ms <= RTO_TARGET_MS
+        && if ms_clock {
+            rto_ms >= 1
+        } else {
+            rto_ms.is_multiple_of(1000)
+        }
+}
+
 /// Snapshot time text → ms since the epoch, through the drill script's own parser (sourced, not run).
 fn ts_ms(ts: &str) -> String {
     let o = Command::new("bash")
@@ -166,6 +188,30 @@ fn drill_clock_works_without_epochrealtime() {
         (before - 1000..=now()).contains(&ms),
         "{ms} is not the current time ({before})"
     );
+}
+
+/// On a real Bash 4 the drill can finish within one clock second and report 0; with a sub-second clock 0 is a
+/// broken measurement.
+#[test]
+fn zero_rto_is_plausible_only_on_the_whole_second_clock() {
+    for (rto_ms, ms_clock, ok) in [
+        (0, false, true),
+        (0, true, false),
+        (1, true, true),
+        (1, false, false),
+        (1000, false, true),
+        (1500, false, false),
+        (RTO_TARGET_MS, true, true),
+        (RTO_TARGET_MS, false, true),
+        (RTO_TARGET_MS + 1, true, false),
+        (RTO_TARGET_MS + 1000, false, false),
+    ] {
+        assert_eq!(
+            rto_plausible(rto_ms, ms_clock),
+            ok,
+            "{rto_ms} ms, sub-second clock: {ms_clock}"
+        );
+    }
 }
 
 async fn holds(db: &PgPool, sql: &str) -> bool {
@@ -254,7 +300,11 @@ async fn restore_with_purge_drill() {
         (20..=RPO_TARGET_MS).contains(&rpo_ms),
         "RPO is the backup's age at the replay capture: {rpo_ms} ms"
     );
-    assert!((1..=RTO_TARGET_MS).contains(&rto_ms), "RTO {rto_ms} ms");
+    let ms_clock = bash_has_ms_clock();
+    assert!(
+        rto_plausible(rto_ms, ms_clock),
+        "RTO {rto_ms} ms, sub-second clock: {ms_clock}"
+    );
     println!("restore-with-purge drill: RPO {rpo_ms} ms, RTO {rto_ms} ms");
 
     // Purge re-applied: nothing of user B is live again.
@@ -356,7 +406,7 @@ async fn restore_with_purge_drill() {
     assert!(o.status.success(), "{}", text(&o));
     let (_, rto_ms) = measured(&o);
     assert!(
-        rto_ms <= RTO_TARGET_MS && rto_ms % 1000 == 0,
+        rto_plausible(rto_ms, false),
         "whole-second RTO: {rto_ms} ms"
     );
 
