@@ -25,7 +25,7 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | — |
+| P12 | DONE | Product UX: compose, settings | — |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
@@ -391,7 +391,7 @@ P11 surfaces Important and boxes.
 ## P12 — Product UX: compose, settings, onboarding
 
 - **ID:** P12
-- **Durum:** IN_PROGRESS
+- **Durum:** DONE
 - **Bağımlılık:** P11, P10
 - **Amaç:** Writing, settings, accessibility and onboarding complete the six-surface journeys.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
