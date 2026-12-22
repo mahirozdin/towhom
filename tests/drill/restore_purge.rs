@@ -139,6 +139,35 @@ fn drill_clock_never_runs_backwards() {
     assert!(o.status.success(), "{}", text(&o));
 }
 
+/// Before Bash 5.0 there is no `EPOCHREALTIME` (unset here, as Bash 4.4 has it): the clock falls back to whole
+/// seconds instead of aborting under `set -u`.
+#[test]
+fn drill_clock_works_without_epochrealtime() {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis()
+    };
+    let before = now();
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg("unset EPOCHREALTIME; source \"$1\" && now_ms")
+        .arg("drill-test")
+        .arg(repo().join("infra/deployment/backup_drill.sh"))
+        .output()
+        .expect("bash runs");
+    assert!(o.status.success(), "{}", text(&o));
+    let ms: u128 = String::from_utf8_lossy(&o.stdout)
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("not a number: {}", text(&o)));
+    assert!(
+        (before - 1000..=now()).contains(&ms),
+        "{ms} is not the current time ({before})"
+    );
+}
+
 async fn holds(db: &PgPool, sql: &str) -> bool {
     sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS ({sql})")))
         .fetch_one(db)
@@ -313,6 +342,23 @@ async fn restore_with_purge_drill() {
             assert!(!s.contains(id), "output carries counts and times only: {s}");
         }
     }
+
+    // The whole drill also passes on a Bash without EPOCHREALTIME (before 5.0).
+    let old_bash = dir.join("old-bash.sh");
+    std::fs::write(&old_bash, "unset EPOCHREALTIME\n").unwrap();
+    let o = drill(
+        &source_url,
+        &server.database_url(&server.fresh_db().await.expect("scratch old bash")),
+        &key,
+        &backup,
+        &[("BASH_ENV", old_bash.to_str().expect("utf-8 path"))],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let (_, rto_ms) = measured(&o);
+    assert!(
+        rto_ms <= RTO_TARGET_MS && rto_ms % 1000 == 0,
+        "whole-second RTO: {rto_ms} ms"
+    );
 
     // A missed target fails the drill; a malformed one is a configuration error.
     let o = drill(
