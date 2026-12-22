@@ -20,6 +20,9 @@
 # fixed machine-wide and not configurable (P16 review r1): neither $TMPDIR (verify sets a per-worktree one) nor any
 # override decides it, because two runs that lock different files would both pass and one could take the other down.
 #
+# From before the build to the end of the teardown one idle container ($PROJECT-keepalive) stays open (P17.31): the host
+# stops dockerd every 5 minutes while no container runs, and a running image build does not count as one.
+#
 # Flow: a throwaway test CA with leaf certificates for the identity provider (idp.towhom.test, localhost) and the mail server
 # (mail.towhom.test) → fresh secrets (init-secrets.sh) → settings checked (check-config.py) → `compose up --wait` of
 # compose.yaml + e2e/compose.e2e.yaml on free loopback ports and a free egress subnet → Stalwart provisioned
@@ -108,12 +111,27 @@ PY
 export TOWHOM_E2E_EGRESS_SUBNET
 dc() { docker compose -p "$PROJECT" -f "$COMPOSE_DIR/compose.yaml" -f "$HERE/compose.e2e.yaml" "$@"; }
 
+KEEPALIVE="$PROJECT-keepalive"
+# the identity provider's image, which the stack needs anyway
+KEEPALIVE_IMAGE=$(sed -n 's/^ *image: \(node:[^ ]*@sha256:[0-9a-f]*\) *$/\1/p' "$HERE/compose.e2e.yaml")
+drop_keepalive() { docker rm -f "$KEEPALIVE" >/dev/null 2>&1 || true; }
+start_keepalive() {  # tried three times: dockerd may be stopping right now; its socket starts it again
+  for _ in 1 2 3; do
+    drop_keepalive  # a killed run's leftover: the reservation above makes the name ours
+    # ends by itself after 2 hours, so a killed run does not keep dockerd up for good
+    docker run -d --rm --init --name "$KEEPALIVE" --label t3.project=towhom --network none --entrypoint "" \
+      "$KEEPALIVE_IMAGE" sleep 7200 >>"$scratch/keepalive.log" 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
 built=0
 cleanup() {
   dc down -v --remove-orphans >/dev/null 2>&1 || true
   if [ "$built" = 1 ] && [ "${SELFHOST_KEEP_IMAGES:-0}" != 1 ]; then
     docker image rm "$TOWHOM_BACKEND_IMAGE" "$TOWHOM_PROXY_IMAGE" "$TOWHOM_DECISION_MODEL_IMAGE" >/dev/null 2>&1 || true
   fi
+  drop_keepalive  # last: the teardown needs dockerd too
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -132,6 +150,7 @@ fail() {
   exit 1
 }
 step() { echo "selfhost-e2e: $1"; }
+start_keepalive || fail "could not start the keepalive container" "$scratch/keepalive.log"
 
 # 1. test CA and leaf certificates (EC P-256), the CA alone is what api and worker are told to trust
 step "test CA and certificates"

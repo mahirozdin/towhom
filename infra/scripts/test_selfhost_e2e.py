@@ -26,7 +26,9 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
   carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in;
 * a red Playwright run reaches the smoke lane whole (P17.30): run.sh, driven to that step with fakes, and the real
   finish_lane of infra/smoke/run.sh report both failed tests, however long the output of the second one is (the
-  self-host config has no projects, so its failure headers carry no `[project]`).
+  self-host config has no projects, so its failure headers carry no `[project]`);
+* the host's Docker idle stop cannot hit a run (P17.31): run.sh opens one labelled `--rm` container before it builds
+  anything, removes it last, tries again when dockerd stops under its start, and does not build without it.
 """
 
 import base64
@@ -262,11 +264,13 @@ def test_smoke_runs_the_e2e_and_the_default_run_skips_it():
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 # records every call; answers the ownership probes (`--filter label=com.docker.compose.project=…`) from FAKE_EXISTING;
-# `compose … up` waits while FAKE_HOLD names an existing file (keeps a run "live" for the concurrency test)
+# `compose … up` waits while FAKE_HOLD names an existing file (keeps a run "live" for the concurrency test);
+# `run` fails once per line of the file FAKE_RUN_FAILS
 echo "$*" >>"$FAKE_DOCKER_LOG"
 case " $* " in
   *" --filter "*) [ -n "${FAKE_EXISTING:-}" ] && echo "$FAKE_EXISTING" ;;
   *" logs --no-color migrate "*) echo "${FAKE_CODE:-}" ;;
+  " run "*) if [ -s "${FAKE_RUN_FAILS:-}" ]; then sed -i 1d "$FAKE_RUN_FAILS"; echo "error reading from server: EOF" >&2; exit 1; fi ;;
   *" up "*) while [ -n "${FAKE_HOLD:-}" ] && [ -e "$FAKE_HOLD" ]; do sleep 0.1; done ;;
 esac
 exit 0
@@ -446,6 +450,44 @@ def test_a_red_playwright_run_reaches_the_smoke_lane_whole():
         drop_reservation(project)
 
 
+def test_one_container_stays_open_for_the_whole_run():
+    # P17.31: the host stops dockerd when `docker ps -q` is empty, and a build is no container
+    project = own_project()
+    keep = f'{project}-keepalive'
+    try:
+        for failures in (0, 1, 99):
+            with tempfile.TemporaryDirectory() as tmp:
+                env, log, _ = fake_docker_env(tmp, project)
+                del env['SELFHOST_SKIP_BUILD']
+                env['FAKE_RUN_FAILS'] = os.path.join(tmp, 'run-fails')
+                with open(env['FAKE_RUN_FAILS'], 'w') as f:
+                    f.write('x\n' * failures)
+                r = subprocess.run(['bash', os.path.join(E2E, 'run.sh')], env=env, capture_output=True, text=True,
+                                   timeout=180)
+                out = r.stdout + r.stderr
+                calls = open(log).read().splitlines()
+            assert r.returncode == 1, out  # with the container open: at the fake bootstrap code
+            runs = [i for i, c in enumerate(calls) if c.startswith('run ')]
+            builds = [i for i, c in enumerate(calls) if c.endswith(' build')]
+            assert runs, calls
+            # it is the last thing to go: after the stack and the built images
+            assert calls[-1].startswith('rm -f') and calls[-1].endswith(' ' + keep), calls
+            assert downs(calls), calls
+            if failures == 99:
+                assert not builds and 'keepalive' in out and 'EOF' in out, (calls, out)
+                continue
+            assert len(runs) == failures + 1 and len(builds) == 1 and runs[-1] < builds[0], calls
+            assert [c for c in calls[builds[0]:-1] if c.startswith('image rm')], calls
+            assert not [c for c in calls[runs[-1]:-1] if c.startswith(('rm ', 'stop ', 'kill '))], calls
+            args = calls[runs[-1]].split()
+            assert {'-d', '--rm', 't3.project=towhom', keep} <= set(args), args
+            assert [a for a in args if DIGEST.search(a)], 'keepalive image not pinned by digest'
+            # a killed run cannot remove it: it must end by itself, so it never keeps dockerd up for good
+            assert args[-2] == 'sleep' and 3600 <= int(args[-1]) <= 14400, args
+    finally:
+        drop_reservation(project)
+
+
 def main():
     if subprocess.run(['docker', 'compose', 'version'], capture_output=True).returncode != 0:
         print('FAIL test_selfhost_e2e: Docker Compose is required (docker compose version failed)')
@@ -457,6 +499,7 @@ def main():
     test_teardown_never_deletes_an_existing_deployment()
     test_concurrent_run_never_tears_down_the_live_one()
     test_a_red_playwright_run_reaches_the_smoke_lane_whole()
+    test_one_container_stays_open_for_the_whole_run()
     print('self-host e2e wiring tests passed')
 
 

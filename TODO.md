@@ -30,7 +30,7 @@
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
-| P17 | IN_PROGRESS | Hardening, beta | P17.26, P17.31–P17.32; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.26, P17.32; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -694,7 +694,7 @@ P17 hardens the packaged builds.
 - [x] **P17.28 — Backup drill test passes on a real Bash 4.** `tests/drill/restore_purge.rs:257` requires at least 1 ms before the old-Bash imitation, while the whole-second clock can report `rto_ms=0`. Kaynak: P17 faz review.
 - [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** `infra/deployment/backup_drill.sh:44` drops fractions, so 1,800 ms measures as 1,000 ms and passes a 1 s target. Kaynak: P17 faz review.
 - [x] **P17.30 — Red smoke lane shows every failure.** `infra/smoke/run.sh:101` can cut the details of a later Playwright failure from both the first 120 lines and the tail. Kaynak: P17 faz review.
-- [ ] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** The fresh self-host e2e failed when `dockerd` stopped during an image build (BuildKit RPC EOF); it passed on the final gate's rerun (2026-12-22). A host timer stops Docker every 5 minutes while no container runs, and a build in progress does not count. Keep one labelled `--rm` container open for the whole selfhost lane in `infra/compose/e2e/run.sh`, with a test. Kaynak: P17 faz review.
+- [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** The fresh self-host e2e failed when `dockerd` stopped during an image build (BuildKit RPC EOF); it passed on the final gate's rerun (2026-12-22). A host timer stops Docker every 5 minutes while no container runs, and a build in progress does not count. Keep one labelled `--rm` container open for the whole selfhost lane in `infra/compose/e2e/run.sh`, with a test. Kaynak: P17 faz review.
 - [ ] **P17.32 — Old and new model fetch scripts never share a partial file.** `models/image/Dockerfile:18`: builds from 7edc80d and f237dae share `<sha256>.part`, and the second rename fails with `FileNotFoundError`. Kaynak: P17 faz review.
 
 ### Kabul kriterleri
