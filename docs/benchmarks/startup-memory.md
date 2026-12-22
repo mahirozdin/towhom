@@ -1,6 +1,6 @@
 # Start-up and desktop memory benches
 
-> Last updated: 2026-12-19 — P17.12 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-22 — P17.24 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P17.12, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the web cold-load, web/desktop warm-start and Electron memory benches, their setup, their regression gate and baseline, and the numbers measured on the development host
 
 **Question:** how long does the web app take from a cold first load to being usable, how long does the web app or the
@@ -20,7 +20,7 @@ hold idle and with a thread and the composer open — and does a change make any
   [`startup-support.ts`](../../apps/client/e2e/startup-support.ts) serves the build with gzip and plays Lighthouse's
   desktop throttling: every request waits one 40 ms round trip, a new connection one more (its handshake), and every
   response body shares one 10 Mbit/s downlink. `index.html`, the harness page and `/sw.js` are `no-cache`, the hashed
-  files immutable; `/api` answers 503 (the start page's backend check is not part of being interactive). Electron loads
+  files immutable (the warm start's own server sends them `no-store`, see [Gate](#gate)); `/api` answers 503 (the start page's backend check is not part of being interactive). Electron loads
   from disk (`app://`), no network.
 - **Harness** ([`e2e/harness/startup.tsx`](../../apps/client/e2e/harness/startup.tsx)): it starts the way the
   signed-in app starts — the store Worker with the surface's key store opening a **persisted** profile (OPFS), the
@@ -60,8 +60,11 @@ The verdict is `judgeStartup` in [`apps/client/e2e/perf-gate.ts`](../../apps/cli
 - **Web warm start needs the app-shell worker** (P17.20, `warmStartWorkerGap`): a browser run whose worker did not
   register, or in which any measured warm start was not controlled by it, fails before any verdict (it timed another start).
 - **…and its app-shell cache** (P17.22, `warmStartCacheGap`): a worker with a missing or empty precache manifest still
-  registers and controls tabs but serves nothing, so each measured warm start must also find every build file it loaded
-  in the `towhom-shell-*` cache (`appShellCacheProbe`; the report notes the hits, e.g. `90/90`); otherwise the run fails.
+  registers and controls tabs but serves nothing, so each measured warm start must also get every build file it loaded
+  from the `towhom-shell-*` cache (`appShellCacheProbe`; the report notes the hits, e.g. `90/90`); otherwise the run fails.
+  A hit is answered from the cache, not only held by it (P17.24, `warmStartCacheProbe`): the warm start's server sends the
+  build files `no-store`, so no HTTP cache keeps one, and notes each one it is asked for; a file the worker forwarded
+  reaches that server and is a miss.
   Build files are what the page itself loaded (`warmStartBuildFiles`): Firefox's own `/favicon.ico` request for a page
   without an icon link is not one (the build ships no favicon; P17 review r1).
 - **Memory** does not follow the host's CPU load: it fails over baseline × 1.25 + 25 MB, without a load factor and

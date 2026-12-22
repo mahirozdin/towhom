@@ -6,8 +6,9 @@
 //   warmStart  (Chromium, Firefox; WebKitGTK has no OPFS, perf-gate.ts STARTUP_SURFACES) one context: the first load of the start-up harness seeds the persisted store and registers the app-shell
 //              worker; then every sample closes the tab and, a second later, opens the page in a new one → the cached
 //              inbox's newest rows painted, from navigation start (the worker answers the build files, the store opens
-//              from OPFS); every measured tab must be controlled by the worker (P17.20) and find each build file it loaded
-//              in the worker's app-shell cache (P17.22)
+//              from OPFS); every measured tab must be controlled by the worker (P17.20) and get each build file it loaded
+//              from the worker's app-shell cache (P17.22): this context has its own server, which keeps the build files
+//              out of the HTTP cache and notes every one it is asked for, so a forwarded file is seen (P17.24)
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,10 +20,13 @@ import {
 import { type AppShellCacheProbe, startupMetricsOf, warmStartCacheGap, warmStartWorkerGap } from './perf-gate';
 
 let work = '';
-let server: Awaited<ReturnType<typeof startBroadbandServer>> | null = null;
+type BroadbandServer = Awaited<ReturnType<typeof startBroadbandServer>>;
+let server: BroadbandServer | null = null;
+let warmServer: BroadbandServer | null = null;
 
 test.afterAll(async () => {
   await server?.close().catch(() => undefined);
+  await warmServer?.close().catch(() => undefined);
   if (work) rmSync(work, { recursive: true, force: true });
 });
 
@@ -51,7 +55,7 @@ async function coldLoads(browser: Browser, origin: string, errors: string[]): Pr
  * Warm starts in the context that holds the worker and the store: each sample closes the tab, waits a second (the
  * closed tab's store Worker lets go of its OPFS access handles, as when a user reopens the app) and opens a new one.
  */
-async function warmStarts(context: BrowserContext, first: Page, url: string, errors: string[]): Promise<{ samples: number[]; controlled: boolean[]; cache: AppShellCacheProbe[] }> {
+async function warmStarts(context: BrowserContext, first: Page, warm: BroadbandServer, url: string, errors: string[]): Promise<{ samples: number[]; controlled: boolean[]; cache: AppShellCacheProbe[] }> {
   const samples: number[] = [];
   const controlled: boolean[] = [];
   const cache: AppShellCacheProbe[] = [];
@@ -59,6 +63,7 @@ async function warmStarts(context: BrowserContext, first: Page, url: string, err
   for (let i = 0; i < SAMPLES.warmStart + WARMUP; i++) {
     await page.close();
     await new Promise((r) => setTimeout(r, 1000));
+    warm.takeBuildRequests(); // what the first load, the precache or the tab before asked for is not this start's
     page = await context.newPage();
     page.on('pageerror', (e) => errors.push(`warm start: ${e.message}`));
     await page.goto(url);
@@ -67,8 +72,8 @@ async function warmStarts(context: BrowserContext, first: Page, url: string, err
     if (i >= WARMUP) {
       samples.push(m.inboxMs);
       controlled.push(m.controlled);
-      // after the mark, outside the timing: which build files this tab loaded and whether the worker's cache holds them
-      cache.push(await appShellCacheProbe(page));
+      // after the mark, outside the timing: which build files this tab loaded and whether the worker's cache answered them
+      cache.push(await appShellCacheProbe(page, warm.takeBuildRequests));
     }
   }
   await page.close();
@@ -83,7 +88,9 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
   await buildWeb(dist);
   server = await startBroadbandServer(dist);
   const origin = server.origin;
-  const url = `${origin}${STARTUP_HARNESS}?messages=${STARTUP_MESSAGES}`;
+  const warmSrv = await startBroadbandServer(dist, { buildFiles: 'no-store' });
+  warmServer = warmSrv;
+  const url = `${warmSrv.origin}${STARTUP_HARNESS}?messages=${STARTUP_MESSAGES}`;
   const errors: string[] = [];
 
   const calPage = await browser.newPage();
@@ -104,10 +111,11 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       const first = await inboxMarks(page, 900_000);
       const sw = await serviceWorkerState(page);
       if (sw === 'registered') await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-      const warm = await warmStarts(context, page, url, errors);
+      const warm = await warmStarts(context, page, warmSrv, url, errors);
       // P17.20: a warm start the app-shell worker did not answer is not the measured start: no verdict from it
       expect(warmStartWorkerGap(sw, warm.controlled), `${surface} warm start without the app-shell worker`).toBeNull();
       // P17.22: a controlling worker without a precache serves nothing: the build files must come from its cache
+      // (P17.24: answered from it, not only held by it while the worker forwards the request)
       expect(warmStartCacheGap(warm.cache), `${surface} warm start not served from the app-shell cache`).toBeNull();
       const cacheHits = warm.cache.reduce((n, p) => n + p.hits, 0);
       const cacheFiles = warm.cache.reduce((n, p) => n + p.files, 0);
@@ -138,7 +146,7 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
       cache: `coldLoad: cold (a new browser context per sample: no HTTP cache, service worker or storage); warmStart: ${warmToo
         ? `warm (same context; app-shell worker ${first.sw}, controlling ${String(first.notes['controlledWarmStarts'])}/${SAMPLES.warmStart} samples, app-shell cache hits ${String(first.notes['appShellCacheHits'])} build files; store persisted on OPFS)`
         : 'not measured on this engine (no OPFS)'}`,
-      network: `broadband profile on loopback: ${BROADBAND.rttMs} ms round trip per request (+1 per new connection), ${BROADBAND.downKbps} kbit/s shared downlink, gzip; backend /api answers 503`,
+      network: `broadband profile on loopback: ${BROADBAND.rttMs} ms round trip per request (+1 per new connection), ${BROADBAND.downKbps} kbit/s shared downlink, gzip; build files immutable for coldLoad, no-store for warmStart (the app-shell cache alone holds them); backend /api answers 503`,
     },
   });
   expect(errors).toEqual([]);
