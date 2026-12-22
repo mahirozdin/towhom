@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-23 — P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-23 — P17.30, P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -88,7 +88,8 @@ script, so the test agent only runs it and reads the result:
 `SKIP smoke`); without `--since` all of them run (nightly, CI, release). The functional scenarios and the self-host e2e
 run side by side while the eight bench surfaces build and seed; the benches measure one surface at a time, after the
 functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)). A
-red lane does not stop the other functional lanes and prints each failed test's error; the benches then do not run.
+red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
+marked; P17.30); the benches then do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
 [network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
