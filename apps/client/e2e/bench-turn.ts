@@ -9,6 +9,8 @@
 //   open        the functional e2e and the image build are over (run.sh)
 //   ready-<id>  this surface has seeded (benchTurn)
 //   done-<id>   this surface's process has ended, however it ended (run.sh)
+// The time limit counts from the last step of the run (a mark it waited for), not from the start of the wait: on a loaded
+// host the surfaces before it may together take longer than any one of them, and only a run that stands still fails.
 // Without BENCH_TURN_DIR (a bench run by hand, the release gate) it returns at once.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,9 +29,14 @@ export async function benchTurn(o: BenchTurn = { dir: process.env['BENCH_TURN_DI
     ...(has('open') ? [] : ['the functional e2e']),
     ...order.filter((s, i) => !has(`done-${s}`) && (i < mine || !has(`ready-${s}`))),
   ];
-  const end = Date.now() + timeoutMs;
-  while (waiting().length > 0) {
-    if (Date.now() > end) throw new Error(`bench turn of ${String(id)} did not come within ${timeoutMs} ms; still waiting for ${waiting().join(', ')}`);
+  let left = '';
+  let end = 0;
+  for (let now = waiting(); now.length > 0; now = waiting()) {
+    if (now.join() !== left) {
+      left = now.join();
+      end = Date.now() + timeoutMs;
+    }
+    if (Date.now() > end) throw new Error(`bench turn of ${String(id)} did not come: no step for ${timeoutMs} ms; still waiting for ${now.join(', ')}`);
     await new Promise((r) => setTimeout(r, pollMs));
   }
 }
