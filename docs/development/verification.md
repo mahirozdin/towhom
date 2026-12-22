@@ -40,11 +40,11 @@ or a missing step script is a `FAIL`, never a skip.
   whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
 - **Whole gate** (P17.26): `verify:batch` + `verify:smoke` ≤ 15 minutes, both with `--since <phase base sha>`.
-  Median before: 27 min (73 runs, 8–22 December). The last three chain gates of 2026-12-22, batch start to last exit
-  with reruns: 16.6 min (chain close; full batch, one selfhost rerun), 8.3 min (P12 r1; smoke red, the WebKit benches
-  stopped at launch), 10.1 min (P12 r2; green): median 10.1 min. The two P12 runs touched no Rust, so their batch
-  skipped it; the slowest batch since the change (343 s) plus the P12 r2 smoke (500 s) is 14.1 min. A red run that is
-  repeated can still pass 15 min (P17 r2: 30.9 min with its smoke rerun).
+  Median before: 27 min (73 runs, 8–22 December). **Not proven yet:** it needs three green gates in a row with a
+  median ≤ 15 min; a red gate does not count, because a failed scenario stops early. Gates of 2026-12-22 since the
+  change, batch start to last exit with reruns: P17 r2 30.9 min (red: selfhost, twice), chain close 16.6 min (green
+  after one selfhost rerun), P12 r1 8.3 min (red: the WebKit benches stopped at launch and measured nothing), P12 r2
+  10.1 min (green). So the current row is one green gate, and it skipped the Rust steps (no Rust touched).
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
