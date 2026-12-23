@@ -93,11 +93,10 @@ fi
 # unpack it into the same directory and one would start a binary another still writes (`spawn ETXTBSY`), so it is done once here.
 # A ready distribution in ELECTRON_OVERRIDE_DIST_PATH is what the lanes start (e2e/electron-support.ts), and install-electron
 # would download without looking at it: nothing is installed then, so the smoke also starts offline.
-electron_override_ready() {  # the path the electron package resolves, seen from the lanes' directory
+electron_override_ready() {  # ask the electron package itself: it folds `..` in the path as text, the shell does not (P17.36)
   [ -n "${ELECTRON_OVERRIDE_DIST_PATH:-}" ] || return 1
-  local exe
-  exe=$(cat "$ROOT/apps/shell-electron/node_modules/electron/path.txt" 2>/dev/null) || exe=electron
-  (cd "$CLIENT" && [ -x "$ELECTRON_OVERRIDE_DIST_PATH/${exe:-electron}" ])
+  (cd "$CLIENT" && node -e 'const fs = require("fs"); fs.accessSync(require(process.argv[1]), fs.constants.X_OK)' \
+    "$ROOT/apps/shell-electron/node_modules/electron") >/dev/null 2>&1
 }
 if ! electron_override_ready; then
   (cd "$ROOT/apps/shell-electron" && node_modules/.bin/install-electron) >"$SMOKE_TMP/electron-install.log" 2>&1 ||

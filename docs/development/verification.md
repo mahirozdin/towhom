@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-23 — P17.35, P17.34, P17.31, P17.30, P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-23 — P17.36, P17.35, P17.34, P17.31, P17.30, P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -47,7 +47,9 @@ or a missing step script is a `FAIL`, never a skip.
   10.1 min (green), P17 r0 about 24.5 min at load average 72–88 (red: three start-up benches, two of them only for a
   bench-turn limit that now counts per step). Gates of 2026-12-23, same count: P17 r0 red (`perf-electron`, `spawn ETXTBSY`), r1
   16.0 min and r2 14.2 min (both green, Rust steps included; the commands alone took 12.2 and 12.4 min, the rest is the wait
-  between batch and smoke). Two green gates in a row, so one more is needed.
+  between batch and smoke). Second chain of 2026-12-23: r0 red on a loaded host (15 min load average 33 just after it; one Chromium test, 91 ms against 50 ms;
+  it passed alone, but the eight benches had not run), so the row starts again and three green gates are needed. The full smoke
+  repeated on the idle machine was green in 7.6 min; it had no batch before it and the Rust steps were untouched, so it is no gate time.
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
@@ -93,7 +95,8 @@ run side by side while the eight bench surfaces build and seed; the benches meas
 functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)); a seeded
 store must outlast that wait, so Chromium's warm start uses a profile on disk (P17.35). The Electron runtime is unpacked once,
 before any lane starts: lanes that each unpacked it broke each other's launch (`spawn ETXTBSY`); a ready distribution in
-`ELECTRON_OVERRIDE_DIST_PATH` is used as it is, without an install. A
+`ELECTRON_OVERRIDE_DIST_PATH`, at the path the electron package itself resolves (P17.36), is used as it is, without an
+install. A
 red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
 marked, colour codes are removed; P17.30, P17.34); the benches then do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
