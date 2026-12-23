@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-23 — P17.35, P17.34, P17.31, P17.30, P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-23 — P17.36, P17.35, P17.34, P17.31, P17.30, P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -93,7 +93,8 @@ run side by side while the eight bench surfaces build and seed; the benches meas
 functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)); a seeded
 store must outlast that wait, so Chromium's warm start uses a profile on disk (P17.35). The Electron runtime is unpacked once,
 before any lane starts: lanes that each unpacked it broke each other's launch (`spawn ETXTBSY`); a ready distribution in
-`ELECTRON_OVERRIDE_DIST_PATH` is used as it is, without an install. A
+`ELECTRON_OVERRIDE_DIST_PATH`, at the path the electron package itself resolves (P17.36), is used as it is, without an
+install. A
 red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
 marked, colour codes are removed; P17.30, P17.34); the benches then do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
