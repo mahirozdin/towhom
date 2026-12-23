@@ -47,7 +47,9 @@ or a missing step script is a `FAIL`, never a skip.
   10.1 min (green), P17 r0 about 24.5 min at load average 72–88 (red: three start-up benches, two of them only for a
   bench-turn limit that now counts per step). Gates of 2026-12-23, same count: P17 r0 red (`perf-electron`, `spawn ETXTBSY`), r1
   16.0 min and r2 14.2 min (both green, Rust steps included; the commands alone took 12.2 and 12.4 min, the rest is the wait
-  between batch and smoke). Two green gates in a row, so one more is needed.
+  between batch and smoke). Second chain of 2026-12-23: r0 red on a loaded host (15 min load average 33 just after it; one Chromium test, 91 ms against 50 ms;
+  it passed alone, but the eight benches had not run), so the row starts again and three green gates are needed. The full smoke
+  repeated on the idle machine was green in 7.6 min; it had no batch before it and the Rust steps were untouched, so it is no gate time.
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
