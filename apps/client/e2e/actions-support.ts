@@ -21,6 +21,13 @@ export const HARNESS = '/e2e/harness/actions.html';
 /** The harness URL with a query string on the surface under test (a path on the web, app://towhom in Electron). */
 export type HarnessUrl = (query: string) => string;
 const FEEDBACK_MS = 50;
+/**
+ * Tag of the scenarios that measure a time (P17.26): verify:smoke runs them after its parallel lanes, on a quiet host
+ * (infra/smoke/run.sh); beside five lanes and an image build unchanged code took 50 to 91 ms instead of at most 9 ms.
+ */
+export const TIMING = '@timing';
+/** The test details of a scenario: its tag, when it measures a time. */
+export const details = (s: { timed?: true }) => (s.timed ? { tag: TIMING } : {});
 
 type Harness = {
   actions(): Promise<{ kind: string; accountId: string; messageIds: string[]; value: boolean | null; targetFolderId: string | null; state: string }[]>;
@@ -83,6 +90,7 @@ const select = (page: Page, id: string) => page.locator(`[data-select="${id}"]`)
  * budget, else OverBudget (the specs give the scenario one fresh second run: withSecondOpinion).
  */
 async function withinBudget(prepare: () => Promise<void>, measure: () => Promise<number>): Promise<void> {
+  if (!test.info().tags.includes(TIMING)) throw new Error(`a scenario with a feedback budget needs \`timed: true\` (${TIMING})`);
   await prepare();
   const ms = await measure();
   if (!(ms < FEEDBACK_MS)) throw new OverBudget(`action feedback ${ms.toFixed(1)} ms, budget < ${FEEDBACK_MS} ms`);
@@ -91,9 +99,10 @@ const LIST_BAR = '.mail-list .mail-actions';
 
 
 /** The P11.06 scenarios; each starts from a fresh harness page (the store is in memory). */
-export const SCENARIOS: { name: string; run: (page: Page, url: HarnessUrl) => Promise<void> }[] = [
+export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: HarnessUrl) => Promise<void> }[] = [
 {
   name: 'archive, delete, move, star and read answer within 50 ms; undo cancels the pending action',
+  timed: true,
   run: async (page: Page, url: HarnessUrl) => {
   const errors = await open(page, url('?markRead=manual'));
 

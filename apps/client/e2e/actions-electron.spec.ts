@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { HARNESS, SCENARIOS } from './actions-support';
+import { HARNESS, SCENARIOS, details } from './actions-support';
 import { buildHarness, launchShell, shellEnv, virtualDisplay } from './electron-support';
 import { withSecondOpinion } from './perf-gate';
 
@@ -39,7 +39,7 @@ test.afterAll(async () => {
 });
 
 for (const s of SCENARIOS) {
-  test(`electron: ${s.name}`, async () => {
+  test(`electron: ${s.name}`, details(s), async () => {
     // an action over its feedback budget gets one fresh second run of the scenario (s.run reloads the harness)
     await withSecondOpinion(() => s.run(win, (query) => `${APP}${HARNESS}${query}`),
       (e) => test.info().annotations.push({ type: 'second-run', description: e.message }));
