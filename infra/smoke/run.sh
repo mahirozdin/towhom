@@ -3,7 +3,7 @@
 # infra/smoke/run.sh — the verify:smoke flow (P4.05). Sourced by infra/scripts/smoke.sh, which provides
 # ROOT, SMOKE_TMP, start_server, stop_server, server_logs and stops every server on exit.
 #
-#   1. client dependencies and browsers; build towhom-api, start it with the fake-provider stub on a free loopback port
+#   1. client dependencies, browsers and the Electron runtime; build towhom-api, start it with the fake-provider stub on a free loopback port
 #   2. start the web client (Vite) on a free port, proxying /api to that backend
 #   3. Playwright (headless Chromium) runs every e2e spec: the start page → data-backend="ok", the CSP boundary,
 #      and the offline round trip E04 on the web and in the Electron shell (e2e/offline.spec.ts, P6.10; its fake
@@ -89,6 +89,20 @@ if want corpus || want surfaces || want bench; then
   (cd "$CLIENT" && node_modules/.bin/playwright install firefox webkit) >"$SMOKE_TMP/playwright-install.log" 2>&1 ||
     smoke_fail "playwright install firefox webkit failed" "$SMOKE_TMP/playwright-install.log"
 fi
+# The Electron runtime of a fresh checkout is unpacked on first use. Several lanes start the shell side by side: each would
+# unpack it into the same directory and one would start a binary another still writes (`spawn ETXTBSY`), so it is done once here.
+# A ready distribution in ELECTRON_OVERRIDE_DIST_PATH is what the lanes start (e2e/electron-support.ts), and install-electron
+# would download without looking at it: nothing is installed then, so the smoke also starts offline.
+electron_override_ready() {  # the path the electron package resolves, seen from the lanes' directory
+  [ -n "${ELECTRON_OVERRIDE_DIST_PATH:-}" ] || return 1
+  local exe
+  exe=$(cat "$ROOT/apps/shell-electron/node_modules/electron/path.txt" 2>/dev/null) || exe=electron
+  (cd "$CLIENT" && [ -x "$ELECTRON_OVERRIDE_DIST_PATH/${exe:-electron}" ])
+}
+if ! electron_override_ready; then
+  (cd "$ROOT/apps/shell-electron" && node_modules/.bin/install-electron) >"$SMOKE_TMP/electron-install.log" 2>&1 ||
+    smoke_fail "install-electron failed" "$SMOKE_TMP/electron-install.log"
+fi
 
 RED=()
 # finish_lane NAME WHAT PASS-TEXT — wait for a lane and report it; a red one is remembered, the others still finish
@@ -100,8 +114,10 @@ finish_lane() {
     # Playwright prints a failure where it happens and goes on: show those blocks, the end of the log may be far away.
     # A failure starts with "  1) [project] › file:line:col › title"; a config without projects (self-host) has no "[project] › ".
     # A block ends at the next failure, progress line or summary; the limit is per failure, so none hides a later one (P17.30)
+    # Colour and cursor codes (FORCE_COLOR) stand before those marks, so they are removed first (P17.34)
     awk -v max=80 '
       function finish() { if (n > max) printf "    … (%d more lines of this failure)\n", n - max; n = blank = 0 }
+      { gsub(/\033\[[0-9;?]*[A-Za-z]/, "") }
       /^ +[0-9]+\) .*:[0-9]+:[0-9]+ › / { finish(); block = 1 }
       /^\[/ || /^  [0-9]+ [a-z]/ { finish(); block = 0 }
       !block { next }

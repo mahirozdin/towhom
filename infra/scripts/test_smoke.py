@@ -235,6 +235,35 @@ finish_lane ui "the e2e failed" "all fine"
           and '(226 more lines of this failure)' in blocks, blocks)
     check('the failure blocks hold no output of other tests', 'noise of a passing test' not in blocks, blocks)
 
+# P17.34: the same report from coloured output (FORCE_COLOR=1; bytes as Playwright 1.64.1 writes them): colour codes stand
+# before the failure header and cursor codes before every progress line, and neither hides a block or its end.
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='RED=()\n' + finish + r'''
+coloured() {
+  local i e=$'\e' up=$'\e[1A\e[2K'
+  for i in 1 2; do
+    printf '%s\n' "${up}[$((2 * i - 1))/4] [chromium] › e2e/x.spec.ts:$i:1 › planted" \
+      "${up}$e[31m  $i) [chromium] › e2e/x.spec.ts:$i:1 › planted $e[2m────$e[22m$e[39m" '' \
+      "    Error: $e[2mexpect($e[22m$e[31mreceived$e[39m$e[2m).$e[22mtoBe() $i" '' \
+      "    $e[2m    at x.spec.ts:$i:7$e[22m" '' '' \
+      "${up}[$((2 * i))/4] [chromium] › e2e/y.spec.ts:$i:1 › fine" "${up}$e[2m[chromium] › e2e/y.spec.ts:$i:1 › fine$e[22m"
+    seq -f 'noise of a passing test %g' 1 50
+  done
+  printf '%s\n' "${up}$e[31m  2 failed$e[39m" "$e[31m    [chromium] › e2e/x.spec.ts:1:1 › planted $e[2m────$e[22m$e[39m" \
+    "$e[32m  2 passed$e[39m$e[2m (1.0s)$e[22m"
+  return 1
+}
+start_lane ui coloured
+finish_lane ui "the e2e failed" "all fine"
+''')
+    r = run(root)
+    blocks = r.stdout.split('── log (last 40 lines) ──')[0]
+    check('coloured output keeps every failure block', all(
+        f'  {i}) [chromium] › e2e/x.spec.ts:{i}:1 › planted ────\n\n    Error: expect(received).toBe() {i}\n\n        at x.spec.ts:{i}:7\n'
+        in blocks for i in (1, 2)), r.stdout + r.stderr)
+    check('coloured blocks end where the failure ends', 'planted ────' in blocks and 'noise of a passing test' not in blocks
+          and '2 failed' not in blocks and '› fine' not in blocks, blocks)
+
 # P17.26: `verify:smoke -- --since <sha>` hands the flow the scenarios affected.py names, and only an answer that names
 # none skips the run; a broken answer means every scenario.
 for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus selfhost'),
@@ -252,6 +281,44 @@ for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus
         r = run(root, '--since')
         check('--since without a commit → FAIL', r.returncode == 1 and 'scope=' not in r.stdout, r.stdout)
 
+# P17 review r1: in a fresh checkout the Electron runtime is unpacked on first use. Lanes that start side by side each
+# unpacked it into the same directory, and one started the binary while another still wrote it (`spawn ETXTBSY`). The real
+# run.sh, bench scope, with stub tools: the runtime is whole before the first lane starts, and a failed install starts none.
+# P17 review r2: a ready distribution in ELECTRON_OVERRIDE_DIST_PATH is what the lanes start, and the installer would go to
+# the network without looking at it: it is not run then. A distribution without the executable is no reason to skip it.
+for broken, override in ((False, None), (True, None), (True, 'ready'), (True, 'empty')):
+    with tempfile.TemporaryDirectory() as root:
+        make_repo(root, flow=open(RUN_SH).read())
+        open(os.path.join(root, 'infra', 'scripts', 'affected.py'), 'w').write("print(\"AFF_SMOKE='bench'\")\n")
+        events, runtime = os.path.join(root, 'events'), os.path.join(root, 'electron')
+        for path, body in (
+                ('apps/shell-electron/node_modules/.bin/install-electron',
+                 'echo "no network"; exit 1' if broken else f'echo half >{runtime}; sleep 0.5; echo whole >{runtime}'),
+                ('apps/client/node_modules/.bin/vite', 'exit 0'),
+                ('apps/client/node_modules/.bin/playwright',
+                 f'[ "$1" = test ] || exit 0\necho "lane runtime=$(cat {runtime} 2>/dev/null)" >>{events}')):
+            path = os.path.join(root, path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'w').write('#!/usr/bin/env bash\n' + body + '\n')
+            os.chmod(path, 0o755)
+        dist = os.path.join(root, 'ready-dist') if override else ''
+        if override:
+            os.makedirs(dist)
+        if override == 'ready':
+            shutil.copy('/bin/true', os.path.join(dist, 'electron'))
+        r = run(root, '--since', 'abc123', ELECTRON_OVERRIDE_DIST_PATH=dist)
+        out = r.stdout + r.stderr
+        lanes = open(events).read().splitlines() if os.path.exists(events) else []
+        if override == 'ready':
+            check('a ready Electron distribution needs no install', r.returncode == 0
+                  and lanes == ['lane runtime='] * 8, f'{lanes}\n{out}')
+        elif broken:
+            check(f'a failed Electron install fails the smoke before any lane (override: {override})',
+                  r.returncode == 1 and lanes == [] and 'install-electron failed' in out and 'no network' in out, f'{lanes}\n{out}')
+        else:
+            check('the Electron runtime is unpacked once, before the lanes', r.returncode == 0
+                  and lanes == ['lane runtime=whole'] * 8, f'{lanes}\n{out}')
+
 # The real flow runs every scenario affected.py can name, and names no other.
 import re  # noqa: E402
 import sys  # noqa: E402
@@ -265,4 +332,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (18 scenarios)')
+print('PASS test_smoke.py (22 scenarios)')

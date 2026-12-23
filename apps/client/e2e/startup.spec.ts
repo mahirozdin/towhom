@@ -8,7 +8,8 @@
 //              inbox's newest rows painted, from navigation start (the worker answers the build files, the store opens
 //              from OPFS); every measured tab must be controlled by the worker (P17.20) and get each build file it loaded
 //              from the worker's app-shell cache (P17.22): this context has its own server, which keeps the build files
-//              out of the HTTP cache and notes every one it is asked for, so a forwarded file is seen (P17.24)
+//              out of the HTTP cache and notes every one it is asked for, so a forwarded file is seen (P17.24); Chromium's
+//              context is a profile on disk, which keeps the store however long the bench turn takes (P17.35, warm-profile.ts)
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +20,7 @@ import {
   interactiveMs, recordStartup, serviceWorkerState, startBroadbandServer,
 } from './startup-support';
 import { type AppShellCacheProbe, startupMetricsOf, warmStartCacheGap, warmStartWorkerGap } from './perf-gate';
+import { openWarmProfile, warmProfileGap } from './warm-profile';
 
 let work = '';
 type BroadbandServer = Awaited<ReturnType<typeof startBroadbandServer>>;
@@ -97,12 +99,13 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
   const warmToo = startupMetricsOf(surface).includes('warmStart');
   // the warm profile: the first load seeds the store and installs the app-shell worker (its precache over the same link)
   const seedProfile = async () => {
-    const context = await browser.newContext({ viewport: VIEWPORT });
+    const { context, dir } = await openWarmProfile(browser, { viewport: VIEWPORT, launchOptions: info.project.use.launchOptions ?? {} }, work);
     try {
       const page = await context.newPage();
       page.on('pageerror', (e) => errors.push(`warm start: ${e.message}`));
       await page.goto(url);
       const { seedMs } = await inboxMarks(page, 900_000);
+      expect(warmProfileGap(dir), `${surface} warm profile`).toBeNull();
       const sw = await serviceWorkerState(page);
       if (sw === 'registered') await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
       return { context, page, seedMs, sw };

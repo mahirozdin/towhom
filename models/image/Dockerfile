@@ -15,7 +15,8 @@ COPY models/registry/${MODEL_ID}/ /opt/towhom/models/registry/${MODEL_ID}/
 # The cache mount keeps the 1.1 GB of downloads (and unfinished ones) outside the image: a rebuild of this layer copies
 # them after checking the pins again instead of downloading for minutes (P17.26). Builds
 # that run at once share the mount; model_fetch.py locks each file in it. Older checkouts build with a script that
-# does not lock: a change to the names or the locking in the mount must not reuse their partial file (P17.32).
+# does not lock: a change to the names or the locking in the mount must not write, rename or delete their partial or
+# finished file (P17.32, P17.33); a finished one that matches its pin is copied, so such a host still builds offline.
 RUN --mount=type=cache,id=towhom-model-fetch,target=/var/cache/model-fetch \
     python3 -I /opt/model-fetch/model_fetch.py --cache /var/cache/model-fetch \
       /opt/towhom/models/registry/${MODEL_ID} /models/${MODEL_ID}

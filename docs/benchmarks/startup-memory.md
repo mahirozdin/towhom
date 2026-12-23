@@ -1,6 +1,6 @@
 # Start-up and desktop memory benches
 
-> Last updated: 2026-12-22 — P17.26, P17.24 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-23 — P17.35, P17.26, P17.24 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P17.12, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the web cold-load, web/desktop warm-start and Electron memory benches, their setup, their regression gate and baseline, and the numbers measured on the development host
 
 **Question:** how long does the web app take from a cold first load to being usable, how long does the web app or the
@@ -29,6 +29,11 @@ hold idle and with a thread and the composer open — and does a change make any
   real mail; threads of three, half Important, inbox + archive) through the Worker protocol: 1–3 minutes on OPFS, not
   measured, and before the cold loads since P17.26 (`verify:smoke` seeds all surfaces at once, then measures one at a time). Every body comes at once from the golden-corpus newsletter, so an open thread and a reply's quoted history
   hold realistic HTML.
+- **Chromium's warm profile is on disk** (P17.35, [`warm-profile.ts`](../../apps/client/e2e/warm-profile.ts)). Chromium
+  drops the OPFS directory of an in-memory profile (`browser.newContext`) after about ten minutes, while `localStorage` and
+  the store key stay: a bench that waited longer for its turn opened an empty store, and the inbox mark never came. The wait
+  causes it, not the load (a loaded host only waits longer). The context is therefore a persistent one on a new directory per
+  run, and a store that is not on disk after seeding fails the run at once (`warmProfileGap`). Firefox stays in its own context.
 - **Why a harness for the warm start.** The shipped app keeps its session tokens in memory only
   ([`productSession.ts`](../../apps/client/src/session/productSession.ts)), so a restart of the shipped app ends at the sign-in screen, never at a cached inbox; the harness is the
   signed-in start over the same store, worker and workspace. The cold load measures the shipped `index.html` itself.
@@ -96,6 +101,12 @@ The verdict is `judgeStartup` in [`apps/client/e2e/perf-gate.ts`](../../apps/cli
 | Background work | shared host, not controlled; load average per run in the table |
 
 ## Results
+
+### 2026-12-23, P17.35 Chromium with the turn 11 minutes after seeding (development host)
+
+The same spec, its turn held back for 11 minutes (`BENCH_TURN_DIR`). In-memory profile: FAIL at load average about 1, no inbox
+mark within 60 s. Profile on disk: PASS, `warmStart` 248.4 / 259.6 ms, `coldLoad` 325.2 / 330.4 ms (calibration 28.1 ms, load
+average 6.6), seeded in 20 s. The baseline below was recorded in the in-memory profile and is kept: the median is within it.
 
 ### 2026-12-19, P17.12 baseline (development host, not a reference device)
 
