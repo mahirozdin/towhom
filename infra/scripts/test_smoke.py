@@ -235,6 +235,35 @@ finish_lane ui "the e2e failed" "all fine"
           and '(226 more lines of this failure)' in blocks, blocks)
     check('the failure blocks hold no output of other tests', 'noise of a passing test' not in blocks, blocks)
 
+# P17.34: the same report from coloured output (FORCE_COLOR=1; bytes as Playwright 1.64.1 writes them): colour codes stand
+# before the failure header and cursor codes before every progress line, and neither hides a block or its end.
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='RED=()\n' + finish + r'''
+coloured() {
+  local i e=$'\e' up=$'\e[1A\e[2K'
+  for i in 1 2; do
+    printf '%s\n' "${up}[$((2 * i - 1))/4] [chromium] › e2e/x.spec.ts:$i:1 › planted" \
+      "${up}$e[31m  $i) [chromium] › e2e/x.spec.ts:$i:1 › planted $e[2m────$e[22m$e[39m" '' \
+      "    Error: $e[2mexpect($e[22m$e[31mreceived$e[39m$e[2m).$e[22mtoBe() $i" '' \
+      "    $e[2m    at x.spec.ts:$i:7$e[22m" '' '' \
+      "${up}[$((2 * i))/4] [chromium] › e2e/y.spec.ts:$i:1 › fine" "${up}$e[2m[chromium] › e2e/y.spec.ts:$i:1 › fine$e[22m"
+    seq -f 'noise of a passing test %g' 1 50
+  done
+  printf '%s\n' "${up}$e[31m  2 failed$e[39m" "$e[31m    [chromium] › e2e/x.spec.ts:1:1 › planted $e[2m────$e[22m$e[39m" \
+    "$e[32m  2 passed$e[39m$e[2m (1.0s)$e[22m"
+  return 1
+}
+start_lane ui coloured
+finish_lane ui "the e2e failed" "all fine"
+''')
+    r = run(root)
+    blocks = r.stdout.split('── log (last 40 lines) ──')[0]
+    check('coloured output keeps every failure block', all(
+        f'  {i}) [chromium] › e2e/x.spec.ts:{i}:1 › planted ────\n\n    Error: expect(received).toBe() {i}\n\n        at x.spec.ts:{i}:7\n'
+        in blocks for i in (1, 2)), r.stdout + r.stderr)
+    check('coloured blocks end where the failure ends', 'planted ────' in blocks and 'noise of a passing test' not in blocks
+          and '2 failed' not in blocks and '› fine' not in blocks, blocks)
+
 # P17.26: `verify:smoke -- --since <sha>` hands the flow the scenarios affected.py names, and only an answer that names
 # none skips the run; a broken answer means every scenario.
 for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus selfhost'),

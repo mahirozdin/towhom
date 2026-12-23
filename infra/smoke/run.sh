@@ -100,8 +100,10 @@ finish_lane() {
     # Playwright prints a failure where it happens and goes on: show those blocks, the end of the log may be far away.
     # A failure starts with "  1) [project] › file:line:col › title"; a config without projects (self-host) has no "[project] › ".
     # A block ends at the next failure, progress line or summary; the limit is per failure, so none hides a later one (P17.30)
+    # Colour and cursor codes (FORCE_COLOR) stand before those marks, so they are removed first (P17.34)
     awk -v max=80 '
       function finish() { if (n > max) printf "    … (%d more lines of this failure)\n", n - max; n = blank = 0 }
+      { gsub(/\033\[[0-9;?]*[A-Za-z]/, "") }
       /^ +[0-9]+\) .*:[0-9]+:[0-9]+ › / { finish(); block = 1 }
       /^\[/ || /^  [0-9]+ [a-z]/ { finish(); block = 0 }
       !block { next }
