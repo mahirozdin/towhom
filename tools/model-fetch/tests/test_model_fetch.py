@@ -187,6 +187,66 @@ class ModelFetchTest(unittest.TestCase):
         for rel, data in FILES.items():
             self.assertEqual((self.dest / rel).read_bytes(), data)
 
+    def test_the_finished_files_of_an_older_script_are_used_without_a_request(self):
+        # P17 review r1: a host that built an older checkout holds `<sha256>` in the cache mount; a build of this one must
+        # work offline from it, and leave it for the older script
+        cache = self.tmp / 'cache'
+        cache.mkdir()
+        old = {cache / hashlib.sha256(data).hexdigest(): data for data in FILES.values()}
+        for path, data in old.items():
+            path.write_bytes(data)
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Quiet.log, [])
+        for rel, data in FILES.items():
+            self.assertEqual((self.dest / rel).read_bytes(), data)
+        for path, data in old.items():
+            self.assertEqual(path.read_bytes(), data)
+            path.unlink()  # the older script may delete its file later: this one has its own copy
+        subprocess.run(['rm', '-rf', str(self.dest)], check=True)
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Quiet.log, [])
+
+    def test_a_bad_file_of_an_older_script_is_not_used_and_costs_no_partial_download(self):
+        cache = self.tmp / 'cache'
+        cache.mkdir()
+        data = FILES['model.safetensors']
+        old = cache / hashlib.sha256(data).hexdigest()
+        old.write_bytes(b'x' * len(data))  # right size, wrong digest
+        half = len(data) // 2
+        (cache / (old.name + '.locked.part')).write_bytes(data[:half])
+        r = self.run_tool('--cache', str(cache))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Quiet.log[0], ('model.safetensors', f'bytes={half}-'))
+        self.assertEqual((self.dest / 'model.safetensors').read_bytes(), data)
+        self.assertEqual(old.read_bytes(), b'x' * len(data))
+        self.assertEqual([p.name for p in cache.iterdir() if p.name.endswith('.copy')], [])
+
+    def test_an_older_script_that_deletes_its_file_first_only_costs_a_download(self):
+        spec = importlib.util.spec_from_file_location('model_fetch', SCRIPT)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        cache = self.tmp / 'cache'
+        cache.mkdir()
+        old = {cache / hashlib.sha256(data).hexdigest(): data for data in FILES.values()}
+        for path, data in old.items():
+            path.write_bytes(data)
+        copyfile = tool.shutil.copyfile
+        taken = []
+
+        def old_build_deletes_first(src, dst):
+            if Path(src) in old:
+                Path(src).unlink()
+                taken.append(src)
+            return copyfile(src, dst)
+
+        with mock.patch.object(tool.shutil, 'copyfile', old_build_deletes_first):
+            self.assertEqual(tool.fetch(self.entry, self.dest, self.base, cache, 0), 0)
+        self.assertEqual(len(taken), len(FILES))
+        for rel, data in FILES.items():
+            self.assertEqual((self.dest / rel).read_bytes(), data)
+
     def test_a_corrupt_cached_file_is_downloaded_again(self):
         cache = self.tmp / 'cache'
         self.run_tool('--cache', str(cache))
