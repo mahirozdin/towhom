@@ -30,7 +30,7 @@
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
-| P17 | IN_PROGRESS | Hardening, beta | P17.26, P17.35; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.26; P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -636,7 +636,7 @@ P17 hardens the packaged builds.
 - [x] **P17.32 — Old and new model fetch scripts never share a partial file.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** The older script's failed verification deletes the shared final file between the new script's rename and copy (`tools/model-fetch/model_fetch.py:155`). Kaynak: P17 faz review.
 - [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** With `FORCE_COLOR=1` the ANSI prefix hides the failure header from `infra/smoke/run.sh:105`. Kaynak: P17 faz review.
-- [ ] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); the cause is not found. Kaynak: P17 faz review.
+- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); cause: Chromium drops the OPFS directory of an in-memory profile after about ten minutes, and the bench waited longer for its turn. Kaynak: P17 faz review.
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
