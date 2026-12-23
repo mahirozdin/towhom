@@ -6,7 +6,8 @@
 // waits for mail, may still run beside a measurement.
 // The run's directory (BENCH_TURN_DIR), whose marks are empty files:
 //   order       the surface ids, one per line, in measuring order (run.sh)
-//   open        the functional e2e and the image build are over (run.sh)
+//   quiet       the functional lanes, the image build and all seeding are over; the timed UX scenarios run next (run.sh)
+//   open        those are over too: the first bench may measure (run.sh)
 //   ready-<id>  this surface has seeded (benchTurn)
 //   done-<id>   this surface's process has ended, however it ended (run.sh)
 // The time limit counts from the last step of the run (any new mark, also one that does not shorten this surface's own
@@ -30,7 +31,7 @@ export async function benchTurn(o: BenchTurn = { dir: process.env['BENCH_TURN_DI
     ...(has('open') ? [] : ['the functional e2e']),
     ...order.filter((s, i) => !has(`done-${s}`) && (i < mine || !has(`ready-${s}`))),
   ];
-  const marks = ['open', ...order.flatMap((s) => [`ready-${s}`, `done-${s}`])];
+  const marks = ['quiet', 'open', ...order.flatMap((s) => [`ready-${s}`, `done-${s}`])];
   let steps = -1;
   let end = 0;
   for (let now = waiting(); now.length > 0; now = waiting()) {

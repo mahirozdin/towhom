@@ -227,12 +227,14 @@ fi
 if want surfaces; then
   if [ ${#RED[@]} -eq 0 ]; then
     wait_images
-    for b in "${BENCHES[@]}"; do until [ -e "$BENCH_TURNS/ready-$b" ] || [ -e "$BENCH_TURNS/done-$b" ]; do sleep 0.2; done; done
-    start_lane feedback playwright_run feedback playwright.surfaces.config.ts --grep @timing
-    finish_lane feedback "an action answered later than 50 ms, or its scenario failed" "action feedback within 50 ms (Chromium, Firefox, WebKit, Electron)"
-  else
-    echo "smoke: NOT RUN action feedback (@timing) — a lane is red"
-  fi
+    # until every bench has seeded or ended (its process too: a mark cannot be written on a full disk)
+    for b in "${BENCHES[@]}"; do
+      until [ -e "$BENCH_TURNS/ready-$b" ] || [ -e "$BENCH_TURNS/done-$b" ] || ! kill -0 "${LANES[$b]}" 2>/dev/null; do sleep 0.2; done
+    done
+    if want bench; then touch "$BENCH_TURNS/quiet"; fi  # a step of the run: the time limit of the bench turns starts again
+  fi  # after a red lane it runs at once: its own failure must show too, and the run is red whatever it measures
+  start_lane feedback playwright_run feedback playwright.surfaces.config.ts --grep @timing
+  finish_lane feedback "an action answered later than 50 ms, or its scenario failed" "action feedback within 50 ms (Chromium, Firefox, WebKit, Electron)"
 fi
 stop_server towhom-smoke-web
 fi

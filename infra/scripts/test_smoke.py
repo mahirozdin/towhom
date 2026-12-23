@@ -352,17 +352,19 @@ name=${SMOKE_OUTPUT_DIR##*/pw-}
 say() { echo "$1 $name" >>"$EVENTS"; }
 case "$name" in
   perf-* | startup-*)
+    if [ "$name" = "$RED_LANE" ]; then ln -s /nonexistent/mark "$BENCH_TURN_DIR/done-$name"; exit 1; fi  # and no mark of it
     sleep 1; say seeded; touch "$BENCH_TURN_DIR/ready-$name"
     until [ -e "$BENCH_TURN_DIR/open" ]; do sleep 0.05; done
     say measured ;;
   *)
-    echo "args $name ${*:4}" >>"$EVENTS"
+    echo "args $name $*" >>"$EVENTS"
     if [ "$name" = feedback ]; then python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=5)' "$SMOKE_WEB_URL" || exit 1; fi
     sleep 0.3; say ended
     [ "$name" != "$RED_LANE" ] ;;
 esac
 """
-for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surfaces bench', 'feedback'), ('surfaces bench', 'surfaces-2')):
+for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surfaces bench', 'feedback'), ('surfaces bench selfhost', 'surfaces-2'),
+                       ('surfaces bench', 'perf-webkit')):
     with tempfile.TemporaryDirectory() as root:
         make_repo(root, flow=open(RUN_SH).read())
         open(os.path.join(root, 'infra', 'scripts', 'affected.py'), 'w').write(f'print("AFF_SMOKE=\'{scenarios}\'")\n')
@@ -388,14 +390,19 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
         lanes = [e for e in seen if e.startswith('args surfaces-')]
         turn = [i for i, e in enumerate(seen) if e.startswith('args feedback')]
         check(f'the UX lanes leave the timed scenarios out ({label})',
-              len(lanes) == 2 and all('--grep-invert @timing' in e for e in lanes), detail)
-        if red == 'surfaces-2':
-            check(f'nothing is measured after a red lane, and the run says so ({label})', r.returncode == 1 and not turn
-                  and 'NOT RUN' in out and not any(e.startswith('measured') for e in seen), detail)
+              len(lanes) == 2 and all('-c playwright.surfaces.config.ts --grep-invert @timing' in e for e in lanes), detail)
+        check(f'one run measures the timed scenarios on every surface ({label})', len(turn) == 1
+              and '-c playwright.surfaces.config.ts --grep @timing' in seen[turn[0]] and '--project' not in seen[turn[0]], detail)
+        if red == 'surfaces-2':  # their own failure must show too; the run is red anyway, so it does not wait for a quiet host
+            check(f'a red lane does not hide the timed scenarios, no bench runs ({label})', r.returncode == 1
+                  and 'red: surfaces-2' in out and 'built selfhost' not in seen[:(turn or [0])[0]]
+                  and not any(e.startswith('measured') for e in seen), detail)
             continue
-        check(f'one run measures the timed scenarios on every surface ({label})',
-              len(turn) == 1 and '--grep @timing' in seen[turn[0]] and '--project' not in seen[turn[0]], detail)
         before = seen[:turn[0]] if turn else []
+        if red == 'perf-webkit':  # crashed while seeding, and its mark could not be written (a full disk): no endless wait
+            check(f'a bench that ended without a mark does not hold the run ({label})', r.returncode == 1
+                  and 'red: perf-webkit' in out, detail)
+            continue
         quiet = ['ended surfaces-1', 'ended surfaces-2']
         if 'bench' in scenarios:
             quiet += [f'seeded {k}-{s}' for k in ('perf', 'startup') for s in ('chromium', 'firefox', 'webkit', 'electron')]
@@ -423,4 +430,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (28 scenarios)')
+print('PASS test_smoke.py (29 scenarios)')

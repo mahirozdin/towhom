@@ -73,6 +73,17 @@ describe('benchTurn', () => {
     await c;
   });
 
+  it('counts the end of the image builds as a step: the timed UX scenarios run between it and `open` (P17.26)', async () => {
+    const limit = 1_000;
+    for (const m of ['ready-b', 'ready-c']) mark(m);
+    const a = turn('a', limit);
+    for (const step of ['quiet', 'open']) {
+      await new Promise((r) => setTimeout(r, limit * 0.7));
+      mark(step);
+    }
+    await a;
+  });
+
   it('counts the seeding of a surface before it as a step, though that surface still has to measure (P17 review r2)', async () => {
     const limit = 1_000;
     mark('open');
