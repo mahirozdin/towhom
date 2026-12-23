@@ -377,7 +377,11 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
                 (os.path.join(root, 'apps/client/node_modules/.bin/playwright'), PLAYWRIGHT),
                 (os.path.join(root, 'apps/shell-electron/node_modules/.bin/install-electron'), '#!/bin/sh\n'),
                 (os.path.join(root, 'infra/compose/e2e/run.sh'),
-                 '#!/usr/bin/env bash\nsleep 2; echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
+                 # after a red lane the timed scenarios do not wait for this build: it ends only once they have started, so
+                 # a slow host cannot turn the order around (a flow that does wait gets it after 20 s, and fails below)
+                 '#!/usr/bin/env bash\nif [ "$RED_LANE" = surfaces-2 ]; then\n'
+                 '  for _ in $(seq 200); do grep -q "^args feedback" "$EVENTS" && break; sleep 0.1; done\nelse sleep 2; fi\n'
+                 'echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, 'w').write(body)
             os.chmod(path, 0o755)
