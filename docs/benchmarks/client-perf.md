@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-22 — P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-24 — P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -63,7 +63,9 @@ measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-
   (`needsSecondRun` / `secondOpinion`; both runs are in `perf-<surface>.json`, `secondRun`). Other failures (no samples,
   no baseline, an enforced budget) never get a second run. The 50 ms action feedback of the UX e2e
   (`e2e/actions-support.ts`) follows the same rule: an action over budget fails its scenario only when a fresh second
-  run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once.
+  run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once. A spike can outlast both
+  runs (50.0 and 91 ms beside the parallel lanes, at most 9 ms idle), so `verify:smoke` runs the scenario, tagged `@timing`,
+  after its lanes, just before these benches (P17.26).
 - **Budget:** every run records each p95 against its [TARGET] budget (`overBudget` in `perf-<surface>.json`); it fails
   the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.14). The development host is not a
   reference device ([recording rules](performance-budget.md#benchmark-recording-rules)).

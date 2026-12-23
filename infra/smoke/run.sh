@@ -35,8 +35,9 @@
 #      unless SELFHOST_SKIP_BUILD=1
 # Order (P17.26): SMOKE_SCOPE (smoke.sh; `--since` narrows it) names the scenarios — app (3, 5), corpus (4), surfaces (4b),
 # bench (4c, 4d), selfhost (6). 3, 4, 4b (two lanes) and 6 run side by side, and every bench surface builds and seeds
-# beside them; the benches measure only once 3, 4, 4b and the image builds of 6 are over, one surface at a time
-# (e2e/bench-turn.ts).
+# beside them. Times are measured only once 3, 4, 4b, the image builds of 6 and all seeding are over: first the scenarios
+# of 4b tagged @timing (≤ 50 ms action feedback; the lanes leave them out), one surface after the other, then the
+# benches, one surface at a time (e2e/bench-turn.ts).
 # Every step is bounded; every red lane prints its log and the run exits 1. Contract:
 # docs/development/verification.md ("Run test").
 
@@ -146,6 +147,7 @@ selfhost_lane() {  # the mark is set even when the build fails, so nothing waits
   return "$rc"
 }
 if want selfhost; then start_lane selfhost selfhost_lane; fi
+wait_images() { if want selfhost; then until [ -e "$SELFHOST_BUILT" ]; do sleep 1; done; fi; }
 
 # 4c, 4d. the benches: one process per surface, all seeding at once, measured one after the other (e2e/bench-turn.ts)
 BENCHES=()
@@ -198,13 +200,13 @@ echo "smoke: web client at $WEB_URL"
 if want app; then start_lane app playwright_run app playwright.config.ts; fi
 if want corpus; then start_lane corpus playwright_run corpus playwright.corpus.config.ts; fi
 if want surfaces; then
-  start_lane surfaces-1 playwright_run surfaces-1 playwright.surfaces.config.ts --project=chromium --project=electron
-  start_lane surfaces-2 playwright_run surfaces-2 playwright.surfaces.config.ts --project=firefox --project=webkit
+  start_lane surfaces-1 playwright_run surfaces-1 playwright.surfaces.config.ts --grep-invert @timing --project=chromium --project=electron
+  start_lane surfaces-2 playwright_run surfaces-2 playwright.surfaces.config.ts --grep-invert @timing --project=firefox --project=webkit
 fi
 if want corpus; then
   finish_lane corpus "the reader corpus gate failed" "reader corpus gate — golden corpus as expected + visual regression, escape probes inert, controls fire (Chromium, Firefox, WebKit, Electron)"
 fi
-UX="optimistic mail actions — ≤ 50 ms feedback, undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters; attachments and contacts — sandboxed preview, sniff check, executables never opened, correspondent history; inbox, workspace, reader; E01 journeys — sign-in, connect, sign-out in the shipped app, read, compose, send, capability matrix"
+UX="optimistic mail actions — undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters; attachments and contacts — sandboxed preview, sniff check, executables never opened, correspondent history; inbox, workspace, reader; E01 journeys — sign-in, connect, sign-out in the shipped app, read, compose, send, capability matrix"
 if want surfaces; then
   finish_lane surfaces-1 "the UX e2e failed (Chromium, Electron)" "$UX (Chromium, Electron)"
   finish_lane surfaces-2 "the UX e2e failed (Firefox, WebKit)" "$UX (Firefox, WebKit)"
@@ -221,12 +223,24 @@ if want app; then
     smoke_fail "Playwright: start page did not report the backend as down" "$SMOKE_TMP/down.log"
   echo "smoke: PASS with the backend stopped the run fails (start page reports data-backend=down)"
 fi
+# 4b, timed: with the web client still up. What is left of the self-host e2e mostly waits for mail to be sent and synced
+if want surfaces; then
+  if [ ${#RED[@]} -eq 0 ]; then
+    wait_images
+    # until every bench has seeded or ended (its process too: a mark cannot be written on a full disk)
+    for b in "${BENCHES[@]}"; do
+      until [ -e "$BENCH_TURNS/ready-$b" ] || [ -e "$BENCH_TURNS/done-$b" ] || ! kill -0 "${LANES[$b]}" 2>/dev/null; do sleep 0.2; done
+    done
+    if want bench; then touch "$BENCH_TURNS/quiet"; fi  # a step of the run: the time limit of the bench turns starts again
+  fi  # after a red lane it runs at once: its own failure must show too, and the run is red whatever it measures
+  start_lane feedback playwright_run feedback playwright.surfaces.config.ts --grep @timing
+  finish_lane feedback "an action answered later than 50 ms, or its scenario failed" "action feedback within 50 ms (Chromium, Firefox, WebKit, Electron)"
+fi
 stop_server towhom-smoke-web
 fi
 
 if want bench && [ ${#RED[@]} -eq 0 ]; then
-  # the image builds are over too; what is left of the self-host e2e mostly waits for mail to be sent and synced
-  if want selfhost; then until [ -e "$SELFHOST_BUILT" ]; do sleep 1; done; fi
+  wait_images
   touch "$BENCH_TURNS/open"
   for b in "${BENCHES[@]}"; do
     log=$(lane_log "$b")

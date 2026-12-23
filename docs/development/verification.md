@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-23 — P17.36, P17.35, P17.34, P17.31, P17.30, P17.26, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-24 — P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -40,16 +40,16 @@ or a missing step script is a `FAIL`, never a skip.
   whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
 - **Whole gate** (P17.26): `verify:batch` + `verify:smoke` ≤ 15 minutes, both with `--since <phase base sha>`.
-  Median before: 27 min (73 runs, 8–22 December). **Not proven yet:** it needs three green gates in a row with a
-  median ≤ 15 min; a red gate does not count, because a failed scenario stops early. Gates of 2026-12-22 since the
-  change, batch start to last exit with reruns: P17 r2 30.9 min (red: selfhost, twice), chain close 16.6 min (green
-  after one selfhost rerun), P12 r1 8.3 min (red: the WebKit benches stopped at launch and measured nothing), P12 r2
-  10.1 min (green), P17 r0 about 24.5 min at load average 72–88 (red: three start-up benches, two of them only for a
-  bench-turn limit that now counts per step). Gates of 2026-12-23, same count: P17 r0 red (`perf-electron`, `spawn ETXTBSY`), r1
-  16.0 min and r2 14.2 min (both green, Rust steps included; the commands alone took 12.2 and 12.4 min, the rest is the wait
-  between batch and smoke). Second chain of 2026-12-23: r0 red on a loaded host (15 min load average 33 just after it; one Chromium test, 91 ms against 50 ms;
-  it passed alone, but the eight benches had not run), so the row starts again and three green gates are needed. The full smoke
-  repeated on the idle machine was green in 7.6 min; it had no batch before it and the Rust steps were untouched, so it is no gate time.
+  Median before: 27 min (73 runs, 8–22 December). **Met 2026-12-23/24:** three green gates in a row on commit `822137d`,
+  12.3, 12.3 and 12.5 min (batch 250–262 s, smoke 487–489 s, no rerun). Base `81d263b`, a real phase base: every Rust
+  suite, the client with its build, all five smoke scenarios. Conditions: idle host, warm Rust build and Docker layers,
+  files of the phase touched before each gate but no code changed between them. A red gate does not count, because a
+  failed scenario stops early.
+  - A gate can still take longer: the benches wait for the image builds, and in the first gate of the series before these
+    took about 15 minutes (24.8 min in all; probably an evicted Docker build cache, not proven); the next one took 12.5 min.
+  - The third gate of that series was red (Firefox action feedback 50.0 ms beside the lanes), as was the chain gate of
+    2026-12-23 (Chromium 91 ms); since then the `@timing` scenarios run after the lanes (see "Lanes and scope").
+  - Earlier gates of 2026-12-22/23, green and red: the P17.26 rows in [RUNLOG.md](../../RUNLOG.md).
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
@@ -91,14 +91,16 @@ script, so the test agent only runs it and reads the result:
 `surfaces`, `bench`, `selfhost`. `npm run verify:smoke -- --since <phase base sha>` runs those whose inputs changed
 (`SMOKE_RULES` in [`affected.py`](../../infra/scripts/affected.py); an unknown path runs all, nothing touched prints
 `SKIP smoke`); without `--since` all of them run (nightly, CI, release). The functional scenarios and the self-host e2e
-run side by side while the eight bench surfaces build and seed; the benches measure one surface at a time, after the
-functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)); a seeded
+run side by side while the eight bench surfaces build and seed. Times are measured only after the functional lanes, the
+image builds and all seeding are over: first the UX scenarios tagged `@timing` (≤ 50 ms action feedback, the lanes leave
+them out; at most 9 ms on an idle host, 50 and 91 ms beside the lanes), then the benches, one surface at a time
+([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)); a seeded
 store must outlast that wait, so Chromium's warm start uses a profile on disk (P17.35). The Electron runtime is unpacked once,
 before any lane starts: lanes that each unpacked it broke each other's launch (`spawn ETXTBSY`); a ready distribution in
 `ELECTRON_OVERRIDE_DIST_PATH`, at the path the electron package itself resolves (P17.36), is used as it is, without an
 install. A
 red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
-marked, colour codes are removed; P17.30, P17.34); the benches then do not run.
+marked, colour codes are removed; P17.30, P17.34); the `@timing` scenarios then run at once, the benches do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
 [network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.

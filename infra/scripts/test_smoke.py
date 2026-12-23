@@ -331,6 +331,96 @@ for broken, override in ((False, None), (True, None), (True, 'ready'), (True, 'e
             check('the Electron runtime is unpacked once, before the lanes', r.returncode == 0
                   and lanes == ['lane runtime=whole'] * 8, f'{lanes}\n{out}')
 
+# P17.26: the ≤ 50 ms action feedback is a time, so it is measured like the benches, not beside the other lanes (an idle
+# host answers within 9 ms, five lanes and an image build beside it took 50 ms and 91 ms of unchanged code). The real
+# run.sh with stub tools: the UX lanes leave the @timing scenarios out, one run measures them on every surface once the
+# lanes, the seeding and the image builds are over and before the first bench, with the web client still up.
+SERVER = """#!/usr/bin/env python3
+import http.server, sys
+args = sys.argv[1:]
+port = int(args[args.index('--port') + 1] if '--port' in args else args[args.index('--listen') + 1].split(':')[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+        self.wfile.write(b'{"status":"ok"}' if self.path.endswith('/health') else b'<div id="root">')
+    def log_message(self, *a): pass
+http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
+"""
+PLAYWRIGHT = r"""#!/usr/bin/env bash
+[ "$1" = test ] || exit 0
+name=${SMOKE_OUTPUT_DIR##*/pw-}
+say() { echo "$1 $name" >>"$EVENTS"; }
+case "$name" in
+  perf-* | startup-*)
+    if [ "$name" = "$RED_LANE" ]; then ln -s /nonexistent/mark "$BENCH_TURN_DIR/done-$name"; exit 1; fi  # and no mark of it
+    sleep 1; say seeded; touch "$BENCH_TURN_DIR/ready-$name"
+    until [ -e "$BENCH_TURN_DIR/open" ]; do sleep 0.05; done
+    say measured ;;
+  *)
+    echo "args $name $*" >>"$EVENTS"
+    if [ "$name" = feedback ]; then python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=5)' "$SMOKE_WEB_URL" || exit 1; fi
+    sleep 0.3; say ended
+    [ "$name" != "$RED_LANE" ] ;;
+esac
+"""
+for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surfaces bench', 'feedback'), ('surfaces bench selfhost', 'surfaces-2'),
+                       ('surfaces bench', 'perf-webkit')):
+    with tempfile.TemporaryDirectory() as root:
+        make_repo(root, flow=open(RUN_SH).read())
+        open(os.path.join(root, 'infra', 'scripts', 'affected.py'), 'w').write(f'print("AFF_SMOKE=\'{scenarios}\'")\n')
+        events, stubs = os.path.join(root, 'events'), os.path.join(root, 'stubs')
+        api = os.path.join(root, 'target', 'debug', 'towhom-api')
+        for path, body in (
+                (os.path.join(stubs, 'cargo'), f'#!/usr/bin/env bash\n[ "$1" != metadata ] || echo \'{{"target_directory":"{root}/target"}}\'\n'),
+                (api, SERVER),
+                (os.path.join(root, 'apps/client/node_modules/.bin/vite'), SERVER),
+                (os.path.join(root, 'apps/client/node_modules/.bin/playwright'), PLAYWRIGHT),
+                (os.path.join(root, 'apps/shell-electron/node_modules/.bin/install-electron'), '#!/bin/sh\n'),
+                (os.path.join(root, 'infra/compose/e2e/run.sh'),
+                 # after a red lane the timed scenarios do not wait for this build: it ends only once they have started, so
+                 # a slow host cannot turn the order around (a flow that does wait gets it after 20 s, and fails below)
+                 '#!/usr/bin/env bash\nif [ "$RED_LANE" = surfaces-2 ]; then\n'
+                 '  for _ in $(seq 200); do grep -q "^args feedback" "$EVENTS" && break; sleep 0.1; done\nelse sleep 2; fi\n'
+                 'echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'w').write(body)
+            os.chmod(path, 0o755)
+        r = run(root, '--since', 'abc123', EVENTS=events, RED_LANE=red, ELECTRON_OVERRIDE_DIST_PATH='',
+                PATH=f'{stubs}:{os.environ["PATH"]}')
+        out = r.stdout + r.stderr
+        seen = open(events).read().splitlines() if os.path.exists(events) else []
+        label = f'scope {scenarios!r}, red lane {red!r}'
+        detail = '\n'.join(seen) + '\n' + out
+        lanes = [e for e in seen if e.startswith('args surfaces-')]
+        turn = [i for i, e in enumerate(seen) if e.startswith('args feedback')]
+        check(f'the UX lanes leave the timed scenarios out ({label})',
+              len(lanes) == 2 and all('-c playwright.surfaces.config.ts --grep-invert @timing' in e for e in lanes), detail)
+        check(f'one run measures the timed scenarios on every surface ({label})', len(turn) == 1
+              and '-c playwright.surfaces.config.ts --grep @timing' in seen[turn[0]] and '--project' not in seen[turn[0]], detail)
+        if red == 'surfaces-2':  # their own failure must show too; the run is red anyway, so it does not wait for a quiet host
+            check(f'a red lane does not hide the timed scenarios, no bench runs ({label})', r.returncode == 1
+                  and 'red: surfaces-2' in out and 'built selfhost' not in seen[:(turn or [0])[0]]
+                  and not any(e.startswith('measured') for e in seen), detail)
+            continue
+        before = seen[:turn[0]] if turn else []
+        if red == 'perf-webkit':  # crashed while seeding, and its mark could not be written (a full disk): no endless wait
+            check(f'a bench that ended without a mark does not hold the run ({label})', r.returncode == 1
+                  and 'red: perf-webkit' in out, detail)
+            continue
+        quiet = ['ended surfaces-1', 'ended surfaces-2']
+        if 'bench' in scenarios:
+            quiet += [f'seeded {k}-{s}' for k in ('perf', 'startup') for s in ('chromium', 'firefox', 'webkit', 'electron')]
+        if 'selfhost' in scenarios:
+            quiet.append('built selfhost')
+        check(f'they are measured after the lanes, the seeding and the image builds ({label})', set(quiet) <= set(before), detail)
+        check(f'they are measured before the benches ({label})', not any(e.startswith('measured') for e in before), detail)
+        if red:
+            check(f'a red measurement fails the smoke, no bench runs ({label})', r.returncode == 1 and 'FAIL smoke feedback' in out
+                  and not any(e.startswith('measured') for e in seen), detail)
+        else:
+            check(f'the smoke passes ({label})', r.returncode == 0 and 'PASS smoke' in out
+                  and sum(e.startswith('measured') for e in seen) == (8 if 'bench' in scenarios else 0), detail)
+
 # The real flow runs every scenario affected.py can name, and names no other.
 import re  # noqa: E402
 import sys  # noqa: E402
@@ -344,4 +434,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (24 scenarios)')
+print('PASS test_smoke.py (29 scenarios)')
