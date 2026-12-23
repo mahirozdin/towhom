@@ -45,7 +45,9 @@ or a missing step script is a `FAIL`, never a skip.
   change, batch start to last exit with reruns: P17 r2 30.9 min (red: selfhost, twice), chain close 16.6 min (green
   after one selfhost rerun), P12 r1 8.3 min (red: the WebKit benches stopped at launch and measured nothing), P12 r2
   10.1 min (green), P17 r0 about 24.5 min at load average 72–88 (red: three start-up benches, two of them only for a
-  bench-turn limit that now counts per step). So no row of green gates is running; the one green gate skipped the Rust steps.
+  bench-turn limit that now counts per step). Gates of 2026-12-23, same count: P17 r0 red (`perf-electron`, `spawn ETXTBSY`), r1
+  16.0 min and r2 14.2 min (both green, Rust steps included; the commands alone took 12.2 and 12.4 min, the rest is the wait
+  between batch and smoke). Two green gates in a row, so one more is needed.
 - **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
   `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
   the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
