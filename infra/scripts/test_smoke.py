@@ -284,7 +284,9 @@ for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus
 # P17 review r1: in a fresh checkout the Electron runtime is unpacked on first use. Lanes that start side by side each
 # unpacked it into the same directory, and one started the binary while another still wrote it (`spawn ETXTBSY`). The real
 # run.sh, bench scope, with stub tools: the runtime is whole before the first lane starts, and a failed install starts none.
-for broken in (False, True):
+# P17 review r2: a ready distribution in ELECTRON_OVERRIDE_DIST_PATH is what the lanes start, and the installer would go to
+# the network without looking at it: it is not run then. A distribution without the executable is no reason to skip it.
+for broken, override in ((False, None), (True, None), (True, 'ready'), (True, 'empty')):
     with tempfile.TemporaryDirectory() as root:
         make_repo(root, flow=open(RUN_SH).read())
         open(os.path.join(root, 'infra', 'scripts', 'affected.py'), 'w').write("print(\"AFF_SMOKE='bench'\")\n")
@@ -299,12 +301,20 @@ for broken in (False, True):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, 'w').write('#!/usr/bin/env bash\n' + body + '\n')
             os.chmod(path, 0o755)
-        r = run(root, '--since', 'abc123')
+        dist = os.path.join(root, 'ready-dist') if override else ''
+        if override:
+            os.makedirs(dist)
+        if override == 'ready':
+            shutil.copy('/bin/true', os.path.join(dist, 'electron'))
+        r = run(root, '--since', 'abc123', ELECTRON_OVERRIDE_DIST_PATH=dist)
         out = r.stdout + r.stderr
         lanes = open(events).read().splitlines() if os.path.exists(events) else []
-        if broken:
-            check('a failed Electron install fails the smoke before any lane', r.returncode == 1 and lanes == []
-                  and 'install-electron failed' in out and 'no network' in out, f'{lanes}\n{out}')
+        if override == 'ready':
+            check('a ready Electron distribution needs no install', r.returncode == 0
+                  and lanes == ['lane runtime='] * 8, f'{lanes}\n{out}')
+        elif broken:
+            check(f'a failed Electron install fails the smoke before any lane (override: {override})',
+                  r.returncode == 1 and lanes == [] and 'install-electron failed' in out and 'no network' in out, f'{lanes}\n{out}')
         else:
             check('the Electron runtime is unpacked once, before the lanes', r.returncode == 0
                   and lanes == ['lane runtime=whole'] * 8, f'{lanes}\n{out}')
@@ -322,4 +332,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (20 scenarios)')
+print('PASS test_smoke.py (22 scenarios)')
