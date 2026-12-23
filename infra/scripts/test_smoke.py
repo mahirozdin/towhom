@@ -281,6 +281,34 @@ for answer, want_scope in (("AFF_FULL='0'\nAFF_SMOKE='corpus selfhost'", 'corpus
         r = run(root, '--since')
         check('--since without a commit → FAIL', r.returncode == 1 and 'scope=' not in r.stdout, r.stdout)
 
+# P17 review r1: in a fresh checkout the Electron runtime is unpacked on first use. Lanes that start side by side each
+# unpacked it into the same directory, and one started the binary while another still wrote it (`spawn ETXTBSY`). The real
+# run.sh, bench scope, with stub tools: the runtime is whole before the first lane starts, and a failed install starts none.
+for broken in (False, True):
+    with tempfile.TemporaryDirectory() as root:
+        make_repo(root, flow=open(RUN_SH).read())
+        open(os.path.join(root, 'infra', 'scripts', 'affected.py'), 'w').write("print(\"AFF_SMOKE='bench'\")\n")
+        events, runtime = os.path.join(root, 'events'), os.path.join(root, 'electron')
+        for path, body in (
+                ('apps/shell-electron/node_modules/.bin/install-electron',
+                 'echo "no network"; exit 1' if broken else f'echo half >{runtime}; sleep 0.5; echo whole >{runtime}'),
+                ('apps/client/node_modules/.bin/vite', 'exit 0'),
+                ('apps/client/node_modules/.bin/playwright',
+                 f'[ "$1" = test ] || exit 0\necho "lane runtime=$(cat {runtime} 2>/dev/null)" >>{events}')):
+            path = os.path.join(root, path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, 'w').write('#!/usr/bin/env bash\n' + body + '\n')
+            os.chmod(path, 0o755)
+        r = run(root, '--since', 'abc123')
+        out = r.stdout + r.stderr
+        lanes = open(events).read().splitlines() if os.path.exists(events) else []
+        if broken:
+            check('a failed Electron install fails the smoke before any lane', r.returncode == 1 and lanes == []
+                  and 'install-electron failed' in out and 'no network' in out, f'{lanes}\n{out}')
+        else:
+            check('the Electron runtime is unpacked once, before the lanes', r.returncode == 0
+                  and lanes == ['lane runtime=whole'] * 8, f'{lanes}\n{out}')
+
 # The real flow runs every scenario affected.py can name, and names no other.
 import re  # noqa: E402
 import sys  # noqa: E402
@@ -294,4 +322,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (18 scenarios)')
+print('PASS test_smoke.py (20 scenarios)')

@@ -89,7 +89,8 @@ script, so the test agent only runs it and reads the result:
 `SKIP smoke`); without `--since` all of them run (nightly, CI, release). The functional scenarios and the self-host e2e
 run side by side while the eight bench surfaces build and seed; the benches measure one surface at a time, after the
 functional lanes, the image builds and all seeding are over ([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)); a seeded
-store must outlast that wait, so Chromium's warm start uses a profile on disk (P17.35). A
+store must outlast that wait, so Chromium's warm start uses a profile on disk (P17.35). The Electron runtime is unpacked once,
+before any lane starts: lanes that each unpacked it broke each other's launch (`spawn ETXTBSY`). A
 red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
 marked, colour codes are removed; P17.30, P17.34); the benches then do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
