@@ -395,7 +395,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   final reply, final `4xx`/`5xx`) and `stalwart_smtp_submission`.
 
 - **Worker adapter (P8.22):** [`ImapAdapter`](../../backend/crates/provider-imap/src/adapter.rs) is the canonical
-  `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand;
+  `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand
+  (opening it counts as a change notice, because nothing announces what changed before; the same for the JMAP EventSource);
   the credential is asked of a `LoginSource` for every new connection. While the enumeration fails, the stored special
   uses find Drafts, Sent and Trash (`use_stored_folders`, P20.06). Snapshot = every mapped folder listed
   (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.

@@ -328,7 +328,8 @@ impl<R: Resolve> JmapAdapter<R> {
         self.use_folder_map(map);
     }
 
-    /// Waits at most `max` for an EventSource `StateChange`. `false` on timeout, without EventSource (after
+    /// Waits at most `max` for an EventSource `StateChange`. Opening the stream is a notice itself: the server does not
+    /// repeat what changed between the last delta and the open. `false` on timeout, without EventSource (after
     /// waiting `max`) and on a failure (the stream is dropped and opened again next time). `Err` only for a refused
     /// sign-in, at once: waiting does not heal it.
     pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
@@ -340,7 +341,10 @@ impl<R: Resolve> JmapAdapter<R> {
                 .event_source(&[DataType::Email, DataType::Mailbox], 30)
                 .await
             {
-                Ok(es) => *guard = Some(es),
+                Ok(es) => {
+                    *guard = Some(es);
+                    return Ok(true);
+                }
                 Err(JmapError::Unauthorized) => return Err(JmapError::Unauthorized.into()),
                 Err(_) => {
                     drop(guard);

@@ -769,7 +769,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         st.folders = folders;
     }
 
-    /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). `false` on timeout, on a
+    /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). Opening that connection is a notice
+    /// itself: the server does not repeat what changed between the last delta and the open. `false` on timeout, on a
     /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped). `Err`
     /// only for a refused sign-in, at once: waiting does not heal it.
     pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
@@ -782,7 +783,13 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             }
             .await;
             match opened {
-                Ok(s) => *guard = Some(s),
+                Ok(s) => {
+                    let idles = s.supports_idle();
+                    *guard = Some(s);
+                    if idles {
+                        return Ok(true);
+                    }
+                }
                 Err(e) if e.sign_in_refused() => return Err(e),
                 Err(_) => {
                     drop(guard);

@@ -9,7 +9,8 @@
 //! * `*/changes` paging, `cannotCalculateChanges`/`invalidArguments` → snapshot;
 //! * `Email/set` desired-state patches under `ifInState`, `stateMismatch` → nothing applied;
 //! * limits: request size, calls, objects, response size, deadlines, `429`/`limit`, concurrency;
-//! * EventSource parsing (split chunks, CRLF, comments, ping), idle deadline, bounds, end of stream;
+//! * EventSource parsing (split chunks, CRLF, comments, ping), idle deadline, bounds, end of stream; a newly opened
+//!   stream is a change notice itself;
 //! * streamed blob download with a byte bound and guarded upload;
 //! * no credential, subject or URL in `Debug`.
 
@@ -856,6 +857,30 @@ async fn event_source_parses_state_changes_as_hints() {
         client.event_source(&[], 3).await.unwrap_err(),
         JmapError::Protocol
     );
+}
+
+/// P20 review r1: the stream does not repeat what changed before it opened, so opening it is a notice itself. Mail that
+/// came between the last delta and the open would otherwise wait for the poll interval.
+#[tokio::test(flavor = "current_thread")]
+async fn a_newly_opened_event_source_is_a_change_notice() {
+    let server = jmap_server(cert(), json!({}), |_| sse(vec![": open\n\n"], true)).await;
+    let account = provider_core::AccountRef::new(
+        "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+        "01900000-0000-7000-8000-0000000000a1".parse().unwrap(),
+    );
+    let adapter =
+        provider_jmap::JmapAdapter::new(account, connect(&server, Limits::default()).await);
+    let mut notices = Vec::new();
+    for _ in 0..3 {
+        notices.push(
+            adapter
+                .wait_for_change(Duration::from_millis(300))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(notices, [true, false, false], "once per stream");
+    assert_eq!(server.to("/jmap/eventsource/").len(), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -11,7 +11,7 @@
 //! * A flag another client changed since the last sync is unknown here: the action writes the wanted state anyway.
 //! * While the folder listing fails, the stored special uses stand in for it.
 //! * A wait for a notice that is kept while user work runs leaves its connection usable: no second login, and a later
-//!   notice still arrives.
+//!   notice still arrives. Its first open is a notice itself: what changed before it is never announced.
 //! * P20.13 (ADR-0033): a refused password is presented once by one adapter, whatever connection asks next, and the wait
 //!   for a notice reports the refusal instead of sleeping.
 
@@ -351,6 +351,13 @@ async fn a_wait_kept_during_user_work_leaves_its_connection_usable() {
     )];
     let srv = start(script, &cert).await;
     let adapter = adapter(&srv, &cert, 100).await;
+    // P20 review r1: IDLE does not repeat what changed before its connection opened INBOX, so the open is a notice.
+    assert_eq!(
+        adapter.wait_for_change(Duration::from_millis(200)).await,
+        Ok(true),
+        "the connection is new"
+    );
+    assert!(!commands(&srv).iter().any(|c| c == "IDLE"));
     let user = async {
         until(&srv, "the IDLE runs", "IDLE").await;
         act(&adapter, 4, ProviderAction::SetFlagged(true)).await;

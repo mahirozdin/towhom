@@ -876,6 +876,9 @@ async fn stalwart_worker_adapter() {
 
     // EventSource notice.
     let adapter = std::sync::Arc::new(adapter);
+    // The new stream is a notice itself (P20 review r1).
+    let opened = adapter.wait_for_change(Duration::from_secs(20)).await;
+    assert_eq!(opened, Ok(true));
     let w = adapter.clone();
     let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
     tokio::time::sleep(Duration::from_secs(2)).await;

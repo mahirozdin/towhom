@@ -1675,6 +1675,9 @@ async fn stalwart_worker_adapter() {
     // IDLE: another client's append wakes the wait.
     assert!(adapter.capabilities(&acct).await.expect("caps").drafts);
     let waiter = std::sync::Arc::new(adapter);
+    // The new connection is a notice itself (P20 review r1).
+    let opened = waiter.wait_for_change(Duration::from_secs(20)).await;
+    assert_eq!(opened, Ok(true));
     let w = waiter.clone();
     let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
     tokio::time::sleep(Duration::from_secs(2)).await;
