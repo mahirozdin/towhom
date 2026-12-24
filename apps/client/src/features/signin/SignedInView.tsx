@@ -17,6 +17,10 @@ import { Onboarding, type OnboardingProps } from '../onboarding/Onboarding';
 export interface SignedInViewProps {
   server: ServerIdentity;
   onSignOut(): void;
+  /** Left from the app lock screen (P20.02): the session ends, its local data stays. Default `onSignOut`. */
+  onLockout?: (() => void) | undefined;
+  /** The open question before a sign-out that would delete unsent work (P20.02); behind the app lock gate. */
+  question?: ReactNode;
   /** Onboarding steps 3–6 (without onFinish); absent = only the signed-in notice. */
   onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
   /** A mailbox finished onboarding. */
@@ -29,13 +33,13 @@ export interface SignedInViewProps {
   mail?: ReactNode;
 }
 
-export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, security, approvals, mail }: SignedInViewProps) {
+export function SignedInView({ server, onSignOut, onLockout, question, onboarding, onMailboxReady, security, approvals, mail }: SignedInViewProps) {
   const t = useT();
   const [round, setRound] = useState(0);
   const [done, setDone] = useState(false);
   const [lockRevision, setLockRevision] = useState(0);
   return (
-    <AppLockGate store={security?.appLock} onLockout={onSignOut} revision={lockRevision}>
+    <AppLockGate store={security?.appLock} onLockout={onLockout ?? onSignOut} revision={lockRevision}>
     <section className="signed-in" aria-labelledby="signed-in-title" data-session="signed-in">
       <h1 id="signed-in-title" data-instance-official={server.official}>
         {server.official ? t('session.signedIn.official') : t('session.signedIn.custom', { name: server.name })}
@@ -43,6 +47,7 @@ export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, se
       <button type="button" onClick={onSignOut}>
         {t('session.signOut')}
       </button>
+      {question}
       {!onboarding ? (
         <p>{t('session.noMailbox')}</p>
       ) : done ? (

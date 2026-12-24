@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-24 — P20.01
+> Last updated: 2026-12-24 — P20.02
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -161,7 +161,11 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
   redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; every retry of a
   refresh carries the same token and `Idempotency-Key`, only a `400` or `401` ends the session, and no authenticated
-  request leaves without a token (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)); a custom server is never
+  request leaves without a token (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)). Only the user's
+  decision deletes the local store (P20.02): `session_revoked`, a sign-out here (confirmed when unsent work would be
+  lost) or an account deletion. After an expired session or a lockout at the app lock the store stays, closed until the
+  same user signs in; it is not protected from someone who controls the browser profile, and the sign-in screen offers
+  to delete it. A remote sign-out takes effect when the device next reaches the backend. A custom server is never
   shown as official ([client → sign-in](../architecture/client.md#client-rules)).
 - **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
   reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
@@ -172,7 +176,10 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
   sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
-  revoked session's tokens fail at once. Another user's session is never visible (404).
+  revoked session's tokens fail at once. Another user's session is never visible (404). Only the holder of the
+  session's newest refresh token learns that the user ended it (`401 session_revoked`, P20.02); an older or stolen
+  rotated token, reuse and expiry answer `unauthorized`. The same-key retry window stays 300 s: the 24 h proposed in
+  [ADR-0029](../adr/0029-product-session-persists-sealed.md) needs a written acceptance by the security review.
 - **Storage:** tokens and codes are 256-bit random secrets, redacted in `Debug`, zeroized on drop and stored only
   as SHA-256 hashes; see [Auth sessions](../architecture/data-model.md#auth-sessions) for RLS and roles.
 

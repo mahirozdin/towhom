@@ -11,8 +11,8 @@
 // connection (or on an older server) the pass goes on with what the store already holds.
 // The organization comes from `GET /v1/me`; when that fails (no connection) the bootstrap retries on the next
 // `online` event or tick, and every hint and tick also rescans the accounts. `stop()` (unmount, another session)
-// stops every runtime, removes the listeners and closes the store; `stop('signOut')` (the session ended: sign-out,
-// a device sign-out, a refused refresh) instead wipes it — rows purged, profile keys dropped, the file deleted — the
+// stops every runtime, removes the listeners and closes the store; `stop('signOut')` (the user ended the session: a
+// sign-out here or from another device, an account deletion; P20.02, never an expired session) instead wipes it — rows purged, profile keys dropped, the file deleted — the
 // ADR-0002 sign-out default (P8 review r1).
 // P10.13: a push wake-up (the service worker forwards it, `wakeUps`) is one more hint: decoded, deduplicated by event
 // ID, then a pass plus a delta run of every account's runtime (the change feed carries the truth, never the push).
@@ -35,6 +35,7 @@ import { openSessionStore, type LocalStoreClient } from '../store/client';
 import { profileKey } from '../store/profile';
 import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
+import { BLOCKING_STATES } from '../store/outboxApply';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
@@ -82,8 +83,58 @@ export interface MailRuntimes {
    * Stops every runtime. `close` (default: unmount, a session change) keeps the local cache; `signOut` (the session
    * ended) wipes it (ADR-0002: sign-out deletes the local cache by default), opening the session's profile first when
    * the organization is known but the store was not open yet, and every recorded profile of the server when it is not.
+   * `everyProfile: false` (P20.02: the session was ended from another device) skips that last rule: the user did not
+   * ask for it here, and those profiles may be another user's.
    */
-  stop(mode?: 'close' | 'signOut'): void;
+  stop(mode?: 'close' | 'signOut', o?: { everyProfile?: boolean }): void;
+}
+
+/** What a wipe of the open store would lose (P20.02): it exists only on this device. */
+export interface UnsentWork {
+  drafts: number;
+  /** Mails the user sent that have not left the device. */
+  sends: number;
+  /** Mail actions the backend has not accepted yet. */
+  actions: number;
+}
+
+/** Counts the unsent work of every account of the open store. */
+export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
+  const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
+  const sends = drafts.filter((d) => d.status === 'pending_send').length;
+  return {
+    drafts: drafts.length - sends,
+    sends,
+    actions: actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
+  };
+}
+
+/**
+ * Deletes every recorded profile of the servers, each opened by its stored key, then (P8.36) the profiles of those
+ * servers that no record names. False when a recorded one could not be deleted; it stays recorded. No store of a
+ * session may be open.
+ */
+async function wipeServers(store: MailRuntimeStore, profiles: KnownProfiles, instanceIds: readonly string[]): Promise<boolean> {
+  let complete = true;
+  for (const profile of profiles.all().filter((p) => instanceIds.includes(p.instanceId))) {
+    try {
+      await openSessionStore(store, profile, { publicComputer: false });
+      await store.signOut('delete');
+      profiles.forget(profile);
+    } catch {
+      complete = false; // This one stays recorded; the others are still wiped.
+    }
+  }
+  if (store.wipeProfiles) {
+    const keep = await Promise.all(profiles.all().map((p) => profileKey(p)));
+    for (const instanceId of instanceIds) await store.wipeProfiles(keep, instanceId).catch(() => undefined);
+  }
+  return complete;
+}
+
+/** "Remove data from this device" on the sign-in screen (P20.02): every recorded profile, of every server. */
+export function wipeDevice(store: MailRuntimeStore, profiles: KnownProfiles): Promise<boolean> {
+  return wipeServers(store, profiles, [...new Set(profiles.all().map((p) => p.instanceId))]);
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
@@ -193,7 +244,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       return organizationId;
     },
     closed,
-    stop(mode = 'close') {
+    stop(mode = 'close', { everyProfile = true } = {}) {
       if (stopped) return;
       stopped = true;
       timers.clearInterval(timer as never);
@@ -212,23 +263,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
             }
             await o.store.signOut('delete');
             if (!o.publicComputer) o.profiles?.forget(profile);
-          } else if (!o.publicComputer && o.profiles) {
-            // The organization was never learned: wipe every persistent profile recorded for this server.
-            for (const org of o.profiles.organizations(o.server.instanceId)) {
-              const profile = profileFor(o.server, org);
-              try {
-                await openSessionStore(o.store, profile, { publicComputer: false });
-                await o.store.signOut('delete');
-                o.profiles.forget(profile);
-              } catch {
-                // This one stays recorded; the others are still wiped.
-              }
-            }
-            // P8.36: profiles opened before the record existed (no record names them) are wiped by their file.
-            if (o.store.wipeProfiles) {
-              const keep = await Promise.all(o.profiles.all().map((p) => profileKey(p)));
-              await o.store.wipeProfiles(keep, o.server.instanceId).catch(() => undefined);
-            }
+          } else if (everyProfile && !o.publicComputer && o.profiles) {
+            // The organization was never learned: wipe every persistent profile of this server.
+            await wipeServers(o.store, o.profiles, [o.server.instanceId]);
           }
         } else if (opened) {
           await o.store.close();

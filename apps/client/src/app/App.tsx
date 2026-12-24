@@ -20,11 +20,15 @@
 // P8.33: a signed-in session starts the mail runtimes (src/app/mailRuntimes.ts) over the session's backend client and
 // local store, with the window's `online` event as reconnect hint, so queued sends and actions leave once the
 // connection returns; sign-out and unmount stop them.
-// P8 review r1: a session that ended (sign-out, a device sign-out, a refused refresh) wipes its local store (ADR-0002
-// sign-out default); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
+// P8 review r1: a session the user signed out wipes its local store (ADR-0002 sign-out default; which ends wipe:
+// P20.02 below); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
 // is a separate chunk loaded once the app starts, so it stays out of the entry bundle budget (blueprint §16.1); a
 // failed load (no connection) is retried on the next `online` hint. P8.35: the persistent profiles opened on this
 // device are recorded in `localStorage`, so a session that never learned its organization still wipes on sign-out.
+// P20.02 (ADR-0029): why the session ended decides what happens to that store (`SessionEnd`, `wipesStore`): only the
+// user's decision wipes it — a sign-out here (after a question when unsent work would be lost), a sign-out of this device
+// from another one (401 `session_revoked`), an account deletion. An expired session, the lock screen and a new sign-in
+// finishing meanwhile only close it. The sign-in screen says why, and offers to delete a store left behind.
 // P10.13: the onboarding "Turn on notifications" button subscribes this device to Web Push (the browser asks for
 // permission then) and registers the subscription in the session's organization when the server offers it; the
 // runtimes reconcile on every push wake-up the service worker forwards (`wakeUps`). A public computer never subscribes.
@@ -63,16 +67,17 @@ import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../s
 import {
   type KeyValueStorage, type ServerAddress, ServerAddressStore, addressText, endpointFor, parseServerAddress,
 } from '../session/serverAddress';
-import { beginSignIn, pendingServerAddress } from '../session/signIn';
+import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { knownProfiles } from '../store/knownProfiles';
 import { createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
-import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
+import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
 import type { MailAreaSettings } from './mailArea';
 import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
 import { captureConsentRequest, createMcpConsentSource, forgetConsentRequest } from '../features/mcp/mcpConsent';
+import { SignOutQuestion } from '../features/signin/SignOutQuestion';
 import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
@@ -169,6 +174,16 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
   return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
 }
 
+/** The sign-in screen's line about the session that just ended; null when the user ended it here. */
+function endedMessage(end: SessionEnd, publicComputer: boolean): MessageKey | null {
+  if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.ended.expired';
+  return end === 'lockout' || end === 'revoked' ? `signin.ended.${end}` : null;
+}
+
+const NO_WORK: UnsentWork = { drafts: 0, sends: 0, actions: 0 };
+/** How long a sign-out waits for the count of unsent work before it asks without one. */
+const COUNT_TIMEOUT_MS = 3000;
+
 export function App({
   adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
 }: AppProps = {}) {
@@ -184,8 +199,15 @@ export function App({
   const [publicComputer, setPublicComputer] = useState(false);
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
   const session = useRef<SignedIn | null>(null);
-  // Set when the session ended (not on unmount or a session change): its store is wiped, not just closed.
-  const sessionEnded = useRef(false);
+  // Why the session ended (null on unmount): decides whether its store is wiped or just closed (P20.02).
+  const sessionEnd = useRef<SessionEnd | null>(null);
+  const [endedNotice, setEndedNotice] = useState<MessageKey | null>(null);
+  const endSession = useCallback((end: SessionEnd, shared: boolean) => {
+    session.current = null;
+    sessionEnd.current = end;
+    setSignedIn(null);
+    setEndedNotice(endedMessage(end, shared));
+  }, []);
   const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
   const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
@@ -274,6 +296,7 @@ export function App({
       }
       // P12.16: this sign-in's session, so its sign-out (e.g. a slow revoke settling later) ends only itself.
       let mine: SignedIn | null = null;
+      let shared = false;
       void finishSignIn(url, {
         connect: () => {
           const saved = addressText(addresses.load());
@@ -288,25 +311,23 @@ export function App({
           createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
         pending,
         ...(hints ? { connectivity: hints } : {}),
-        onSignedOut: () => {
-          if (mine === null || session.current !== mine) return;
-          session.current = null;
-          sessionEnded.current = true;
-          setSignedIn(null);
+        onSignedOut: (end) => {
+          if (mine !== null && session.current === mine) endSession(end, shared);
         },
       }).then(
         (s) => {
           mine = s;
-          session.current?.tokens.signOut();
+          session.current?.tokens.signOut('replaced');
           session.current = s;
-          const shared = publicComputerChosen(pending);
+          shared = publicComputerChosen(pending);
           rememberPublicComputer(pending, false);
           if (live) {
             setSignInError(null);
+            setEndedNotice(null);
             setPublicComputer(shared);
             setSignedIn(s);
           } else {
-            s.tokens.signOut();
+            s.tokens.signOut('replaced');
           }
         },
         (e: unknown) => {
@@ -318,7 +339,7 @@ export function App({
       live = false;
       stop();
     };
-  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity]);
+  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
   // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
@@ -335,6 +356,10 @@ export function App({
   // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
   const store = useRef<MailRuntimeStore | null | undefined>(undefined);
   const storeClosed = useRef<Promise<void>>(Promise.resolve());
+  const localStoreClient = useCallback((): MailRuntimeStore | null => {
+    if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
+    return store.current;
+  }, [localStore, surface]);
   // P10.14: the session's open store and its organization, set once the runtimes opened it.
   const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
   const [mailRefresh, setMailRefresh] = useState(0);
@@ -343,11 +368,10 @@ export function App({
   }, []);
   useEffect(() => {
     if (!signedIn || !api) return undefined;
-    if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
-    const sessionStore = store.current;
+    const sessionStore = localStoreClient();
     if (!sessionStore) return undefined;
     const hints = connectivityHints(connectivity);
-    sessionEnded.current = false;
+    sessionEnd.current = null;
     // This session's close: the next session opens the store only after it (and after the session before this one).
     const after = storeClosed.current;
     let markClosed: () => void = () => undefined;
@@ -384,20 +408,79 @@ export function App({
       ended = true;
       setMailStore(null);
       hints?.removeEventListener('online', attempt);
-      if (running) running.stop(sessionEnded.current ? 'signOut' : 'close');
+      const end = sessionEnd.current;
+      if (running) running.stop(end && wipesStore(end) ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
       else void after.then(markClosed);
     };
-  }, [signedIn, api, publicComputer, localStore, connectivity, surface]);
-  const dropSession = useCallback(() => {
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface]);
+  // P20.02: mail data an ended session left on this device (known once the last session's store was closed or wiped).
+  const [leftBehind, setLeftBehind] = useState(false);
+  useEffect(() => {
+    if (signedIn) return undefined;
+    let live = true;
+    void storeClosed.current.then(() => {
+      if (live) setLeftBehind(knownProfiles(storage('localStorage')).all().length > 0);
+    });
+    return () => {
+      live = false;
+    };
+  }, [signedIn]);
+  const removeLocalData = useCallback(async (): Promise<boolean> => {
+    const client = localStoreClient();
+    if (!client) return false;
+    const wipe = storeClosed.current
+      .then(loadRuntimes)
+      .then((m) => m.wipeDevice(client, knownProfiles(storage('localStorage'))))
+      .catch(() => false);
+    // A session signed in meanwhile opens its store only after the wipe.
+    storeClosed.current = wipe.then(() => undefined);
+    const removed = await wipe;
+    if (removed) {
+      setLeftBehind(false);
+      setEndedNotice(null);
+    }
+    return removed;
+  }, [localStoreClient]);
+  // P20.02: the open question before a sign-out that would delete unsent work.
+  const [question, setQuestion] = useState<{ work: UnsentWork | null; answer(signOut: boolean): void } | null>(null);
+  const asking = useRef(false);
+  useEffect(() => {
+    if (!question) return undefined;
+    // The session it was asked for ended otherwise (or the app went away): nobody signs out.
+    return () => question.answer(false);
+  }, [question, signedIn]);
+  /** Whether the user's sign-out goes ahead: at once when nothing unsent would be lost, else as the user answers. */
+  const confirmWipe = useCallback(async (): Promise<boolean> => {
+    const asked = session.current;
+    if (!asked || asking.current) return false;
+    asking.current = true;
+    try {
+      let work: UnsentWork | null = null;
+      if (store.current && mailStore) {
+        const count = loadRuntimes().then((m) => m.unsentWork(mailStore.store as unknown as MailRuntimeStore));
+        const late = new Promise<null>((res) => { setTimeout(() => res(null), COUNT_TIMEOUT_MS); });
+        work = await Promise.race([count, late]).catch(() => null);
+      } else if (!store.current || publicComputer) {
+        work = NO_WORK; // no store, or one in memory that was never used
+      }
+      if (session.current !== asked) return false;
+      if (work && work.drafts + work.sends + work.actions === 0) return true;
+      const yes = await new Promise<boolean>((answer) => { setQuestion({ work, answer }); });
+      return yes && session.current === asked;
+    } finally {
+      asking.current = false;
+      setQuestion(null);
+    }
+  }, [mailStore, publicComputer]);
+  const dropSession = useCallback((end: SessionEnd) => {
     // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session. The backend no longer pushes
     // to a device without a live session either (P10 review r1); a dropped endpoint also answers `gone` there.
     void surface.unsubscribePush().catch(() => false);
-    session.current?.tokens.signOut();
-    session.current = null;
-    sessionEnded.current = true;
-    setSignedIn(null);
+    session.current?.tokens.signOut(end);
+    endSession(end, false);
     setPublicComputer(false);
-  }, [surface]);
+  }, [surface, endSession]);
+  const accountDeleted = useCallback(() => dropSession('account_deleted'), [dropSession]);
   const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string }) => {
     if (!pending) return;
     setSignInError(null);
@@ -413,7 +496,7 @@ export function App({
       ...(opts?.bootstrapCode ? { bootstrapCode: opts.bootstrapCode } : {}),
     });
   }, [pending, surface]);
-  const signOut = useCallback(() => {
+  const endHere = useCallback((end: 'user' | 'lockout') => {
     // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
     // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
     // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
@@ -421,22 +504,25 @@ export function App({
     // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
     void surface.unsubscribePush().catch(() => false);
     const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
-    session.current = null;
-    sessionEnded.current = true;
-    setSignedIn(null);
+    endSession(end, false);
     setPublicComputer(false);
-    void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
-  }, [surface, api]);
+    void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut(end));
+  }, [surface, api, endSession]);
+  const signOut = useCallback(() => {
+    void confirmWipe().then((yes) => { if (yes) endHere('user'); });
+  }, [confirmWipe, endHere]);
+  const lockOut = useCallback(() => endHere('lockout'), [endHere]);
   // P12.13: Settings' server switch remembers the verified address, signs out here and starts sign-in there.
   const switchServer = useCallback(async (server: ServerIdentity) => {
+    if (!(await confirmWipe())) return; // P20.02: cancelled, nothing changed
     // P16 review r2: the surface keeps the new server's origin (Electron: the page CSP across restarts). P16.28: when
     // it cannot, the switch fails (ServerNotRemembered) before anything is saved or anyone is signed out.
     const origin = server.address.kind === 'custom' ? server.endpoint.origin : null;
     await keepBackend((o) => surface.rememberBackend(o), origin);
     addresses.save(server.address);
-    signOut();
+    endHere('user');
     startSignIn(server, { publicComputer });
-  }, [addresses, signOut, startSignIn, publicComputer, surface]);
+  }, [addresses, confirmWipe, endHere, startSignIn, publicComputer, surface]);
   // P12.13: the session's part of Settings.
   const settings = useMemo<MailAreaSettings | undefined>(() => {
     if (!signedIn) return undefined;
@@ -460,9 +546,10 @@ export function App({
       sessions: createSessionsSource(api),
       appLock: publicComputer ? undefined : new AppLockStore(storage('localStorage'), signedIn.server.instanceId),
       publicComputer,
-      onSignedOut: dropSession,
+      confirmSignOutHere: confirmWipe,
+      onSignedOut: () => dropSession('user'),
     };
-  }, [signedIn, api, publicComputer, dropSession]);
+  }, [signedIn, api, publicComputer, confirmWipe, dropSession]);
   // P14.03: the approval queue over the session's backend client.
   const approvals = useMemo<ApprovalQueueProps | undefined>(
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
@@ -484,7 +571,7 @@ export function App({
     <Suspense fallback={null}>
       <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
         {...(signedIn ? { push: { adapter: surface, server: signedIn.server, publicComputer } } : {})}
-        {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={dropSession} />
+        {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>
   ) : undefined;
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
@@ -538,6 +625,11 @@ export function App({
             mail={mail}
             signIn={startSignIn}
             signOut={signOut}
+            lockOut={lockOut}
+            signOutQuestion={question ? <SignOutQuestion work={question.work} onAnswer={question.answer} /> : null}
+            sessionEnded={endedNotice}
+            leftBehind={leftBehind}
+            removeLocalData={removeLocalData}
           />
         )}
       </I18nProvider>

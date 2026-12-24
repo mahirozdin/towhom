@@ -9,7 +9,7 @@
 //     session here; not_found (already gone) counts as done; other failures say so and keep the row;
 //   * the app lock keeps only a salted hash (never the passcode), per server; a short or mismatched passcode is
 //     refused; after the idle time the signed-in content is replaced by the lock screen; the right passcode unlocks,
-//     five wrong ones sign out;
+//     five wrong ones sign out (P20.02, ADR-0029: the backend session ends, the local store stays, nothing is asked);
 //   * a "public computer" sign-in stores no device ID, the choice lives only in session storage, the signed-in view
 //     says nothing is kept and offers no app lock, the local store opens in memory; sign-out revokes the session at
 //     the backend with the session's token;
@@ -30,6 +30,7 @@ import { I18nProvider } from '../src/i18n/I18nProvider';
 import { type Locale, catalogues } from '../src/i18n';
 import { apiMinor } from '../src/session/handshake';
 import { DEVICE_ID_KEY } from '../src/session/productSession';
+import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 
@@ -169,6 +170,23 @@ describe('device list', () => {
     await v.click(t('security.sessions.signOutHere'));
     expect(calls).toEqual(['current']);
     expect(p.onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks before signing this device out, never for another one; a refused question revokes nothing (P20.02)', async () => {
+    const { s, calls } = source([HERE, PHONE]);
+    const confirmSignOutHere = vi.fn(async () => false);
+    const p = props(s, { confirmSignOutHere });
+    const v = await mount(<DeviceSecurity {...p} />);
+    await v.settle();
+    await v.click(t('security.sessions.signOutHere'));
+    await v.settle();
+    expect(confirmSignOutHere).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+    expect(p.onSignedOut).not.toHaveBeenCalled();
+    await v.click(t('security.sessions.signOut'));
+    await v.settle();
+    expect(confirmSignOutHere).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([PHONE.session_id]);
   });
 
   it('an already revoked device counts as signed out; a failure keeps the row and says so', async () => {
@@ -483,6 +501,54 @@ describe('device security in the shipped app', () => {
     expect(revoke).toEqual([{ url: `${SERVER}/v1/sessions/current`, method: 'DELETE', auth: 'Bearer twa_fresh' }]);
     expect(seen.filter((s) => s.url.startsWith(`${SERVER}/v1/sessions`) && s.auth === null)).toEqual([]);
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+  });
+
+  it('five wrong codes at the lock screen revoke the session but keep the local store, without a question (P20.02)', async () => {
+    const seen: Seen[] = [];
+    const log: string[] = [];
+    const store = {
+      open: async () => void log.push('open'),
+      close: async () => void log.push('close'),
+      signOut: async () => void log.push('signOut'),
+      call: async (method: string) => (method === 'listDrafts' ? [{ draftId: 'd-1', status: 'draft' }] : []),
+    } as unknown as MailRuntimeStore;
+    const start = surface('/');
+    const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} localStore={() => store} />);
+    await a.click('Connect');
+    await a.click('Continue in your browser');
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+    await new AppLockStore(localStorage, SERVER, ITER).enable('2468', 1);
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead); // before the gate reads the clock
+    const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen)} localStore={() => store} />);
+    await b.settle();
+    await vi.waitFor(() => expect(log).toEqual(['open']));
+    await b.settle();
+    try {
+      ahead = 61_000;
+      await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+      expect(b.el.querySelector('[data-app-lock="locked"]')).not.toBeNull();
+      for (let i = 0; i < MAX_UNLOCK_ATTEMPTS; i++) {
+        const input = b.el.querySelector('input[type="password"]') as HTMLInputElement;
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        await act(async () => {
+          setter?.call(input, `000${i}`);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => (b.el.querySelector('.app-lock form') as HTMLFormElement).requestSubmit());
+        await b.settle();
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    expect(b.el.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(b.el.querySelector('section.signin')).not.toBeNull();
+    expect(b.el.querySelector('[data-session-ended]')?.textContent).toBe(t('signin.ended.lockout'));
+    expect(seen.filter((s) => s.method === 'DELETE').map((s) => s.url)).toEqual([`${SERVER}/v1/sessions/current`]);
+    expect(log).toEqual(['open', 'close']);
   });
 
   it('a normal sign-in keeps its stable device and offers the app lock', async () => {

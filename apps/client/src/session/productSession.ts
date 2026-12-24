@@ -9,7 +9,7 @@ import type { DevicePlatform } from '../platform/adapter';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { ServerIdentity } from './handshake';
 import type { KeyValueStorage } from './serverAddress';
-import { type Device, SessionTokens, SignInError, type SignInProblem, type TokenEndpoint, completeSignIn } from './signIn';
+import { type Device, type SessionEnd, SessionTokens, SignInError, type SignInProblem, type TokenEndpoint, completeSignIn } from './signIn';
 
 /** Storage key of this installation's device ID (not a secret; sessions are listed and revoked per device). */
 export const DEVICE_ID_KEY = 'towhom.deviceId';
@@ -51,8 +51,8 @@ export interface FinishSignInDeps {
   tokenEndpoint(server: ServerIdentity): TokenEndpoint;
   /** The pending-login storage the sign-in was started with. */
   pending: KeyValueStorage;
-  /** Called once when the session ends (refused refresh, sign-out). */
-  onSignedOut(): void;
+  /** Called once when the session ends (refused refresh, sign-out), with the reason. */
+  onSignedOut(end: SessionEnd): void;
   now?: () => number;
   /** Connectivity hints for the session's refresh retries. */
   connectivity?: ConnectivityEvents;

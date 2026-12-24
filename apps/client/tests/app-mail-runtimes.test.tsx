@@ -17,6 +17,10 @@
 //     a "public computer" session never records a profile and never wipes the persistent ones.
 //   * P20.01 (ADR-0029): a refresh the server cannot answer keeps the session, the drafts and the queue; what waits goes
 //     out once when the server is back. A refused refresh (401) still ends at the sign-in screen.
+//   * P20.02 (ADR-0029, wipe table): `401 unauthorized` keeps the store for the same user's next sign-in and never opens
+//     or deletes it for another user; `401 session_revoked` wipes it; a sign-out that would lose drafts, queued sends or
+//     waiting actions asks first (Cancel changes nothing); a second sign-in finishing meanwhile never wipes; the sign-in
+//     screen says why the session ended and offers to delete what was left behind.
 //   * P8.36: that same sign-out also wipes every persistent profile no record names (one opened before the record
 //     existed: keys dropped, file deleted); a recorded profile of another server stays.
 //   * P8.38: an unrecorded profile of the signing-out server is wiped even when it holds a queued Send (the sign-out
@@ -26,11 +30,12 @@ import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
-import { type MailRuntimeApi, type MailRuntimeStore, startMailRuntimes } from '../src/app/mailRuntimes';
+import { type MailRuntimeApi, type MailRuntimeStore, startMailRuntimes, wipeDevice } from '../src/app/mailRuntimes';
 import { API_VERSION } from '../src/generated/api';
 import type { AccountSummary, CreateDraftOptions, Draft, Me, Operation, SendDraftOptions } from '../src/generated/api';
 import { apiMinor, type ServerIdentity } from '../src/session/handshake';
-import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
+import { ServerAddressStore, endpointFor, parseServerAddress } from '../src/session/serverAddress';
+import { beginSignIn } from '../src/session/signIn';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
@@ -391,6 +396,43 @@ describe('sign-out of a session that never learned its organization (P8.35)', ()
     expect(await dev.client.call('listAccounts')).toEqual([]);
   });
 
+  it('a session ended from another device before it learned its organization wipes no other profile (P20.02)', async () => {
+    const dev = await storeDevice();
+    const profiles = await earlierSession(dev);
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    running.stop('signOut', { everyProfile: false });
+    await running.closed;
+    expect(dev.log).toEqual([]);
+    expect(dev.deleted).toEqual([]);
+    expect(profiles.organizations(SERVER)).toEqual([ORG]);
+  });
+
+  it('removing the data of this device covers every recorded server and unrecorded profiles; a failure stays recorded (P20.02)', async () => {
+    const dev = await storeDevice();
+    const profiles = await earlierSession(dev);
+    const other: LocalProfile = { instanceId: 'https://other.example.net', organizationId: ORG };
+    const unrecorded: LocalProfile = { instanceId: SERVER, organizationId: '01900000-0000-7000-8000-00000000a003' };
+    for (const p of [other, unrecorded]) {
+      await dev.client.open(p, { persistent: true });
+      await queueSend(dev.client, DRAFT, ACC);
+      await dev.client.close();
+    }
+    profiles.remember(other);
+    const open = dev.store.open.bind(dev.store);
+    let broken = true;
+    dev.store.open = (p, o) => (broken && p.instanceId === other.instanceId ? Promise.reject(new Error('locked')) : open(p, o));
+    expect(await wipeDevice(dev.store, profiles)).toBe(false);
+    expect(profiles.all()).toEqual([other]);
+    expect([...dev.files.keys()]).toEqual([profileDbFile(await profileKey(other))]);
+    broken = false;
+    expect(await wipeDevice(dev.store, profiles)).toBe(true);
+    expect(profiles.all()).toEqual([]);
+    expect(dev.files.size).toBe(0);
+  });
+
   it('wipes every profile recorded for this server, none of another server', async () => {
     const dev = await storeDevice();
     const profiles = knownProfiles(localStorage);
@@ -609,7 +651,7 @@ interface Seen {
   body: string | undefined;
 }
 
-function backend(seen: Seen[], net: { online: boolean }, accounts: AccountSummary[] = []): typeof fetch {
+function backend(seen: Seen[], net: { online: boolean; org?: string }, accounts: AccountSummary[] = []): typeof fetch {
   const caps = {
     instance: { name: 'Example Mail', official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
@@ -628,7 +670,7 @@ function backend(seen: Seen[], net: { online: boolean }, accounts: AccountSummar
     }
     if (!net.online) throw new TypeError('Failed to fetch');
     seen.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
-    if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'tr', organization_id: ORG, organizations: [] });
+    if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'tr', organization_id: net.org ?? ORG, organizations: [] });
     if (path === '/v1/accounts' && method === 'GET') return json({ accounts });
     if (path === '/v1/drafts' && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as { draft_id: string; account_id: string };
@@ -766,7 +808,13 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
     expect(dev.log).toEqual([]);
 
+    // P20.02: the store was never opened, so what waits there cannot be counted: it asks without numbers.
     await b.click('Sign out');
+    await b.settle();
+    expect(b.el.querySelector('[role="alertdialog"]')?.textContent).toContain('could not check');
+    expect(b.el.querySelector('[data-unsent]')).toBeNull();
+    expect(dev.log).toEqual([]);
+    await b.click('Sign out and delete');
     await b.settle();
     expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`, 'signOut delete']);
     expect(dev.deleted).toHaveLength(1);
@@ -790,7 +838,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     dev.log.length = 0;
 
     const seen: Seen[] = [];
-    const net = { online: true };
+    const net: { online: boolean; org?: string } = { online: true };
     const c = connectivity();
     const refreshes: { token: unknown; key: string | null }[] = [];
     const unauthenticated: string[] = [];
@@ -823,9 +871,36 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     await act(async () => root?.unmount());
     root = undefined;
     const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
-    const b = await mount(<App adapter={back.adapter} fetch={fetchFn} localStore={() => dev.store} connectivity={c.events} />);
+    // The app stays open; later redirects reach its live listener (Electron, mobile deep links).
+    const listeners = new Set<(url: string) => void>();
+    const adapter = {
+      ...back.adapter,
+      onAuthCallback: (l: (url: string) => void) => {
+        listeners.add(l);
+        const stop = back.adapter.onAuthCallback(l);
+        return () => {
+          listeners.delete(l);
+          stop();
+        };
+      },
+    };
+    const deliver = (url: string) => act(async () => {
+      for (const l of listeners) l(url);
+      await settle();
+    });
+    const b = await mount(<App adapter={adapter} fetch={fetchFn} localStore={() => dev.store} connectivity={c.events} />);
     await b.settle();
     expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
+    /** Signs in from the sign-in screen of the still open app. */
+    const signIn = async () => {
+      await b.click('Connect');
+      await b.settle();
+      await b.click('Continue in your browser');
+      await b.settle();
+      const again = new URL(back.assigned.at(-1) ?? '').searchParams.get('state') ?? '';
+      await deliver(`${PAGE}/auth/callback?code=twc_again&state=${encodeURIComponent(again)}`);
+      await b.settle();
+    };
 
     const real = Date.now.bind(Date);
     vi.spyOn(Date, 'now').mockImplementation(() => real() + 700_000);
@@ -833,7 +908,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     await dev.client.call('enqueueAction', { accountId: ACC, kind: 'set_read', value: true, messageIds: [m.message_id] });
     await queueSend(dev.client, DRAFT, ACC);
     seen.length = 0;
-    return { dev, c, b, seen, refreshes, unauthenticated };
+    return { dev, c, b, seen, net, refreshes, unauthenticated, signIn, deliver };
   }
   const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
   const error = (status: number, code: string) => answer(status, { error: { code, message: 'x', retryable: status === 503, request_id: 'req_1' } });
@@ -868,14 +943,168 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(x.dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
   });
 
-  it('a refresh answered 401 still ends at the sign-in screen (P20.01)', async () => {
+  const OPEN = `open ${SERVER} ${ORG} persistent`;
+  const PROFILE: LocalProfile = { instanceId: SERVER, organizationId: ORG };
+  const rotated = () => answer(200, { access_token: 'twa_2', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_2', refresh_expires_in: 2_592_000 });
+  const sendsOf = (seen: Seen[]) => seen.filter((s) => s.url === `${SERVER}/v1/drafts/${DRAFT}/send`);
+  const revokes = (seen: Seen[]) => seen.filter((s) => s.method === 'DELETE' && s.url === `${SERVER}/v1/sessions/current`);
+  const kept = async (dev: Awaited<ReturnType<typeof storeDevice>>) => {
+    expect(dev.log).not.toContain('signOut delete');
+    expect(dev.deleted).toEqual([]);
+    expect(await dev.keys.load(await profileKey(PROFILE))).not.toBeNull();
+  };
+  const wiped = async (dev: Awaited<ReturnType<typeof storeDevice>>) => {
+    expect(dev.log.at(-1)).toBe('signOut delete');
+    expect(dev.deleted).toEqual([profileDbFile(await profileKey(PROFILE))]);
+    expect(await dev.keys.load(await profileKey(PROFILE))).toBeNull();
+    expect(knownProfiles(localStorage).all()).toEqual([]);
+  };
+
+  it('a refresh answered 401 unauthorized keeps the store; the same user signs in again and the send leaves once (P20.02)', async () => {
     const x = await expiredSession(() => error(401, 'unauthorized'));
     await act(async () => x.c.online());
     await x.b.settle();
     expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+    expect(x.b.el.querySelector('[data-session-ended]')?.textContent).toContain('Your drafts are still on this device');
     expect(x.refreshes).toHaveLength(1);
-    expect(x.dev.log.at(-1)).toBe('signOut delete');
+    expect(x.dev.log).toEqual([OPEN, 'close']);
+    await kept(x.dev);
+    expect(sendsOf(x.seen)).toEqual([]);
+
+    await x.signIn();
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(x.dev.log).toEqual([OPEN, 'close', OPEN]);
+    expect(await x.dev.client.call('getDraft', DRAFT2)).toMatchObject({ subject: 'Taslak', status: 'draft' });
+    expect(sendsOf(x.seen)).toHaveLength(1);
+    await kept(x.dev);
+  });
+
+  it('a refresh answered 401 session_revoked wipes rows, keys and file and says so (P20.02)', async () => {
+    const x = await expiredSession(() => error(401, 'session_revoked'));
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+    expect(x.b.el.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(x.b.el.querySelector('[data-session-ended]')?.textContent).toContain('signed out from another device');
+    expect(x.b.el.querySelector('[data-left-behind]')).toBeNull();
+    await wiped(x.dev);
+    await x.dev.client.open(PROFILE, { persistent: true });
+    expect(await x.dev.client.call('listDrafts')).toEqual([]);
+    expect(await x.dev.client.call('listActions')).toEqual([]);
     expect(x.c.fns.size).toBe(0);
+  });
+
+  it("another user signing in after an expired session neither opens nor deletes the first user's profile (P20.02)", async () => {
+    const ORG_B = '01900000-0000-7000-8000-00000000b001';
+    const x = await expiredSession(() => error(401, 'unauthorized'));
+    await act(async () => x.c.online());
+    await x.b.settle();
+    x.net.org = ORG_B;
+    await x.signIn();
+    expect(x.dev.log).toEqual([OPEN, 'close', `open ${SERVER} ${ORG_B} persistent`]);
+    expect(await x.dev.client.call('listDrafts')).toEqual([]);
+    // Nothing of the second user's is unsent: no question, and only the second profile goes.
+    await x.b.click('Sign out');
+    await x.b.settle();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+    expect(x.dev.deleted).toEqual([profileDbFile(await profileKey({ instanceId: SERVER, organizationId: ORG_B }))]);
+    expect(sendsOf(x.seen)).toEqual([]);
+    expect(knownProfiles(localStorage).all()).toEqual([PROFILE]);
+    await x.dev.client.open(PROFILE, { persistent: true });
+    expect((await x.dev.client.call('listDrafts')).map((d) => d.draftId).sort()).toEqual([DRAFT, DRAFT2]);
+  });
+
+  it('a sign-out that would lose unsent work asks first: Cancel changes nothing, Confirm wipes (P20.02)', async () => {
+    const x = await expiredSession(rotated);
+    const dialog = () => x.b.el.querySelector('[role="alertdialog"]');
+    await x.b.click('Sign out');
+    await x.b.settle();
+    expect([...(dialog()?.querySelectorAll('[data-unsent]') ?? [])].map((li) => li.textContent)).toEqual([
+      'Drafts: 1', 'Mails waiting to be sent: 1', 'Mail actions not done yet: 1',
+    ]);
+    expect(document.activeElement?.textContent).toBe('Stay signed in');
+    await x.b.click('Stay signed in');
+    await x.b.settle();
+    expect(dialog()).toBeNull();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(revokes(x.seen)).toEqual([]);
+    expect(x.dev.log).toEqual([OPEN]);
+    expect((await x.dev.client.call('listDrafts')).map((d) => d.status).sort()).toEqual(['draft', 'pending_send']);
+
+    // Escape is Cancel too.
+    await x.b.click('Sign out');
+    await x.b.settle();
+    await act(async () => void dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await x.b.settle();
+    expect(dialog()).toBeNull();
+    expect(revokes(x.seen)).toEqual([]);
+
+    await x.b.click('Sign out');
+    await x.b.settle();
+    await x.b.click('Sign out and delete');
+    await x.b.settle();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+    expect(x.b.el.querySelector('[data-session-ended]')).toBeNull();
+    expect(revokes(x.seen)).toHaveLength(1);
+    await wiped(x.dev);
+  });
+
+  it('a session that expires while the question is open ends as expired: nothing is wiped (P20.02)', async () => {
+    const x = await expiredSession(() => error(401, 'unauthorized'));
+    await x.b.click('Sign out');
+    await x.b.settle();
+    expect(x.b.el.querySelector('[role="alertdialog"]')).not.toBeNull();
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.b.el.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(x.b.el.querySelector('section.signin')).not.toBeNull();
+    await kept(x.dev);
+  });
+
+  it('a second sign-in finishing while signed in never wipes: the profile opens again, the send leaves once (P20.02)', async () => {
+    const x = await expiredSession(rotated);
+    const address = parseServerAddress(SERVER);
+    const server = { instanceId: SERVER, address, endpoint: endpointFor(address, PAGE) } as unknown as ServerIdentity;
+    let authorize = '';
+    await beginSignIn(server, {
+      pending: sessionStorage, openSystemBrowser: async (u) => void (authorize = u),
+      redirectUri: `${PAGE}/auth/callback`, device: { id: 'dev-1', platform: 'web' },
+    });
+    const state = new URL(authorize).searchParams.get('state') ?? '';
+    await x.deliver(`${PAGE}/auth/callback?code=twc_second&state=${encodeURIComponent(state)}`);
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(x.dev.log).toEqual([OPEN, 'close', OPEN]);
+    await kept(x.dev);
+    expect(await x.dev.client.call('getDraft', DRAFT2)).toMatchObject({ subject: 'Taslak' });
+    expect(sendsOf(x.seen)).toHaveLength(1);
+  });
+
+  it('the sign-in screen removes the data an ended session left behind, after a question (P20.02)', async () => {
+    const x = await expiredSession(() => error(401, 'unauthorized'));
+    await act(async () => x.c.online());
+    await x.b.settle();
+    await x.b.click('Remove data from this device');
+    await x.b.click('Keep it');
+    await x.b.settle();
+    await kept(x.dev);
+    await x.b.click('Remove data from this device');
+    await x.b.click('Remove data');
+    await x.b.settle();
+    await wiped(x.dev);
+    expect(x.b.el.querySelector('[data-left-behind="done"]')?.textContent).toContain('was removed');
+    expect(x.b.el.querySelector('[data-session-ended]')).toBeNull();
+  });
+
+  it('offers nothing to remove on a device without a stored profile (P20.02)', async () => {
+    const dev = await storeDevice();
+    const a = await mount(<App adapter={surface('/').adapter} fetch={backend([], { online: true })} localStore={() => dev.store} />);
+    await a.settle();
+    expect(a.el.querySelector('section.signin')).not.toBeNull();
+    expect(a.el.querySelector('[data-left-behind]')).toBeNull();
   });
 
   it('a first sign-in on a fresh device seeds the store from GET /v1/accounts and syncs the listed account', async () => {

@@ -26,6 +26,8 @@ export interface DeviceSecurityProps {
   appLock?: AppLockStore | undefined;
   /** This sign-in is in "public computer" mode. */
   publicComputer?: boolean;
+  /** Asked before this device's session is ended from the list (P20.02: unsent work); false = nothing happens. */
+  confirmSignOutHere?(): Promise<boolean>;
   /** This device's session ended at the backend (revoked here): drop it locally. */
   onSignedOut(): void;
   /** Called after the app lock was turned on, changed or off. */
@@ -48,7 +50,7 @@ function SessionRow({ s, onRevoke, busy }: { s: DeviceSession; onRevoke(): void;
   );
 }
 
-function Sessions({ sessions, onSignedOut }: Pick<DeviceSecurityProps, 'sessions' | 'onSignedOut'>) {
+function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecurityProps, 'sessions' | 'confirmSignOutHere' | 'onSignedOut'>) {
   const t = useT();
   const [list, setList] = useState<DeviceSession[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -64,7 +66,8 @@ function Sessions({ sessions, onSignedOut }: Pick<DeviceSecurityProps, 'sessions
     return () => ctrl.abort();
   }, [sessions, round]);
 
-  const revoke = (s: DeviceSession) => {
+  const revoke = async (s: DeviceSession) => {
+    if (s.current && confirmSignOutHere && !(await confirmSignOutHere())) return;
     setBusy(s.session_id);
     setRevokeFailed(false);
     const id = s.current ? 'current' : s.session_id;
@@ -93,7 +96,7 @@ function Sessions({ sessions, onSignedOut }: Pick<DeviceSecurityProps, 'sessions
         <p>{t('security.sessions.loading')}</p>
       ) : (
         <ul aria-label={t('security.sessions.title')}>
-          {list.map((s) => <SessionRow key={s.session_id} s={s} busy={busy !== null} onRevoke={() => revoke(s)} />)}
+          {list.map((s) => <SessionRow key={s.session_id} s={s} busy={busy !== null} onRevoke={() => void revoke(s)} />)}
         </ul>
       )}
       {revokeFailed && <p role="alert">{t('security.sessions.revokeFailed')}</p>}
@@ -168,13 +171,13 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   );
 }
 
-export function DeviceSecurity({ sessions, appLock, publicComputer, onSignedOut, onLockChanged }: DeviceSecurityProps) {
+export function DeviceSecurity({ sessions, appLock, publicComputer, confirmSignOutHere, onSignedOut, onLockChanged }: DeviceSecurityProps) {
   const t = useT();
   return (
     <section className="device-security" aria-labelledby="device-security-title" data-public-computer={!!publicComputer}>
       <h2 id="device-security-title">{t('security.title')}</h2>
       {publicComputer && <p role="note" data-security="public-computer">{t('security.public.active')}</p>}
-      <Sessions sessions={sessions} onSignedOut={onSignedOut} />
+      <Sessions sessions={sessions} {...(confirmSignOutHere ? { confirmSignOutHere } : {})} onSignedOut={onSignedOut} />
       {publicComputer ? (
         <p data-security="app-lock" data-lock="unavailable">{t('security.lock.unavailablePublic')}</p>
       ) : appLock ? (
@@ -187,7 +190,7 @@ export function DeviceSecurity({ sessions, appLock, publicComputer, onSignedOut,
 export interface AppLockGateProps {
   /** The app lock of this server; omitted or off = never locks. */
   store?: AppLockStore | undefined;
-  /** Wrong passcode MAX_UNLOCK_ATTEMPTS times: sign out instead. */
+  /** Wrong passcode MAX_UNLOCK_ATTEMPTS times, or signing out from the lock screen: end the session, keep its data. */
   onLockout(): void;
   /** Bumped by the caller after the lock settings changed (re-reads the record). */
   revision?: number;

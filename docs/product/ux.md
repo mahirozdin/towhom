@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-19 — P12.26
+> Last updated: 2026-12-24 — P20.02
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -145,6 +145,15 @@ them), Tomorrow and Next week at the start of the working day (one entry per dis
 a scheduled send has no Undo Send hold, and until the backend holds it the composer and the Scheduled tab show it as
 waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
 `apps/client/tests/composer-schedule.test.tsx` and `apps/client/tests/app-signed-in-mail.test.tsx`.
+
+**Sign-in and sign-out (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** signing out deletes the
+mail data on this device. When drafts, mails waiting to be sent or mail actions not done yet would be lost, a dialog names
+their numbers first ("Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
+they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
+session that expired or was left at the lock screen the sign-in screen says that the drafts are still here, and after a
+remote sign-out that the session's data was removed. While data of an earlier session is on the device it offers "Remove
+data from this device", confirmed first. In code: `features/signin/SignOutQuestion.tsx`, `features/signin/SignInScreen.tsx`
+(`LeftBehindData`); locked by `apps/client/tests/app-mail-runtimes.test.tsx` and `app-settings.test.tsx`.
 
 **UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
 area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and

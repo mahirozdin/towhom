@@ -37,6 +37,8 @@ import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { McpConsent, McpConsentSignIn } from '../src/features/mcp/McpConsent';
 import type { McpConsentSource } from '../src/features/mcp/mcpConsent';
 import { ReminderPicker, WorkingHoursEditor } from '../src/features/reminders/Reminders';
+import { LeftBehindData } from '../src/features/signin/SignInScreen';
+import { SignOutQuestion } from '../src/features/signin/SignOutQuestion';
 import { AppLockGate, DeviceSecurity } from '../src/features/security/DeviceSecurity';
 import { AppLockStore, type SessionsSource } from '../src/features/security/deviceSecurity';
 import { AccountDeletionInfo } from '../src/features/settings/AccountDeletionInfo';
@@ -325,6 +327,10 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['MCP consent sign-in', () => <McpConsentSignIn />],
   ['device sessions and app lock settings', () => <DeviceSecurity sessions={sessions} appLock={new AppLockStore(localStorage, 'srv', 1_000)} onSignedOut={vi.fn()} />,
     (el) => { expect(el.querySelectorAll('li').length).toBeGreaterThan(1); return Promise.resolve(); }],
+  ['sign-out question (P20.02)', () => <SignOutQuestion work={{ drafts: 1, sends: 2, actions: 3 }} onAnswer={vi.fn()} />,
+    (el) => { expect(el.querySelectorAll('[data-unsent]')).toHaveLength(3); return Promise.resolve(); }],
+  ['data left on the device (P20.02)', () => <LeftBehindData available remove={vi.fn(async () => true)} />,
+    (el) => click(el, '[data-action="local-data-remove"]')],
   ['command palette', () => (
     <CommandPalette bindings={BINDINGS} keys={ENV.keys} onClose={vi.fn()} commands={[
       { key: 'nav.important', command: 'nav.important', label: 'Go to Important', run: vi.fn() },

@@ -35,10 +35,12 @@ import {
   SessionTokens,
   SignInError,
   type TokenEndpoint,
+  type SessionEnd,
   type TokenResponse,
   beginSignIn,
   completeSignIn,
   pkceChallenge,
+  wipesStore,
 } from '../src/session/signIn';
 import { createTokenEndpoint } from '../src/session/tokenEndpoint';
 import { createBackendClient, resolveBackend } from '../src/sync/network';
@@ -319,7 +321,7 @@ describe('OIDC sign-in in the system browser', () => {
   });
 });
 
-const refusal = (status: number, code: 'unauthorized' | 'bad_request') =>
+const refusal = (status: number, code: ApiError['code']) =>
   new ApiError({ status, code, message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined });
 
 describe('session tokens', () => {
@@ -357,6 +359,31 @@ describe('session tokens', () => {
     expect(out).toHaveBeenCalledTimes(1);
     expect(await s.accessToken()).toBeUndefined();
     expect(ep.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells why the session ended: only a 401 session_revoked is a revocation (P20.02, ADR-0029)', async () => {
+    const cases: [number, ApiError['code'], string][] = [
+      [401, 'session_revoked', 'revoked'],
+      [401, 'unauthorized', 'expired'],
+      [400, 'bad_request', 'expired'],
+      [400, 'session_revoked', 'expired'], // not the contract's answer: keep the data
+      [401, 'some_future_code' as ApiError['code'], 'expired'],
+    ];
+    for (const [status, code, end] of cases) {
+      const out = vi.fn();
+      const ep = endpoint();
+      ep.refresh.mockRejectedValueOnce(refusal(status, code));
+      let now = 0;
+      const s = new SessionTokens(ep, tokens(1), () => now, out);
+      now = 700_000;
+      expect(await s.accessToken()).toBeUndefined();
+      expect(out.mock.calls, `${status} ${code}`).toEqual([[end]]);
+    }
+    const out = vi.fn();
+    new SessionTokens(endpoint(), tokens(1), () => 0, out).signOut('lockout');
+    expect(out.mock.calls).toEqual([['lockout']]);
+    expect(['revoked', 'user', 'account_deleted', 'expired', 'lockout', 'replaced'].filter((e) => wipesStore(e as SessionEnd)))
+      .toEqual(['revoked', 'user', 'account_deleted']);
   });
 
   it('a refresh still in flight at sign-out does not bring the session back (P6 review r1)', async () => {

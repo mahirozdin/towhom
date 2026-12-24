@@ -243,9 +243,29 @@ export interface SessionTokensOptions {
   random?: () => number;
 }
 
-/** The token endpoint said no (ADR-0029). Everything else — no answer, 403, 429, 5xx, a malformed 200 — may pass. */
-function definiteRefusal(e: unknown): boolean {
-  return e instanceof ApiError && (e.status === 400 || e.status === 401);
+/**
+ * Why a session ended (P20.02, ADR-0029); it decides what happens to the local store (`wipesStore`):
+ *   - `expired`: the token endpoint refused the refresh (400, 401); `revoked`: the same, because the user ended this
+ *     session (401 `session_revoked`);
+ *   - `user`: signed out here (also: switched server, ended this device in the device list);
+ *   - `lockout`: left from the app lock screen (too many wrong codes, or its sign-out);
+ *   - `replaced`: another sign-in finished while this session was open;
+ *   - `account_deleted`: the user deleted the account here.
+ */
+export type SessionEnd = 'expired' | 'revoked' | 'user' | 'lockout' | 'replaced' | 'account_deleted';
+
+/** Whether this end deletes the local store, drafts and outbox included. Only a decision by the user does. */
+export function wipesStore(end: SessionEnd): boolean {
+  return end === 'revoked' || end === 'user' || end === 'account_deleted';
+}
+
+/**
+ * The end a refused refresh means (ADR-0029); undefined for everything else — no answer, 403, 429, 5xx, a malformed
+ * 200 —, which may pass. A 401 with a code this client does not know keeps the local data.
+ */
+function definiteRefusal(e: unknown): 'expired' | 'revoked' | undefined {
+  if (!(e instanceof ApiError) || (e.status !== 400 && e.status !== 401)) return undefined;
+  return e.status === 401 && e.code === 'session_revoked' ? 'revoked' : 'expired';
 }
 
 /**
@@ -279,7 +299,7 @@ export class SessionTokens {
     private readonly endpoint: TokenEndpoint,
     initial: TokenResponse,
     private readonly now: () => number = () => Date.now(),
-    private readonly onSignedOut: () => void = () => {},
+    private readonly onSignedOut: (end: SessionEnd) => void = () => {},
     options: SessionTokensOptions = {},
   ) {
     this.newKey = options.newKey ?? (() => crypto.randomUUID());
@@ -348,8 +368,9 @@ export class SessionTokens {
         },
         (e: unknown) => {
           if (epoch !== this.epoch) return undefined;
-          if (definiteRefusal(e)) {
-            this.signOut();
+          const refused = definiteRefusal(e);
+          if (refused) {
+            this.signOut(refused);
             return undefined;
           }
           this.pause(e);
@@ -406,7 +427,7 @@ export class SessionTokens {
     else if (this.failures > 0) this.retryAfter(this.notBefore);
   };
 
-  signOut(): void {
+  signOut(end: SessionEnd = 'user'): void {
     this.epoch++;
     this.inflight = undefined;
     this.clearRetry();
@@ -416,6 +437,6 @@ export class SessionTokens {
     this.refreshCredentials = undefined;
     this.accessExpiresAt = 0;
     this.abort?.abort();
-    if (was) this.onSignedOut();
+    if (was) this.onSignedOut(end);
   }
 }
