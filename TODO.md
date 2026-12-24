@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.09 |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.09 (review: P20.14–P20.16) |
 | P21 | NOT_STARTED | Live MVP: wiring | P21.01 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -656,6 +656,9 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] ⛓P20.10 **P20.11 — One Gmail message is one row.** Parts a, b: copies are grouped; search and projection follow. [Spec](docs/development/live-mvp/p20-trust.md#p2011--one-gmail-message-is-one-row). Kritik yol.
 - [ ] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** Parts a, b: one `NO` or one short folder list deletes nothing. [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder). Kritik yol.
 - [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
+- [ ] **P20.14 — Bilinen sorun: a takeover save changes who a reviewed send goes to.** `apps/client/src/features/mail/Composer.tsx:825`: a recipient added while Send's first save runs is not in the review list, yet goes out if the send is confirmed after "Use here" saved. Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.15 — A missing `auth_time` is not a fresh sign-in.** Sign in again must refuse an ID token with a current `iat` but no `auth_time` (`backend/crates/auth/src/oidc.rs:403`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.16 — A withdrawn takeover keeps the first tab open.** A save that ends just before `withdrawn` arrives must not leave both tabs without the mail (`apps/client/src/platform/activeTab.ts:96`). Kaynak: P20 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
