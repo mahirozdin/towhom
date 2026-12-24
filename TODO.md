@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | NOT_STARTED | Live MVP: trust | P20.01 |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.02 |
 | P21 | NOT_STARTED | Live MVP: wiring | P21.01 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -636,14 +636,14 @@ Scope creep into MVP.
 ## P20 — Trust: nothing is lost, the screen is true
 
 - **ID:** P20
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** —
 - **Amaç:** No mail and no typed text is lost, and every status on the screen is true.
 - **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0029](docs/adr/0029-product-session-persists-sealed.md), [ADR-0031](docs/adr/0031-gmail-one-message-one-row.md), [ADR-0032](docs/adr/0032-envelopes-two-steps-and-user-work-first.md), [ADR-0033](docs/adr/0033-mailbox-credential-renewal.md)
 
 ### Alt işler
 Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.md).
-- [ ] **P20.01 — A failed token refresh never ends the session.** Network errors keep session and drafts; a retry uses the same key. [Spec](docs/development/live-mvp/p20-trust.md#p2001--a-failed-token-refresh-never-ends-the-session). Kritik yol.
+- [x] **P20.01 — A failed token refresh never ends the session.** Network errors keep session and drafts; a retry uses the same key. [Spec](docs/development/live-mvp/p20-trust.md#p2001--a-failed-token-refresh-never-ends-the-session). Kritik yol.
 - [ ] ⛓P20.01 **P20.02 — A revoked session differs from an expired one.** Parts a, b: `session_revoked`, wipe rules, confirmation before unsent work is wiped. [Spec](docs/development/live-mvp/p20-trust.md#p2002--a-revoked-session-differs-from-an-expired-one). Kritik yol.
 - [ ] ⛓P20.02 **P20.03 — The session persists sealed on the device.** Parts a, b: a reload and an offline start open the mail; app lock at start; one active tab. [Spec](docs/development/live-mvp/p20-trust.md#p2003--the-session-persists-sealed-on-the-device). Kritik yol.
 - [ ] **P20.04 — The sent mail stays in Gmail's Sent.** Parts a, b: own Message-ID for the sent mail; the draft goes after the Sent copy. [Spec](docs/development/live-mvp/p20-trust.md#p2004--the-sent-mail-stays-in-gmails-sent). Kritik yol.

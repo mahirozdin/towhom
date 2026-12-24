@@ -41,7 +41,9 @@ export interface RuntimeHealth {
 
 /** Maps a failed run to what the user is told (docs/product/ux.md UX-13). */
 export function classifySyncError(e: unknown): SyncProblem {
-  if (!(e instanceof ApiError)) return 'offline'; // no response at all: fetch failed, connection reset, timeout
+  // No response at all: fetch failed, connection reset, timeout; or no request, while the session waits for its
+  // refresh (SessionUnavailableError, P20.01): the user is still signed in.
+  if (!(e instanceof ApiError)) return 'offline';
   if (e.status === 0) return 'offline';
   if (e.status === 401 || e.status === 403) return 'signed_out';
   if (e.status >= 500 || e.status === 429 || e.retryable || e.code === 'unexpected_response') return 'server_unavailable';

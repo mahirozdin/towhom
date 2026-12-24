@@ -331,14 +331,19 @@ export function reconcileTx(db: SqlDb, accountId: string, now: string): Reconcil
   return out;
 }
 
+/** The attempts of a claimed action without the send its claim counted. */
+function withoutThisSend(a: LocalAction): number {
+  return Math.max(0, a.attempts - 1);
+}
+
 /**
  * After a crash, an action left IN_FLIGHT may or may not have reached the backend: resend it with the same key. It is
  * due at once (no not_before): the wall clock at open need not match the dispatcher's clock, and a not_before taken
- * from it could hold the resend back until that clock catches up.
+ * from it could hold the resend back until that clock catches up. The send had no answer, so it does not count.
  */
 export function recoverInFlightTx(db: SqlDb, now: string): number {
   const rows = db.selectArrays(`SELECT ${ACTION_COLS} FROM pending_actions WHERE state = 'IN_FLIGHT'`).map((r) => toAction(db, r));
-  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null });
+  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null, attempts: withoutThisSend(a) });
   return rows.length;
 }
 
@@ -368,7 +373,8 @@ export function claimNextTx(db: SqlDb, now: string): LocalAction[] {
 /** What the dispatcher learned about an action. */
 export type ActionOutcome =
   | { type: 'operation'; operation: Operation }
-  | { type: 'retry'; notBefore: string; code: string }
+  /** `uncounted`: nothing proves the backend handled the send, so it gives its attempt back (P20.01). */
+  | { type: 'retry'; notBefore: string; code: string; uncounted?: boolean }
   | { type: 'conflict'; code: string }
   | { type: 'failed'; code: string }
   | { type: 'unknown_outcome'; code: string };
@@ -405,7 +411,7 @@ export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, no
         break;
     }
   } else if (o.type === 'retry') {
-    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: o.code });
+    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: o.code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
   } else {
     const to: LocalActionState = o.type === 'conflict' ? 'CONFLICT' : o.type === 'failed' ? 'FAILED' : 'UNKNOWN_OUTCOME';
     setState(db, a, to, now, { error_code: o.code, not_before: null });

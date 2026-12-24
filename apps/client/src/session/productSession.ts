@@ -6,6 +6,7 @@
 // survives —, then the one-time code is redeemed at that server's token endpoint over
 // the backend-only network layer (I-03) and the tokens live in memory only (SessionTokens).
 import type { DevicePlatform } from '../platform/adapter';
+import type { ConnectivityEvents } from '../sync/runtime';
 import type { ServerIdentity } from './handshake';
 import type { KeyValueStorage } from './serverAddress';
 import { type Device, SessionTokens, SignInError, type SignInProblem, type TokenEndpoint, completeSignIn } from './signIn';
@@ -53,6 +54,8 @@ export interface FinishSignInDeps {
   /** Called once when the session ends (refused refresh, sign-out). */
   onSignedOut(): void;
   now?: () => number;
+  /** Connectivity hints for the session's refresh retries. */
+  connectivity?: ConnectivityEvents;
 }
 
 /** What went wrong, for the sign-in screen's message. */
@@ -66,5 +69,6 @@ export async function finishSignIn(callbackUrl: string, deps: FinishSignInDeps):
   const endpoint = deps.tokenEndpoint(server);
   const now = deps.now ?? (() => Date.now());
   const first = await completeSignIn(server, callbackUrl, endpoint, { pending: deps.pending, now });
-  return { server, tokens: new SessionTokens(endpoint, first, now, deps.onSignedOut) };
+  const options = deps.connectivity ? { connectivity: deps.connectivity } : {};
+  return { server, tokens: new SessionTokens(endpoint, first, now, deps.onSignedOut, options) };
 }

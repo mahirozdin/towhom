@@ -4,8 +4,10 @@
 // (PlatformAdapter.openSystemBrowser) with PKCE S256 and a random `state`, receives a one-time code on its exact
 // redirect URI and redeems it with the verifier at the backend's token endpoint. Tokens: the access token is
 // short-lived; the refresh token rotates on every use, so refreshes are serialized (single-flight) — a rotated
-// refresh token presented twice revokes the whole session on the backend.
-import { authorizeSignInUrl } from '../generated/api';
+// refresh token presented twice revokes the whole session on the backend, unless it is a retry with the same
+// Idempotency-Key. A refresh that fails without a definite refusal keeps the session (P20.01, ADR-0029).
+import { ApiError, authorizeSignInUrl } from '../generated/api';
+import type { ConnectivityEvents } from '../sync/runtime';
 import { type KeyValueStorage, addressText } from './serverAddress';
 import type { ServerIdentity } from './handshake';
 
@@ -15,6 +17,13 @@ export const AUTHORIZE_PATH = '/v1/auth/authorize';
 export const PENDING_TTL_MS = 10 * 60 * 1000;
 /** Refresh this long before the access token expires. */
 export const REFRESH_SKEW_MS = 30 * 1000;
+/** One refresh attempt is given up after this long. */
+export const REFRESH_TIMEOUT_MS = 15 * 1000;
+/** Pauses between failed refreshes: doubling from the first to the last, with jitter. */
+const RETRY_BASE_MS = 1000;
+const RETRY_MAX_MS = 60 * 1000;
+/** The longest delay setTimeout takes; a longer one fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 export const PENDING_KEY = 'towhom.pendingSignIn';
 
 export type SignInProblem = 'state_mismatch' | 'no_pending' | 'expired' | 'denied' | 'bad_callback' | 'rejected';
@@ -78,7 +87,8 @@ export interface TokenResponse {
 /** The backend's token endpoint: code redemption and refresh rotation (production: `tokenEndpoint.ts`). */
 export interface TokenEndpoint {
   exchangeCode(request: { code: string; codeVerifier: string; redirectUri: string }): Promise<TokenResponse>;
-  refresh(refreshToken: string): Promise<TokenResponse>;
+  /** Every attempt to rotate one refresh token carries the same key; another key on a rotated token is reuse. */
+  refresh(refreshToken: string, request: { idempotencyKey: string; signal?: AbortSignal }): Promise<TokenResponse>;
 }
 
 export interface Device {
@@ -219,35 +229,83 @@ export async function completeSignIn(
   }
 }
 
+/** What survives an attempt: the refresh token and the key every attempt to rotate it carries (P20.03 stores both). */
+export interface RefreshCredentials {
+  readonly refreshToken: string;
+  readonly idempotencyKey: string;
+}
+
+export interface SessionTokensOptions {
+  /** Connectivity hints (`window` in the app): an `online` event retries a failed refresh at once. */
+  connectivity?: ConnectivityEvents;
+  newKey?: () => string;
+  /** Jitter of the pauses, 0..1. */
+  random?: () => number;
+}
+
+/** The token endpoint said no (ADR-0029). Everything else — no answer, 403, 429, 5xx, a malformed 200 — may pass. */
+function definiteRefusal(e: unknown): boolean {
+  return e instanceof ApiError && (e.status === 400 || e.status === 401);
+}
+
 /**
  * The session's tokens in memory. `accessToken()` refreshes shortly before expiry; concurrent callers share one
- * refresh (single-flight), so a rotated refresh token is never presented twice. A refused refresh signs out.
+ * refresh (single-flight), so a rotated refresh token is never presented twice. Only a definite refusal (400, 401)
+ * signs out. After any other failure the session stays and the refresh is retried in the background with growing
+ * pauses, with the same refresh token and Idempotency-Key: the answer may have been lost after the backend rotated,
+ * and another key on a rotated token is reuse, which revokes the session. Callers never start an attempt during a
+ * pause; they get the current access token while it is valid, else undefined.
  */
 export class SessionTokens {
   private access: string | undefined;
-  private refreshToken: string | undefined;
+  private refreshCredentials: RefreshCredentials | undefined;
   private accessExpiresAt = 0;
   private inflight: Promise<string | undefined> | undefined;
+  private abort: AbortController | undefined;
   /** Bumped by signOut(): a refresh started before it must not apply its answer. */
   private epoch = 0;
+  private failures = 0;
+  /** End of the current pause, and the earliest time the backend allows (Retry-After). */
+  private retryAt = 0;
+  private notBefore = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** An `online` event came while an attempt was on the wire: if it fails, the next one does not wait. */
+  private cameOnline = false;
+  private readonly newKey: () => string;
+  private readonly random: () => number;
+  private readonly connectivity: ConnectivityEvents | undefined;
 
   constructor(
     private readonly endpoint: TokenEndpoint,
     initial: TokenResponse,
     private readonly now: () => number = () => Date.now(),
     private readonly onSignedOut: () => void = () => {},
+    options: SessionTokensOptions = {},
   ) {
+    this.newKey = options.newKey ?? (() => crypto.randomUUID());
+    this.random = options.random ?? Math.random;
+    this.connectivity = options.connectivity;
     this.apply(initial);
+    // Registered before any mail runtime's listener, so a run started by the same event finds the pause lifted.
+    this.connectivity?.addEventListener('online', this.onOnline);
   }
 
   private apply(t: TokenResponse): void {
     this.access = t.access_token;
-    this.refreshToken = t.refresh_token;
+    this.refreshCredentials = { refreshToken: t.refresh_token, idempotencyKey: this.newKey() };
     this.accessExpiresAt = this.now() + t.expires_in * 1000;
+    this.failures = 0;
+    this.retryAt = 0;
+    this.notBefore = 0;
   }
 
   get signedIn(): boolean {
-    return this.refreshToken !== undefined;
+    return this.refreshCredentials !== undefined;
+  }
+
+  /** The current refresh token with its key; undefined when signed out. */
+  get credentials(): RefreshCredentials | undefined {
+    return this.refreshCredentials;
   }
 
   /** Current access token for the generated client's `token` option (no refresh). */
@@ -260,13 +318,27 @@ export class SessionTokens {
     return this.refreshNow();
   }
 
+  /** A token to replace `refused`, which a resource answered with 401: the one rotated meanwhile, or a new one. */
+  renew(refused: string): Promise<string | undefined> {
+    if (this.access !== refused) return this.accessToken();
+    this.accessExpiresAt = 0;
+    return this.refreshNow();
+  }
+
+  /** Refreshes now, unless an attempt is on the wire (shared) or a failed one's pause still runs. */
   refreshNow(): Promise<string | undefined> {
     if (this.inflight) return this.inflight;
-    const presented = this.refreshToken;
+    if (this.now() < this.retryAt) return Promise.resolve(this.current());
+    return this.attempt();
+  }
+
+  private attempt(): Promise<string | undefined> {
+    const presented = this.refreshCredentials;
     if (!presented) return Promise.resolve(undefined);
+    this.clearRetry();
+    this.cameOnline = false;
     const epoch = this.epoch;
-    const flight: Promise<string | undefined> = this.endpoint
-      .refresh(presented)
+    const flight: Promise<string | undefined> = this.request(presented)
       .then(
         (t) => {
           // Signed out while the refresh was on the wire: the answer is dropped, never resurrecting the session.
@@ -274,9 +346,14 @@ export class SessionTokens {
           this.apply(t);
           return this.access;
         },
-        () => {
-          if (epoch === this.epoch) this.signOut();
-          return undefined;
+        (e: unknown) => {
+          if (epoch !== this.epoch) return undefined;
+          if (definiteRefusal(e)) {
+            this.signOut();
+            return undefined;
+          }
+          this.pause(e);
+          return this.current();
         },
       )
       .finally(() => {
@@ -286,13 +363,59 @@ export class SessionTokens {
     return flight;
   }
 
+  /** One attempt, given up after REFRESH_TIMEOUT_MS even if the transport ignores the abort. */
+  private request({ refreshToken, idempotencyKey }: RefreshCredentials): Promise<TokenResponse> {
+    const abort = new AbortController();
+    this.abort = abort;
+    return new Promise<TokenResponse>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('token refresh timed out'));
+        abort.abort();
+      }, REFRESH_TIMEOUT_MS);
+      this.endpoint.refresh(refreshToken, { idempotencyKey, signal: abort.signal })
+        .finally(() => clearTimeout(timer))
+        .then(resolve, reject);
+    });
+  }
+
+  private pause(e: unknown): void {
+    this.failures++;
+    const now = this.now();
+    const full = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (this.failures - 1));
+    const wait = this.cameOnline ? 0 : Math.ceil(full / 2 + (this.random() * full) / 2);
+    this.notBefore = e instanceof ApiError && e.retryAfterSeconds !== undefined ? now + e.retryAfterSeconds * 1000 : 0;
+    this.retryAfter(Math.max(now + wait, this.notBefore));
+  }
+
+  private retryAfter(at: number): void {
+    this.clearRetry();
+    this.retryAt = at;
+    // A pause longer than a timer can hold (24 days) has none: a caller after it, or a restart, tries again.
+    const delay = Math.max(0, at - this.now());
+    if (delay <= MAX_TIMER_MS) this.retryTimer = setTimeout(() => void this.attempt(), delay);
+  }
+
+  private clearRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
+
+  private readonly onOnline = (): void => {
+    if (this.inflight) this.cameOnline = true;
+    else if (this.failures > 0 && this.now() >= this.notBefore) void this.attempt();
+    else if (this.failures > 0) this.retryAfter(this.notBefore);
+  };
+
   signOut(): void {
     this.epoch++;
     this.inflight = undefined;
+    this.clearRetry();
+    this.connectivity?.removeEventListener('online', this.onOnline);
     const was = this.signedIn;
     this.access = undefined;
-    this.refreshToken = undefined;
+    this.refreshCredentials = undefined;
     this.accessExpiresAt = 0;
+    this.abort?.abort();
     if (was) this.onSignedOut();
   }
 }

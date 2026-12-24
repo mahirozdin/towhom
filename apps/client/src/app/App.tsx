@@ -147,6 +147,12 @@ export interface AppProps {
  */
 export const CONNECT_RESUME_KEY = 'towhom.connect.resume';
 
+/** The given connectivity hints, else the page's own (`window`); undefined where there are none. */
+function connectivityHints(given: ConnectivityEvents | undefined): ConnectivityEvents | undefined {
+  const events = given ?? (globalThis as unknown as Partial<ConnectivityEvents>);
+  return typeof events.addEventListener === 'function' ? events as ConnectivityEvents : undefined;
+}
+
 type RuntimesModule = typeof import('./mailRuntimes');
 let runtimesModule: Promise<RuntimesModule> | null = null;
 /** The mail runtimes chunk, loaded once; a failed load is forgotten so the next call tries again. */
@@ -258,6 +264,7 @@ export function App({
   useEffect(() => {
     if (!pending) return;
     let live = true;
+    const hints = connectivityHints(connectivity);
     const stop = surface.onAuthCallback((url) => {
       const mailbox = parseMailboxCallback(url, pending);
       if (mailbox) {
@@ -280,6 +287,7 @@ export function App({
         tokenEndpoint: (server: ServerIdentity) =>
           createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
         pending,
+        ...(hints ? { connectivity: hints } : {}),
         onSignedOut: () => {
           if (mine === null || session.current !== mine) return;
           session.current = null;
@@ -310,7 +318,7 @@ export function App({
       live = false;
       stop();
     };
-  }, [surface, pending, addresses, pageOrigin, fetchFn]);
+  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
   // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
@@ -338,8 +346,7 @@ export function App({
     if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
     const sessionStore = store.current;
     if (!sessionStore) return undefined;
-    const events = connectivity ?? (globalThis as unknown as Partial<ConnectivityEvents>);
-    const hints = typeof events.addEventListener === 'function' ? events as ConnectivityEvents : undefined;
+    const hints = connectivityHints(connectivity);
     sessionEnded.current = false;
     // This session's close: the next session opens the store only after it (and after the session before this one).
     const after = storeClosed.current;

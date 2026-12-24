@@ -14,7 +14,8 @@ import { assertTransition, OutboxError, TRANSITIONS, type LocalAction, type Loca
 import type { LocalProfile } from '../src/store/profile';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi } from '../src/sync/outbox';
-import type { MailActionKind } from '../src/generated/api';
+import { ApiError, type MailActionKind } from '../src/generated/api';
+import { SessionUnavailableError } from '../src/sync/network';
 import { memDb, wrapDb, type MemDb } from './store-support';
 import { FakeBackend, int, pick, rng, serverProjection, type Projection } from './sync-support';
 
@@ -53,6 +54,9 @@ function seeded(seed = 11, accountId = ACC) {
   const ms = [0, 1, 2, 3, 4].map((i) => b.createMessage(T0 + i * 60_000, [inbox.folder_id]));
   return { b, inbox, archive, trash, work, ms };
 }
+
+const httpError = (status: number, code: ApiError['code']) =>
+  new ApiError({ status, code, message: 'x', retryable: status !== 502 && status !== 504, requestId: undefined, retryAfterSeconds: undefined });
 
 const idOf = (ms: readonly { message_id: string }[], i: number) => (ms[i] as { message_id: string }).message_id;
 
@@ -375,11 +379,56 @@ describe('outbox and optimistic projection (P6.05)', () => {
   it('non-retryable errors and exhausted retries fail the action and roll it back', async () => {
     const { b, store, ms, clock } = await setup();
     await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
-    b.actionFaults = { unavailable: 1 };
-    const outbox = new OutboxDispatcher({ api: b, store, now: clock.now, random: () => 1, maxAttempts: 3 });
+    // P20.01: only an answer that proves the backend handled the action counts (500; 503 no longer does).
+    const api: OutboxApi = { createAction: () => Promise.reject(httpError(500, 'internal')), getOperation: (o) => b.getOperation(o) };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1, maxAttempts: 3 });
     for (let i = 0; i < 3; i++) { await outbox.flush(); clock.advance(3_600_000); }
     expect((await store.listActions(ACC))[0]).toMatchObject({ state: 'FAILED', errorCode: 'retries_exhausted', attempts: 3 });
     expect((await store.getMessage(idOf(ms, 0)))?.flags.flagged).toBe(false);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['no answer', () => new TypeError('Failed to fetch')],
+    ['no session token', () => new SessionUnavailableError()],
+    ['429', () => httpError(429, 'rate_limited')],
+    ['502 with HTML', () => httpError(502, 'unexpected_response')],
+    ['503', () => httpError(503, 'provider_unavailable')],
+    ['504 with HTML', () => httpError(504, 'unexpected_response')],
+  ])('20 sends with %s never use up the attempts; then the action is applied exactly once (P20.01)', async (_l, failure) => {
+    const { b, store, ms, clock } = await setup();
+    const a = await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
+    let down = true;
+    const keys: string[] = [];
+    const waits: number[] = [];
+    const api: OutboxApi = {
+      createAction: (o) => { keys.push(o.idempotencyKey); return down ? Promise.reject(failure()) : b.createAction(o); },
+      getOperation: (o) => b.getOperation(o),
+    };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1 });
+    for (let i = 0; i < 20; i++) {
+      expect((await outbox.flush()).retrying).toBe(1);
+      const waiting = (await store.listActions(ACC))[0];
+      expect(waiting).toMatchObject({ state: 'RETRY_WAIT', attempts: 0 });
+      waits.push(Date.parse(waiting?.notBefore ?? '') - clock.now().getTime());
+      clock.advance(300_000);
+    }
+    expect(waits.slice(0, 10)).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000]);
+    expect((await store.getMessage(idOf(ms, 0)))?.flags.flagged).toBe(true);
+    down = false;
+    expect((await outbox.flush()).accepted).toBe(1);
+    expect(b.applied.map((x) => x.key)).toEqual([a.idempotencyKey]);
+    expect(new Set(keys)).toEqual(new Set([a.idempotencyKey]));
+  });
+
+  it('an app that dies mid-send 20 times does not use up the attempts either (P20.01)', async () => {
+    const { store, ms, reopen, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
+    let cur = store;
+    for (let i = 0; i < 20; i++) {
+      expect(await cur.claimNextActions(clock.now().toISOString())).toHaveLength(1);
+      cur = await reopen();
+    }
+    expect((await cur.listActions(ACC))[0]).toMatchObject({ state: 'RETRY_WAIT', attempts: 0 });
   });
 
   it('records actions and dispatches them through the store Worker protocol', async () => {

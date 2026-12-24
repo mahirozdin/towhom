@@ -15,6 +15,8 @@
 //   * P8.35: a session that never learned its organization (`GET /v1/me` failed: offline after a reload) still wipes on
 //     sign-out: every persistent profile this device recorded for the server (its stored keys) is opened and deleted;
 //     a "public computer" session never records a profile and never wipes the persistent ones.
+//   * P20.01 (ADR-0029): a refresh the server cannot answer keeps the session, the drafts and the queue; what waits goes
+//     out once when the server is back. A refused refresh (401) still ends at the sign-in screen.
 //   * P8.36: that same sign-out also wipes every persistent profile no record names (one opened before the record
 //     existed: keys dropped, file deleted); a recorded profile of another server stays.
 //   * P8.38: an unrecorded profile of the signing-out server is wiped even when it holds a queued Send (the sign-out
@@ -36,7 +38,9 @@ import { MemoryKeyStore } from '../src/store/keyStore';
 import { type LocalProfile, profileDbFile, profileKey, SERVER_STAMP_SETTING } from '../src/store/profile';
 import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
+import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { account, memDb, wrapDb } from './store-support';
+import { FakeBackend } from './sync-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -657,6 +661,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (root) await act(async () => root?.unmount());
   host?.remove();
   root = undefined;
@@ -767,6 +772,110 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.deleted).toHaveLength(1);
     expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).toBeNull();
     expect(knownProfiles(localStorage).organizations(SERVER)).toEqual([]);
+  });
+
+  /**
+   * Signs in over the real App with a 600 s access token and a mailbox holding a draft, a queued send and a waiting
+   * action, then lets the access token expire. `refresh` answers the refreshes; `down` stops every resource.
+   */
+  async function expiredSession(refresh: () => Response) {
+    const dev = await storeDevice();
+    const mail = new FakeBackend(ACC);
+    const inbox = mail.addFolder('Gelen Kutusu', 'inbox');
+    const m = mail.createMessage(Date.parse('2026-12-24T08:00:00Z'), [inbox.folder_id]);
+    await dev.client.open({ instanceId: SERVER, organizationId: ORG }, { persistent: true });
+    await dev.client.call('upsertAccount', account(ACC));
+    await new SyncEngine({ api: mail, store: storeClientSyncStore(dev.client) }).sync(ACC);
+    await dev.client.close();
+    dev.log.length = 0;
+
+    const seen: Seen[] = [];
+    const net = { online: true };
+    const c = connectivity();
+    const refreshes: { token: unknown; key: string | null }[] = [];
+    const unauthenticated: string[] = [];
+    const inner = backend(seen, net);
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url === `${SERVER}/v1/auth/token`) {
+        const body = JSON.parse(String(init?.body)) as { grant_type: string; refresh_token?: string };
+        if (body.grant_type === 'refresh_token') {
+          refreshes.push({ token: body.refresh_token, key: headers.get('Idempotency-Key') });
+          return refresh();
+        }
+      } else if (url.startsWith(`${SERVER}/v1/`) && url !== `${SERVER}/v1/capabilities` && !headers.has('Authorization')) {
+        unauthenticated.push(url);
+      }
+      if (url === `${SERVER}/v1/actions`) {
+        seen.push({ url, method: 'POST', body: String(init?.body) });
+        return new Response(JSON.stringify({ operation_id: 'op-a', status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r' }), { status: 200 });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={fetchFn} localStore={() => dev.store} connectivity={c.events} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    const b = await mount(<App adapter={back.adapter} fetch={fetchFn} localStore={() => dev.store} connectivity={c.events} />);
+    await b.settle();
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
+
+    const real = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + 700_000);
+    await dev.client.call('saveDraft', { draftId: DRAFT2, accountId: ACC, to: [], cc: [], subject: 'Taslak', body: 'yarım' });
+    await dev.client.call('enqueueAction', { accountId: ACC, kind: 'set_read', value: true, messageIds: [m.message_id] });
+    await queueSend(dev.client, DRAFT, ACC);
+    seen.length = 0;
+    return { dev, c, b, seen, refreshes, unauthenticated };
+  }
+  const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+  const error = (status: number, code: string) => answer(status, { error: { code, message: 'x', retryable: status === 503, request_id: 'req_1' } });
+
+  it('a refresh answered 503 keeps session, draft, queued send and action; they leave once when it answers (P20.01)', async () => {
+    let up = false;
+    const x = await expiredSession(() => (up
+      ? answer(200, { access_token: 'twa_2', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_2', refresh_expires_in: 2_592_000 })
+      : error(503, 'provider_unavailable')));
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.refreshes.length).toBeGreaterThan(0);
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(x.dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
+    expect((await x.dev.client.call('getDraft', DRAFT))?.status).toBe('pending_send');
+    expect(await x.dev.client.call('getDraft', DRAFT2)).toMatchObject({ subject: 'Taslak' });
+    expect(await x.dev.client.call('listActions', ACC)).toMatchObject([{ attempts: 0 }]);
+    expect(x.seen).toEqual([]);
+
+    up = true;
+    await new Promise((res) => setTimeout(res, 1100)); // the action's first pause (1 s at most) is over
+    await act(async () => x.c.online());
+    await x.b.settle();
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.seen.filter((s) => s.url === `${SERVER}/v1/drafts/${DRAFT}/send`)).toHaveLength(1);
+    expect(x.seen.filter((s) => s.url === `${SERVER}/v1/actions`)).toHaveLength(1);
+    expect(await x.dev.client.call('getDraft', DRAFT)).toBeNull();
+    expect(await x.dev.client.call('getDraft', DRAFT2)).toMatchObject({ subject: 'Taslak' });
+    expect(new Set(x.refreshes.map((r) => `${String(r.token)} ${r.key}`)).size).toBe(1);
+    expect(x.unauthenticated).toEqual([]);
+    expect(x.dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
+  });
+
+  it('a refresh answered 401 still ends at the sign-in screen (P20.01)', async () => {
+    const x = await expiredSession(() => error(401, 'unauthorized'));
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+    expect(x.refreshes).toHaveLength(1);
+    expect(x.dev.log.at(-1)).toBe('signOut delete');
+    expect(x.c.fns.size).toBe(0);
   });
 
   it('a first sign-in on a fresh device seeds the store from GET /v1/accounts and syncs the listed account', async () => {

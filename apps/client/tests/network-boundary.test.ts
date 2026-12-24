@@ -11,12 +11,14 @@ import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import {
   NetworkBoundaryError,
+  SessionUnavailableError,
   backendFetch,
   createBackendClient,
   openBackendSocket,
   resolveBackend,
   type WebSocketCtor,
 } from '../src/sync/network';
+import { ApiError } from '../src/generated/api';
 import { connectSources, contentSecurityPolicy, cspBackendFromOrigin } from '../src/sync/csp';
 import { backendCsp } from '../vite.config';
 
@@ -150,10 +152,59 @@ describe('session token (P12 review r1)', () => {
     expect(auth).toEqual([['https://mail.example.org/health', null]]);
   });
 
-  it('a signed-out session sends no Authorization header, never the placeholder', async () => {
+  it('without a token nothing is sent: SessionUnavailableError, not an ApiError (P20.01)', async () => {
     const { auth, fetchFn } = authFetch();
-    await createBackendClient(endpoint, { fetch: fetchFn, session: { accessToken: async () => undefined } }).listSessions();
-    expect(auth).toEqual([['https://mail.example.org/v1/sessions', null]]);
+    const e = await createBackendClient(endpoint, { fetch: fetchFn, session: { accessToken: async () => undefined } })
+      .listSessions().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(SessionUnavailableError);
+    expect(e).not.toBeInstanceOf(ApiError);
+    expect(auth).toEqual([]);
+  });
+
+  /** A resource that answers `replies` in turn, and a session whose renewal gives `renewed`. */
+  function refusing(replies: { status: number; code?: string }[], renewed: string | undefined = 'twa_2') {
+    const sent: { auth: string | null; key: string | null; body: unknown }[] = [];
+    const renewals: string[] = [];
+    const fetchFn = ((_i: RequestInfo | URL, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      sent.push({ auth: h.get('Authorization'), key: h.get('Idempotency-Key'), body: init?.body });
+      const r = replies.shift() ?? { status: 500 };
+      const body = r.code ? { error: { code: r.code, message: 'x', retryable: false, request_id: 'req_1' } } : { session_id: 's', revoked: true };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: r.status }));
+    }) as typeof fetch;
+    const session = { accessToken: async () => 'twa_1', renew: async (t: string) => { renewals.push(t); return renewed; } };
+    const client = createBackendClient(endpoint, { fetch: fetchFn, session });
+    return { sent, renewals, revoke: () => client.revokeSession({ sessionId: 's', idempotencyKey: 'k-1' }) };
+  }
+
+  it('a 401 unauthorized is replayed once with a renewed token and the same Idempotency-Key (P20.01)', async () => {
+    const r = refusing([{ status: 401, code: 'unauthorized' }, { status: 200 }]);
+    await expect(r.revoke()).resolves.toMatchObject({ revoked: true });
+    expect(r.renewals).toEqual(['twa_1']);
+    expect(r.sent.map((s) => [s.auth, s.key])).toEqual([['Bearer twa_1', 'k-1'], ['Bearer twa_2', 'k-1']]);
+    expect(r.sent[1]?.body).toEqual(r.sent[0]?.body);
+  });
+
+  it('a second 401 is returned, not replayed again', async () => {
+    const r = refusing([{ status: 401, code: 'unauthorized' }, { status: 401, code: 'unauthorized' }]);
+    await expect(r.revoke()).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(r.sent).toHaveLength(2);
+    expect(r.renewals).toHaveLength(1);
+  });
+
+  it('step_up_required and other refusals are never replayed', async () => {
+    for (const x of [{ status: 401, code: 'step_up_required' }, { status: 403, code: 'scope_required' }]) {
+      const r = refusing([x]);
+      await expect(r.revoke()).rejects.toMatchObject(x);
+      expect(r.sent).toHaveLength(1);
+      expect(r.renewals).toEqual([]);
+    }
+  });
+
+  it('a 401 whose renewal gives no token is SessionUnavailableError: the request waits instead of failing', async () => {
+    const r = refusing([{ status: 401, code: 'unauthorized' }], '');
+    await expect(r.revoke()).rejects.toBeInstanceOf(SessionUnavailableError);
+    expect(r.sent).toHaveLength(1);
   });
 });
 

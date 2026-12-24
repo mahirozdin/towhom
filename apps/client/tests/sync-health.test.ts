@@ -21,6 +21,7 @@ import {
   OFFLINE_SCOPES, defaultOfflineScope, isNarrower, scopeCutoff, type SyncHealthRecord,
 } from '../src/store/offlineScope';
 import type { LocalAction, LocalActionState } from '../src/store/outboxApply';
+import { SessionUnavailableError } from '../src/sync/network';
 import { MailRuntime, classifySyncError, type RuntimeHealth, type RuntimeStoreCaller } from '../src/sync/runtime';
 import { account, folder, memDb, message } from './store-support';
 import { FakeBackend, rng } from './sync-support';
@@ -140,6 +141,7 @@ describe('sync health records and the runtime (P11.09, UX-13)', () => {
 
   it('classifies a failed run in words the user can act on', () => {
     expect(classifySyncError(new TypeError('Failed to fetch'))).toBe('offline');
+    expect(classifySyncError(new SessionUnavailableError())).toBe('offline'); // P20.01: a waiting session is not signed out
     expect(classifySyncError(err(0, 'unexpected_response'))).toBe('offline');
     expect(classifySyncError(err(503, 'unavailable', true))).toBe('server_unavailable');
     expect(classifySyncError(err(429, 'rate_limited', true))).toBe('server_unavailable');

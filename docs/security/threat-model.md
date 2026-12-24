@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-17 — P16.10, P14.05, P16.02, P16.07
+> Last updated: 2026-12-24 — P20.01
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -159,7 +159,9 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   detection.
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
-  redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; a custom server is never
+  redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; every retry of a
+  refresh carries the same token and `Idempotency-Key`, only a `400` or `401` ends the session, and no authenticated
+  request leaves without a token (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)); a custom server is never
   shown as official ([client → sign-in](../architecture/client.md#client-rules)).
 - **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
   reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the

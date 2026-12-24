@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-19 — P16.21, P10.11
+> Last updated: 2026-12-24 — P20.01
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -89,10 +89,16 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
   page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
-  redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
-  refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
+  redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry.
+  Only a definite refusal (400, 401) signs out; after any other failure (no answer within 15 s, 403, 429, 5xx, a
+  malformed answer) session, tokens and store stay and the refresh is retried with the same token and
+  `Idempotency-Key` after 1 s doubling to 60 s [PROPOSED] with jitter, never before `Retry-After`, at once on `online`
+  (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)). Callers get the access token while it is valid;
+  without one `sync/network.ts` sends nothing and rejects with `SessionUnavailableError`. A resource's
+  `401 unauthorized` renews the token and replays the same request once; `step_up_required` is never replayed. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
   P6.11: the authorize URL comes from the generated `authorizeSignInUrl`, and the production `TokenEndpoint` is
-  `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, fresh `Idempotency-Key`, the
+  `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, a fresh `Idempotency-Key` per code
+  exchange and the caller's key per refresh, the
   answer's shape checked) over the backend endpoints ([REST → product sign-in](../api/rest.md#product-sign-in)); the screen is
   mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
   P6 review r1: the shipped app completes it — the authorize request carries `PlatformAdapter.devicePlatform()` and a

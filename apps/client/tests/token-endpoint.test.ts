@@ -2,8 +2,8 @@
 // P6.11 acceptance (client leg): the production TokenEndpoint is `POST /v1/auth/token` on the generated contract
 // client over the backend-only network layer. Expected behaviour from docs/api/rest.md "Product sign-in" and the
 // contract (TokenRequest / TokenResponse): authorization_code carries code, code_verifier and the exact
-// redirect_uri; refresh_token carries only the refresh token; every call has a fresh Idempotency-Key and no bearer
-// token; a refused grant rejects (so SessionTokens signs out) and a malformed answer is never accepted.
+// redirect_uri; refresh_token carries only the refresh token; the code exchange has a fresh Idempotency-Key, a refresh
+// the key its caller owns (P20.01), none a bearer token; a refused grant rejects (so SessionTokens signs out) and a malformed answer is never accepted.
 import { describe, expect, it } from 'vitest';
 import { authorizeSignInUrl } from '../src/generated/api';
 import { createTokenEndpoint, TokenResponseError } from '../src/session/tokenEndpoint';
@@ -69,12 +69,11 @@ describe('TokenEndpoint on the generated client', () => {
     expect(seen[0]?.headers.get('Authorization')).toBeNull();
   });
 
-  it('rotates with only the refresh token and a fresh key per call', async () => {
+  it('rotates with only the refresh token and the key of the caller (P20.01)', async () => {
     const { client, seen } = backend([{ status: 200, body: pair(2) }, { status: 200, body: pair(3) }]);
-    let n = 0;
-    const ep = createTokenEndpoint(client, () => `key-${++n}`);
-    expect((await ep.refresh('twr_1')).refresh_token).toBe('twr_2');
-    expect((await ep.refresh('twr_2')).refresh_token).toBe('twr_3');
+    const ep = createTokenEndpoint(client, () => 'not-this-one');
+    expect((await ep.refresh('twr_1', { idempotencyKey: 'key-1' })).refresh_token).toBe('twr_2');
+    expect((await ep.refresh('twr_2', { idempotencyKey: 'key-2' })).refresh_token).toBe('twr_3');
     expect(seen.map((s) => s.body)).toEqual([
       { grant_type: 'refresh_token', refresh_token: 'twr_1' },
       { grant_type: 'refresh_token', refresh_token: 'twr_2' },
@@ -93,12 +92,12 @@ describe('TokenEndpoint on the generated client', () => {
     ['no body shape at all', { status: 200, body: 'ok' }],
   ])('rejects %s', async (_l, reply) => {
     const { client } = backend([reply]);
-    await expect(createTokenEndpoint(client).refresh('twr_1')).rejects.toBeInstanceOf(Error);
+    await expect(createTokenEndpoint(client).refresh('twr_1', { idempotencyKey: 'key-1' })).rejects.toBeInstanceOf(Error);
   });
 
   it('reports a malformed answer as a contract mismatch', async () => {
     const { client } = backend([{ status: 200, body: { ...pair(1), token_type: 'MAC' } }]);
-    await expect(createTokenEndpoint(client).refresh('twr_1')).rejects.toBeInstanceOf(TokenResponseError);
+    await expect(createTokenEndpoint(client).refresh('twr_1', { idempotencyKey: 'key-1' })).rejects.toBeInstanceOf(TokenResponseError);
   });
 
   it('a refused refresh signs the session out', async () => {
