@@ -663,9 +663,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         self.state().writes.as_ref().map_or(0, Vec::len)
     }
 
-    /// Remembers a write the provider accepted, so that a page read before it does not undo it and a later action on
-    /// the same message compares against the written state (Mark read then Mark unread both reach the provider). Only
-    /// the same epoch's cache entry is touched. A message that left its folder stays known: the next delta reports it
+    /// Remembers a write the provider accepted, so that a page read before it does not undo it. Only the same epoch's
+    /// cache entry is touched. A message that left its folder stays known: the next delta reports it
     /// as vanished.
     fn note_write(&self, key: ImapKey, write: Write) {
         let mut st = self.state();
@@ -1185,7 +1184,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         self.check(command.target.account())?;
         let key = *self.imap_key(command.target.key())?;
         let folder = self.folder(key.folder)?;
-        let known = folder.known.get(&key.uid).copied();
+        // The desired state is always written: what the last sync read may be older than another client's change, and the
+        // user's work runs before the delta (P20 review r1). A repeated store changes nothing.
         let set_flag = |flag: SystemFlag, value: bool| {
             let name = folder.name.clone();
             async move {
@@ -1220,12 +1220,6 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         };
         match command.action {
             ProviderAction::SetSeen(v) => {
-                if known.is_some_and(|k| k.flags.seen == v) {
-                    return Ok(CommandOutcome {
-                        applied: false,
-                        new_key: None,
-                    });
-                }
                 set_flag(SystemFlag::Seen, v).await?;
                 self.note_write(key, Write::Seen(v));
                 Ok(CommandOutcome {
@@ -1234,12 +1228,6 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 })
             }
             ProviderAction::SetFlagged(v) => {
-                if known.is_some_and(|k| k.flags.flagged == v) {
-                    return Ok(CommandOutcome {
-                        applied: false,
-                        new_key: None,
-                    });
-                }
                 set_flag(SystemFlag::Flagged, v).await?;
                 self.note_write(key, Write::Flagged(v));
                 Ok(CommandOutcome {

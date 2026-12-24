@@ -508,7 +508,7 @@ impl ProviderCommand {
 /// Result of [`ProviderAdapter::apply`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CommandOutcome {
-    /// `false` when the message already was in the desired state (nothing changed).
+    /// `false` when the provider said the message already was in the desired state (nothing was written).
     pub applied: bool,
     /// The message's new key when the provider re-keyed it (IMAP move: new folder and UID).
     pub new_key: Option<ProviderKey>,

@@ -6,8 +6,9 @@
 //!   reaches the server before the listing ends, on the same connection, and the listing stays complete.
 //! * What the adapter changed since the listing is corrected in the pages not served yet: a message moved away is gone,
 //!   a flag is as written. Pages already served do not shift.
-//! * The known-message cache follows, so the opposite action afterwards still reaches the server.
+//! * The opposite action afterwards still reaches the server.
 //! * The same holds for a delta page that was read before the action.
+//! * A flag another client changed since the last sync is unknown here: the action writes the wanted state anyway.
 //! * While the folder listing fails, the stored special uses stand in for it.
 //! * A wait for a notice that is kept while user work runs leaves its connection usable: no second login, and a later
 //!   notice still arrives.
@@ -198,7 +199,7 @@ async fn user_work_runs_between_the_chunks_of_one_listing() {
     assert!(at("UID STORE 4 ") < last_flags, "{cmds:?}");
     assert_eq!(srv.accepted(), 1);
 
-    // The cache holds the written flag: the opposite is no "already so".
+    // The opposite action reaches the server too.
     act(&adapter, 4, ProviderAction::SetFlagged(false)).await;
     assert_eq!(
         commands(&srv).last().map(String::as_str),
@@ -272,6 +273,30 @@ async fn a_delta_page_read_before_the_action_does_not_undo_it() {
         })
         .collect();
     assert_eq!(changed, [(5, true, true)]);
+}
+
+/// The user's work runs before the delta, so what this adapter last read may be old (P20 review r1): another client
+/// marked the message unread and unflagged meanwhile, and the action must still reach the provider.
+#[tokio::test]
+async fn an_action_is_written_although_the_last_sync_showed_the_wanted_state() {
+    let cert = test_cert(&[HOST]);
+    let srv = start(script(vec![4]), &cert).await;
+    let adapter = adapter(&srv, &cert, 100).await;
+    let page = adapter.bootstrap(&account(), None).await.expect("snapshot");
+    assert!(page.messages[0].flags.seen && !page.messages[0].flags.flagged);
+    act(&adapter, 4, ProviderAction::SetSeen(true)).await;
+    act(&adapter, 4, ProviderAction::SetFlagged(false)).await;
+    let stores: Vec<String> = commands(&srv)
+        .into_iter()
+        .filter(|c| c.starts_with("UID STORE"))
+        .collect();
+    assert_eq!(
+        stores,
+        [
+            "UID STORE 4 +FLAGS.SILENT (\\Seen)",
+            "UID STORE 4 -FLAGS.SILENT (\\Flagged)"
+        ]
+    );
 }
 
 #[tokio::test]
