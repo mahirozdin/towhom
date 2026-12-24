@@ -19,8 +19,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync' | 'ai_unavailable' | 'consent_required' | 'insufficient_credits' | 'needs_permission' | 'owner_of_team';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 401 session_revoked (token endpoint only: the user ended this session, the client wipes its local data), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'session_revoked' | 'too_large' | 'waiting_for_sync' | 'ai_unavailable' | 'consent_required' | 'insufficient_credits' | 'needs_permission' | 'owner_of_team';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -1855,6 +1855,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   internal: 500,
   provider_unavailable: 503,
   step_up_required: 401,
+  session_revoked: 401,
   too_large: 413,
   waiting_for_sync: 409,
   ai_unavailable: 403,

@@ -110,6 +110,9 @@ pub enum SessionError {
     InvalidGrant,
     /// The code was already redeemed: the session it created is revoked. 400.
     CodeReused,
+    /// The user ended this session (sign-out, one session, one device or all) and the caller holds its newest
+    /// refresh token (P20.02, ADR-0029). 401 `session_revoked`: the client wipes its local store.
+    SessionRevoked,
     /// A rotated refresh token was presented again: the session is revoked. 401.
     RefreshReused,
     /// The redirect URI is not registered, the challenge is not S256, or the device is malformed. 400.
@@ -142,6 +145,7 @@ impl SessionError {
             | Self::IdentityMismatch
             | Self::UserInactive
             | Self::BootstrapRequired => (ApiErrorCode::Unauthorized, false),
+            Self::SessionRevoked => (ApiErrorCode::SessionRevoked, false),
             Self::Randomness | Self::Database(_) => (ApiErrorCode::Internal, true),
         };
         ApiError { code, retryable }
@@ -741,7 +745,9 @@ pub async fn refresh(
 /// pairs earlier answers carried stay valid until the client uses one (its first refresh kills the others); if
 /// one was already refreshed the duplicate is refused ([`SessionError::Unauthenticated`]) without revoking the
 /// session. A pair that a sibling's first use superseded is refused the same way once (and on a same-key retry of
-/// that request within the window); presented again it is reuse. Anything else is reuse.
+/// that request within the window); presented again it is reuse. Anything else is reuse. A session the user ended
+/// answers [`SessionError::SessionRevoked`] to its newest refresh token and to a same-key retry of that token's
+/// rotation within the window, also after expiry; reuse detection never does.
 pub async fn refresh_with_key(
     pool: &PgPool,
     policy: &SessionPolicy,
@@ -798,6 +804,7 @@ pub async fn refresh_with_key(
             tx.commit().await?;
             Err(SessionError::RefreshReused)
         }
+        ("revoked", ..) => Err(SessionError::SessionRevoked),
         // A superseded sibling's tolerated use is recorded, so the next one is reuse (P6.15).
         ("stale", ..) => {
             tx.commit().await?;

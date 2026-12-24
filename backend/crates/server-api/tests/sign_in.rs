@@ -809,6 +809,48 @@ async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
     assert_eq!(thief.status, 401);
     assert_eq!(me(b.access_token.clone()).await, 401);
 
+    // P20.02: a session the user ended answers its own refresh token `session_revoked` (401), not `unauthorized`.
+    let idp_url = start_login(&app).await;
+    let q = query(&idp_url);
+    idp.approve(
+        &idp_url,
+        "idp-code-u",
+        idp.id_token(&q["nonce"], "rita", &[]),
+    );
+    let cb = callback(&app, &idp_url, Some("idp-code-u"), Some(&idp.issuer), None).await;
+    let bq = query(&cb.location.expect("Location"));
+    let a = tokens(
+        &send(
+            &app,
+            code_grant(&bq["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    let ended = send(
+        &app,
+        wire::revoke_session_request("current", &fresh_key(), None, None),
+        Some(&a.access_token),
+    )
+    .await;
+    assert_eq!(ended.status, 200);
+    let refused = send(&app, refresh_grant(&a.refresh_token), None).await;
+    assert_eq!(
+        (refused.status, refused.error_code().as_str()),
+        (401, "session_revoked")
+    );
+    let resource = send(
+        &app,
+        wire::get_me_request(None, None),
+        Some(&a.access_token),
+    )
+    .await;
+    assert_eq!(
+        (resource.status, resource.error_code().as_str()),
+        (401, "unauthorized"),
+        "only the token endpoint tells"
+    );
+
     // No key text is stored, only its hash.
     let stored = f
         .count(

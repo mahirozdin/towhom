@@ -238,6 +238,7 @@ fn session_error(e: SessionError) -> ServiceError {
         SessionError::InvalidGrant | SessionError::CodeReused => {
             ServiceError::BadRequest("invalid grant")
         }
+        SessionError::SessionRevoked => ServiceError::SessionRevoked,
         SessionError::Unauthenticated
         | SessionError::RefreshReused
         | SessionError::StepUpRequired

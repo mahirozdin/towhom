@@ -2245,7 +2245,11 @@ paths:
         ended) is refused with 401 without revoking the session as well, and that refused request retried with the
         same Idempotency-Key within 300 s is refused with 401 again without revoking the session (a retry, not a
         second presentation). Another refresh with the superseded pair, under another key or after the window, is
-        reuse. The same grant under another key, or after the window, is reuse.
+        reuse. The same grant under another key, or after the window, is reuse. A session the user ended (sign-out,
+        one session, one device or all sessions) answers 401 session_revoked, but only to its newest refresh token
+        or to a retry of that token's rotation with the same Idempotency-Key within the window; this wins over
+        expiry. The client then deletes the session's local data. Every other refused refresh token (expired,
+        unknown, reused) is 401 unauthorized and the client keeps its local data.
       tags: [auth]
       security: []
       x-scope: public
@@ -5497,7 +5501,8 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 401 session_revoked (token
+        endpoint only: the user ended this session, the client wipes its local data), 404 not_found, 409
         waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
         limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve),
         403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or
@@ -5516,6 +5521,7 @@ components:
         - internal
         - provider_unavailable
         - step_up_required
+        - session_revoked
         - too_large
         - waiting_for_sync
         - ai_unavailable
@@ -5535,6 +5541,7 @@ components:
         internal: 500
         provider_unavailable: 503
         step_up_required: 401
+        session_revoked: 401
         too_large: 413
         waiting_for_sync: 409
         ai_unavailable: 403

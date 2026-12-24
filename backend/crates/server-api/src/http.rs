@@ -311,6 +311,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::Internal => wire::ErrorCode::Internal,
         ApiErrorCode::ProviderUnavailable => wire::ErrorCode::ProviderUnavailable,
         ApiErrorCode::StepUpRequired => wire::ErrorCode::StepUpRequired,
+        ApiErrorCode::SessionRevoked => wire::ErrorCode::SessionRevoked,
         ApiErrorCode::TooLarge => wire::ErrorCode::TooLarge,
         ApiErrorCode::WaitingForSync => wire::ErrorCode::WaitingForSync,
         ApiErrorCode::AiUnavailable => wire::ErrorCode::AiUnavailable,
