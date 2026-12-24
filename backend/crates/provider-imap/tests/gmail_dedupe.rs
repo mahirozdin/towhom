@@ -489,6 +489,27 @@ async fn a_draft_is_not_reported_under_another_key_while_drafts_refuses() {
 }
 
 #[tokio::test]
+async fn a_move_to_all_mail_takes_the_message_out_of_inbox() {
+    // P20 review r1: the row's key already names the All Mail copy, but the message is in INBOX too.
+    let mut e = Env::new(with(GM, &[INBOX, LABEL])).await;
+    e.snapshot().await;
+    let key = e.key_in(GM, ALL);
+    assert_eq!(e.act(&key, to(ALL)).await, Ok((true, None)));
+    assert_eq!(e.folders_of(GM), [LABEL, ALL]);
+    let changes = e.delta().await;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(upsert(&changes[0]).key, key);
+    assert_eq!(upsert(&changes[0]).locations, ids(&[ALL, LABEL]));
+    // Once more: it is where it should be. The undo brings it back.
+    assert_eq!(e.act(&key, to(ALL)).await, Ok((false, None)));
+    assert_eq!(e.act(&key, to(INBOX)).await, Ok((true, None)));
+    assert_eq!(e.folders_of(GM), [LABEL, INBOX, ALL]);
+    // Gone from the account: an error, never "done".
+    e.gmail().mails.clear();
+    assert_eq!(e.act(&key, to(ALL)).await, Err(ProviderErrorKind::NotFound));
+}
+
+#[tokio::test]
 async fn archive_and_its_undo_keep_the_key_before_and_after_a_sync() {
     let mut e = Env::new(with(GM, &[INBOX, LABEL])).await;
     e.snapshot().await;

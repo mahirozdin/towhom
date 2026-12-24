@@ -334,7 +334,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   that cannot be opened fails the run, snapshot or delta, as `transient`. Other servers: unchanged.
 - **Gmail actions from that key (P20.11):** the copy an action needs is found in the last sync, else by `UID SEARCH
   X-GM-MSGID`. Trash and Spam: `UID MOVE` of the INBOX copy, else of the `\All` one (Gmail removes the others). A label: `UID
-  MOVE` from INBOX, else `UID COPY` from `\All`; other labels stay. Without `MOVE` these are `unsupported`. The new key
+  MOVE` from INBOX, else `UID COPY` from `\All`; other labels stay. `\All`: `UID MOVE` from INBOX, also when the key is
+  already the `\All` copy. Without `MOVE` these are `unsupported`. The new key
   is the canonical one afterwards and is given only when it changed: the Trash copy, or after a return from Trash the
   `\All` copy, looked up because its UID is new. Not measured live: trashing a message that is only in `\All`, and moving
   one with a user label (P23.02). Tests: `tests/gmail_dedupe.rs`.

@@ -1750,7 +1750,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         .0
                 }
             };
-            if to != key.folder && self.gmail().await? {
+            // All Mail holds every message outside Trash and Spam: a key there does not say that INBOX has no copy.
+            let there = to == key.folder && folder.special != Some(SpecialUse::All);
+            if !there && self.gmail().await? {
                 return self.move_gmail(key, &folder, to).await;
             }
         }
@@ -1912,6 +1914,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     /// Move, delete and back to INBOX on Gmail (P20.11, ADR-0031), whatever copy `key` names. Out of Trash and Spam the
     /// message is moved. Trash and Spam get the INBOX copy, else the All Mail one, and Gmail removes the others. INBOX
     /// gets a copy from All Mail. Another label gets the INBOX copy, else a copy from All Mail: the other labels stay.
+    /// All Mail gets the INBOX copy, also when `key` already names the one there.
     /// With `\All` hidden from IMAP the copy `key` names stands in for the one in All Mail.
     ///
     /// Only `UID MOVE` takes a copy away: what `\Deleted` and `EXPUNGE` do depends on an account setting.
