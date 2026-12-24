@@ -128,6 +128,7 @@ export function signInErrorMessage(e: unknown): MessageKey {
   const p = signInProblem(e);
   switch (p) {
     case 'denied':
+    case 'not_confirmed':
     case 'expired':
     case 'rejected':
     case 'unreachable':

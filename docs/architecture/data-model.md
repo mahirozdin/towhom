@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-24 — P20.11
+> Last updated: 2026-12-24 — P20.15
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -251,7 +251,7 @@ Implemented by [`backend/migrations/20261209000003_remaining_schema.up.sql`](../
 
 ### Auth sessions
 
-Implemented by [`backend/migrations/20261209000004_auth_sessions.up.sql`](../../backend/migrations/20261209000004_auth_sessions.up.sql) (P5.07, [Product login implementation](../security/threat-model.md#product-login-implementation)): `auth_sessions` (user, device ID, platform, `authenticated_at` for step-up, absolute `expires_at`, `revoked_at` + reason), `auth_codes` (one-time code hash, PKCE challenge, exact redirect URI, redemption and the session it created) and `auth_tokens` (access and refresh token hashes with expiries, `rotated_at`).
+Implemented by [`backend/migrations/20261209000004_auth_sessions.up.sql`](../../backend/migrations/20261209000004_auth_sessions.up.sql) (P5.07, [Product login implementation](../security/threat-model.md#product-login-implementation)): `auth_sessions` (user, device ID, platform, `authenticated_at` for step-up — epoch 0 = the provider named no time, P20.15 —, absolute `expires_at`, `revoked_at` + reason), `auth_codes` (one-time code hash, PKCE challenge, exact redirect URI, redemption and the session it created) and `auth_tokens` (access and refresh token hashes with expiries, `rotated_at`).
 
 - **User-owned, not tenant-owned:** a user is global and one session serves every organization; the organization is checked per request by `tenancy::authz::authorize`. Forced RLS keys on `towhom.user_id` (policy `own_rows`), so the application sees and changes only the acting user's rows; no user bound → nothing.
 - **Resolver role:** lookups before the user is known (resolve an access token, redeem a code, rotate a refresh token, find a user by identity) are SECURITY DEFINER functions owned by the NOLOGIN role `towhom_auth_resolver` (policy `auth_resolver` on the three tables, `SELECT` on `users`); each matches one exact hash and never lists rows. `towhom_app` executes them, is not a member of the resolver role, and holds `SELECT, INSERT, UPDATE` on `auth_sessions` but only `SELECT, INSERT` on `auth_codes` / `auth_tokens`, so code and token state changes only through the functions. No `DELETE` grant: expired rows are pruned by a later retention job.

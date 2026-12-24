@@ -26,7 +26,7 @@ const RETRY_MAX_MS = 60 * 1000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 export const PENDING_KEY = 'towhom.pendingSignIn';
 
-export type SignInProblem = 'state_mismatch' | 'no_pending' | 'expired' | 'denied' | 'bad_callback' | 'rejected';
+export type SignInProblem = 'state_mismatch' | 'no_pending' | 'expired' | 'denied' | 'not_confirmed' | 'bad_callback' | 'rejected';
 
 export class SignInError extends Error {
   readonly problem: SignInProblem;
@@ -74,6 +74,8 @@ interface PendingSignIn {
   state: string;
   verifier: string;
   createdAt: number;
+  /** Started by "Sign in again" (`SignInDeps.again`). */
+  again?: boolean;
 }
 
 /** What the token endpoint returns (expiries in seconds from now). */
@@ -146,6 +148,7 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
     state,
     verifier,
     createdAt: (deps.now ?? Date.now)(),
+    ...(deps.again ? { again: true } : {}),
   };
   deps.pending.setItem(PENDING_KEY, JSON.stringify(pending));
   const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device, bootstrapCode: deps.bootstrapCode, again: deps.again });
@@ -225,7 +228,10 @@ export async function completeSignIn(
   if (!sameRedirect(url, pending.redirectUri)) throw new SignInError('bad_callback');
   const state = url.searchParams.get('state') ?? '';
   if (!sameSecret(state, pending.state)) throw new SignInError('state_mismatch');
-  if (url.searchParams.has('error')) throw new SignInError('denied');
+  if (url.searchParams.has('error')) {
+    // P20.15: the backend also refuses "Sign in again" when the provider does not say that the user just signed in.
+    throw new SignInError(pending.again && url.searchParams.get('error') === 'access_denied' ? 'not_confirmed' : 'denied');
+  }
   const code = url.searchParams.get('code');
   if (!code) throw new SignInError('bad_callback');
   try {

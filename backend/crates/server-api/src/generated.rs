@@ -1254,7 +1254,7 @@ pub struct DeviceSession {
     pub device_id: String,
     /// web, windows, macos, linux, ios or android, as reported at sign-in.
     pub platform: String,
-    /// Last identity-provider authentication (RFC 3339 UTC).
+    /// Last identity-provider authentication (RFC 3339 UTC); the creation time of the session when the provider named no authentication time (such a session never passes a step-up, P20.15).
     pub authenticated_at: String,
     /// Last token refresh of the session; absent before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]

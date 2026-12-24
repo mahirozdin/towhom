@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.14
+> Last updated: 2026-12-24 — P20.15
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -364,6 +364,8 @@ submission; the password is stored nowhere on the device. The mailbox then says 
 password too, the form is back. Without a recent sign-in the backend answers `step_up_required`: **Sign in again** saves the
 open composers and starts a sign-in that asks the identity provider to authenticate now (`prompt=login`) without ending the
 session, so local work stays, and returns to the form. When a composer cannot be saved it says so and stays on the page.
+When the backend refuses that sign-in (`access_denied`; P20.15: also when the provider names no sign-in time), the app says
+that the server did not confirm it and whom to tell; disconnect and account deletion say the same beside "sign in again".
 `degraded` says that ToWhom keeps trying. Locked by `apps/client/tests/app-connection-state.test.tsx`.
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`

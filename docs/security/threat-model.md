@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-24 — P20.13
+> Last updated: 2026-12-24 — P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -190,7 +190,9 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   API process (sticky routing with several replicas).
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
   sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject. Over HTTP
-  the user signs in again instead: `GET /v1/auth/authorize?prompt=login` asks for the same and refuses an older `auth_time`.
+  the user signs in again instead: `GET /v1/auth/authorize?prompt=login` asks for the same and refuses an older or a missing
+  `auth_time`. The issue time of an ID token never counts as an authentication: an ordinary sign-in without `auth_time`
+  opens a session whose authentication time is unknown (epoch 0), which passes no step-up (P20.15).
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
   revoked session's tokens fail at once. Another user's session is never visible (404). Only the holder of the
   session's newest refresh token learns that the user ended it (`401 session_revoked`, P20.02); an older or stolen

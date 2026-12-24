@@ -21,7 +21,7 @@ use domain::id::{MembershipId, OrganizationId, UserId, Uuid};
 use sqlx::Transaction;
 use sqlx::postgres::{PgPool, Postgres};
 
-use crate::oidc::VerifiedIdentity;
+use crate::oidc::{AUTH_TIME_UNKNOWN, VerifiedIdentity};
 use crate::pkce;
 use crate::secret::{RandomnessUnavailable, Secret, token_hash};
 
@@ -383,7 +383,7 @@ pub struct SessionContext {
     pub user: UserId,
     /// The device ID.
     pub device_id: String,
-    /// Last identity-provider authentication (Unix seconds).
+    /// Last identity-provider authentication (Unix seconds); [`AUTH_TIME_UNKNOWN`] when the provider named no time.
     pub authenticated_at: i64,
 }
 
@@ -396,7 +396,7 @@ pub struct SessionInfo {
     pub device_id: String,
     /// Platform.
     pub platform: String,
-    /// Last identity-provider authentication (Unix seconds).
+    /// Last identity-provider authentication (Unix seconds); the session's creation when the provider named no time.
     pub authenticated_at: i64,
     /// Last refresh (Unix seconds).
     pub last_used_at: Option<i64>,
@@ -872,7 +872,9 @@ pub async fn list_sessions(
 ) -> Result<Vec<SessionInfo>, SessionError> {
     let mut tx = user_scoped(pool, user).await?;
     let rows: Vec<(String, String, String, f64, Option<f64>, f64)> = sqlx::query_as(
-        "SELECT id::text, device_id, platform, extract(epoch FROM authenticated_at)::float8,
+        "SELECT id::text, device_id, platform,
+                extract(epoch FROM CASE WHEN authenticated_at = to_timestamp($3) THEN created_at
+                                        ELSE authenticated_at END)::float8,
                 extract(epoch FROM last_used_at)::float8, extract(epoch FROM expires_at)::float8
            FROM auth_sessions
           WHERE user_id = $1::uuid AND revoked_at IS NULL AND expires_at > to_timestamp($2)
@@ -880,6 +882,7 @@ pub async fn list_sessions(
     )
     .bind(user.to_string())
     .bind(now as f64)
+    .bind(AUTH_TIME_UNKNOWN as f64)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

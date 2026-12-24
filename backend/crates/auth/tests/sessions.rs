@@ -224,6 +224,7 @@ async fn sessions() {
     refresh_and_redemption_retry_share_one_lock_order(&mut ctx).await;
     session_lifetime_caps_refresh(&mut ctx).await;
     step_up(&mut ctx).await;
+    an_unknown_authentication_time_is_never_recent(&mut ctx).await;
     revocation(&mut ctx).await;
     a_session_the_user_ended_answers_revoked(&mut ctx).await;
     inactive_users_lose_access(&mut ctx).await;
@@ -896,6 +897,37 @@ async fn session_lifetime_caps_refresh(ctx: &mut Ctx) {
         SessionError::Unauthenticated
     );
     ctx.policy = SessionPolicy::default();
+}
+
+/// P20.15: a session whose provider named no authentication time (0) works, never passes step-up, and is listed with
+/// its creation time, never 1970; a step-up that names one makes it recent again.
+async fn an_unknown_authentication_time_is_never_recent(ctx: &mut Ctx) {
+    let c = client("tablet", LOOPBACK);
+    let (user, code) = ctx.code(&identity("olga", 0), &c, NOW).await;
+    let pair = ctx
+        .redeem(&code, LOOPBACK, &c.verifier, NOW + 5)
+        .await
+        .expect("signed in");
+    let auth = ctx.auth(&pair, NOW + 6).await.expect("auth");
+    assert_eq!(
+        session::require_recent_auth(&auth, &ctx.policy, NOW + 6).unwrap_err(),
+        SessionError::StepUpRequired
+    );
+    let listed = session::list_sessions(&ctx.app, user, NOW + 6)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].authenticated_at, NOW + 5);
+
+    session::complete_step_up(&ctx.app, &auth, &identity("olga", NOW + 7))
+        .await
+        .expect("step-up");
+    let auth = ctx.auth(&pair, NOW + 8).await.expect("auth");
+    assert!(session::require_recent_auth(&auth, &ctx.policy, NOW + 8).is_ok());
+    let listed = session::list_sessions(&ctx.app, user, NOW + 8)
+        .await
+        .expect("list");
+    assert_eq!(listed[0].authenticated_at, NOW + 7);
 }
 
 async fn step_up(ctx: &mut Ctx) {

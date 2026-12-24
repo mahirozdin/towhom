@@ -282,6 +282,7 @@ describe('Your data', () => {
     await v.click('input[name="delete-understood"]');
     await v.click('[data-action="data-delete-confirm"]');
     expect(v.q('[data-deletion="step_up"]')?.textContent).toBe(t('settings.data.delete.problem.step_up'));
+    expect(v.q('[data-deletion="step_up"]')?.textContent).toContain('did not confirm a recent sign-in'); // P20.15
     expect(onDeleted).not.toHaveBeenCalled();
     // The member can try again after signing in.
     expect(v.q('[data-action="data-delete"]')).not.toBeNull();

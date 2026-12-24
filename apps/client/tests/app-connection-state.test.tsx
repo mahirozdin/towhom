@@ -222,6 +222,29 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     expect(later.has(FORM)).toBe(false);
   });
 
+  it.each([
+    ['access_denied', 'did not confirm that you signed in just now'],
+    ['server_error', 'Sign-in was cancelled or refused'],
+  ])('"Sign in again" that the server refuses (%s) says why, and keeps the session and the way back (P20.15)', async (error, words) => {
+    const { s, tab, backend } = await start();
+    await change(tab, s, 'auth_required');
+    await tab.click('Reconnect');
+    s.refuse = () => refusal(401, 'step_up_required');
+    await tab.type(FIELD, 'good-ffff');
+    await tab.submit(FORM);
+    await settle();
+    await tab.click('Sign in again');
+    await settle();
+    const state = new URL(tab.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await tab.unmount();
+
+    const back = await device.open(backend, { path: `/auth/callback?error=${error}&state=${encodeURIComponent(state)}` });
+    await settle();
+    expect(back.text(), 'still signed in').toContain(SUBJECT);
+    expect(back.el.querySelector('[data-signin-notice]')?.textContent).toContain(words);
+    expect(back.log).not.toContain('wipe');
+  });
+
   it('"Sign in again" does not leave the page while the open draft cannot be saved', async () => {
     const { s, tab } = await start();
     await change(tab, s, 'auth_required');

@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-24 — P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-24 — P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -132,6 +132,17 @@ before start: an unknown `TOWHOM_*` name (typo), a malformed value, a partial si
 or empty secret file exits 2 with one line per problem, naming the variable or file, never its value. The boot test
 runs it first. Test: `infra/scripts/test_config_schema.py` (schema ↔ compose ↔ `init-secrets.sh` stay in step).
 
+### What the identity provider must send
+
+Product sign-in needs an OpenID Connect provider. Its ID tokens must carry the **`auth_time`** claim, and it must ask the
+user to authenticate again when the request has `prompt=login&max_age=0`. OpenID Connect makes the claim mandatory only for
+requests with `max_age`, so ordinary sign-ins often lack it: turn it on for the client if the provider has such a setting.
+
+ToWhom never takes another time in its place (P20.15). Without `auth_time` an ordinary sign-in works, but replacing a mailbox
+password, disconnecting a mailbox and requesting account deletion stay refused (`401 step_up_required`), and "Sign in again"
+returns with `error=access_denied`. No setting turns this off. To check a provider, decode an ID token of an ordinary sign-in
+and of one with `max_age=0`, and look for `auth_time`. Test: `backend/crates/server-api/tests/sign_in.rs`.
+
 ### Admin bootstrap code
 
 Owner decision KR42 (P16.10): a fresh instance is claimed by its operator before anyone else can sign in. On a
@@ -231,7 +242,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client, `https://<web client>/mcp/consent` (no fragment; the web server answers that path with the app like every other route, P14.19); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
 | `TOWHOM_TRUSTED_PROXIES` | With `TOWHOM_MCP_CONSENT_URL`: the reverse proxies in front of the API, as addresses or CIDR blocks (spaces or commas), whose right-most `X-Forwarded-For` entry is the source of `/oauth/authorize` for its per-source cap; unset → loopback only. Any other peer, a private-network one included, is its own source, so list the proxy's address or network (for a container proxy, its Docker network) (P14 review r1) |
 | `TOWHOM_MCP_TOKEN_FILE`, `TOWHOM_MCP_TOKEN` | `towhom-api mcp-stdio` only (local stdio bridge, P14.12): the `mcp` agent token, as a secret file (preferred) or value, exactly one; the command needs the same database variables as the API process |
-| `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
+| `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`); it [must send `auth_time`](#what-the-identity-provider-must-send). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
 | `TOWHOM_OIDC_REDIRECT_URI` | The backend's exact registered callback, `https://<api>/v1/auth/callback` |

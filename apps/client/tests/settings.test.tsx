@@ -247,6 +247,7 @@ describe('Mailboxes and disconnect', () => {
 
   it.each([
     ['step_up_required', 401, 'sign in again'],
+    ['step_up_required', 401, 'did not confirm a recent sign-in'], // P20.15: why it can come back after a sign-in
     ['scope_required', 403, 'do not have permission'],
     ['internal', 500, 'Nothing changed'],
   ] as const)('%s keeps the mailbox and says why', async (code, status, words) => {

@@ -461,7 +461,7 @@ export interface DeviceSession {
   device_id: string;
   /** web, windows, macos, linux, ios or android, as reported at sign-in. */
   platform: string;
-  /** Last identity-provider authentication (RFC 3339 UTC). */
+  /** Last identity-provider authentication (RFC 3339 UTC); the creation time of the session when the provider named no authentication time (such a session never passes a step-up, P20.15). */
   authenticated_at: string;
   /** Last token refresh of the session; absent before the first. */
   last_used_at?: string;
@@ -2829,7 +2829,7 @@ export interface AuthorizeSignInOptions {
   platform: string;
   /** P16.10. The one-time admin bootstrap code of a fresh self-hosted instance (printed once by towhom-migrate). While the instance is unclaimed every sign-in without the right code ends at the client's redirect URI with error=access_denied and creates nothing; the first sign-in that presents it becomes the instance admin. Ignored once the instance is claimed. Never logged or stored; only its SHA-256 is kept until the claim. */
   bootstrapCode?: string;
-  /** P20.13. `login` when the user signs in again for an action that needs a recent authentication (`step_up_required`): the identity provider is asked to authenticate the user now (`prompt=login`, `max_age=0`) instead of reusing its open session. An answer that names an older authentication ends at the client's redirect URI with error=access_denied and creates nothing. Any other value is refused with 400. */
+  /** P20.13. `login` when the user signs in again for an action that needs a recent authentication (`step_up_required`): the identity provider is asked to authenticate the user now (`prompt=login`, `max_age=0`) instead of reusing its open session. An answer that names an older authentication, or no authentication time (no `auth_time`, P20.15), ends at the client's redirect URI with error=access_denied and creates nothing. Any other value is refused with 400. */
   prompt?: string;
 }
 

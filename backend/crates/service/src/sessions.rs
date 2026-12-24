@@ -32,7 +32,7 @@ pub struct SessionView {
     pub device_id: String,
     /// The platform the device reported at sign-in.
     pub platform: String,
-    /// Last identity-provider authentication (Unix seconds).
+    /// Last identity-provider authentication (Unix seconds); the session's creation when the provider named no time.
     pub authenticated_at_s: i64,
     /// Last token refresh (Unix seconds); `None` before the first.
     pub last_used_at_s: Option<i64>,

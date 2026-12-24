@@ -5343,8 +5343,9 @@ components:
       description: >-
         P20.13. `login` when the user signs in again for an action that needs a recent authentication
         (`step_up_required`): the identity provider is asked to authenticate the user now (`prompt=login`,
-        `max_age=0`) instead of reusing its open session. An answer that names an older authentication ends at the
-        client's redirect URI with error=access_denied and creates nothing. Any other value is refused with 400.
+        `max_age=0`) instead of reusing its open session. An answer that names an older authentication, or no
+        authentication time (no `auth_time`, P20.15), ends at the client's redirect URI with error=access_denied and
+        creates nothing. Any other value is refused with 400.
       schema:
         type: string
         maxLength: 16
@@ -6540,7 +6541,9 @@ components:
         authenticated_at:
           type: string
           format: date-time
-          description: Last identity-provider authentication (RFC 3339 UTC).
+          description: >-
+            Last identity-provider authentication (RFC 3339 UTC); the creation time of the session when the provider
+            named no authentication time (such a session never passes a step-up, P20.15).
         last_used_at:
           type: string
           format: date-time
