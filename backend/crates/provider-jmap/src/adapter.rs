@@ -69,6 +69,8 @@ struct State {
     /// `Mailbox` id → (ToWhom folder, role).
     folders: BTreeMap<String, (FolderId, Option<String>)>,
     roles: BTreeMap<String, String>,
+    /// The mailboxes of the last list, with their roles.
+    listed: BTreeMap<String, Option<String>>,
 }
 
 /// One JMAP account.
@@ -268,6 +270,7 @@ impl<R: Resolve> JmapAdapter<R> {
         self.check(account)?;
         let (_, boxes) = self.client.mailboxes().await?;
         let mut roles = BTreeMap::new();
+        let mut listed = BTreeMap::new();
         let mut out = Vec::new();
         for m in boxes {
             let Ok(id) = OpaqueId::new(m.id.clone()) else {
@@ -277,13 +280,23 @@ impl<R: Resolve> JmapAdapter<R> {
             if let Some(r) = &role {
                 roles.entry(r.clone()).or_insert_with(|| m.id.clone());
             }
+            listed.insert(m.id.clone(), role.clone());
             out.push(ListedMailbox {
                 id,
                 name: m.name,
                 role,
             });
         }
-        self.state().roles = roles;
+        // A mailbox missing from one of two lists in a row keeps its role (P20.12).
+        let mut st = self.state();
+        for (id, role) in std::mem::take(&mut st.listed) {
+            if let Some(role) = role.filter(|_| !listed.contains_key(&id)) {
+                roles.entry(role).or_insert(id);
+            }
+        }
+        st.listed = listed;
+        st.roles = roles;
+        drop(st);
         Ok(out)
     }
 
@@ -474,11 +487,13 @@ impl<R: Resolve> JmapAdapter<R> {
                 messages,
                 next_page: Some(text_cursor("jmapsnap1", &[&hex(&state), &hex(last)])?),
                 delta_cursor: None,
+                unreadable: Vec::new(),
             }),
             _ => Ok(SnapshotPage {
                 messages,
                 next_page: None,
                 delta_cursor: Some(text_cursor("jmap1", &[&hex(&state)])?),
+                unreadable: Vec::new(),
             }),
         }
     }
@@ -516,6 +531,7 @@ impl<R: Resolve> JmapAdapter<R> {
             changes: out,
             cursor: text_cursor("jmap1", &[&hex(&changes.new_state)])?,
             more: changes.has_more,
+            unreadable: Vec::new(),
         })
     }
 

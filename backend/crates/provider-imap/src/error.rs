@@ -55,6 +55,9 @@ pub enum ImapError {
     Throttled,
     /// The mailbox does not exist (`[NONEXISTENT]`), or the message an action names is in none it may use.
     NoSuchMailbox,
+    /// The server refused to open one mailbox without saying that it does not exist (P20.12). Only that mailbox is
+    /// affected: the connection stays, and nothing is known about what the mailbox holds.
+    MailboxUnavailable,
     /// A command got `NO` for another reason.
     CommandRefused,
     /// A command got `BAD` (a client bug or a server that does not speak the extension).
@@ -94,6 +97,7 @@ impl ImapError {
             Self::PermissionDenied => "imap_permission_denied",
             Self::Throttled => "imap_throttled",
             Self::NoSuchMailbox => "imap_no_such_mailbox",
+            Self::MailboxUnavailable => "imap_mailbox_unavailable",
             Self::CommandRefused => "imap_command_refused",
             Self::CommandRejected => "imap_command_rejected",
             Self::Unsupported => "imap_unsupported",
@@ -124,6 +128,7 @@ impl ImapError {
             Self::ConnectionClosed
             | Self::Io
             | Self::Timeout
+            | Self::MailboxUnavailable
             | Self::Protocol
             | Self::ResponseTooLarge => ProviderErrorKind::Transient,
             Self::NotImap4 | Self::Unsupported => ProviderErrorKind::Unsupported,

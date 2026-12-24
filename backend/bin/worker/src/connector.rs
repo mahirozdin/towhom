@@ -11,7 +11,7 @@
 //! The IMAP and JMAP adapters ([`crate::adapters`]) and the production connector ([`crate::production`]) came with
 //! P8.22; tests use a fake.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
@@ -59,6 +59,35 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     fn preset_key(&self) -> &'static str {
         "other"
     }
+}
+
+/// The provider's mailboxes for an account whose stored folders are `known` (P20.12). When one of them is missing, the
+/// list is asked for a second time at once and both are taken together, the second one first, so only a folder missing
+/// from both is missing in the result. Two empty lists for an account that has folders are a temporary error.
+pub async fn list_confirmed<A: MailboxAdapter>(
+    adapter: &A,
+    account: &AccountRef,
+    known: &FolderMap,
+) -> Result<Vec<RemoteFolder>, ProviderError> {
+    let first = MailboxAdapter::list_folders(adapter, account).await?;
+    let listed: HashSet<&str> = first.iter().map(|f| f.provider_id.as_str()).collect();
+    if known.iter().all(|(id, _)| listed.contains(id)) {
+        return Ok(first);
+    }
+    let mut both = MailboxAdapter::list_folders(adapter, account).await?;
+    let again: HashSet<String> = both
+        .iter()
+        .map(|f| f.provider_id.as_str().to_owned())
+        .collect();
+    both.extend(
+        first
+            .into_iter()
+            .filter(|f| !again.contains(f.provider_id.as_str())),
+    );
+    if both.is_empty() {
+        return Err(ProviderError::new(ProviderErrorKind::Transient));
+    }
+    Ok(both)
 }
 
 /// Why an account could not be opened.

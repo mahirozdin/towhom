@@ -241,6 +241,7 @@ where
                 &self.account,
                 self.stored.as_ref(),
                 &page.messages,
+                &page.unreadable,
                 &next,
                 sweep,
             )
@@ -295,7 +296,13 @@ where
         };
         let applied = self
             .store
-            .commit_changes(&self.account, self.stored.as_ref(), &page.changes, &next)
+            .commit_changes(
+                &self.account,
+                self.stored.as_ref(),
+                &page.changes,
+                &page.unreadable,
+                &next,
+            )
             .await?;
         self.stored = Some(next.clone());
         self.current = next;

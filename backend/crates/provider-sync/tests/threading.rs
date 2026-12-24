@@ -133,7 +133,13 @@ impl Driver {
             messages.iter().cloned().map(RemoteChange::Upsert).collect();
         let applied = self
             .store
-            .commit_changes(&self.account, self.checkpoint.as_ref(), &changes, &next)
+            .commit_changes(
+                &self.account,
+                self.checkpoint.as_ref(),
+                &changes,
+                &[],
+                &next,
+            )
             .await
             .expect("commit");
         self.checkpoint = Some(next);

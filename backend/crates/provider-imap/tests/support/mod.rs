@@ -133,6 +133,9 @@ pub struct Script {
     pub replies: Vec<(String, String, String)>,
     /// Replies that take precedence from the second connection on (state after a reconnect).
     pub later_replies: Vec<(String, String, String)>,
+    /// Each answers one command with its prefix, before everything else and on any connection; the first match goes
+    /// first. A test may add more while the server runs.
+    pub once: Arc<Mutex<Vec<(String, String, String)>>>,
     /// IDLE behaviour per connection (index = connection number from 0; the last entry repeats).
     pub idle: Vec<IdleMode>,
     /// Answers `EXAMINE`, `UID SEARCH UID` and `UID FETCH` from this folder (before `replies`).
@@ -351,6 +354,7 @@ impl Script {
             xoauth2_challenge: Some(r#"{"status":"401","schemes":"bearer","scope":"imap"}"#.into()),
             replies: Vec::new(),
             later_replies: Vec::new(),
+            once: Arc::default(),
             idle: vec![IdleMode::Silent],
             folder: None,
             gmail: None,
@@ -382,6 +386,25 @@ impl Script {
         self.replies
             .push((prefix.to_ascii_uppercase(), untagged.into(), tagged.into()));
         self
+    }
+
+    /// The next command with this prefix gets this answer, the one after it the usual one.
+    pub fn once(self, prefix: &str, untagged: &str, tagged: &str) -> Self {
+        self.once.lock().unwrap().push((
+            prefix.to_ascii_uppercase(),
+            untagged.into(),
+            tagged.into(),
+        ));
+        self
+    }
+
+    fn take_once(&self, upper: &str) -> Option<(String, String)> {
+        let mut once = self.once.lock().unwrap();
+        let i = once
+            .iter()
+            .position(|(p, ..)| upper.starts_with(p.as_str()))?;
+        let (_, untagged, tagged) = once.remove(i);
+        Some((untagged, tagged))
     }
 
     pub fn later(mut self, prefix: &str, untagged: &str, tagged: &str) -> Self {
@@ -543,7 +566,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         log.lock().unwrap().push((tls, line.clone()));
         let (tag, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let upper = rest.to_ascii_uppercase();
-        let out = if upper == "CAPABILITY" {
+        let out = if let Some((untagged, tagged)) = script.take_once(&upper) {
+            format!("{untagged}{tag} {tagged}\r\n")
+        } else if upper == "CAPABILITY" {
             let caps = if !tls {
                 &script.caps_plain
             } else if authed {

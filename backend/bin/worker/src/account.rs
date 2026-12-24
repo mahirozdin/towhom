@@ -42,7 +42,7 @@ use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 
 use crate::WorkerError;
 use crate::actions::{ActionResult, ActionRun, MovedRows, run_action};
-use crate::connector::MailboxAdapter;
+use crate::connector::{MailboxAdapter, list_confirmed};
 use crate::decide::{ClassifyPass, Decisions, RescorePass};
 use crate::jobs::{
     BACKFILL_JOB, complete_job, fence, open_backfill, seal_backfill, tenant_tx, yield_job,
@@ -158,6 +158,7 @@ impl SyncStore for Recording<'_> {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         messages: &[RemoteMessage],
+        unreadable: &[FolderId],
         next: &Checkpoint,
         sweep: bool,
     ) -> Result<Applied, StoreError> {
@@ -169,7 +170,7 @@ impl SyncStore for Recording<'_> {
             .collect();
         let applied = self
             .inner
-            .commit_snapshot_page(account, expected, &messages, next, sweep)
+            .commit_snapshot_page(account, expected, &messages, unreadable, next, sweep)
             .await?;
         drop(gone);
         self.vitals.tick();
@@ -181,6 +182,7 @@ impl SyncStore for Recording<'_> {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         changes: &[RemoteChange],
+        unreadable: &[FolderId],
         next: &Checkpoint,
     ) -> Result<Applied, StoreError> {
         let mut gone = self.moved_away.lock().await;
@@ -191,7 +193,7 @@ impl SyncStore for Recording<'_> {
             .collect();
         let applied = self
             .inner
-            .commit_changes(account, expected, &changes, next)
+            .commit_changes(account, expected, &changes, unreadable, next)
             .await?;
         if next.caught_up() {
             // Every later page is read after those moves.
@@ -421,10 +423,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.run_user_work(None, &mut CycleReport::default()).await
     }
 
-    /// Mailbox enumeration → folder map → adapter.
+    /// Mailbox enumeration → folder map → adapter. Only a folder missing from two lists in a row is deleted (P20.12,
+    /// [`list_confirmed`]).
     pub async fn sync_folders(&self) -> Result<(), WorkerError> {
         let account = self.account();
-        let remote = self.adapter.list_folders(&account).await?;
+        let known = self.store.folder_map(&account).await?;
+        let remote = list_confirmed(&self.adapter, &account, &known).await?;
         let (map, _) = self.store.sync_folders(&account, &remote).await?;
         self.adapter.use_folder_map(&map);
         self.mapped.store(true, Ordering::SeqCst);

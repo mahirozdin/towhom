@@ -22,6 +22,9 @@
 //!   account cursor names this adapter instance and its generation, so a cursor of another process, of an older
 //!   generation (a page the store did not commit) or a UIDVALIDITY change is `cursor_invalid`, and the sync
 //!   layer takes a controlled snapshot (the worker also takes one whenever it takes the account).
+//! * **A folder that refuses to open** (P20.12) is unreadable, not empty, while the server still lists it: the page names
+//!   it, what is known of it stays, and the next run reads it (after a snapshot as a whole). The other folders go on. The
+//!   run fails as `transient` when that folder is Gmail's `\All` or no folder could be read.
 //! * **Actions:** desired-state flags, move (`UID MOVE` or copy + safe delete), archive per [`archive_target`],
 //!   trash; label membership is `unsupported` here. On Gmail (ADR-0031) archive moves the message's INBOX copy
 //!   whatever copy the key names, and back to INBOX is a copy from `\All` (a move only from Trash and Spam).
@@ -60,7 +63,10 @@ use crate::delta::{
 };
 use crate::error::ImapError;
 use crate::fetch::RawSection;
-use crate::gmail::{GmailCopy, Known, KnownCopies, copies, holds_alone, label, rank, read_turn};
+use crate::gmail::{
+    GmailCopy, Known, KnownCopies, copies, draft_out_of_sight, holds_alone, label, outdated, rank,
+    read_turn,
+};
 use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
 use crate::mutate::{ArchiveTarget, DeleteOutcome, MoveOutcome, SystemFlag, archive_target};
 use crate::search::SearchQuery;
@@ -135,6 +141,12 @@ pub(crate) struct Folder {
     pub(crate) special: Option<SpecialUse>,
     pub(crate) cursor: Option<FolderCursor>,
     pub(crate) known: KnownCopies,
+    /// The last snapshot could not read this folder (P20.12), so the store may lack what `known` holds: the next run
+    /// that reads it reports every message.
+    pub(crate) behind: bool,
+    /// Copies in `known` that this adapter took away after the folder was read. They count as there no more when the
+    /// folder then refuses to open (P20.12).
+    pub(crate) left: BTreeSet<NonZeroU32>,
 }
 
 impl Folder {
@@ -170,7 +182,9 @@ impl Folder {
 
 #[derive(Debug, Default)]
 struct State {
+    /// The last list, and the one before it: a mailbox missing from one of them keeps its special use (P20.12).
     mailboxes: Vec<Mailbox>,
+    mailboxes_before: Vec<Mailbox>,
     folders: BTreeMap<FolderId, Folder>,
     /// Bumped with every snapshot and committed change page; the account cursor names it.
     generation: u64,
@@ -230,6 +244,8 @@ fn is_at(key: &ProviderKey, at: &ImapKey) -> bool {
 struct Snapshot {
     id: u64,
     messages: Vec<RemoteMessage>,
+    /// Folders that refused to open for it.
+    unreadable: Vec<FolderId>,
     /// Listed messages that left their folder since; left out when their page is served. They keep their place in
     /// `messages`, because a page token is an offset.
     gone: BTreeSet<(FolderId, NonZeroU32, NonZeroU32)>,
@@ -313,6 +329,23 @@ fn broken(e: &ImapError) -> bool {
             | ImapError::ResponseTooLarge
             | ImapError::TlsHandshake
     )
+}
+
+/// Tells a server that refuses to open one mailbox (the inner error) from a failure of the connection or the account.
+fn opened<T>(r: Result<T, ImapError>) -> Result<Result<T, ImapError>, ImapError> {
+    match r {
+        Err(e @ (ImapError::MailboxUnavailable | ImapError::PermissionDenied)) => Ok(Err(e)),
+        r => r.map(Ok),
+    }
+}
+
+/// The folders one run could not open (P20.12).
+#[derive(Default)]
+struct Refused {
+    folders: BTreeSet<FolderId>,
+    first: Option<ImapError>,
+    /// The mailboxes as the server lists them now, asked at the first refusal.
+    listed: Option<Vec<Mailbox>>,
 }
 
 /// A process-unique instance number (time and address mixed), so a cursor of another process never matches.
@@ -621,9 +654,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     ) -> Result<Vec<(OpaqueId, String, Option<SpecialUse>, Option<NonZeroU32>)>, ProviderError>
     {
         self.check(account)?;
-        let boxes = self
-            .with_session(async |s| s.list_mailboxes().await)
-            .await?;
+        let boxes = self.mailboxes().await?;
         let mut out = Vec::new();
         for m in boxes.iter().filter(|m| m.selectable()) {
             let Ok(name) = std::str::from_utf8(m.name().as_bytes()) else {
@@ -634,14 +665,60 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             };
             out.push((id, m.display_name(), m.special_use(), None));
         }
-        self.state().mailboxes = boxes;
+        let mut st = self.state();
+        st.mailboxes_before = std::mem::replace(&mut st.mailboxes, boxes);
+        drop(st);
         Ok(out)
+    }
+
+    /// What the server lists. An answer without INBOX, whose name is reserved (RFC 3501 §5.1), is not the whole list
+    /// (P20.12): a temporary error.
+    async fn mailboxes(&self) -> Result<Vec<Mailbox>, ProviderError> {
+        let boxes = self
+            .with_session(async |s| s.list_mailboxes().await)
+            .await?;
+        if boxes.iter().any(|m| m.name().is_inbox()) {
+            Ok(boxes)
+        } else {
+            Err(err(ProviderErrorKind::Transient))
+        }
+    }
+
+    /// The server refused to open `folder` (P20.12): `true` and noted when it still lists the folder, `false` when the
+    /// folder is gone. `Err` when the folder is Gmail's `\All`: without it every key would change (ADR-0031), so the run
+    /// is tried again as a whole.
+    async fn refused(
+        &self,
+        run: &mut Refused,
+        (id, folder): (FolderId, &Folder),
+        gmail: bool,
+        e: ImapError,
+    ) -> Result<bool, ProviderError> {
+        if gmail && folder.special == Some(SpecialUse::All) {
+            return Err(err(ProviderErrorKind::Transient));
+        }
+        let listed = match &mut run.listed {
+            Some(l) => l,
+            none => none.insert(self.mailboxes().await?),
+        };
+        let there = listed
+            .iter()
+            .any(|m| m.selectable() && *m.name() == folder.name);
+        if there {
+            run.folders.insert(id);
+            run.first.get_or_insert(e);
+        }
+        Ok(there)
     }
 
     /// The folder map after enumeration: provider mailbox name → ToWhom folder. A changed map invalidates the
     /// in-memory delta state (the next delta is a controlled snapshot).
     pub fn use_folder_map<'a>(&self, map: impl IntoIterator<Item = (&'a str, FolderId)>) {
-        let mailboxes = self.state().mailboxes.clone();
+        let mailboxes: Vec<Mailbox> = {
+            let st = self.state();
+            let both = st.mailboxes.iter().chain(&st.mailboxes_before);
+            both.cloned().collect()
+        };
         self.set_folders(map.into_iter().map(|(name, folder)| {
             let special = mailboxes
                 .iter()
@@ -675,6 +752,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     special,
                     cursor: previous.and_then(|f| f.cursor),
                     known: previous.map(|f| f.known.clone()).unwrap_or_default(),
+                    behind: previous.is_some_and(|f| f.behind),
+                    left: previous.map(|f| f.left.clone()).unwrap_or_default(),
                     name,
                 },
             );
@@ -793,6 +872,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
         for (id, folder) in &mut st.folders {
             folder.note(*id, &key, write);
+            if let Some(uid) = folder.lost(*id, &key, write) {
+                folder.left.insert(uid);
+            }
         }
     }
 
@@ -816,14 +898,18 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(out)
     }
 
-    /// Every message of `mailbox`, one command group per turn on the connection (P20.06).
+    /// Every message of `mailbox`, one command group per turn on the connection (P20.06). The inner error: see [`opened`].
     async fn list_folder(
         &self,
         mailbox: &MailboxName,
-    ) -> Result<(FolderCursor, KnownCopies), ProviderError> {
-        let (cursor, uids) = self
-            .with_session(async |s| s.begin_listing(mailbox).await)
-            .await?;
+    ) -> Result<Result<(FolderCursor, KnownCopies), ImapError>, ProviderError> {
+        let (cursor, uids) = match self
+            .with_session(async |s| opened(s.begin_listing(mailbox).await))
+            .await?
+        {
+            Ok(begun) => begun,
+            Err(e) => return Ok(Err(e)),
+        };
         let epoch = cursor.uidvalidity;
         let mut flags = BTreeMap::new();
         for chunk in uids.fetch_chunks() {
@@ -869,7 +955,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 );
             }
         }
-        Ok((cursor, known))
+        Ok(Ok((cursor, known)))
     }
 
     /// The mapped folders in the order one run reads them (on Gmail see [`read_turn`]).
@@ -924,11 +1010,31 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let mut before: BTreeMap<FolderId, usize> = BTreeMap::new();
         let mut listed: BTreeMap<FolderId, Folder> = BTreeMap::new();
         let mut messages: Vec<RemoteMessage> = Vec::new();
+        let mut refused = Refused::default();
         self.record_writes();
         for (id, folder) in self.folders_to_read(gmail) {
             let writes = self.writes_so_far();
             let (cursor, known) = match self.list_folder(&folder.name).await {
-                Ok(l) => l,
+                Ok(Ok(l)) => l,
+                Ok(Err(e)) => {
+                    if self.refused(&mut refused, (id, &folder), gmail, e).await? {
+                        // What was known stays, or a deletion would be missed; the epoch stays with it.
+                        let unread = Folder {
+                            cursor: folder.cursor.map(|c| FolderCursor {
+                                highest_modseq: None,
+                                uidnext: None,
+                                ..c
+                            }),
+                            behind: true,
+                            ..folder.clone()
+                        };
+                        // Its state was copied before the first write of this run.
+                        before.insert(id, 0);
+                        listed.insert(id, unread);
+                        old.insert(id, folder);
+                    }
+                    continue;
+                }
                 // Without All Mail every key would change (ADR-0031): the run is tried again as a whole.
                 Err(e)
                     if e.kind() == ProviderErrorKind::NotFound
@@ -978,12 +1084,24 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Folder {
                     cursor: Some(cursor),
                     known,
+                    behind: false,
+                    left: BTreeSet::new(),
                     ..folder.clone()
                 },
             );
             old.insert(id, folder);
         }
-        let ids: BTreeSet<u64> = listed.values().flat_map(|f| f.known.gmail_ids()).collect();
+        if let Some(e) = refused.first
+            && refused.folders.len() == listed.len()
+        {
+            return Err(e.into());
+        }
+        // A message remembered only from a folder that could not be read is not reported: its row stays as it is.
+        let ids: BTreeSet<u64> = listed
+            .iter()
+            .filter(|(id, _)| !refused.folders.contains(id))
+            .flat_map(|(_, f)| f.known.gmail_ids())
+            .collect();
         let none = BTreeSet::new();
         let unread: Vec<ImapKey> = ids
             .iter()
@@ -1000,26 +1118,30 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let mut snapshot = Snapshot {
             id: st.next_snapshot,
             messages,
+            unreadable: refused.folders.iter().copied().collect(),
             gone: BTreeSet::new(),
         };
         let writes = st.writes.take().unwrap_or_default();
         let mut gone = BTreeSet::new();
         for (id, folder) in &mut listed {
             for (key, write) in writes.iter().skip(before[id]) {
-                gone.extend(folder.lost(*id, key, *write).map(|uid| (*id, uid)));
+                folder.left.extend(folder.lost(*id, key, *write));
                 folder.note(*id, key, *write);
                 if key.folder == *id {
                     snapshot.note(key, *write);
                 }
             }
+            gone.extend(folder.left.iter().map(|uid| (*id, *uid)));
         }
         // The Gmail messages come after the writes: a copy that left meanwhile is no location any more.
-        snapshot.messages.extend(ids.iter().filter_map(|id| {
-            merged(
-                &copies(account, &listed, &gone, *id),
-                headers.remove(id).unwrap_or_default(),
-            )
-        }));
+        for id in &ids {
+            gone.extend(outdated(&listed, &refused.folders, *id));
+            let found = copies(account, &listed, &gone, *id);
+            if !draft_out_of_sight(&listed, &refused.folders, &found) {
+                let headers = headers.remove(id).unwrap_or_default();
+                snapshot.messages.extend(merged(&found, headers));
+            }
+        }
         snapshot.messages.sort_by(|a, b| {
             b.received_at
                 .cmp(&a.received_at)
@@ -1062,11 +1184,13 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .min(snap.messages.len());
         let messages = snap.page(offset, end);
         let id = snap.id;
+        let unreadable = snap.unreadable.clone();
         if end < snap.messages.len() {
             Ok(SnapshotPage {
                 messages,
                 next_page: Some(page_text(self.instance, id, end)),
                 delta_cursor: None,
+                unreadable,
             })
         } else {
             st.snapshot = None;
@@ -1074,6 +1198,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 messages,
                 next_page: None,
                 delta_cursor: Some(cursor_text(self.instance, generation)),
+                unreadable,
             })
         }
     }
@@ -1093,6 +1218,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let mut old: BTreeMap<FolderId, Folder> = BTreeMap::new();
         let mut before: BTreeMap<FolderId, usize> = BTreeMap::new();
         let mut updated: BTreeMap<FolderId, Folder> = BTreeMap::new();
+        let mut refused = Refused::default();
         self.record_writes();
         for (id, folder) in self.folders_to_read(gmail) {
             let writes = self.writes_so_far();
@@ -1101,9 +1227,11 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 folder: id,
                 mailbox: folder.name.clone(),
             };
+            // Of a folder that the last snapshot could not read, every message is reported.
             let known: KnownMessages = folder
                 .known
                 .iter()
+                .filter(|_| !folder.behind)
                 .map(|(uid, k)| {
                     (
                         uid,
@@ -1117,14 +1245,25 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             let cursor = folder.cursor;
             let outcome = self
                 .with_session(async |s| {
-                    s.delta(&target, cursor.as_ref(), &known, DeltaStrategy::Auto)
-                        .await
+                    let delta = s.delta(&target, cursor.as_ref(), &known, DeltaStrategy::Auto);
+                    opened(delta.await)
                 })
                 .await;
-            let delta = match outcome {
-                Ok(DeltaOutcome::Delta(d)) => d,
+            let mut delta = match outcome {
+                Ok(Ok(DeltaOutcome::Delta(d))) => d,
+                Ok(Err(e)) => {
+                    if !self.refused(&mut refused, (id, &folder), gmail, e).await? {
+                        self.state().synced = false;
+                        return Err(invalid());
+                    }
+                    // Skipped: its cursor and what is known of it stay for the next run.
+                    before.insert(id, 0);
+                    updated.insert(id, folder.clone());
+                    old.insert(id, folder);
+                    continue;
+                }
                 // UIDVALIDITY changed or the folder is gone: a controlled snapshot (and a new enumeration).
-                Ok(DeltaOutcome::UidValidityChanged { .. }) => {
+                Ok(Ok(DeltaOutcome::UidValidityChanged { .. })) => {
                     self.state().synced = false;
                     return Err(invalid());
                 }
@@ -1136,6 +1275,17 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             };
             let mut next = folder.known.clone();
             let uidvalidity = delta.cursor.uidvalidity;
+            if folder.behind {
+                let there: BTreeSet<NonZeroU32> = delta.changes.iter().map(|c| c.key.uid).collect();
+                let gone = folder.known.iter().filter(|(uid, _)| !there.contains(uid));
+                delta.vanished.extend(gone.map(|(uid, k)| ImapKey {
+                    account,
+                    folder: id,
+                    uidvalidity,
+                    uid,
+                    gm_msgid: k.gm_msgid,
+                }));
+            }
             let new_uids = UidSet::from_uids(
                 delta
                     .changes
@@ -1191,10 +1341,17 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Folder {
                     cursor: Some(delta.cursor),
                     known: next,
+                    behind: false,
+                    left: BTreeSet::new(),
                     ..folder.clone()
                 },
             );
             old.insert(id, folder);
+        }
+        if let Some(e) = refused.first
+            && refused.folders.len() == updated.len()
+        {
+            return Err(e.into());
         }
         let none = BTreeSet::new();
         // The canonical key each changed Gmail message had until now.
@@ -1217,7 +1374,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let mut gone = BTreeSet::new();
         for (id, folder) in &mut updated {
             for (key, write) in writes.iter().skip(before[id]) {
-                gone.extend(folder.lost(*id, key, *write).map(|uid| (*id, uid)));
+                folder.left.extend(folder.lost(*id, key, *write));
                 folder.note(*id, key, *write);
                 if key.folder != *id {
                     continue;
@@ -1230,12 +1387,15 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     _ => true,
                 });
             }
+            gone.extend(folder.left.iter().map(|uid| (*id, *uid)));
         }
         for id in touched {
-            let now = merged(
-                &copies(account, &updated, &gone, id),
-                headers.remove(&id).unwrap_or_default(),
-            );
+            gone.extend(outdated(&updated, &refused.folders, id));
+            let found = copies(account, &updated, &gone, id);
+            if draft_out_of_sight(&updated, &refused.folders, &found) {
+                continue;
+            }
+            let now = merged(&found, headers.remove(&id).unwrap_or_default());
             // The old key goes first: a message never has two live rows.
             if let Some(key) = was.get(&id).map(|k| ProviderKey::Imap(*k))
                 && now.as_ref().is_none_or(|m| m.key != key)
@@ -1254,6 +1414,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             changes,
             cursor: cursor_text(self.instance, st.generation),
             more: false,
+            unreadable: refused.folders.into_iter().collect(),
         })
     }
 

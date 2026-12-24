@@ -5,6 +5,7 @@
 use std::fmt;
 use std::future::Future;
 
+use domain::id::FolderId;
 use provider_core::{AccountRef, OpaqueCursor, RemoteChange, RemoteMessage};
 
 /// Where the provider → backend sync of one account stands.
@@ -141,21 +142,27 @@ pub trait SyncStore {
 
     /// Upserts a snapshot page under `next.generation` and stores `next`. With `sweep` (the last page
     /// of a generation) rows of older generations that this snapshot did not return are removed.
+    ///
+    /// `unreadable` folders could not be read (P20.12), so the page says nothing about them: a row with a location there
+    /// is not swept, and an upsert keeps the row's stored locations there.
     fn commit_snapshot_page(
         &self,
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         messages: &[RemoteMessage],
+        unreadable: &[FolderId],
         next: &Checkpoint,
         sweep: bool,
     ) -> impl Future<Output = Result<Applied, StoreError>> + Send;
 
-    /// Applies provider changes in order (upsert / remove) under `next.generation` and stores `next`.
+    /// Applies provider changes in order (upsert / remove) under `next.generation` and stores `next`. `unreadable`: see
+    /// [`Self::commit_snapshot_page`].
     fn commit_changes(
         &self,
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         changes: &[RemoteChange],
+        unreadable: &[FolderId],
         next: &Checkpoint,
     ) -> impl Future<Output = Result<Applied, StoreError>> + Send;
 }

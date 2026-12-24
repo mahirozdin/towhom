@@ -273,6 +273,9 @@ pub struct SnapshotPage {
     /// On the last page only: the delta cursor to continue with `changes`. It is taken before the
     /// first page, so mail that arrives during the snapshot is replayed (duplicates are normal).
     pub delta_cursor: Option<OpaqueCursor>,
+    /// Folders the provider lists but refused to open for this snapshot (P20.12), on every page of it. Nothing is known
+    /// about them: a stored message there is not gone, and a stored location there stays. JMAP: empty.
+    pub unreadable: Vec<FolderId>,
 }
 
 /// One provider-side change.
@@ -303,6 +306,9 @@ pub struct ChangePage {
     pub cursor: OpaqueCursor,
     /// More changes are waiting after `cursor`.
     pub more: bool,
+    /// Folders the provider lists but refused to open for this page (P20.12): a stored location there stays, even when an
+    /// `Upsert` does not name it. JMAP: empty.
+    pub unreadable: Vec<FolderId>,
 }
 
 /// How much of a message to fetch.

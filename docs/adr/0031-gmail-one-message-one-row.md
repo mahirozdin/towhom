@@ -102,14 +102,14 @@ What Gmail did, observed on messages created for the test (single observations, 
 
 ## Enforcement
 
-The first five rows are tests to be added, red first; those of P20.04, P20.09, P20.10 and P20.11 exist.
+The first five rows are tests to be added, red first; those of P20.04 and P20.09 to P20.12 exist.
 
 | Rule | Test | Task |
 |---|---|---|
 | Archive = `UID MOVE` INBOX → `\All`; no label store, `\Deleted` or `EXPUNGE`; honest undo count | `provider-imap/tests/mutations.rs` (its `archive_map_and_gmail_archive` expects the refuted command and changes for that reason), `apps/client/tests/mail-actions.test.ts` | P20.09 |
 | A moved message keeps its row; undo reaches the provider before and after the next delta | `backend/bin/worker/tests/wiring.rs`, `provider-imap/tests/stalwart_contract.rs` | P20.10 |
 | Four copies → one message with four locations; leaving INBOX is an update; one hit in thread and search | `provider-imap/tests/gmail_dedupe.rs`, `gmail_search.rs`, `provider-sync/tests/pg_store.rs`, `backend/bin/worker/tests/wiring.rs`, `apps/client/tests/outbox.test.ts` | P20.11 |
-| One refused open or one incomplete `LIST` deletes nothing | `provider-sync/tests/chaos.rs`, `backend/bin/worker/tests/wiring.rs` | P20.12 |
+| One refused open or one incomplete `LIST` deletes nothing | `provider-sync/tests/chaos.rs`, `provider-sync/tests/pg_store.rs`, `provider-imap/tests/scripted.rs`, `backend/bin/worker/tests/wiring.rs` | P20.12 |
 | Draft ID ≠ outgoing ID; same outgoing ID on retry; Sent 1, Drafts 0 | `provider-imap/tests/submit_sent_copy.rs`, `backend/bin/worker/tests/wiring.rs` | P20.04 |
 | No automatic duplicate send (exists, stays unchanged) | `property_no_automatic_duplicate_send` in `provider-sync/tests/send.rs` | — |
 

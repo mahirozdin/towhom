@@ -46,6 +46,10 @@ use storage::APP_ROLE;
 use storage::field::FieldKeyring;
 use storage::harness::{self, TestServer};
 
+#[path = "support/gmail_account.rs"]
+mod gmail_account;
+use gmail_account::{ALL, GmailAccount, GmailBox, INBOX, LABEL};
+
 const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
 const ORG_B: &str = "01900000-0000-7000-8000-0000000000b0";
 const ACCT_A: &str = "01900000-0000-7000-8000-0000000000a1";
@@ -517,6 +521,7 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
             &account(),
             stale.as_ref(),
             &[],
+            &[],
             &provider_sync::Checkpoint::start()
         )
         .await,
@@ -595,7 +600,7 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
     let b = AccountRef::new(org(ORG_B), acct(ACCT_B));
     assert_eq!(s.checkpoint(&b).await, Err(StoreError::Fenced));
     assert_eq!(
-        s.commit_changes(&b, None, &[], &provider_sync::Checkpoint::start())
+        s.commit_changes(&b, None, &[], &[], &provider_sync::Checkpoint::start())
             .await,
         Err(StoreError::Fenced)
     );
@@ -612,6 +617,7 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
             &account(),
             cp.as_ref(),
             &[provider_core::RemoteChange::Upsert(foreign)],
+            &[],
             cp.as_ref().unwrap()
         )
         .await
@@ -645,6 +651,7 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
             &account(),
             cp.as_ref(),
             &[provider_core::RemoteChange::Vanished(key(1))],
+            &[],
             cp.as_ref().unwrap()
         )
         .await,
@@ -763,7 +770,7 @@ async fn a_page_commit_reads_rows_in_proportion_to_the_page_not_the_mailbox() {
             };
             before = rows_read(&pool, &db).await;
             let applied = s
-                .commit_snapshot_page(&account(), stored.as_ref(), &messages, &next, false)
+                .commit_snapshot_page(&account(), stored.as_ref(), &messages, &[], &next, false)
                 .await
                 .expect("commit");
             assert_eq!(applied.created, PAGE);
@@ -817,7 +824,7 @@ async fn one_snapshot_turns_the_rows_of_gmail_copies_into_one() {
         },
     };
     let done = s
-        .commit_snapshot_page(&account(), None, &old, &after(1), true)
+        .commit_snapshot_page(&account(), None, &old, &[], &after(1), true)
         .await
         .expect("before");
     assert_eq!((done.created, live_rows(&db).await.len()), (4, 4));
@@ -836,6 +843,7 @@ async fn one_snapshot_turns_the_rows_of_gmail_copies_into_one() {
             &account(),
             Some(&after(1)),
             std::slice::from_ref(&merged),
+            &[],
             &after(2),
             true,
         )
@@ -848,4 +856,174 @@ async fn one_snapshot_turns_the_rows_of_gmail_copies_into_one() {
         .await
         .expect("one row");
     assert_eq!(live, kept);
+}
+
+fn replay(generation: u64, cursor: &str) -> Checkpoint {
+    Checkpoint {
+        generation,
+        stage: Stage::Replay {
+            cursor: OpaqueCursor::new(cursor).expect("cursor"),
+        },
+    }
+}
+
+/// Live rows by id, with their locations.
+async fn rows_by_id(db: &PgPool) -> Vec<(String, Vec<String>)> {
+    sqlx::query_as(
+        "SELECT m.id::text, ARRAY(SELECT l.folder_id::text FROM message_locations l WHERE l.message_id = m.id ORDER BY 1)
+           FROM messages m WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL ORDER BY 1",
+    )
+    .bind(ACCT_A)
+    .fetch_all(db)
+    .await
+    .expect("rows")
+}
+
+/// P20.12a: a snapshot or delta page that names an unreadable folder says nothing about it. A message there is not
+/// swept, a message seen elsewhere keeps its place there, and nothing is announced. The other folders stay exact.
+#[tokio::test]
+async fn an_unreadable_folder_keeps_its_rows_and_locations() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let epoch = claim(&pool, "worker-1", T0).await[0].1;
+    let s = store(&pool, "worker-1", epoch, T0 + 1_000);
+    let listed = ["INBOX", "Work", "Old"].map(|id| remote_folder(id, id, None, None));
+    let (map, _) = s.sync_folders(&account(), &listed).await.expect("folders");
+    let [inbox, work, old] = ["INBOX", "Work", "Old"].map(|f| map.get(f).expect("folder"));
+    let all = [
+        msg(1, &[work]),
+        msg(2, &[inbox, work]),
+        msg(3, &[inbox, old]),
+        msg(4, &[old]),
+    ];
+    let first = replay(1, "c1");
+    s.commit_snapshot_page(&account(), None, &all, &[], &first, true)
+        .await
+        .expect("before");
+    let before = rows_by_id(&db).await;
+    let events = event_total(&db).await;
+
+    // Work refused: 1 is only there, 2 is seen in INBOX. 3 left Old and 4 is gone.
+    let second = replay(2, "c2");
+    let seen = [msg(2, &[inbox]), msg(3, &[inbox])];
+    let done = s
+        .commit_snapshot_page(&account(), Some(&first), &seen, &[work], &second, true)
+        .await
+        .expect("snapshot");
+    assert_eq!((done.created, done.updated, done.removed), (0, 1, 1));
+    assert_eq!(
+        event_total(&db).await,
+        events + 2,
+        "one update, one deletion"
+    );
+    let left = [msg(1, &[work]), msg(2, &[inbox, work]), msg(3, &[inbox])];
+    assert_eq!(live_rows(&db).await, expected_rows(&left));
+    let after = rows_by_id(&db).await;
+    assert!(
+        after
+            .iter()
+            .all(|(id, _)| before.iter().any(|(b, _)| b == id))
+    );
+
+    // The same through the delta; a change that is real is still written, without losing the place in Work.
+    let third = replay(2, "c3");
+    let same = [provider_core::RemoteChange::Upsert(msg(2, &[inbox]))];
+    let done = s
+        .commit_changes(&account(), Some(&second), &same, &[work], &third)
+        .await
+        .expect("delta");
+    assert_eq!((done.updated, done.unchanged), (0, 1));
+    let mut read = msg(2, &[inbox]);
+    read.flags.seen = true;
+    let fourth = replay(2, "c4");
+    let changes = [provider_core::RemoteChange::Upsert(read.clone())];
+    let done = s
+        .commit_changes(&account(), Some(&third), &changes, &[work], &fourth)
+        .await
+        .expect("delta");
+    assert_eq!(done.updated, 1);
+    read.locations = vec![inbox, work];
+    let left = [msg(1, &[work]), read, msg(3, &[inbox])];
+    assert_eq!(live_rows(&db).await, expected_rows(&left));
+
+    // Work answers again and really is empty: now both facts are written.
+    let mut read = msg(2, &[inbox]);
+    read.flags.seen = true;
+    let now = [read, msg(3, &[inbox])];
+    let done = s
+        .commit_snapshot_page(&account(), Some(&fourth), &now, &[], &replay(3, "c5"), true)
+        .await
+        .expect("snapshot");
+    assert_eq!((done.updated, done.removed), (1, 1));
+    assert_eq!(live_rows(&db).await, expected_rows(&now));
+}
+
+/// P20.12a: after a worker restart the adapter knows nothing. INBOX refuses once during its snapshot, while the messages
+/// are seen in All Mail: they stay in INBOX and no client hears of a change.
+#[tokio::test]
+async fn a_fresh_adapter_that_cannot_open_inbox_once_does_not_empty_it() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let epoch = claim(&pool, "worker-1", T0).await[0].1;
+    let s = store(&pool, "worker-1", epoch, T0 + 1_000);
+    let mut g = GmailBox::default();
+    g.add(1, "fatura", &[INBOX, LABEL]);
+    g.add(2, "ba\u{15f}ka", &[INBOX]);
+    let mail = GmailAccount::start(g, account()).await;
+    let (adapter, listed) = mail.adapter().await;
+    let (map, _) = s.sync_folders(&account(), &listed).await.expect("folders");
+    adapter.use_folder_map(map.iter());
+    let config = SyncConfig::default();
+    let mut engine = InitialSync::resume(&adapter, &s, &NoBodies, account(), config)
+        .await
+        .expect("engine");
+    sync_until_caught_up(&mut engine, 10).await.expect("sync");
+    let before = rows_by_id(&db).await;
+    let events = event_total(&db).await;
+    let inbox = map.get(INBOX).expect("inbox").to_string();
+    assert_eq!(before.len(), 2);
+    assert!(before.iter().all(|(_, at)| at.contains(&inbox)));
+
+    // The snapshot alone, then the delta after it: INBOX refuses only the first, then both.
+    for refusals in [1, 2] {
+        let adapter = mail.mapped(&map).await;
+        mail.refuse(INBOX, refusals);
+        let mut engine = InitialSync::resume(&adapter, &s, &NoBodies, account(), config)
+            .await
+            .expect("engine");
+        engine.reconcile();
+        engine.step().await.expect("snapshot");
+        assert_eq!(mail.refusals_left(), refusals - 1);
+        assert_eq!(rows_by_id(&db).await, before, "after the snapshot");
+        sync_until_caught_up(&mut engine, 10).await.expect("delta");
+        assert_eq!(mail.refusals_left(), 0);
+        assert_eq!(rows_by_id(&db).await, before, "after the delta");
+        assert_eq!(event_total(&db).await, events);
+    }
+
+    // Archived by another client while INBOX could not be read: seen as soon as it can.
+    let adapter = mail.mapped(&map).await;
+    let mut engine = InitialSync::resume(&adapter, &s, &NoBodies, account(), config)
+        .await
+        .expect("engine");
+    engine.reconcile();
+    sync_until_caught_up(&mut engine, 10).await.expect("sync");
+    mail.server().take(2, INBOX);
+    mail.server().mail(1).seen = true;
+    mail.refuse(INBOX, 1);
+    engine.step().await.expect("delta");
+    let in_inbox = async || {
+        let rows = rows_by_id(&db).await;
+        rows.iter().filter(|(_, at)| at.contains(&inbox)).count()
+    };
+    assert_eq!(in_inbox().await, 2);
+    engine.step().await.expect("delta");
+    assert_eq!(in_inbox().await, 1);
+    let all = map.get(ALL).expect("all").to_string();
+    let rows = rows_by_id(&db).await;
+    assert!(rows.len() == 2 && rows.iter().all(|(_, at)| at.contains(&all)));
 }

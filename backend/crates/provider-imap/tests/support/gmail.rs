@@ -300,10 +300,12 @@ fn matches(uid: u32, m: &Mail, criteria: &str, literals: &[Vec<u8>]) -> bool {
 fn fetched(seq: usize, uid: u32, m: &Mail, items: &str) -> String {
     let mut line = format!("* {seq} FETCH (UID {uid}");
     if items.contains("FLAGS") {
-        line += if m.seen {
-            " FLAGS (\\Seen)"
-        } else {
-            " FLAGS ()"
+        let draft = m.copies.contains_key(DRAFTS);
+        line += match (m.seen, draft) {
+            (true, true) => " FLAGS (\\Seen \\Draft)",
+            (true, false) => " FLAGS (\\Seen)",
+            (false, true) => " FLAGS (\\Draft)",
+            (false, false) => " FLAGS ()",
         };
     }
     if items.contains("X-GM-MSGID") {

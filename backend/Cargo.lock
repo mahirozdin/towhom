@@ -1828,14 +1828,19 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "domain",
+ "egress",
  "hmac",
  "mime 0.0.0",
  "provider-core",
+ "provider-imap",
+ "rcgen",
+ "rustls",
  "serde_json",
  "sha2",
  "sqlx",
  "storage",
  "tokio",
+ "tokio-rustls",
  "zeroize",
 ]
 

@@ -60,6 +60,7 @@ fn folder_id(name: &str) -> FolderId {
 
 struct Env {
     gmail: Arc<Mutex<GmailBox>>,
+    once: Arc<Mutex<Vec<(String, String, String)>>>,
     srv: Server,
     adapter: ImapAdapter<Loopback, TestLogin>,
     account: AccountRef,
@@ -79,6 +80,7 @@ impl Env {
         let gmail = Arc::new(Mutex::new(gmail));
         let mut script = Script::new(ServerTls::Implicit, CAPS);
         script.gmail = Some(gmail.clone());
+        let once = script.once.clone();
         let cert = test_cert(&[HOST]);
         let srv = start(script, &cert).await;
         let mut config = AdapterConfig::new(
@@ -95,6 +97,7 @@ impl Env {
         let adapter = ImapAdapter::new(account, Arc::new(loopback_guard()), config, TestLogin);
         let env = Self {
             gmail,
+            once,
             srv,
             adapter,
             account,
@@ -111,6 +114,13 @@ impl Env {
                 .iter()
                 .map(|(id, ..)| (id.as_str(), folder_id(id.as_str()))),
         );
+    }
+
+    /// The next attempt to open `folder` gets a `NO` that says nothing about its existence.
+    fn refuse_once(&self, folder: &str) {
+        let line = format!("EXAMINE \"{folder}\"").to_ascii_uppercase();
+        let no = (line, String::new(), "NO [SERVERBUG] try later".to_owned());
+        self.once.lock().unwrap().push(no);
     }
 
     fn gmail(&self) -> std::sync::MutexGuard<'_, GmailBox> {
@@ -370,6 +380,112 @@ async fn an_all_mail_that_cannot_be_opened_fails_the_run_instead_of_changing_key
     let e = Env::new(g).await;
     let failed = e.adapter.bootstrap(&e.account, None).await.unwrap_err();
     assert_eq!(failed.kind(), ProviderErrorKind::Transient);
+}
+
+#[tokio::test]
+async fn an_all_mail_that_refuses_once_fails_that_run_only() {
+    // P20.12
+    let mut e = Env::new(with(GM, &[INBOX])).await;
+    e.refuse_once(ALL);
+    let failed = e.adapter.bootstrap(&e.account, None).await.unwrap_err();
+    assert_eq!(failed.kind(), ProviderErrorKind::Transient);
+    e.snapshot().await;
+    e.gmail().mail(GM).seen = true;
+    e.refuse_once(ALL);
+    let cursor = e.cursor.clone().expect("cursor");
+    let failed = e.adapter.changes(&e.account, cursor).await.unwrap_err();
+    assert_eq!(failed.kind(), ProviderErrorKind::Transient);
+    let changes = e.delta().await;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(upsert(&changes[0]).key, e.key_in(GM, ALL));
+}
+
+#[tokio::test]
+async fn what_was_read_corrects_what_is_remembered_of_a_refused_folder() {
+    // P20.12: INBOX refuses while another client trashes one message and brings another back.
+    let mut g = with(GM, &[INBOX]);
+    g.add(8, "geri gelen", &[TRASH]);
+    let mut e = Env::new(g).await;
+    e.snapshot().await;
+    let old = e.key_in(GM, ALL);
+    e.gmail().put(GM, TRASH);
+    e.refuse_once(INBOX);
+    let changes = e.delta().await;
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0], RemoteChange::Vanished(old));
+    assert_eq!(upsert(&changes[1]).key, e.key_in(GM, TRASH));
+    assert_eq!(upsert(&changes[1]).locations, ids(&[TRASH]));
+
+    let old = e.key_in(8, TRASH);
+    e.gmail().put(8, INBOX);
+    e.refuse_once(TRASH);
+    let changes = e.delta().await;
+    assert!(
+        changes.contains(&RemoteChange::Vanished(old)),
+        "{changes:?}"
+    );
+    let back = changes.iter().find_map(|c| match c {
+        RemoteChange::Upsert(m) if m.key == e.key_in(8, ALL) => Some(m),
+        _ => None,
+    });
+    assert_eq!(back.expect("back").locations, ids(&[INBOX, ALL]));
+}
+
+#[tokio::test]
+async fn a_message_archived_before_inbox_refuses_does_not_come_back() {
+    // P20.12: the adapter remembers INBOX as it last read it, and the user's own archive came after that.
+    let mut e = Env::new(with(GM, &[INBOX, LABEL])).await;
+    e.snapshot().await;
+    let key = e.key_in(GM, ALL);
+    assert_eq!(e.act(&key, ProviderAction::Archive).await, Ok((true, None)));
+    for _ in 0..2 {
+        e.refuse_once(INBOX);
+        assert_eq!(e.snapshot().await[0].locations, ids(&[ALL, LABEL]));
+        e.refuse_once(INBOX);
+        let seen = e.gmail().mail(GM).seen;
+        e.gmail().mail(GM).seen = !seen;
+        let changes = e.delta().await;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(upsert(&changes[0]).locations, ids(&[ALL, LABEL]));
+    }
+}
+
+#[tokio::test]
+async fn a_folder_missing_from_one_of_two_lists_keeps_its_special_use() {
+    // P20.12: the worker asks a second time and keeps a folder that one of the lists has.
+    let mut e = Env::new(with(GM, &[INBOX])).await;
+    let short = "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n";
+    let list = ("LIST".to_owned(), short.to_owned(), "OK done".to_owned());
+    let map: Vec<(String, FolderId)> = e
+        .adapter
+        .list_folders(&e.account)
+        .await
+        .unwrap()
+        .iter()
+        .map(|(id, ..)| (id.as_str().to_owned(), folder_id(id.as_str())))
+        .collect();
+    e.once.lock().unwrap().push(list);
+    assert_eq!(e.adapter.list_folders(&e.account).await.unwrap().len(), 1);
+    e.adapter
+        .use_folder_map(map.iter().map(|(name, id)| (name.as_str(), *id)));
+    assert_eq!(e.snapshot().await[0].key, e.key_in(GM, ALL));
+}
+
+#[tokio::test]
+async fn a_draft_is_not_reported_under_another_key_while_drafts_refuses() {
+    // P20.12: a fresh adapter cannot know the draft's canonical copy, so it says nothing about the draft.
+    let mut g = with(GM, &[INBOX]);
+    g.add(8, "taslak", &[DRAFTS]);
+    let mut e = Env::new(g).await;
+    e.refuse_once(DRAFTS);
+    let messages = e.snapshot().await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].key, e.key_in(GM, ALL));
+    let changes = e.delta().await;
+    assert_eq!(
+        changes.last().map(|c| upsert(c).key.clone()),
+        Some(e.key_in(8, DRAFTS))
+    );
 }
 
 #[tokio::test]

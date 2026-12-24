@@ -452,11 +452,13 @@ impl FakeProvider {
                         s.config.account, s.epoch
                     ))),
                     delta_cursor: None,
+                    unreadable: Vec::new(),
                 },
                 _ => SnapshotPage {
                     messages,
                     next_page: None,
                     delta_cursor: Some(s.delta_cursor(logpos as usize)),
+                    unreadable: Vec::new(),
                 },
             })
         })
@@ -475,6 +477,7 @@ impl FakeProvider {
                 changes: s.log[pos..end].to_vec(),
                 cursor: s.delta_cursor(end),
                 more: end < s.log.len(),
+                unreadable: Vec::new(),
             })
         })
     }

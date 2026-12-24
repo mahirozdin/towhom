@@ -138,6 +138,47 @@ pub(crate) fn copies(
     found.into_iter().map(|(_, copy)| copy).collect()
 }
 
+/// Copies of the Gmail message `id` remembered in the `unreadable` folders (P20.12) that the folders read in this run
+/// contradict. A message is either in All Mail or in Trash or Spam, never in both; with All Mail hidden from IMAP nothing
+/// can be concluded.
+pub(crate) fn outdated(
+    folders: &BTreeMap<FolderId, Folder>,
+    unreadable: &BTreeSet<FolderId>,
+    id: u64,
+) -> Vec<(FolderId, NonZeroU32)> {
+    let Some(all) = folders
+        .values()
+        .find(|f| f.special == Some(SpecialUse::All))
+    else {
+        return Vec::new();
+    };
+    let in_all = all.known.uid_of(id).is_some();
+    unreadable
+        .iter()
+        .filter_map(|folder| {
+            let f = folders.get(folder)?;
+            (holds_alone(f.special) == in_all).then_some((*folder, f.known.uid_of(id)?))
+        })
+        .collect()
+}
+
+/// Whether the canonical key of a message is not known, because it is a draft and Drafts could not be read (P20.12).
+/// It is left out then: its row stays as it is until Drafts is read.
+pub(crate) fn draft_out_of_sight(
+    folders: &BTreeMap<FolderId, Folder>,
+    unreadable: &BTreeSet<FolderId>,
+    copies: &[GmailCopy],
+) -> bool {
+    let special = |id: &FolderId| folders.get(id).and_then(|f| f.special);
+    copies.first().is_some_and(|c| {
+        c.known.flags.draft
+            && special(&c.key.folder) != Some(SpecialUse::Drafts)
+            && !holds_alone(special(&c.key.folder))
+    }) && unreadable
+        .iter()
+        .any(|id| special(id) == Some(SpecialUse::Drafts))
+}
+
 /// The `X-GM-LABELS` value that names the folder's label in a search.
 pub(crate) fn label(folder: &Folder) -> Vec<u8> {
     match folder.special {

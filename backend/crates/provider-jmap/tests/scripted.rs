@@ -1247,6 +1247,51 @@ async fn a_retried_submission_after_a_lost_response_delivers_once() {
     }
 }
 
+// P20.12: the worker asks for the mailboxes a second time when one is missing, and keeps a mailbox that one of the two
+// lists has. Such a mailbox keeps its role, so a send still finds Drafts and Sent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_mailbox_missing_from_one_of_two_lists_keeps_its_role() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{AccountRef, ProviderAdapter, ProviderKey, ProviderRef, SubmissionOutcome};
+    use provider_jmap::JmapAdapter;
+
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let outbox = Arc::new(std::sync::Mutex::new(Outbox {
+        draft_keyword: true,
+        apply_on_success: true,
+        ..Outbox::default()
+    }));
+    let lists = std::sync::atomic::AtomicUsize::new(0);
+    let state = outbox.clone();
+    let server = jmap_server(cert(), json!({}), move |req| {
+        let c = calls(req);
+        if c[0][0] == "Mailbox/get" && lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            return responses(vec![json!(["Mailbox/get", {"accountId": "a1", "state": "m1",
+                "notFound": [], "list": [{"id": "mb-in", "name": "Inbox", "role": "inbox"}]}, c[0][2]])]);
+        }
+        outbox_reply(&state, req)
+    })
+    .await;
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    assert_eq!(adapter.list_folders(&acct).await.unwrap().len(), 3);
+    assert_eq!(adapter.list_folders(&acct).await.unwrap().len(), 1);
+    adapter.use_folder_map([("mb-in", 1u8), ("mb-d", 2), ("mb-s", 3)].map(|(m, i)| {
+        let f: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
+            .parse()
+            .unwrap();
+        (m, f)
+    }));
+    let key = ProviderKey::Jmap(domain::provider::JmapKey {
+        account: acct.account(),
+        email_id: domain::provider::OpaqueId::new("e7").unwrap(),
+    });
+    let sent = adapter.submit(&ProviderRef::new(acct, key), op).await;
+    assert_eq!(sent.unwrap(), SubmissionOutcome::Accepted);
+    assert!(outbox.lock().unwrap().in_sent);
+}
+
 // P16 review r1 (P16-R3-4): a header-only fetch reads the blob only up to the end of its header block. A message
 // larger than the whole-message bound (`MAX_MESSAGE_BYTES`) still yields its headers, so one oversized message never
 // fails the envelope batch of its mailbox; a header block that never ends within the header bound is refused.

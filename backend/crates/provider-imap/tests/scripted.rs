@@ -11,6 +11,8 @@
 //! * Gmail: `X-GM-EXT-1`, special-use LIST, keys carry `X-GM-MSGID`, label model.
 //! * P20.08 (ADR-0032): reads of an open folder open it once; the envelope headers of up to 50 messages cost one
 //!   `EXAMINE` and one `UID FETCH` per folder; only an unreadable or missing message is left out.
+//! * P20.12: a folder the server refuses to open is unreadable, not gone, unless it says `[NONEXISTENT]` or lists it no
+//!   more; a list without INBOX is a temporary error.
 //! * Failure mapping: authentication, admin-disabled, throttling, missing UIDVALIDITY, UID 0, oversized
 //!   responses.
 
@@ -1008,4 +1010,212 @@ async fn envelope_headers_fail_as_a_whole_when_the_connection_is_lost() {
     live.lock().unwrap().hang_up = false;
     let found = adapter.fetch_headers(&refs).await.expect("headers");
     assert_eq!(subjects(&found), [Some(1), Some(2)]);
+}
+
+// ── P20.12: a temporary error never empties or drops a folder ───────────────────────────────────────────────────
+
+const ONLY_INBOX: &str = "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n";
+const EXAMINE_WORK: &str = "EXAMINE \"Work\"";
+
+fn folder_of(m: &provider_core::RemoteMessage) -> FolderId {
+    m.locations[0]
+}
+
+/// The snapshot of INBOX and Work (messages 1 and 2 in each) with one message per page, and its delta cursor.
+async fn snapshot(
+    adapter: &ImapAdapter<Loopback, TestLogin>,
+) -> (
+    Vec<provider_core::RemoteMessage>,
+    Vec<Vec<FolderId>>,
+    provider_core::OpaqueCursor,
+) {
+    let (mut messages, mut unreadable, mut next) = (Vec::new(), Vec::new(), None);
+    loop {
+        let page = adapter.bootstrap(&owner(), next).await.expect("snapshot");
+        messages.extend(page.messages);
+        unreadable.push(page.unreadable);
+        if let Some(cursor) = page.delta_cursor {
+            return (messages, unreadable, cursor);
+        }
+        next = page.next_page;
+    }
+}
+
+async fn paged_adapter(srv: &Server, cert: &TestCert) -> ImapAdapter<Loopback, TestLogin> {
+    let mut config = AdapterConfig::new(server(srv.port, Security::ImplicitTls), None);
+    config.trust = cert.trust();
+    config.page_size = 1;
+    let adapter = ImapAdapter::new(owner(), Arc::new(loopback_guard()), config, TestLogin);
+    adapter.list_folders(&owner()).await.expect("list folders");
+    adapter.use_folder_map([("INBOX", folder()), ("Work", work())]);
+    adapter
+}
+
+#[tokio::test]
+async fn a_listed_folder_that_refuses_to_open_is_unreadable_on_every_page() {
+    let cert = test_cert(&[HOST]);
+    for no in [
+        "NO [SERVERBUG] try later",
+        "NO try later",
+        "NO [UNAVAILABLE] try later",
+        "NO [INUSE] locked",
+        "NO [NOPERM] not yours",
+    ] {
+        let (script, live) = envelope_script(vec![1, 2], vec![]);
+        let srv = start(script.once(EXAMINE_WORK, "", no), &cert).await;
+        let adapter = paged_adapter(&srv, &cert).await;
+        let (messages, unreadable, cursor) = snapshot(&adapter).await;
+        assert_eq!(messages.len(), 2, "{no}");
+        assert!(messages.iter().all(|m| folder_of(m) == folder()));
+        assert_eq!(unreadable, vec![vec![work()]; 2], "{no}");
+        assert_eq!(srv.accepted(), 1, "the connection stays: {no}");
+
+        // The next run reads the whole folder.
+        let page = adapter.changes(&owner(), cursor).await.expect("delta");
+        assert_eq!(page.unreadable, []);
+        assert_eq!(page.changes.len(), 2, "{no}");
+        // It then follows the folder as usual.
+        live.lock().unwrap().gone = vec![1];
+        let page = adapter.changes(&owner(), page.cursor).await.expect("delta");
+        assert_eq!(page.changes.len(), 2, "gone from both: {:?}", page.changes);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_is_not_listed_any_more_or_says_nonexistent_is_gone() {
+    let cert = test_cert(&[HOST]);
+    for (no, unlisted) in [
+        ("NO no such mailbox", true),
+        ("NO [NONEXISTENT] Unknown mailbox", false),
+    ] {
+        let (script, _) = envelope_script(vec![1, 2], vec![]);
+        let once = script.once.clone();
+        let srv = start(script, &cert).await;
+        let adapter = paged_adapter(&srv, &cert).await;
+        let refuse = || {
+            let mut once = once.lock().unwrap();
+            once.push((EXAMINE_WORK.to_uppercase(), String::new(), no.to_owned()));
+            if unlisted {
+                once.push(("LIST".into(), ONLY_INBOX.into(), "OK done".into()));
+            }
+        };
+        refuse();
+        let (messages, unreadable, cursor) = snapshot(&adapter).await;
+        assert_eq!(messages.len(), 2, "{no}");
+        assert_eq!(unreadable, vec![Vec::new(); 2], "{no}");
+        assert!(once.lock().unwrap().is_empty(), "{no}");
+        // In a delta it leads to a snapshot, as before.
+        refuse();
+        let e = adapter.changes(&owner(), cursor).await.unwrap_err();
+        assert_eq!(e.kind(), ProviderErrorKind::CursorInvalid, "{no}");
+    }
+}
+
+#[tokio::test]
+async fn a_delta_skips_a_folder_that_refuses_and_catches_up_later() {
+    let cert = test_cert(&[HOST]);
+    let (script, live) = envelope_script(vec![1, 2], vec![]);
+    let once = script.once.clone();
+    let srv = start(script, &cert).await;
+    let adapter = paged_adapter(&srv, &cert).await;
+    let (messages, _, mut cursor) = snapshot(&adapter).await;
+    assert_eq!(messages.len(), 4);
+    live.lock().unwrap().arrived = vec![3];
+    let refuse = |name: &str| {
+        let line = format!("EXAMINE \"{name}\"").to_uppercase();
+        let no = (line, String::new(), "NO [SERVERBUG] x".to_owned());
+        once.lock().unwrap().push(no);
+    };
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        refuse("Work");
+        let page = adapter.changes(&owner(), cursor).await.expect("delta");
+        assert_eq!(page.unreadable, [work()]);
+        seen.push(page.changes.len());
+        cursor = page.cursor;
+    }
+    assert_eq!(seen, [1, 0], "the new message of INBOX");
+    let page = adapter.changes(&owner(), cursor).await.expect("delta");
+    assert_eq!((page.changes.len(), page.unreadable.len()), (1, 0));
+    assert!(matches!(&page.changes[0],
+        provider_core::RemoteChange::Upsert(m) if folder_of(m) == work()));
+
+    // Nothing could be read at all: that is a failed run, and the cursor still holds.
+    refuse("INBOX");
+    refuse("Work");
+    let cursor = page.cursor;
+    let e = adapter.changes(&owner(), cursor.clone()).await.unwrap_err();
+    assert_eq!(e.kind(), ProviderErrorKind::Transient);
+    let page = adapter.changes(&owner(), cursor).await.expect("delta");
+    assert!(page.changes.is_empty());
+}
+
+#[tokio::test]
+async fn deletions_during_an_unreadable_snapshot_are_not_missed() {
+    let cert = test_cert(&[HOST]);
+    let (script, live) = envelope_script(vec![1, 2], vec![]);
+    let once = script.once.clone();
+    let srv = start(script, &cert).await;
+    let adapter = paged_adapter(&srv, &cert).await;
+    snapshot(&adapter).await;
+    live.lock().unwrap().gone = vec![1];
+    let no = "NO [SERVERBUG] x".to_owned();
+    once.lock()
+        .unwrap()
+        .push((EXAMINE_WORK.to_uppercase(), String::new(), no));
+    let (messages, _, cursor) = snapshot(&adapter).await;
+    assert_eq!(messages.len(), 1);
+    let page = adapter.changes(&owner(), cursor).await.expect("delta");
+    let gone: Vec<&ProviderKey> = page
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            provider_core::RemoteChange::Vanished(k) => Some(k),
+            provider_core::RemoteChange::Upsert(_) => None,
+        })
+        .collect();
+    assert_eq!(gone, [at(work(), 9, 1).key()]);
+
+    // A new UIDVALIDITY of the folder that was not read is noticed too.
+    once.lock().unwrap().push((
+        EXAMINE_WORK.to_uppercase(),
+        String::new(),
+        "NO [SERVERBUG] x".to_owned(),
+    ));
+    let (_, _, cursor) = snapshot(&adapter).await;
+    live.lock().unwrap().epoch = Some(10);
+    let e = adapter.changes(&owner(), cursor).await.unwrap_err();
+    assert_eq!(e.kind(), ProviderErrorKind::CursorInvalid);
+}
+
+#[tokio::test]
+async fn envelope_headers_of_a_folder_that_refuses_are_an_error_not_missing() {
+    let cert = test_cert(&[HOST]);
+    let (script, _) = envelope_script(vec![1, 2], vec![]);
+    let script = script.once(EXAMINE_WORK, "", "NO [SERVERBUG] try later");
+    let srv = start(script, &cert).await;
+    let adapter = envelope_adapter(&srv, &cert).await;
+    let refs = [at(folder(), 9, 1), at(work(), 9, 1)];
+    let e = adapter.fetch_headers(&refs).await.unwrap_err();
+    assert_eq!(e.kind(), ProviderErrorKind::Transient);
+    let found = adapter.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(subjects(&found), [Some(1), Some(1)]);
+    assert_eq!(srv.accepted(), 1);
+}
+
+#[tokio::test]
+async fn a_list_without_inbox_is_a_temporary_error() {
+    let cert = test_cert(&[HOST]);
+    let work_only = "* LIST (\\HasNoChildren) \"/\" \"Work\"\r\n";
+    for short in ["", work_only] {
+        let (script, _) = envelope_script(vec![1], vec![]);
+        let script = script.once("LIST", short, "OK done");
+        let srv = start(script, &cert).await;
+        let mut config = AdapterConfig::new(server(srv.port, Security::ImplicitTls), None);
+        config.trust = cert.trust();
+        let adapter = ImapAdapter::new(owner(), Arc::new(loopback_guard()), config, TestLogin);
+        let e = adapter.list_folders(&owner()).await.unwrap_err();
+        assert_eq!(e.kind(), ProviderErrorKind::Transient);
+        assert_eq!(adapter.list_folders(&owner()).await.unwrap().len(), 2);
+    }
 }

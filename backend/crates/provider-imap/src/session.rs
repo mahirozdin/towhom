@@ -765,7 +765,13 @@ impl ImapSession {
         }
         let done = self.command(&args).await?;
         if done.status != Status::Ok {
-            return Err(refusal(done.status, &done.code, ImapError::NoSuchMailbox));
+            // Only `[NONEXISTENT]` says that the mailbox is gone. `[INUSE]` and `[UNAVAILABLE]` are about this one here.
+            return Err(match &done.code {
+                Some(Code::Other(k)) if k == "INUSE" || k == "UNAVAILABLE" => {
+                    ImapError::MailboxUnavailable
+                }
+                code => refusal(done.status, code, ImapError::MailboxUnavailable),
+            });
         }
         let start = done
             .untagged

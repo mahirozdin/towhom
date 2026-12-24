@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.11
+> Last updated: 2026-12-24 — P20.12
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -89,6 +89,9 @@ recovery policy and one API mapping (codes from `contracts/openapi.yaml`):
 | `conflict` | re-read provider state, re-apply the desired state | `conflict` (false) |
 | `transient` | jittered backoff | `provider_unavailable` (true) |
 | `ambiguous_submission` | reconcile against Sent by Message-ID, never resend | `provider_unavailable` (false) |
+
+A `NO` to opening an IMAP mailbox is `not_found` only with `[NONEXISTENT]`. Any other one is `transient`
+(`imap_mailbox_unavailable`), except the codes about the account, `[LIMIT]` and `[NOPERM]`, which keep their kind (P20.12).
 
 The capability model and identity types live in the same crate (`capability.rs`, `provider.rs`; provider cursors are
 redacted in `Debug` output, I-03).
@@ -328,7 +331,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   copy that leaves a folder is an update; a changed canonical copy is the old key vanished, then the message under the new
   one; it is gone when no folder holds it. Threading headers are read once per message. One run reads the labels first, then
   `\All`, then Drafts, Trash and Spam, and reports after the last folder, so mail that arrives meanwhile gets no label key. `\All`
-  that cannot be opened fails the snapshot as `transient`. Other servers: unchanged.
+  that cannot be opened fails the run, snapshot or delta, as `transient`. Other servers: unchanged.
 - **Gmail actions from that key (P20.11):** the copy an action needs is found in the last sync, else by `UID SEARCH
   X-GM-MSGID`. Trash and Spam: `UID MOVE` of the INBOX copy, else of the `\All` one (Gmail removes the others). A label: `UID
   MOVE` from INBOX, else `UID COPY` from `\All`; other labels stay. Without `MOVE` these are `unsupported`. The new key
@@ -398,7 +401,13 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.
   Delta = `ImapSession::delta` per folder against known UIDs kept in the adapter's memory; the opaque account
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
-  cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot). Fetches use
+  cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot).
+  **A folder that refuses to open (P20.12)** is not empty: the adapter asks `LIST` once per run, and a folder that is still
+  listed is named in the page's `unreadable`. A delta skips it with its cursor unchanged. A snapshot keeps what was known
+  of it, and the next run reports every message of it and what is gone since. The other folders go on and the connection
+  stays; when no folder opens, the run fails. On Gmail a remembered copy that the user's
+  own action took away, or that All Mail or Trash contradicts, is dropped, and a draft is not reported while Drafts refuses, because its key is not known. A `LIST` without INBOX is
+  `transient`, and a mailbox missing from one of two lists in a row keeps its special use (JMAP: its role). Fetches use
   `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
   a mailbox the connection still has open in the key's UIDVALIDITY is not opened again, except once when a message is
   not found there, and always before a submission reads its draft (P20.08). `fetch_headers` groups by folder: 50

@@ -195,6 +195,18 @@ fn id_only(id: &str) -> provider_core::ThreadHeaders {
     }
 }
 
+/// What one page commit knows beside its messages.
+struct Page {
+    /// The account's live folders.
+    folders: BTreeSet<Uuid>,
+    /// Those that could not be read for this page (P20.12).
+    unreadable: BTreeSet<Uuid>,
+    /// The snapshot generation being written.
+    generation: i64,
+    /// The messages arrived through the delta (they are announced), not in a snapshot.
+    live: bool,
+}
+
 /// The stored state of one live message row.
 struct StoredRow {
     id: Uuid,
@@ -909,29 +921,34 @@ impl PgSyncStore {
     async fn upsert(
         &self,
         conn: &mut PgConnection,
-        known_folders: &BTreeSet<Uuid>,
+        page: &Page,
         meta: &RemoteMessage,
-        generation: i64,
-        live: bool,
         applied: &mut Applied,
     ) -> Result<(), StoreError> {
         if meta.key.account() != self.lease.account {
             // A key of another account never lands here (threads and rows never span accounts).
             return Err(StoreError::Unavailable);
         }
+        let Page {
+            generation, live, ..
+        } = *page;
         let key = key_text(&meta.key);
-        let folders: Vec<Uuid> = meta
+        let mut folders: BTreeSet<Uuid> = meta
             .locations
             .iter()
             .map(FolderId::uuid)
-            .filter(|f| known_folders.contains(f))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
+            .filter(|f| page.folders.contains(f))
             .collect();
         let bits = flag_bits(meta.flags);
         let size = i64::try_from(meta.size).map_err(|_| StoreError::Unavailable)?;
         let keys = ThreadKeys::derive(&self.keys, &meta.headers);
-        match self.stored_row(conn, &key).await? {
+        let stored = self.stored_row(conn, &key).await?;
+        if let Some(row) = &stored {
+            // Nobody could look into these folders, so the message is not known to have left them (P20.12).
+            folders.extend(row.folders.iter().filter(|f| page.unreadable.contains(f)));
+        }
+        let folders: Vec<Uuid> = folders.into_iter().collect();
+        match stored {
             Some(row) => {
                 let thread_same = match &meta.thread {
                     Some(t) => row.provider_thread.as_deref() == Some(t.as_str()),
@@ -1418,27 +1435,40 @@ impl SyncStore for PgSyncStore {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         messages: &[RemoteMessage],
+        unreadable: &[FolderId],
         next: &Checkpoint,
         sweep: bool,
     ) -> Result<Applied, StoreError> {
         let generation = i64::try_from(next.generation).map_err(|_| StoreError::Unavailable)?;
         let mut tx = self.open_commit(account, expected).await?;
-        let folders = self.live_folders(&mut tx).await?;
+        // A snapshot page holds the account's existing mail, not mail that just arrived: it is not announced
+        // as `message.received` (a newly connected account would otherwise replay its whole history).
+        let page = Page {
+            folders: self.live_folders(&mut tx).await?,
+            unreadable: unreadable.iter().map(FolderId::uuid).collect(),
+            generation,
+            live: false,
+        };
         let mut applied = Applied::default();
         for m in messages {
-            // A snapshot page holds the account's existing mail, not mail that just arrived: it is not announced
-            // as `message.received` (a newly connected account would otherwise replay its whole history).
-            self.upsert(&mut tx, &folders, m, generation, false, &mut applied)
-                .await?;
+            self.upsert(&mut tx, &page, m, &mut applied).await?;
         }
         if sweep {
             let rows = sqlx::query(
                 "UPDATE messages SET deleted_at = now()
                   WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND sync_generation < $2
+                    AND NOT EXISTS (SELECT 1 FROM message_locations l
+                                     WHERE l.message_id = messages.id AND l.folder_id = ANY($3::text[]::uuid[]))
                  RETURNING id::text, revision, uuidv7()::text, thread_id::text",
             )
             .bind(self.lease.account.to_string())
             .bind(generation)
+            .bind(
+                page.unreadable
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            )
             .fetch_all(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -1454,17 +1484,22 @@ impl SyncStore for PgSyncStore {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         changes: &[RemoteChange],
+        unreadable: &[FolderId],
         next: &Checkpoint,
     ) -> Result<Applied, StoreError> {
         let generation = i64::try_from(next.generation).map_err(|_| StoreError::Unavailable)?;
         let mut tx = self.open_commit(account, expected).await?;
-        let folders = self.live_folders(&mut tx).await?;
+        let page = Page {
+            folders: self.live_folders(&mut tx).await?,
+            unreadable: unreadable.iter().map(FolderId::uuid).collect(),
+            generation,
+            live: true,
+        };
         let mut applied = Applied::default();
         for change in changes {
             match change {
                 RemoteChange::Upsert(m) => {
-                    self.upsert(&mut tx, &folders, m, generation, true, &mut applied)
-                        .await?
+                    self.upsert(&mut tx, &page, m, &mut applied).await?;
                 }
                 RemoteChange::Vanished(key) => self.remove(&mut tx, key, &mut applied).await?,
             }

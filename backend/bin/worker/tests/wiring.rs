@@ -27,6 +27,8 @@
 //!   the operation's result, so the next sync neither deletes nor creates anything and an undo names the new place;
 //! * a Gmail message is one row whatever its labels (P20.11): archive, delete and their undo keep it, before and after
 //!   a sync, through the real IMAP adapter against a scripted Gmail account;
+//! * a folder that refuses to open once, or is missing from one list, loses nothing: the archive is tried again and only
+//!   a folder missing from two lists in a row is deleted (P20.12);
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -139,9 +141,13 @@ struct TestAdapter {
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
     list_down: Arc<AtomicBool>,
+    lists: Lists,
     password: Password,
     imap: Imap,
 }
+
+/// The mailbox lists to answer with next instead of the whole one.
+type Lists = Arc<Mutex<std::collections::VecDeque<Vec<RemoteFolder>>>>;
 
 /// The provider as an IMAP account shows itself (P20.10): messages carry IMAP keys, so a move gives a new one, and a
 /// snapshot is one listing that is served in pages; a message moved since is left out of the pages not served yet.
@@ -208,6 +214,7 @@ impl Imap {
                     .collect(),
                 next_page: more.then(|| OpaqueCursor::new(to.to_string()).unwrap()),
                 delta_cursor: self.delta.lock().unwrap().clone().filter(|_| !more),
+                unreadable: Vec::new(),
             }
         };
         run_hook(&self.on_page).await;
@@ -457,6 +464,9 @@ impl MailboxAdapter for TestAdapter {
             return Err(ProviderError::new(ProviderErrorKind::Transient));
         }
         self.password.check()?;
+        if let Some(list) = self.lists.lock().unwrap().pop_front() {
+            return Ok(list);
+        }
         let created = self.created.lock().unwrap().clone();
         Ok(self.folders.iter().cloned().chain(created).collect())
     }
@@ -516,6 +526,7 @@ struct Env {
     created: Arc<Mutex<Vec<RemoteFolder>>>,
     /// `list_folders` fails (transient) while this is set.
     list_down: Arc<AtomicBool>,
+    lists: Lists,
     /// The submitted mail gets a `Message-ID` of its own and drafts are removed on request (IMAP/SMTP, P20.04).
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
@@ -540,6 +551,7 @@ impl Env {
             imap_ids: Arc::new(AtomicBool::new(false)),
             removals: Removals::default(),
             list_down: Arc::new(AtomicBool::new(false)),
+            lists: Lists::default(),
             password: Password::default(),
             imap: Imap::default(),
             connect_fails: Arc::default(),
@@ -576,6 +588,7 @@ impl Env {
             imap_ids: self.imap_ids.clone(),
             removals: self.removals.clone(),
             list_down: self.list_down.clone(),
+            lists: self.lists.clone(),
             password: self.password.clone(),
             imap: self.imap.clone(),
         }
@@ -4611,10 +4624,25 @@ impl provider_imap::LoginSource for GmailLogin {
     }
 }
 
-/// Archive (`trash`: delete) and undo of one Gmail message through the worker and the real adapter.
-async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bool) {
-    use imap_support::gmail::{ALL, CAPS, FOLDERS, GmailBox, INBOX, LABEL, TRASH};
-    const GM: u64 = 1_278_455_344_230_334_865;
+const GM: u64 = 1_278_455_344_230_334_865;
+
+/// A worker on the real adapter and a scripted Gmail account with the message [`GM`] in INBOX and a label, and message 2
+/// in INBOX. `once`: see [`imap_support::Script::once`].
+struct GmailEnv {
+    db: PgPool,
+    pool: PgPool,
+    gmail: Arc<Mutex<imap_support::gmail::GmailBox>>,
+    once: Arc<Mutex<Vec<(String, String, String)>>>,
+    now: Arc<AtomicI64>,
+    w: AccountWorker<
+        provider_imap::ImapAdapter<imap_support::Loopback, GmailLogin>,
+        CountingBodies,
+    >,
+    _srv: imap_support::Server,
+}
+
+async fn gmail_env(server: &TestServer) -> GmailEnv {
+    use imap_support::gmail::{CAPS, GmailBox, INBOX, LABEL};
     let db = server.fresh_db().await.expect("db");
     setup(&db).await;
     webhook_endpoint(&db).await;
@@ -4624,6 +4652,8 @@ async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bo
     gmail.lock().unwrap().add(2, "ba\u{15f}ka", &[INBOX]);
     let mut script = imap_support::Script::new(imap_support::ServerTls::Implicit, CAPS);
     script.gmail = Some(gmail.clone());
+    let once = script.once.clone();
+    let now = Arc::new(AtomicI64::new(T0));
     let cert = imap_support::test_cert(&["imap.gmail.test"]);
     let srv = imap_support::start(script, &cert).await;
     let mut config = provider_imap::AdapterConfig::new(
@@ -4647,12 +4677,34 @@ async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bo
         r.keyring(org()).unwrap(),
         r.keyring(org()).unwrap(),
         self::config(),
-        Arc::new(|| T0),
+        clock(&now),
     )
     .expect("worker");
     w.start().await.unwrap();
     w.hint();
     w.cycle().await.unwrap();
+    GmailEnv {
+        db,
+        pool,
+        gmail,
+        once,
+        now,
+        w,
+        _srv: srv,
+    }
+}
+
+/// Archive (`trash`: delete) and undo of one Gmail message through the worker and the real adapter.
+async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bool) {
+    use imap_support::gmail::{ALL, FOLDERS, INBOX, LABEL, TRASH};
+    let GmailEnv {
+        db,
+        pool,
+        gmail,
+        mut w,
+        _srv,
+        ..
+    } = gmail_env(server).await;
 
     // One row per message, whatever its labels.
     assert_eq!(message_events(&db).await, [2, 0, 0]);
@@ -4735,4 +4787,204 @@ async fn a_deleted_gmail_message_keeps_its_row_and_comes_back() {
     for sync_between in [true, false] {
         gmail_there_and_back(&server, true, sync_between).await;
     }
+}
+
+// ---------------------------------------------------------------- P20.12: a temporary error empties and drops nothing
+
+#[tokio::test]
+async fn an_archive_is_tried_again_when_the_folder_refuses_once() {
+    use imap_support::gmail::INBOX;
+    let server = TestServer::start().await.expect("test database");
+    let GmailEnv {
+        db,
+        pool,
+        gmail,
+        once,
+        now,
+        w,
+        _srv,
+    } = gmail_env(&server).await;
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE deleted_at IS NULL AND provider_key LIKE '%:' || $1::text",
+    )
+    .bind(GM.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let op = uuid(0xac01);
+    record_action(&pool, op, "archive", &[id.parse().unwrap()], None, T0).await;
+    once.lock().unwrap().push((
+        "SELECT \"INBOX\"".into(),
+        String::new(),
+        "NO [SERVERBUG] try later".into(),
+    ));
+    let first = w.run_actions().await.unwrap();
+    assert!(
+        matches!(
+            first[..],
+            [ActionResult::Deferred {
+                code: "transient",
+                ..
+            }]
+        ),
+        "{first:?}"
+    );
+    assert_eq!(op_state(&db, op).await, ("pending".to_owned(), None));
+    now.store(T0 + 300_000, Ordering::SeqCst);
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert_eq!(op_state(&db, op).await.0, "applied");
+    assert!(!gmail.lock().unwrap().mail(GM).copies.contains_key(INBOX));
+}
+
+/// The account's folders as [`TestAdapter`] lists them, without those named in `missing`.
+fn list_without(missing: &[&str]) -> Vec<RemoteFolder> {
+    [
+        remote("inbox", "Inbox", FolderRole::Inbox),
+        remote("trash", "Trash", FolderRole::Trash),
+        remote("drafts", "Drafts", FolderRole::Drafts),
+        user_folder("projects", "Projekte \u{130}\u{15f}"),
+    ]
+    .into_iter()
+    .filter(|f| !missing.contains(&f.provider_id.as_str()))
+    .collect()
+}
+
+/// A worker whose account has the folder `projects` with message 9 in it, and message 1 in INBOX.
+async fn with_projects(
+    db: &PgPool,
+    pool: &PgPool,
+    env: &Env,
+) -> AccountWorker<TestAdapter, CountingBodies> {
+    let now = Arc::new(AtomicI64::new(T0));
+    let mut w = synced(pool, env, &now, 1).await;
+    let mut m = env.msg(9);
+    m.locations = vec![env.folder("projects")];
+    env.fake
+        .deliver(&account(), m, b"Subject: s9\r\n\r\nx\r\n".to_vec());
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(folder_count(db).await, 4);
+    assert_eq!(live_keys(db).await.len(), 2);
+    w
+}
+
+#[tokio::test]
+async fn an_empty_folder_list_deletes_nothing_and_fails_the_cycle() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    env.lists.lock().unwrap().extend([Vec::new(), Vec::new()]);
+    w.hint();
+    assert_eq!(
+        w.cycle().await.unwrap_err(),
+        WorkerError::Provider(ProviderErrorKind::Transient)
+    );
+    assert_eq!(folder_count(&db).await, 4);
+    assert_eq!(live_keys(&db).await.len(), 2);
+    assert_eq!(events(&db, "folder.deleted").await, 0);
+    // The next run goes on from there.
+    w.hint();
+    assert!(!w.cycle().await.unwrap().delta.expect("delta").restarted);
+    assert_eq!(live_keys(&db).await.len(), 2);
+}
+
+#[tokio::test]
+async fn only_a_folder_missing_from_two_lists_in_a_row_is_deleted() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let projects = env.folder("projects");
+    let short = || list_without(&["projects"]);
+
+    // Missing once: asked again in the same run and kept. Two short lists that miss different folders delete none.
+    for lists in [
+        vec![short()],
+        vec![Vec::new()],
+        vec![short(), list_without(&["trash"])],
+    ] {
+        let asked = lists.len().max(2);
+        env.lists.lock().unwrap().extend(lists);
+        env.calls.take();
+        w.hint();
+        w.cycle().await.unwrap();
+        let calls = env.calls.take();
+        assert_eq!(calls.iter().filter(|c| **c == "list").count(), asked);
+        assert_eq!(folder_count(&db).await, 4);
+        assert_eq!(env.folder("projects"), projects);
+        assert_eq!(locations(&db, 9).await, vec![projects.to_string()]);
+    }
+    assert_eq!(events(&db, "folder.deleted").await, 0);
+
+    // Missing twice: deleted within the run.
+    env.lists.lock().unwrap().extend([short(), short()]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(folder_count(&db).await, 3);
+    assert_eq!(events(&db, "folder.deleted").await, 1);
+}
+
+#[tokio::test]
+async fn a_renamed_folder_is_replaced_within_one_run() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let mut renamed = list_without(&["projects"]);
+    renamed.push(user_folder("archive-2026", "Ar\u{15f}iv 2026"));
+    env.lists.lock().unwrap().extend([renamed.clone(), renamed]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(folder_count(&db).await, 4);
+    let map = env.map.lock().unwrap().clone().unwrap();
+    assert!(map.get("projects").is_none() && map.get("archive-2026").is_some());
+}
+
+/// The API process hands its adapter the stored map, so a short list there costs a special-use folder its role: it asks
+/// again too, and it never deletes a folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_asks_again_after_a_short_list_and_deletes_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    drop(with_projects(&db, &pool, &env).await);
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: Arc::default(),
+            revoked: AtomicBool::new(false),
+        },
+        pool.clone(),
+    );
+    env.calls.take();
+    let short = || list_without(&["projects"]);
+    env.lists.lock().unwrap().extend([short(), short()]);
+    port.capabilities(&account()).await.expect("opened");
+    assert_eq!(env.calls.take(), ["list", "list"]);
+    assert_eq!(folder_count(&db).await, 4);
+    env.lists.lock().unwrap().extend([Vec::new(), Vec::new()]);
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: Arc::default(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    );
+    let e = port.capabilities(&account()).await.unwrap_err();
+    assert_eq!(e.kind(), ProviderErrorKind::Transient);
+    assert_eq!(folder_count(&db).await, 4);
 }

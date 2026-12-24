@@ -10,7 +10,8 @@
 //! IMAP knows the special-use folders such as Drafts) and hands it the folder map the worker keeps in `folders`
 //! (message keys carry ToWhom folder ids). Every call on an open account reads the stored folder map again and, when
 //! the worker added or removed a folder since, enumerates the mailboxes and hands the adapter the new map, so a
-//! newly synced folder is searched at once (P8.32). An open account is reused for [`OPEN_TTL`] and dropped after any
+//! newly synced folder is searched at once (P8.32). A list that misses a stored folder is asked for a second time
+//! (P20.12); this process never deletes a folder. An open account is reused for [`OPEN_TTL`] and dropped after any
 //! failed call, so a changed credential or a broken connection is opened again; at most [`MAX_OPEN`] accounts
 //! stay open per process.
 //!
@@ -38,7 +39,7 @@ use provider_sync::folders::FolderMap;
 use sqlx::Row;
 use sqlx::postgres::PgPool;
 
-use crate::connector::{Connector, MailboxAdapter};
+use crate::connector::{Connector, MailboxAdapter, list_confirmed};
 use crate::jobs::tenant_tx;
 
 /// How long an opened account is reused.
@@ -250,7 +251,7 @@ impl<C: Connector> ConnectedAccounts<C> {
         };
         let Stored { map, revision, .. } = stored;
         if map != given {
-            let refreshed = MailboxAdapter::list_folders(adapter.as_ref(), account).await;
+            let refreshed = list_confirmed(adapter.as_ref(), account, &map).await;
             if let Err(e) = refreshed {
                 self.lock().remove(account);
                 self.note_refusal(account, revision, &e);
@@ -273,7 +274,7 @@ impl<C: Connector> ConnectedAccounts<C> {
         stored: Stored,
     ) -> Result<Arc<C::Adapter>, ProviderError> {
         let adapter = self.connector.connect(account).await?;
-        MailboxAdapter::list_folders(&adapter, account).await?;
+        list_confirmed(&adapter, account, &stored.map).await?;
         adapter.use_folder_map(&stored.map);
         let adapter = Arc::new(adapter);
         let mut open = self.lock();
