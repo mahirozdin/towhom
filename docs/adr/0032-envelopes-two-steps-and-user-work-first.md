@@ -91,7 +91,7 @@ User work waits in two queues:
 
 ## Enforcement
 
-All rows are tests to be added, red first; none exists yet.
+The P20.05 row exists; the others are tests to be added, red first.
 
 | Rule | Test | Task |
 |---|---|---|

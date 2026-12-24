@@ -505,6 +505,8 @@ export interface ComposerProps {
   newId?: () => string;
   /** The send left the Undo Send hold (the runtime may dispatch it now). */
   onQueued?(draft: LocalDraft): void;
+  /** The send is queued but held for the undo delay (P20.05): the runtime then sends it on time without this composer. */
+  onHeld?(draft: LocalDraft): void;
   /** P12.02: the mailbox's own addresses; omitted = the store's `ownAddresses` (From of cached sent mail). */
   own?: readonly string[];
   /** P12.02: the original of a Reply all (recipients prefilled from it, previewed before sending). */
@@ -568,7 +570,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 }
 
 export function Composer({
-  store, accountId, draft, initial, ai, newId = newDraftId, onQueued, own: ownProp, replyAllOf, messageLimitBytes,
+  store, accountId, draft, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
   richEditor, senders,
 }: ComposerProps) {
@@ -827,6 +829,7 @@ export function Composer({
       const end = d.sendAfter ? Date.parse(d.sendAfter) : NaN;
       if (Number.isFinite(end) && end > Date.now()) {
         setStatus({ step: 'holding', until: end });
+        onHeld?.(d);
       } else {
         setStatus({ step: 'queued' });
         onQueued?.(d);

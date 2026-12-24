@@ -10,6 +10,9 @@
 //   * before the store is open (no connection yet) there is no mail area, and sign-out removes it;
 //   * P12.10: the mail workspace has the reminders panel over the session's server (same organization), and says
 //     whether this device can be notified (here: the server offers no Web Push).
+// P20.05b (ADR-0032): the mail tree follows the server's account list by itself: a mailbox connected in onboarding is
+// there after one account request, one that vanishes from the list goes while the others stay, one disconnected in
+// Settings goes, and a failed list changes nothing until the next pass. Pressing Send reaches the runtime at once.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -31,6 +34,7 @@ const PAGE = 'https://app.towhom.example';
 const SERVER = 'https://mail.example.org';
 const ORG = '01900000-0000-7000-8000-00000000a0b2';
 const ACC = '01900000-0000-7000-8000-00000000acb1';
+const ACC2 = '01900000-0000-7000-8000-00000000acb2';
 
 /** A store Worker (host ↔ client) over one in-memory database (as in app-mail-runtimes.test.tsx). */
 async function storeDevice() {
@@ -62,7 +66,10 @@ function connectivity() {
 
 interface Seen { path: string; method: string; org: string | null }
 
-function backend(seen: Seen[], net: { online: boolean }): typeof fetch {
+/** The switchable parts of the fake server; `accounts: null` = the account list fails. */
+interface Net { online: boolean; accounts?: string[] | null }
+
+function backend(seen: Seen[], net: Net): typeof fetch {
   const caps = {
     instance: { name: 'Example Mail', official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
@@ -82,7 +89,18 @@ function backend(seen: Seen[], net: { online: boolean }): typeof fetch {
     if (!net.online) throw new TypeError('Failed to fetch');
     seen.push({ path, method, org: new Headers(init?.headers).get('X-Organization-Id') });
     if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'en', organization_id: ORG, organizations: [] });
-    if (path === '/v1/accounts' && method === 'GET') return json({ accounts: [account(ACC)] });
+    if (path === '/v1/accounts' && method === 'GET') {
+      if (net.accounts === null) return new Response('{}', { status: 503 });
+      return json({ accounts: (net.accounts ?? [ACC]).map((id) => account(id)) });
+    }
+    if (path === '/v1/accounts' && method === 'POST') {
+      net.accounts = [...(net.accounts ?? []), ACC2];
+      return json({ account: { ...account(ACC2), provider_preset: 'gmail', connection_state: 'pending' }, next: 'none' });
+    }
+    if (path === `/v1/accounts/${ACC}` && method === 'DELETE') {
+      net.accounts = (net.accounts ?? []).filter((id) => id !== ACC);
+      return json({ account_id: ACC });
+    }
     if (path === '/v1/smart-boxes' && method === 'GET') return json({ boxes: [] });
     if (path === '/v1/reminders' && method === 'GET') return json({ reminders: [] });
     if (path === '/v1/sends/scheduled' && method === 'GET') return json({ sends: [] });
@@ -142,7 +160,7 @@ async function mount(app: React.ReactElement) {
 }
 
 /** Signs in through the browser round trip and returns the app mounted on the callback. */
-async function signedIn(store: MailRuntimeStore, seen: Seen[], net: { online: boolean }, c: ReturnType<typeof connectivity>) {
+async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, c: ReturnType<typeof connectivity>) {
   const start = surface('/');
   const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} />);
   await a.click('Connect');
@@ -223,5 +241,115 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     await b.click('Sign out');
     await b.settle();
     expect(b.el.querySelector('nav[aria-label="Mail sections"]')).toBeNull();
+  });
+});
+
+describe('the mail tree follows the account list by itself (P20.05b)', () => {
+  // No test here waits for the 30 s tick, and none switches the section before it looks at the tree.
+  const NONE = 'No active mailbox yet';
+
+  async function open(accounts: string[]) {
+    const store = await storeDevice();
+    const seen: Seen[] = [];
+    const net: Net = { online: true, accounts };
+    const c = connectivity();
+    const b = await signedIn(store, seen, net, c);
+    await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+    const tree = () => [...b.el.querySelectorAll('[data-section="mailbox"]')].map((x) => x.getAttribute('data-account'));
+    const type = (selector: string, value: string) => act(async () => {
+      const input = b.el.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement;
+      const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submit = (selector: string) => act(async () => (b.el.querySelector(selector) as HTMLInputElement).form?.requestSubmit());
+    const press = (selector: string) => act(async () => {
+      const x = b.el.querySelector<HTMLElement>(selector);
+      if (!x) throw new Error(`no ${selector}`);
+      x.click();
+    });
+    return { ...b, store, seen, net, c, tree, type, submit, press };
+  }
+
+  it('a mailbox connected in onboarding appears without a section switch or a tick', async () => {
+    const b = await open([]);
+    await b.until(() => (b.el.textContent ?? '').includes(NONE));
+    expect(b.el.textContent).toContain(NONE);
+
+    await b.click('Gmail');
+    await b.type('#gmail-email', 'ayse@gmail.com');
+    await b.submit('#gmail-email');
+    await b.click('No');
+    await b.click('Yes, it is on');
+    await b.click('I copied the app password');
+    await b.click('I understand, continue');
+    await b.type('#gmail-secret', 'abcd efgh ijkl mnop');
+    const before = b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length;
+    await b.submit('#gmail-secret');
+    await b.until(() => b.tree().includes(ACC2));
+    expect(b.el.textContent).toContain('Step 4 of 6');
+    expect(b.tree()).toEqual([ACC2]);
+    expect(b.el.textContent).not.toContain(NONE);
+    expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);
+  });
+
+  it('an account that vanishes from the list goes, the others stay; a failed list changes nothing and is repaired', async () => {
+    const b = await open([ACC, ACC2]);
+    await b.until(() => b.tree().length === 2);
+    expect(b.tree()).toEqual([ACC, ACC2]);
+
+    b.net.accounts = null;
+    await act(async () => b.c.online());
+    await b.settle();
+    expect(b.tree()).toEqual([ACC, ACC2]);
+
+    b.net.accounts = [ACC2];
+    await act(async () => b.c.online());
+    await b.until(() => b.tree().length === 1);
+    expect(b.tree()).toEqual([ACC2]);
+    // Its runtime stopped: nothing asks the server for that account any more.
+    b.seen.length = 0;
+    await act(async () => b.c.online());
+    await b.settle();
+    expect(b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC2}/`))).toBe(true);
+    expect(b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC}/`))).toBe(false);
+
+    // Listed again (the same revision): it is back.
+    b.net.accounts = [ACC, ACC2];
+    await act(async () => b.c.online());
+    await b.until(() => b.tree().length === 2);
+    expect(b.tree()).toEqual([ACC, ACC2]);
+  });
+
+  it('a mailbox disconnected in Settings asks for the account list at once', async () => {
+    const b = await open([ACC, ACC2]);
+    await b.until(() => b.tree().length === 2);
+    await b.click('Settings');
+    await b.until(() => b.el.querySelector(`[data-account-id="${ACC}"]`) !== null);
+    await b.press(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
+    b.seen.length = 0;
+    await b.press(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect-confirm"]`);
+    await b.until(() => b.seen.some((s) => s.path === '/v1/accounts' && s.method === 'GET'));
+    expect(b.seen.some((s) => s.path === '/v1/accounts' && s.method === 'GET')).toBe(true);
+    await b.settle();
+    await b.click('Mail');
+    await b.until(() => b.tree().length === 1);
+    expect(b.tree()).toEqual([ACC2]);
+  });
+
+  it('pressing Send starts a run of the mailbox at once, so the undo delay ends without the composer', async () => {
+    const b = await open([ACC]);
+    await b.until(() => b.tree().length === 1);
+    await b.settle();
+    await b.press('[data-action="compose"]');
+    await b.type('#composer-to', 'can@acme.com.tr');
+    await b.type('#composer-body', 'Toplantı 15:00');
+    await b.settle();
+    b.seen.length = 0;
+    await b.press('.composer button[type="submit"]');
+    await b.until(() => b.el.querySelector('.composer')?.getAttribute('data-composer') === 'holding');
+    await b.until(() => b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC}/`)));
+    expect(b.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('holding');
+    expect(b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC}/`))).toBe(true);
   });
 });

@@ -5,7 +5,8 @@
 // local store holds without one, newest first, at most 50 per request, and seals each into the store (putEnvelope:
 // search index, attachment explorer, correspondents). The backend reads the provider transiently and keeps nothing.
 // An ID the backend lists as missing (unknown, deleted, gone at the provider, unparseable) is not asked for again by
-// this filler; a failed request rejects and changes nothing, so the next run asks again.
+// this filler; a failed request rejects and changes nothing, so a later fill asks again. The mail runtime runs the fill
+// in its own lane (P20.05, ADR-0032): `onStored` reports every stored answer, `signal` ends the fill at once.
 import type { ApiClient, ContextParticipant, MessageEnvelope as WireEnvelope } from '../generated/api';
 import { MAX_ATTACHMENTS, type AttachmentMeta } from '../store/attachments';
 import type { MessageEnvelope, Participant } from '../store/localStore';
@@ -84,6 +85,24 @@ export interface EnvelopeFillerOptions {
   newKey?: () => string;
 }
 
+export interface FillOptions {
+  /** Ends the fill: the request is aborted, `fill` rejects at once and nothing more is written, whatever still answers. */
+  signal?: AbortSignal;
+  /** Called after each answer that stored something, with how many envelopes. */
+  onStored?(count: number): void;
+}
+
+/** `p`, or a rejection as soon as `signal` aborts: a transport may ignore the signal or answer late. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return p;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason as Error);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 export class EnvelopeFiller {
   /** IDs the backend has no envelope for: never asked again by this filler. */
   private readonly missing = new Set<string>();
@@ -91,15 +110,19 @@ export class EnvelopeFiller {
   constructor(private readonly opts: EnvelopeFillerOptions) {}
 
   /** Fills the envelopes still missing (newest first); resolves to how many were stored. */
-  async fill(): Promise<number> {
+  async fill({ signal, onStored }: FillOptions = {}): Promise<number> {
     const { api, store, accountId } = this.opts;
     const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
     const newKey = this.opts.newKey ?? (() => crypto.randomUUID());
     let stored = 0;
     for (let i = 0; i < (this.opts.maxRequests ?? 4); i++) {
       const ids = await store.listMissingEnvelopes(accountId, ENVELOPE_BATCH, [...this.missing]);
+      signal?.throwIfAborted();
       if (ids.length === 0) break;
-      const res = await api.getMessageEnvelopes({ ...org, accountId, idempotencyKey: newKey(), body: { message_ids: ids } });
+      const res = await untilAborted(api.getMessageEnvelopes({
+        ...org, accountId, idempotencyKey: newKey(), body: { message_ids: ids }, ...(signal ? { signal } : {}),
+      }), signal);
+      const before = stored;
       const asked = new Set(ids);
       const answered = new Set<string>();
       for (const w of res.envelopes) {
@@ -110,12 +133,15 @@ export class EnvelopeFiller {
           await store.putEnvelope(w.message_id, envelope, participants);
           stored++;
         } catch {
+          signal?.throwIfAborted(); // the store is closing: that says nothing about the message
           // A message removed meanwhile, or metadata the store refuses: skip it, never fail the others.
           this.missing.add(w.message_id);
         }
+        signal?.throwIfAborted();
       }
       // Everything asked and not answered (listed missing, or left out) is not asked again.
       for (const id of ids) if (!answered.has(id)) this.missing.add(id);
+      if (stored > before) onStored?.(stored - before);
       if (ids.length < ENVELOPE_BATCH) break;
     }
     return stored;

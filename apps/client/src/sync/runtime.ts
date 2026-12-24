@@ -12,8 +12,13 @@
 // P8 review r1: every run also dispatches the account's queued sends (src/sync/drafts.ts) right after the outbox flush,
 // so a Send pressed offline reaches the backend on the first run with a connection; a queued send that is not
 // accepted stays queued with its key for the next run, and `sendResults` keeps the last run's outcomes for the UI.
-// P16.22 (ADR-0028): after a successful sync the run fills the envelopes (sender, subject, snippet, attachment
-// metadata) of the messages the store holds without one (src/sync/envelopes.ts); a failure there never fails the run.
+// P16.22 (ADR-0028): after a successful sync the envelopes (sender, subject, snippet, attachment metadata) of the
+// messages the store holds without one are filled (src/sync/envelopes.ts).
+// P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure or a 429
+// there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
+// that changed something. User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
+// timer starts it when the undo delay of a queued send ends. `stop()` aborts the fill; `fillEnded()` tells when its last
+// store write is done.
 import { ApiError } from '../generated/api';
 import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
@@ -67,9 +72,21 @@ export interface RunReport {
   settled: number;
   /** Queued sends the backend accepted in this run (the local draft left the queue). */
   dispatched: number;
-  /** Message envelopes filled in this run (P16.22). */
-  envelopes: number;
 }
+
+const emptyReport = (): RunReport =>
+  ({ online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 });
+
+/** What the outbox and the queued sends did: the part of a run the user waits for. */
+type UserWork = Pick<RunReport, 'sent' | 'accepted' | 'retrying' | 'rolledBack' | 'dispatched'>;
+
+function add(into: RunReport, r: Partial<RunReport>): void {
+  for (const k of ['sent', 'accepted', 'retrying', 'rolledBack', 'applied', 'snapshotPages', 'settled', 'dispatched'] as const) into[k] += r[k] ?? 0;
+}
+
+/** Whether the run changed what the user sees. */
+const changed = (r: Partial<RunReport>): boolean =>
+  (r.applied ?? 0) + (r.snapshotPages ?? 0) + (r.accepted ?? 0) + (r.rolledBack ?? 0) + (r.settled ?? 0) + (r.dispatched ?? 0) > 0;
 
 /** Minimal event target for connectivity hints (`window` in the app). */
 export interface ConnectivityEvents {
@@ -92,11 +109,15 @@ export interface MailRuntimeOptions {
   /** Connectivity hints: an `online` event starts a run at once. */
   connectivity?: ConnectivityEvents;
   timers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
-  /** Clock of the health records (default: now). */
+  /** Clock of the health records and of the fill's pause after a 429 (default: now). */
   now?: () => Date;
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
+/** Pause of the envelope fill after a 429 that names none. */
+const FILL_PAUSE_S = 30;
+/** Longest delay `setTimeout` takes; a longer one would fire at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 export class MailRuntime {
   private readonly engine: SyncEngine;
@@ -104,6 +125,18 @@ export class MailRuntime {
   private readonly envelopes: EnvelopeFiller | null;
   private running: Promise<RunReport> | null = null;
   private again = false;
+  /** The run in progress reads the feed: user work asked for now does not wait for it. */
+  private syncing = false;
+  private total: RunReport | null = null;
+  private aside: Promise<void> | null = null;
+  private asideAgain = false;
+  private stopped = false;
+  private filling: Promise<void> | null = null;
+  private fillAgain = false;
+  private fillAbort: AbortController | null = null;
+  /** The backend throttled the fill until then (ms). */
+  private fillNotBefore = 0;
+  private sendTimer: ReturnType<typeof setTimeout> | undefined;
   private timer: unknown = null;
   private state: RuntimeStatus = 'idle';
   private problem: SyncProblem | null = null;
@@ -148,6 +181,7 @@ export class MailRuntime {
 
   /** Runs once now, then every `intervalMs` and on every `online` hint, until `stop()`. */
   start(): Promise<RunReport> {
+    this.stopped = false;
     if (this.timer === null) {
       const t = this.opts.timers ?? globalThis;
       this.timer = t.setInterval(() => void this.kick(), this.opts.intervalMs ?? DEFAULT_INTERVAL_MS);
@@ -160,6 +194,14 @@ export class MailRuntime {
     if (this.timer !== null) (this.opts.timers ?? globalThis).clearInterval(this.timer as never);
     this.timer = null;
     this.opts.connectivity?.removeEventListener('online', this.onOnline);
+    this.stopped = true;
+    clearTimeout(this.sendTimer);
+    this.fillAbort?.abort();
+  }
+
+  /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
+  async fillEnded(): Promise<void> {
+    await this.filling;
   }
 
   /** The user's archive (a desired state, I-08: a human action). Commits locally at once, then tries to send it. */
@@ -169,48 +211,116 @@ export class MailRuntime {
     void this.kick();
   }
 
-  /** One run (single-flight: calls during a run coalesce into one follow-up run). Never rejects. */
+  /**
+   * One run (single-flight: calls during a run coalesce into one follow-up run). While the run reads the feed, the
+   * outbox and the queued sends start at once beside it. Never rejects.
+   */
   kick(): Promise<RunReport> {
     if (this.running) {
       this.again = true;
+      if (this.syncing) this.workAside();
       return this.running;
     }
     const run = (async () => {
-      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0, envelopes: 0 };
+      const total = emptyReport();
+      this.total = total;
       try {
         do {
           this.again = false;
           this.setState('running');
           const r = await this.runOnce();
           total.online = r.online;
-          total.sent += r.sent;
-          total.accepted += r.accepted;
-          total.retrying += r.retrying;
-          total.rolledBack += r.rolledBack;
-          total.applied += r.applied;
-          total.snapshotPages += r.snapshotPages;
-          total.settled += r.settled;
-          total.dispatched += r.dispatched;
-          total.envelopes += r.envelopes;
+          add(total, r);
           this.setState(r.online ? 'online' : 'offline');
+          if (changed(r)) this.opts.onChange?.();
         } while (this.again);
       } finally {
         this.running = null;
+        this.total = null;
       }
-      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled + total.dispatched + total.envelopes > 0) this.opts.onChange?.();
       return total;
     })();
     this.running = run;
     return run;
   }
 
+  /** The user's work: the outbox, then the queued sends that are due; then the timer for the next one held back. */
+  private async userWork(): Promise<UserWork> {
+    const flushed = await this.outbox.flush();
+    const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
+    const since = Date.now();
+    this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, { ...org, accountId: this.opts.accountId });
+    await this.armSendTimer(since).catch(() => undefined);
+    return { ...flushed, dispatched: this.sends.filter((x) => x.outcome === 'sent').length };
+  }
+
+  /** User work beside a run that reads the feed; single-flight, with one more pass for a call during it. */
+  private workAside(): void {
+    if (this.aside) {
+      this.asideAgain = true;
+      return;
+    }
+    this.aside = (async () => {
+      do {
+        this.asideAgain = false;
+        const w = await this.userWork();
+        if (this.total) add(this.total, w);
+        if (changed(w)) this.opts.onChange?.();
+      } while (this.asideAgain);
+    })().catch(() => undefined).finally(() => { this.aside = null; });
+  }
+
+  /**
+   * One timer for the earliest queued send that a dispatch begun at `since` had to leave for later. A send already due
+   * then waits for the tick or a hint (it failed, or another run holds it), so this never spins.
+   */
+  private async armSendTimer(since: number): Promise<void> {
+    const drafts = await this.opts.store.call('listDrafts', this.opts.accountId);
+    clearTimeout(this.sendTimer);
+    if (this.stopped) return;
+    const due = drafts.filter((d) => d.status === 'pending_send')
+      .map((d) => Date.parse(d.sendAfter ?? d.sendAt ?? '')).filter((t) => t > since);
+    if (due.length === 0) return;
+    this.sendTimer = setTimeout(() => void this.kick(), Math.min(Math.max(Math.min(...due) - Date.now(), 0), MAX_TIMEOUT_MS));
+  }
+
+  /** Starts the envelope fill unless one runs (then one more follows it), the runtime stopped or the backend throttles. */
+  private startFill(): void {
+    const filler = this.envelopes;
+    if (!filler || this.stopped) return;
+    if (this.filling) {
+      this.fillAgain = true;
+      return;
+    }
+    if (this.now().getTime() < this.fillNotBefore) return;
+    const abort = new AbortController();
+    this.fillAbort = abort;
+    this.filling = (async () => {
+      try {
+        do {
+          this.fillAgain = false;
+          await filler.fill({ signal: abort.signal, onStored: () => this.opts.onChange?.() });
+        } while (this.fillAgain && !abort.signal.aborted);
+      } catch (e) {
+        // The mail state is committed; the next successful run tries again.
+        if (e instanceof ApiError && e.status === 429) {
+          this.fillNotBefore = this.now().getTime() + (e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000;
+        }
+      } finally {
+        this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
+      }
+    })();
+  }
+
+  private now(): Date {
+    return this.opts.now?.() ?? new Date();
+  }
+
   private async runOnce(): Promise<RunReport> {
-    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0, envelopes: 0 };
+    const r = emptyReport();
     try {
-      Object.assign(r, await this.outbox.flush());
-      const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
-      this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, { ...org, accountId: this.opts.accountId });
-      r.dispatched = this.sends.filter((x) => x.outcome === 'sent').length;
+      Object.assign(r, await this.userWork());
+      this.syncing = true;
       const s = await this.engine.sync(this.opts.accountId);
       r.applied = s.applied;
       r.snapshotPages = s.snapshotPages;
@@ -220,8 +330,10 @@ export class MailRuntime {
       // No connection (or the backend is unavailable): everything stays in the local store for the next run.
       r.online = false;
       this.problem = classifySyncError(e);
+    } finally {
+      this.syncing = false;
     }
-    const at = (this.opts.now?.() ?? new Date()).toISOString();
+    const at = this.now().toISOString();
     if (r.online) {
       this.problem = null;
       this.lastSuccessAt = at;
@@ -231,7 +343,7 @@ export class MailRuntime {
       .catch(() => undefined);
     if (r.online) await this.opts.store.call('enforceOfflineScopes', at).catch(() => undefined);
     // Envelopes after the scope upkeep: a message that just aged out is not fetched for nothing.
-    if (r.online && this.envelopes) r.envelopes = await this.envelopes.fill().catch(() => 0);
+    if (r.online) this.startFill();
     return r;
   }
 }

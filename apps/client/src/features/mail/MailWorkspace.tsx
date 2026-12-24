@@ -78,6 +78,8 @@ import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
   bodySource: BodySource;
+  /** P20.05: runs the mail runtimes now (a queued or held Send); omitted = the send waits for their next run. */
+  kick?(): void;
   /** Archives one message (the mail runtime's archive); without it the reader shows no Archive button. */
   onArchive?(message: StoredMessage): Promise<void>;
   /** A new value reloads lists, counts and folders (the store changed underneath). */
@@ -183,7 +185,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -723,7 +725,9 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               {...(compose.reply ? { reply: compose.reply } : {})} {...(drafts ? { autosave: drafts } : {})}
               {...(senders ? { senders } : {})}
               {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
+              onHeld={() => kick?.()}
               onQueued={() => {
+                kick?.();
                 actions?.onQueued?.();
                 if (reminders) rem.refresh();
               }} />

@@ -49,6 +49,8 @@
 // P20.03 (ADR-0029): the session goes on after a reload from the device's sealed record (src/session/sessionRecord.ts):
 // the store opens and the cached mail shows without waiting for the network, behind the app lock when one is set. Only
 // one tab of the origin is active (src/platform/activeTab.ts); another one offers "Use here".
+// P20.05 (ADR-0032): a mailbox connected in onboarding, a change in Settings (a mailbox disconnected) and a queued Send
+// kick the runtimes, so the mailbox list and the send never wait for the 30 s tick.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -185,6 +187,17 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
 function endedMessage(end: SessionEnd, publicComputer: boolean): MessageKey | null {
   if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.ended.expired';
   return end === 'lockout' || end === 'revoked' ? `signin.ended.${end}` : null;
+}
+
+/** Kicks the mail runtimes of the current session (P20.05); without one it does nothing. */
+class RuntimeKick {
+  private current: MailRuntimes | null = null;
+
+  use(runtimes: MailRuntimes | null): void {
+    this.current = runtimes;
+  }
+
+  readonly kick = (): void => void this.current?.kick();
 }
 
 const NO_WORK: UnsentWork = { drafts: 0, sends: 0, actions: 0 };
@@ -538,6 +551,8 @@ export function App({
   // P10.14: the session's open store and its organization, set once the runtimes opened it.
   const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
   const [mailRefresh, setMailRefresh] = useState(0);
+  const runner = useMemo(() => new RuntimeKick(), []);
+  const kickMail = runner.kick;
   useEffect(() => {
     void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
   }, []);
@@ -574,6 +589,7 @@ export function App({
           },
           ...(hints ? { connectivity: hints } : {}),
         });
+        runner.use(running);
         void running.closed.then(markClosed);
       }, () => undefined);
     };
@@ -581,13 +597,14 @@ export function App({
     attempt();
     return () => {
       ended = true;
+      runner.use(null);
       setMailStore(null);
       hints?.removeEventListener('online', attempt);
       const end = sessionEnd.current;
       if (running) running.stop(end && wipesStore(end) ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
       else void after.then(markClosed);
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner]);
   // P20.02: mail data an ended session left on this device (known once the last session's store was closed or wiped).
   const [leftBehind, setLeftBehind] = useState(false);
   useEffect(() => {
@@ -709,7 +726,10 @@ export function App({
       server,
       // Only verifies: the address is remembered when the member switches.
       checkServer: (input) => connectToServer(input, { store: addresses, pageOrigin, remember: false, ...(fetchFn ? { fetch: fetchFn } : {}) }),
-      onChanged: () => setMailRefresh((k) => k + 1),
+      onChanged: () => {
+        setMailRefresh((k) => k + 1);
+        kickMail();
+      },
       adapter: surface,
       // A public computer keeps no device ID in storage (P12.07); it never registers push either.
       deviceId: (publicComputer
@@ -718,7 +738,7 @@ export function App({
       publicComputer,
       preparePush: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
     };
-  }, [server, addresses, pageOrigin, fetchFn, publicComputer, surface]);
+  }, [server, addresses, pageOrigin, fetchFn, publicComputer, surface, kickMail]);
   const appLock = useMemo(
     () => (signedIn && !publicComputer ? new AppLockStore(webStorage('localStorage'), signedIn.server.instanceId) : undefined),
     [signedIn, publicComputer],
@@ -752,7 +772,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail}
         {...(server ? { push: { adapter: surface, server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>
@@ -764,6 +784,7 @@ export function App({
       openExternal: (url) => surface.openExternalLink(url),
       redirectUri: surface.authRedirectUri(),
       pending,
+      onConnected: kickMail,
       defaultScope: defaultOfflineScope(surface.capabilities),
       notificationsAvailable: surface.capabilities.notifications,
       enableNotifications: async () => {
@@ -783,7 +804,7 @@ export function App({
         return surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') });
       },
     };
-  }, [server, api, surface, pending, locale, publicComputer]);
+  }, [server, api, surface, pending, locale, publicComputer, kickMail]);
   const unlocked = useCallback(() => setStartLocked(false), []);
   const waiting = startStep !== 'ready' && !signedIn;
   return (

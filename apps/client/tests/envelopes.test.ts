@@ -9,7 +9,7 @@
 //   * a header-only envelope (no snippet, attachments not known) leaves the attachment flag unknown;
 //   * messages that already have an envelope are never asked for again; an ID the backend lists as missing is not
 //     asked for again by the same runtime;
-//   * a failing envelope request never fails the sync run (the mail state is already committed).
+//   * a failing envelope request never fails the sync run, and no run waits for the envelopes (P20.05, ADR-0032).
 import { describe, expect, it } from 'vitest';
 import type { EnvelopeList, GetMessageEnvelopesOptions, MessageEnvelope as WireEnvelope } from '../src/generated/api';
 import { MemoryKeyStore } from '../src/store/keyStore';
@@ -179,16 +179,17 @@ describe('MailRuntime', () => {
     return { s, b, ms, api };
   }
 
-  it('fills the envelopes of synced messages in the same run, and a failure never fails the run', async () => {
+  it('fills the envelopes of synced messages after the run, without blocking it; a failure never fails the run', async () => {
     const { s, b, ms, api } = await setup();
     const id = ms[0]?.message_id ?? '';
     b.failNext();
     const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER });
-    const first = await rt.kick();
-    expect(first).toMatchObject({ online: true, envelopes: 0 });
+    expect(await rt.kick()).toMatchObject({ online: true });
+    await rt.fillEnded();
+    expect(rt.health).toMatchObject({ status: 'online', problem: null });
     expect((await s.getMessage(id))?.envelope).toBeNull();
-    const second = await rt.kick();
-    expect(second).toMatchObject({ online: true, envelopes: 2 });
+    expect(await rt.kick()).toMatchObject({ online: true });
+    await rt.fillEnded();
     const m = await s.getMessage(id);
     expect(m?.envelope?.subject).toBe('Yenileme özeti');
     expect(m?.envelope?.sender).toBe('"Ayşe Yılmaz" <ayse@ornek.com.tr>');

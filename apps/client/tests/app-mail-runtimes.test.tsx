@@ -45,7 +45,7 @@ import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { account, memDb, wrapDb } from './store-support';
-import { FakeBackend } from './sync-support';
+import { FakeBackend, rng } from './sync-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,7 +140,8 @@ function api() {
   };
   const drafts = new Map<string, Draft>();
   const sends: { draftId: string; key: string; org: string | undefined }[] = [];
-  const listed: { accounts: AccountSummary[] | null; orgs: (string | undefined)[] } = { accounts: [], orgs: [] };
+  // The server lists the account whose drafts it takes: one it does not list is no mailbox of this user (P20.05).
+  const listed: { accounts: AccountSummary[] | null; orgs: (string | undefined)[] } = { accounts: [account(ACC)], orgs: [] };
   const client = {
     listAccounts: async (o?: { organizationId?: string }) => {
       gate();
@@ -328,6 +329,7 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     await dev.client.close();
 
     const b = api();
+    b.listed.accounts = [];
     b.net.online = false;
     const c = connectivity();
     const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: true, connectivity: c.events, timers: noTimers });
@@ -343,6 +345,7 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     expect(running.runtimes).toHaveLength(0); // a "public computer" store starts empty: the old draft is not there
 
     // An account reaches the store later and a Send is queued for it: the next hint starts its runtime and it sends.
+    b.listed.accounts = [account(ACC2)];
     const key2 = await queueSend(dev.client, DRAFT2, ACC2);
     c.online();
     await settle();
@@ -352,6 +355,56 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     running.stop();
     await running.closed;
     expect(c.fns.size).toBe(0);
+  });
+
+  it('kick() sends a queued mail although the account list hangs; it never rejects, also after stop (P20.05)', async () => {
+    const dev = await storeDevice();
+    const b = api();
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, timers: noTimers });
+    await running.ready;
+    await settle();
+    let release: () => void = () => undefined;
+    (b.client as unknown as { listAccounts: () => Promise<unknown> }).listAccounts = () => new Promise((_res, rej) => { release = () => rej(new TypeError('Failed to fetch')); });
+    const key = await queueSend(dev.client, DRAFT, ACC);
+    const kicked = running.kick();
+    await settle();
+    expect(b.sends).toEqual([{ draftId: DRAFT, key, org: ORG }]);
+    release();
+    await kicked;
+    running.stop();
+    await running.closed;
+    await running.kick();
+  });
+
+  it.each(['close', 'signOut'] as const)('stop(%s) ends a hanging envelope fill, then the store; a late answer writes nothing (P20.05)', async (mode) => {
+    const dev = await storeDevice();
+    const b = api();
+    const fake = new FakeBackend(ACC, rng(3));
+    const inbox = fake.addFolder('Gelen Kutusu', 'inbox');
+    const id = fake.createMessage(Date.now() - 60_000, [inbox.folder_id]).message_id;
+    let answer: ((v: unknown) => void) | null = null;
+    let signal: AbortSignal | undefined;
+    Object.assign(b.client, {
+      getAccountSnapshot: fake.getAccountSnapshot.bind(fake),
+      getAccountChanges: fake.getAccountChanges.bind(fake),
+      getMessageEnvelopes: (o: { signal?: AbortSignal }) => {
+        signal = o.signal;
+        return new Promise((res) => { answer = res; });
+      },
+    });
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, timers: noTimers });
+    await running.ready;
+    await vi.waitFor(() => expect(answer).not.toBeNull());
+    const calls: string[] = [];
+    const call = dev.store.call.bind(dev.store) as (...a: unknown[]) => Promise<unknown>;
+    (dev.store as unknown as { call: typeof call }).call = (...a) => (calls.push(String(a[0])), call(...a));
+    running.stop(mode);
+    await running.closed;
+    expect(signal?.aborted).toBe(true);
+    expect(dev.log.at(-1)).toBe(mode === 'close' ? 'close' : 'signOut delete');
+    (answer as unknown as (v: unknown) => void)({ envelopes: [{ message_id: id, from: [], sender: [], to: [], cc: [], bcc: [], reply_to: [] }], missing: [] });
+    await settle();
+    expect(calls).toEqual([]);
   });
 });
 
@@ -651,7 +704,7 @@ interface Seen {
   body: string | undefined;
 }
 
-function backend(seen: Seen[], net: { online: boolean; org?: string }, accounts: AccountSummary[] = []): typeof fetch {
+function backend(seen: Seen[], net: { online: boolean; org?: string }, accounts: AccountSummary[] = [account(ACC)]): typeof fetch {
   const caps = {
     instance: { name: 'Example Mail', official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },

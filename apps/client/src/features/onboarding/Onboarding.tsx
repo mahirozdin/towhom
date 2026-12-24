@@ -179,6 +179,8 @@ export function AiSetup({ api, onFinish }: { api: ConnectMailboxProps['api']; on
 }
 
 export interface OnboardingProps extends Omit<ConnectMailboxProps, 'onConnected'>, Omit<FirstInboxProps, 'mailbox' | 'onContinue' | 'api'> {
+  /** A mailbox was connected (step 3 → 4; P20.05): the app looks for it at once instead of after the flow. */
+  onConnected?(mailbox: ConnectedMailbox): void;
   /** The flow ended (after step 6); the mailbox that was connected. */
   onFinish(mailbox: ConnectedMailbox): void;
 }
@@ -193,7 +195,10 @@ export function Onboarding(props: OnboardingProps) {
   return (
     <div className="onboarding" data-onboarding-step={stage.step}>
       <p ref={heading} tabIndex={-1} className="onboarding-progress">{t('onboarding.step', { n: stage.step, total: ONBOARDING_STEPS })}</p>
-      {stage.step === 3 && <ConnectMailbox {...props} onConnected={(mailbox) => setStage({ step: 4, mailbox })} />}
+      {stage.step === 3 && <ConnectMailbox {...props} onConnected={(mailbox) => {
+        setStage({ step: 4, mailbox });
+        props.onConnected?.(mailbox);
+      }} />}
       {stage.step === 4 && (
         <FirstInbox {...props} mailbox={stage.mailbox} onContinue={() => setStage({ step: 5, mailbox: stage.mailbox })} />
       )}

@@ -26,6 +26,8 @@ export interface SignedInMailProps {
   bodySource: BodySource;
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey?: number;
+  /** P20.05: runs the mail runtimes now (a Send was queued). */
+  kick?(): void;
   /** Screener decisions (`createScreenerDecider`). */
   screener: WorkspaceScreener;
   /** Action view corrections (`createTaskCorrector`). */
@@ -45,7 +47,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, refreshKey, kick, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -67,6 +69,7 @@ export function SignedInMail({ store, bodySource, refreshKey, screener, actionVi
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
           {...(refreshKey === undefined ? {} : { refreshKey })}
+          {...(kick ? { kick } : {})}
         />
       ) : section === 'settings' && settings ? (
         <Settings store={store} {...settings} />

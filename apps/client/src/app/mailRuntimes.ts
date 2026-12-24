@@ -28,6 +28,10 @@
 // profile of another server still holding a draft, a queued send or an outbox action is kept (P8 review r1: that work
 // exists only here). P8.38: every profile is stamped with its server, so an unrecorded profile stamped with this
 // server is wiped even with such work; one from before the stamp cannot be tied to a server and is wiped too (KR45).
+// P20.05 (ADR-0032): a pass that added, hid or changed an account tells the UI (`onChange`); an account the backend no
+// longer lists is hidden with its data kept and its runtime stops. `kick()` (a mailbox connected or disconnected here, a
+// queued Send) starts every runtime and one account pass at once. `stop()` lets the envelope fills end before the store
+// closes.
 // P20.03 (ADR-0029): a restored session names its organization itself (`organizationId`): its store opens and the stored
 // accounts run without waiting for the network; `GET /v1/me` confirms it in the background, and when the server names
 // another organization that profile is closed (kept) and the other one opened.
@@ -49,7 +53,7 @@ import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type Run
 /** The store the app's runtimes use (the store Worker client, or a test double). */
 export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
-  call(method: 'upsertAccount', account: AccountSummary): Promise<void>;
+  call(method: 'applyAccountList', accounts: readonly AccountSummary[]): Promise<boolean>;
 };
 
 export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
@@ -66,7 +70,7 @@ export interface MailRuntimesOptions {
   /** Run period of each runtime and of the bootstrap retry (default 30 s). */
   intervalMs?: number;
   timers?: MailRuntimeOptions['timers'];
-  /** Called after a run changed what the user sees. */
+  /** Called after a run or an account pass changed what the user sees. */
   onChange?(): void;
   /** The device's record of persistent profiles (P8.35; the app: `localStorage`). Without it only an opened or known profile is wiped. */
   profiles?: KnownProfiles;
@@ -89,6 +93,8 @@ export interface MailRuntimes {
   readonly organizationId: string | null;
   /** Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped). */
   readonly closed: Promise<void>;
+  /** Runs every runtime now and, beside them, one account pass; settles with the pass. Never rejects. */
+  kick(): Promise<void>;
   /**
    * Stops every runtime. `close` (default: unmount, a session change) keeps the local cache; `signOut` (the session
    * ended) wipes it (ADR-0002: sign-out deletes the local cache by default), opening the session's profile first when
@@ -160,7 +166,8 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const timers = o.timers ?? globalThis;
   const interval = o.intervalMs ?? DEFAULT_INTERVAL_MS;
   const runtimes: MailRuntime[] = [];
-  const started = new Set<string>();
+  /** Fills of runtimes that were stopped on the way: each may still write once. */
+  const ending: Promise<void>[] = [];
   let organizationId: string | null = o.organizationId ?? null;
   /** The server named this organization in this session. */
   let verified = false;
@@ -201,13 +208,21 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (!o.publicComputer) o.profiles?.remember(profile);
   };
 
-  /** Starts a runtime for every stored account that has none yet. */
+  const stopRuntimes = (gone: readonly MailRuntime[]): void => {
+    for (const rt of gone) {
+      rt.stop();
+      ending.push(rt.fillEnded());
+      runtimes.splice(runtimes.indexOf(rt), 1);
+    }
+  };
+
+  /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
   const scan = async (org: string): Promise<void> => {
     const accounts = await o.store.call('listAccounts');
     if (stopped) return;
+    stopRuntimes(runtimes.filter((rt) => !accounts.some((a) => a.accountId === rt.health.accountId)));
     for (const { accountId } of accounts) {
-      if (started.has(accountId)) continue;
-      started.add(accountId);
+      if (runtimes.some((rt) => rt.health.accountId === accountId)) continue;
       const rt = new MailRuntime({
         api: o.api,
         store: profileStore,
@@ -242,11 +257,10 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       const me = await o.api.getMe();
       if (stopped) return true;
       if (organizationId !== null && organizationId !== me.organization_id) {
-        for (const rt of runtimes) rt.stop();
-        runtimes.length = 0;
-        started.clear();
+        stopRuntimes([...runtimes]);
         announced = null;
         o.onProfile?.(null);
+        await Promise.all(ending);
         detach();
         await o.store.close();
         opened = false;
@@ -260,8 +274,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (stopped) return true;
     const listed = await o.api.listAccounts({ organizationId: org }).catch(() => null);
     if (stopped) return true;
-    // Revision-guarded upsert: a summary older than what the change feed already stored changes nothing.
-    for (const a of listed?.accounts ?? []) await o.store.call('upsertAccount', a);
+    // Revision-guarded: a summary older than what the change feed already stored changes nothing. A failed list says
+    // nothing about the stored accounts.
+    if (listed && await o.store.call('applyAccountList', listed.accounts)) o.onChange?.();
     if (stopped) return true;
     await scan(org);
     return true;
@@ -292,11 +307,12 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   };
   const timer = timers.setInterval(onHint, interval);
   o.connectivity?.addEventListener('online', onHint);
-  const onWake = createWakeUpHandler(() => {
+  const kick = async (): Promise<void> => {
     if (stopped) return;
-    void run();
-    for (const rt of runtimes) void rt.kick();
-  });
+    for (const rt of runtimes) void rt.kick(); // user work never waits for the pass; a new account's runtime starts itself
+    await run();
+  };
+  const onWake = createWakeUpHandler(() => void kick());
   const stopWakeUps = o.wakeUps?.onPushWakeUp((payload) => {
     const w = parseWakeUp(payload);
     if (w) onWake(w);
@@ -310,6 +326,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       return organizationId;
     },
     closed,
+    kick,
     stop(mode = 'close', { everyProfile = true } = {}) {
       if (stopped) return;
       stopped = true;
@@ -320,6 +337,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       settle(runtimes);
       const end = async (): Promise<void> => {
         await (pass ?? Promise.resolve(true));
+        await Promise.all([...ending, ...runtimes.map((rt) => rt.fillEnded())]);
         detach();
         if (mode === 'signOut') {
           if (organizationId !== null) {

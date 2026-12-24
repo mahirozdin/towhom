@@ -39,6 +39,8 @@ export interface MailAreaProps {
   store: MailStoreCaller;
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey: number;
+  /** P20.05: runs the mail runtimes now (a Send was queued). */
+  kick?(): void;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
   push?: {
     adapter: Pick<PlatformAdapter, 'capabilities'>;
@@ -65,7 +67,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, refreshKey, kick, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const canPush = push ? pushAvailable(push.adapter, push.server, push.publicComputer) : false;
   const sources = useMemo(() => {
     const o = { organizationId };
@@ -102,5 +104,5 @@ export function MailArea({ api, organizationId, store, refreshKey, push, setting
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
-  return <SignedInMail store={store} refreshKey={refreshKey} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail store={store} refreshKey={refreshKey} {...(kick ? { kick } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

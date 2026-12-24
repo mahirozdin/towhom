@@ -7,13 +7,17 @@
 //   * back online with a lost response (the backend applied it, the client never heard), the resend carries the
 //     same idempotency key, the backend replays it, and the provider applied the archive exactly once; the local
 //     action reconciles and leaves the outbox, and the view equals the provider truth.
-import { describe, expect, it, vi } from 'vitest';
+// P20.05a (ADR-0032 "User work first"): the envelope fill runs in its own single-flight lane that no run awaits; a queued
+// send leaves when its undo delay ends, whatever the fill or the feed read does; `stop()` aborts the fill.
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
 import { MailRuntime, type RuntimeStoreCaller } from '../src/sync/runtime';
+import { ApiError } from '../src/generated/api';
 import type {
+  EnvelopeList, GetMessageEnvelopesOptions,
   CreateActionOptions, CreateDraftOptions, Draft, GetAccountChangesOptions, GetAccountSnapshotOptions, GetDraftOptions,
   GetOperationOptions, Operation, SendDraftOptions, UpdateDraftOptions,
 } from '../src/generated/api';
@@ -271,5 +275,237 @@ describe('mail runtime: offline round trip (P6.10, E04)', () => {
     clock.t += 60_000;
     await r.rt.kick();
     expect(sends).toHaveLength(1);
+  });
+});
+
+describe('user work never waits for the envelope fill (P20.05a)', () => {
+  const DRAFT = '01900000-0000-7000-8000-0000000de0a5';
+  afterEach(() => vi.useRealTimers());
+
+  /** Lets promises and the store's crypto run; real time, also while Date and setTimeout are faked. */
+  const turns = async (n = 60) => {
+    for (let i = 0; i < n; i++) await new Promise((res) => setImmediate(res));
+  };
+  const until = async (done: () => boolean | Promise<boolean>) => {
+    // Bounded by the real clock (never faked here): the store's crypto takes longer on a loaded machine.
+    const end = performance.now() + 4000;
+    while (performance.now() < end && !(await done())) await turns(1);
+    expect(await done()).toBe(true);
+  };
+
+  /** An envelope endpoint whose answers the test gives: every request stays open until then. */
+  async function setup() {
+    const n = network();
+    const client = await (await device()).start();
+    const asked: { ids: string[]; signal: AbortSignal | undefined; answer(): void; fail(e: unknown): void }[] = [];
+    const getMessageEnvelopes = (o: GetMessageEnvelopesOptions) => new Promise<EnvelopeList>((resolve, reject) => {
+      const ids = o.body.message_ids;
+      asked.push({
+        ids, signal: o.signal, fail: reject,
+        answer: () => resolve({
+          envelopes: ids.map((id) => ({ message_id: id, subject: 'Toplantı', from: [], sender: [], to: [], cc: [], bcc: [], reply_to: [] })),
+          missing: [],
+        }),
+      });
+    });
+    const calls: string[] = [];
+    const store = { call: (...a: unknown[]) => (calls.push(String(a[0])), (client.call as (...x: unknown[]) => Promise<unknown>).apply(client, a)) };
+    const onChange = vi.fn();
+    const at = { t: Date.parse('2026-12-09T10:00:00Z') };
+    const rt = new MailRuntime({
+      api: { ...n.api, getMessageEnvelopes }, store: store as unknown as RuntimeStoreCaller, accountId: ACC, onChange,
+      timers: { setInterval: () => 1, clearInterval: () => undefined }, now: () => new Date(at.t),
+    });
+    const queue = async (holdMs = 0, sendAt: string | null = null) => {
+      await client.call('saveDraft', { draftId: DRAFT, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın' });
+      return client.call('queueSend', DRAFT, new Date().toISOString(), holdMs, sendAt);
+    };
+    return { ...n, client, asked, calls, onChange, rt, queue, at };
+  }
+
+  it('the first run ends and shows its rows while the envelope request never answers', async () => {
+    const x = await setup();
+    const report = await x.rt.start();
+    expect(report.online).toBe(true);
+    expect(x.rt.status).toBe('online');
+    expect(x.onChange).toHaveBeenCalledTimes(1);
+    expect(await inboxIds(x.client, x.inbox.folder_id)).toHaveLength(3);
+    await until(() => x.asked.length === 1);
+    x.rt.stop();
+  });
+
+  it('a queued send leaves on the next kick while the fill hangs', async () => {
+    const x = await setup();
+    await x.rt.start();
+    await until(() => x.asked.length === 1);
+    const { sendKey } = await x.queue();
+    expect(await x.rt.kick()).toMatchObject({ online: true, dispatched: 1 });
+    expect(x.drafts.get(DRAFT)).toMatchObject({ account_id: ACC });
+    expect(x.sends).toEqual([{ draftId: DRAFT, key: sendKey, revision: 1 }]);
+    x.rt.stop();
+  });
+
+  it('a queued send also leaves while the feed read hangs, exactly once', async () => {
+    const x = await setup();
+    await x.rt.start();
+    let release: () => void = () => undefined;
+    const read = x.api.getAccountChanges;
+    const feed = vi.fn(async (o: GetAccountChangesOptions) => {
+      await new Promise<void>((res) => { release = res; });
+      return read(o);
+    });
+    const rt = new MailRuntime({
+      api: { ...x.api, getAccountChanges: feed }, store: x.client as unknown as RuntimeStoreCaller, accountId: ACC, onChange: x.onChange,
+      timers: { setInterval: () => 1, clearInterval: () => undefined },
+    });
+    const run = rt.kick();
+    await until(() => feed.mock.calls.length === 1);
+    x.onChange.mockClear();
+    await x.queue();
+    void rt.kick();
+    await until(() => x.sends.length === 1);
+    await until(() => x.onChange.mock.calls.length === 1); // the sent draft left the queue: shown at once
+    release();
+    await until(() => feed.mock.calls.length === 2); // the kick's own run follows
+    release();
+    await run;
+    expect(x.sends).toHaveLength(1);
+    x.rt.stop();
+    rt.stop();
+  });
+
+  it('a send leaves when its undo delay ends, without a kick or a tick', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2026-12-09T10:00:00Z') });
+    const x = await setup();
+    await x.rt.start();
+    await x.queue(10_000);
+    await x.rt.kick(); // the composer announces the queued send, then it is closed
+    vi.advanceTimersByTime(9_999);
+    await turns();
+    expect(x.sends).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    await until(() => x.sends.length === 1);
+    await turns();
+    expect(vi.getTimerCount()).toBe(0);
+    x.rt.stop();
+  });
+
+  it('stop() during the undo delay sets no send loose', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2026-12-09T10:00:00Z') });
+    const x = await setup();
+    await x.rt.start();
+    await x.queue(10_000);
+    await x.rt.kick();
+    x.rt.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    await turns();
+    expect(x.sends).toHaveLength(0);
+  });
+
+  it('a send scheduled for next year that waits for sync does not make the runtime spin', async () => {
+    // setTimeout overflows after 2^31-1 ms (24.8 days) and would fire at once, again and again.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2026-12-09T10:00:00Z') });
+    const x = await setup();
+    const send = vi.spyOn(x.api, 'sendDraft');
+    const rt = new MailRuntime({
+      api: {
+        ...x.api,
+        sendDraft: async (o: SendDraftOptions) => {
+          await send(o).catch(() => undefined);
+          throw new ApiError({ status: 409, code: 'waiting_for_sync', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds: undefined });
+        },
+      },
+      store: x.client as unknown as RuntimeStoreCaller, accountId: ACC, timers: { setInterval: () => 1, clearInterval: () => undefined },
+    });
+    await rt.kick();
+    await x.queue(0, '2027-12-09T10:00:00Z');
+    await rt.kick();
+    const before = send.mock.calls.length;
+    vi.advanceTimersByTime(60_000);
+    await turns();
+    expect(send.mock.calls.length).toBe(before);
+    rt.stop();
+  });
+
+  it('stop() aborts the hanging request; an answer that arrives later writes nothing', async () => {
+    const x = await setup();
+    await x.rt.start();
+    await until(() => x.asked.length === 1);
+    x.rt.stop();
+    expect(x.asked[0]?.signal?.aborted).toBe(true);
+    await x.rt.fillEnded(); // settles although the request never did
+    const { calls } = x;
+    calls.length = 0;
+    x.onChange.mockClear();
+    x.asked[0]?.answer();
+    await turns();
+    expect(calls).toEqual([]);
+    expect(x.onChange).not.toHaveBeenCalled();
+    await x.client.close();
+  });
+
+  it('kicks during a fill keep one request in flight and start one more fill afterwards', async () => {
+    const x = await setup();
+    await x.rt.start();
+    await until(() => x.asked.length === 1);
+    for (let i = 0; i < 3; i++) await x.rt.kick();
+    await turns();
+    expect(x.asked).toHaveLength(1);
+    // A message that arrived meanwhile is what the follow-up fill asks for, once.
+    const late = x.b.createMessage(T0 + 600_000, [x.inbox.folder_id]).message_id;
+    await x.rt.kick();
+    expect(x.asked).toHaveLength(1);
+    x.onChange.mockClear();
+    x.asked[0]?.answer();
+    await until(() => x.asked.length === 2);
+    expect(x.asked[1]?.ids).toEqual([late]);
+    expect(x.onChange).toHaveBeenCalledTimes(1); // the stored answer is shown before the next one is there
+    expect((await x.client.call('getMessage', x.asked[0]?.ids[0] ?? ''))?.envelope?.subject).toBe('Toplantı');
+    x.asked[1]?.answer();
+    await until(() => x.onChange.mock.calls.length === 2);
+    await turns();
+    expect(x.asked).toHaveLength(2);
+    x.rt.stop();
+  });
+
+  it('a throttled fill waits at least Retry-After; the run stays online and sends go on', async () => {
+    const x = await setup();
+    await x.rt.start();
+    await until(() => x.asked.length === 1);
+    x.asked[0]?.fail(new ApiError({ status: 429, code: 'rate_limited', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds: 120 }));
+    await x.rt.fillEnded();
+    expect(x.rt.health).toMatchObject({ status: 'online', problem: null });
+    await x.queue();
+    x.at.t += 119_000;
+    expect(await x.rt.kick()).toMatchObject({ online: true, dispatched: 1 });
+    await turns();
+    expect(x.asked).toHaveLength(1);
+    x.at.t += 1_000;
+    await x.rt.kick();
+    await until(() => x.asked.length === 2);
+    x.rt.stop();
+  });
+
+  it('shows what each run changed, not only the last of several', async () => {
+    const x = await setup();
+    let release: () => void = () => undefined;
+    const read = x.api.getAccountChanges;
+    let reads = 0;
+    const rt = new MailRuntime({
+      api: { ...x.api, getAccountChanges: async (o) => {
+        if (++reads === 2) await new Promise<void>((res) => { release = res; });
+        return read(o);
+      } },
+      store: x.client as unknown as RuntimeStoreCaller, accountId: ACC, onChange: x.onChange,
+      timers: { setInterval: () => 1, clearInterval: () => undefined },
+    });
+    const run = rt.kick();
+    void rt.kick();
+    await until(() => reads === 2);
+    expect(x.onChange).toHaveBeenCalledTimes(1);
+    release();
+    await run;
+    rt.stop();
   });
 });

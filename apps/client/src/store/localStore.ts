@@ -296,6 +296,28 @@ export class LocalStore {
     return this.serial(() => writeAccount(this.db, a));
   }
 
+  /**
+   * Takes over the server's account list (P20.05): upserts each listed account (revision-guarded) and marks a stored one
+   * it no longer names as disabled. That hides it everywhere but deletes nothing, so unsent work survives and an account
+   * listed again is back with its mail. Resolves to whether the shown accounts changed.
+   */
+  applyAccountList(accounts: readonly AccountSummary[]): Promise<boolean> {
+    return this.serial(() => {
+      const shown = () => JSON.stringify(this.db.selectArrays(
+        `SELECT account_id, kind, protocol, provider_preset, connection_state FROM accounts
+         WHERE connection_state <> 'disabled' ORDER BY account_id`));
+      const before = shown();
+      const listed = new Set(accounts.map((a) => a.account_id));
+      transaction(this.db, () => {
+        for (const a of accounts) writeAccount(this.db, a);
+        for (const [id] of this.db.selectArrays('SELECT account_id FROM accounts')) {
+          if (!listed.has(String(id))) run(this.db, `UPDATE accounts SET connection_state = 'disabled' WHERE account_id = ?`, [String(id)]);
+        }
+      });
+      return shown() !== before;
+    });
+  }
+
   upsertFolders(accountId: string, folders: FolderMeta[]): Promise<void> {
     return this.serial(async () => {
       const sealed = await this.sealFolders(folders);

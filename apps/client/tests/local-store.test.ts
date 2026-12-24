@@ -212,6 +212,31 @@ describe('LocalStore (P6.01)', () => {
     expect(count(db, 'messages')).toBe(1);
   });
 
+  it('takes over the account list: tells what changed, hides an unlisted account and keeps its data (P20.05b)', async () => {
+    const { store } = await seeded();
+    const D = '01900000-0000-7000-8000-0000000de0b5';
+    await store.saveDraft({ draftId: D, accountId: 'acc-1', to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın' });
+    const listed = async () => (await store.listAccounts()).map((a) => a.accountId);
+    expect(await store.applyAccountList([account('acc-1')])).toBe(false); // nothing new
+    expect(await store.applyAccountList([account('acc-1'), account('acc-2')])).toBe(true);
+    expect(await listed()).toEqual(['acc-1', 'acc-2']);
+    expect(await store.applyAccountList([{ ...account('acc-1', 2), connection_state: 'auth_required' }, account('acc-2')])).toBe(true);
+    expect((await store.listAccounts())[0]?.connectionState).toBe('auth_required');
+    // An older summary than the stored one changes nothing.
+    expect(await store.applyAccountList([account('acc-1', 1), account('acc-2')])).toBe(false);
+    // Gone from the list: hidden, but its mail and the unsent draft stay on the device.
+    expect(await store.applyAccountList([account('acc-2')])).toBe(true);
+    expect(await store.applyAccountList([account('acc-2')])).toBe(false);
+    expect(await listed()).toEqual(['acc-2']);
+    expect((await store.getDraft(D))?.subject).toBe('Toplantı');
+    // Listed again with the revision the store holds: back with its mail.
+    expect(await store.applyAccountList([{ ...account('acc-1', 2), connection_state: 'auth_required' }, account('acc-2')])).toBe(true);
+    expect(await listed()).toEqual(['acc-1', 'acc-2']);
+    expect(await store.getMessage('m1')).not.toBeNull();
+    expect(await store.applyAccountList([])).toBe(true);
+    expect(await listed()).toEqual([]);
+  });
+
   it('signs out by default with delete: rows and keys gone, store closed', async () => {
     const keyStore = new MemoryKeyStore();
     const { db, store } = await seeded(A, keyStore);
