@@ -68,6 +68,16 @@ export interface MessageEnvelope {
   attachments?: AttachmentMeta[];
 }
 
+/**
+ * What an envelope being stored holds (P20.08, ADR-0032): `headers` (snippet and attachments are asked for next),
+ * `complete`, or `preview_unavailable` (the backend has no preview: header-only for good).
+ */
+export type EnvelopeState = 'headers' | 'complete' | 'preview_unavailable';
+/** The step a message waits for: any envelope at all, or the preview of one that has its headers. */
+export type EnvelopeStep = 'headers' | 'preview';
+/** `messages.envelope_state` (0 = no envelope). */
+const ENVELOPE_STATES: Readonly<Record<EnvelopeState, number>> = { headers: 1, complete: 2, preview_unavailable: 3 };
+
 /** One message a correspondent appears in (P11.08 history), with the roles they had in it. */
 export interface ContactHistoryItem {
   message: StoredMessage;
@@ -370,11 +380,13 @@ export class LocalStore {
 
   /**
    * Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search, the
-   * attachment explorer and the correspondents (P11.08). Attachment metadata is validated (attachments.ts).
+   * attachment explorer and the correspondents (P11.08). Attachment metadata is validated (attachments.ts). Headers
+   * (`state`, P20.08) never replace an envelope that is past that step.
    */
-  putEnvelope(messageId: string, input: MessageEnvelope, participants: Participant[] = []): Promise<void> {
+  putEnvelope(messageId: string, input: MessageEnvelope, participants: Participant[] = [], state: EnvelopeState = 'complete'): Promise<void> {
     return this.serial(async () => {
       const id = this.requireRow(messageId);
+      if (state === 'headers' && Number(this.db.selectValue('SELECT envelope_state FROM messages WHERE id = ?', [id])) > ENVELOPE_STATES.headers) return;
       const envelope = normalizeEnvelope(input);
       const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
       const parts = await Promise.all(participants.map((p, i) =>
@@ -384,7 +396,8 @@ export class LocalStore {
       const derived = await this.derive(messageId, envelope, participants);
       const attachments = envelope.hasAttachments === undefined ? null : envelope.hasAttachments ? 1 : 0;
       transaction(this.db, () => {
-        run(this.db, 'UPDATE messages SET envelope = ?, has_attachments = ? WHERE id = ?', [env, attachments, id]);
+        run(this.db, 'UPDATE messages SET envelope = ?, envelope_state = ?, has_attachments = ? WHERE id = ?',
+          [env, ENVELOPE_STATES[state], attachments, id]);
         run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
@@ -398,14 +411,27 @@ export class LocalStore {
 
   /**
    * Messages of `accountId` that have no envelope yet, newest first (P16.22: the envelope filler asks the backend for
-   * them after each sync), skipping `exclude` (IDs the backend already said it has no envelope for).
+   * them after each sync), skipping `exclude` (IDs the backend already said it has no envelope for). Step `preview`
+   * (P20.08): the messages that have only their headers; those of `first` (the rows on screen, in that order) come
+   * alone while any of them waits.
    */
-  listMissingEnvelopes(accountId: string, limit = 50, exclude: readonly string[] = []): Promise<string[]> {
+  listMissingEnvelopes(
+    accountId: string, limit = 50, exclude: readonly string[] = [], step: EnvelopeStep = 'headers', first: readonly string[] = [],
+  ): Promise<string[]> {
     return this.serial(() => {
       const skip = new Set(exclude);
       const out: string[] = [];
+      if (step === 'preview') {
+        for (const id of first) {
+          if (out.length >= limit) break;
+          if (!skip.has(id) && this.db.selectValue(
+            'SELECT 1 FROM messages WHERE message_id = ? AND account_id = ? AND envelope_state = 1', [id, accountId])) out.push(id);
+        }
+        if (out.length > 0) return out;
+      }
       const rows = this.db.selectArrays(
-        'SELECT message_id FROM messages WHERE account_id = ? AND envelope IS NULL ORDER BY received_at DESC, id DESC LIMIT ?',
+        `SELECT message_id FROM messages WHERE account_id = ? AND ${step === 'preview' ? 'envelope_state = 1' : 'envelope IS NULL'}
+         ORDER BY received_at DESC, id DESC LIMIT ?`,
         [accountId, Math.max(0, limit) + skip.size]);
       for (const [mid] of rows) {
         const id = String(mid);

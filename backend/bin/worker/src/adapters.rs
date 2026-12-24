@@ -189,6 +189,13 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         delegate!(self, a => a.fetch_message(message, fields))
     }
 
+    async fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
+        delegate!(self, a => a.fetch_headers(messages))
+    }
+
     async fn search(
         &self,
         account: &AccountRef,

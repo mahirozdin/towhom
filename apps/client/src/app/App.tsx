@@ -198,6 +198,9 @@ class RuntimeKick {
   }
 
   readonly kick = (): void => void this.current?.kick();
+
+  /** P20.08: the messages on screen now. */
+  readonly showing = (messageIds: readonly string[]): void => this.current?.showing(messageIds);
 }
 
 const NO_WORK: UnsentWork = { drafts: 0, sends: 0, actions: 0 };
@@ -772,7 +775,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing}
         {...(server ? { push: { adapter: surface, server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>

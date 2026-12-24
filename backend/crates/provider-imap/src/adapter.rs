@@ -62,6 +62,7 @@ use crate::fetch::RawSection;
 use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
 use crate::mutate::{ArchiveTarget, DeleteOutcome, SystemFlag, archive_target};
 use crate::search::SearchQuery;
+use crate::sent::MessageIdScans;
 use crate::session::{Credentials, ImapServer, ImapSession, OAuthBearer};
 use crate::smtp::{
     Envelope, OutgoingMessage, SmtpConfig, SmtpError, SmtpServer, SmtpSession, SmtpStage,
@@ -243,6 +244,8 @@ pub struct ImapAdapter<R, L> {
     idle: Mutex<Option<ImapSession>>,
     state: StdMutex<State>,
     progress: Progress,
+    /// What the Message-ID lookups read so far; survives a lost connection.
+    scans: MessageIdScans,
 }
 
 impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
@@ -422,6 +425,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             idle: Mutex::new(None),
             state: StdMutex::new(State::default()),
             progress: Progress::default(),
+            scans: MessageIdScans::default(),
         }
     }
 
@@ -459,6 +463,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         )
         .await?;
         s.progress = self.progress.clone();
+        s.scans = self.scans.clone();
         match self.login.login().await? {
             Login::Password(c) => s.login(&c).await?,
             Login::XOAuth2(b) => s.login_xoauth2(&b).await?,
@@ -1015,6 +1020,42 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(MessagePayload::new(message.key().clone(), flags, raw))
     }
 
+    /// The envelope headers of `messages` (P20.08b): grouped by folder and epoch, one turn on the connection per group,
+    /// so user work gets in between.
+    async fn do_fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> Result<Vec<Option<MessagePayload>>, ProviderError> {
+        let mut groups: BTreeMap<(FolderId, NonZeroU32), Vec<(usize, NonZeroU32)>> =
+            BTreeMap::new();
+        for (i, message) in messages.iter().enumerate() {
+            self.check(message.account())?;
+            if let Ok(key) = self.imap_key(message.key()) {
+                let group = groups.entry((key.folder, key.uidvalidity)).or_default();
+                group.push((i, key.uid));
+            }
+        }
+        let mut out: Vec<Option<MessagePayload>> = messages.iter().map(|_| None).collect();
+        for ((folder, uidvalidity), wanted) in groups {
+            let Ok(folder) = self.folder(folder) else {
+                continue;
+            };
+            let uids: Vec<NonZeroU32> = wanted.iter().map(|(_, uid)| *uid).collect();
+            let found = self
+                .with_session(async |s| {
+                    s.fetch_envelope_headers(&folder.name, uidvalidity, &uids)
+                        .await
+                })
+                .await?;
+            for (i, uid) in wanted {
+                out[i] = found.get(&uid).map(|(flags, raw)| {
+                    MessagePayload::new(messages[i].key().clone(), *flags, raw.clone())
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// Server search, INBOX first, then the other folders in folder order, each newest UID first. A page that
     /// fills before every match was returned carries a `next_page` naming the folder and the UID it stopped
     /// at, so no match is dropped while the page claims to be the last (P8.30).
@@ -1314,6 +1355,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
         let (fetched, sent_from) = self
             .with_session(async |s| {
+                // What goes out is the draft as it is now, never one an open mailbox still shows after it was removed.
+                s.selected = None;
                 let fetched = s
                     .fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
                     .await?;
@@ -1541,6 +1584,13 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         fields: FetchFields,
     ) -> provider_core::Result<MessagePayload> {
         self.do_fetch(message, fields).await
+    }
+
+    async fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
+        self.do_fetch_headers(messages).await
     }
 
     async fn search(

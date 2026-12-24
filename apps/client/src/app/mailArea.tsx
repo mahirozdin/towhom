@@ -41,6 +41,8 @@ export interface MailAreaProps {
   refreshKey: number;
   /** P20.05: runs the mail runtimes now (a Send was queued). */
   kick?(): void;
+  /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
+  onVisible?(messageIds: readonly string[]): void;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
   push?: {
     adapter: Pick<PlatformAdapter, 'capabilities'>;
@@ -67,7 +69,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, kick, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const canPush = push ? pushAvailable(push.adapter, push.server, push.publicComputer) : false;
   const sources = useMemo(() => {
     const o = { organizationId };
@@ -104,5 +106,5 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, push, s
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
-  return <SignedInMail store={store} refreshKey={refreshKey} {...(kick ? { kick } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail store={store} refreshKey={refreshKey} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

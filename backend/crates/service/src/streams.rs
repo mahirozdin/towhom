@@ -86,6 +86,13 @@ pub trait StreamSource: Send + Sync {
 
     /// The header block of `message`, transiently (P16.22: the envelope of a message too large to fetch whole).
     fn open_headers<'a>(&'a self, message: &'a ProviderRef) -> StreamFuture<'a, Vec<u8>>;
+
+    /// The envelope header fields of `messages` of one account, transiently, in one bulk read (P20.08,
+    /// [`ProviderAdapter::fetch_headers`]): one entry per message in order, `None` when the provider has none.
+    fn open_header_batch<'a>(
+        &'a self,
+        messages: &'a [ProviderRef],
+    ) -> StreamFuture<'a, Vec<Option<Vec<u8>>>>;
 }
 
 /// The raw message, transiently, after the same size checks as the streams.
@@ -173,6 +180,19 @@ impl<A: ProviderAdapter + Send + Sync> StreamSource for AdapterStreams<A> {
                 .fetch_message(message, FetchFields::Headers)
                 .await?;
             Ok(payload.raw().to_vec())
+        })
+    }
+
+    fn open_header_batch<'a>(
+        &'a self,
+        messages: &'a [ProviderRef],
+    ) -> StreamFuture<'a, Vec<Option<Vec<u8>>>> {
+        Box::pin(async move {
+            let found = self.adapter.fetch_headers(messages).await?;
+            Ok(found
+                .into_iter()
+                .map(|p| p.map(|p| p.raw().to_vec()))
+                .collect())
         })
     }
 }

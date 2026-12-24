@@ -5,15 +5,26 @@
 //! The lookup reads `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]` (never `\Seen`-setting) on a read-only `EXAMINE`
 //! and compares the header itself: `SEARCH HEADER Message-ID` is not reliable (Stalwart finds nothing, G-05).
 //! A Message-ID is not assumed unique: every matching UID is returned.
+//!
+//! A lookup over a whole mailbox (the check before every send) reads each message once per UIDVALIDITY (P20.08): the
+//! messages of an epoch never change under their UID, so [`MessageIdScans`] keeps a keyed digest per UID and the next
+//! lookup reads only the newer ones. It lives in memory only, under a random key of its own (I-06). A remembered match
+//! is read again before it counts, because the message may have been removed.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use domain::capability::SentCopy;
 use domain::mail::normalize_message_id;
 
 use crate::error::Result;
-use crate::mailbox::MailboxName;
+use crate::mailbox::{MailboxName, MailboxState};
 use crate::session::ImapSession;
+use crate::uidset::UidSet;
+
+const MESSAGE_ID_ITEMS: &str = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])";
 
 /// What reconciling an [`crate::SmtpError::Ambiguous`] submission concluded. There is deliberately no
 /// "resend" outcome: an ambiguous submission is never retried automatically.
@@ -38,11 +49,63 @@ pub enum SentCopyOutcome {
     AlreadyPresent,
 }
 
+/// The Message-IDs the lookups of one account read so far, per mailbox (module docs).
+#[derive(Clone, Default)]
+pub(crate) struct MessageIdScans(Arc<ScanTable>);
+
+#[derive(Default)]
+struct ScanTable {
+    key: RandomState,
+    mailboxes: Mutex<HashMap<MailboxName, Scan>>,
+}
+
+/// One mailbox in one epoch: a keyed digest per message, read from UID 1 up to (not including) `next`.
+#[derive(Debug)]
+struct Scan {
+    uidvalidity: NonZeroU32,
+    /// The first UID not read yet; `None` once the last possible UID was read.
+    next: Option<NonZeroU32>,
+    seen: Vec<(NonZeroU32, u64)>,
+}
+
+impl MessageIdScans {
+    /// The digest of the normalized id `id`.
+    fn digest(&self, id: &str) -> u64 {
+        self.0.key.hash_one(id)
+    }
+
+    /// Takes the scan of `mailbox` in the epoch `uidvalidity`; an empty one when there is none.
+    fn take(&self, mailbox: &MailboxName, uidvalidity: NonZeroU32) -> Scan {
+        let mut all = self
+            .0
+            .mailboxes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        all.remove(mailbox)
+            .filter(|s| s.uidvalidity == uidvalidity)
+            .unwrap_or(Scan {
+                uidvalidity,
+                next: Some(NonZeroU32::MIN),
+                seen: Vec::new(),
+            })
+    }
+
+    fn put(&self, mailbox: &MailboxName, scan: Scan) {
+        let mut all = self
+            .0
+            .mailboxes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        all.insert(mailbox.clone(), scan);
+    }
+}
+
 impl ImapSession {
     /// UIDs in `mailbox` (from `since` on, or all) whose `Message-ID` header equals `message_id` (with or without
     /// angle brackets). Both sides are read like the reconciliation's keyed hash reads them: the canonical id of
     /// [`mime::message_id`] (comments and folding whitespace dropped), compared as [`normalize_message_id`] forms
-    /// (case ignored). Opens the mailbox read-only.
+    /// (case ignored). Opens the mailbox read-only. Without `since`, messages an earlier lookup read are not read
+    /// again unless they match (module docs).
     pub async fn find_by_message_id(
         &mut self,
         mailbox: &MailboxName,
@@ -51,18 +114,77 @@ impl ImapSession {
     ) -> Result<Vec<NonZeroU32>> {
         self.require_auth()?;
         let state = self.examine(mailbox).await?;
-        let found = self
-            .list_from(
-                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
-                since.unwrap_or(NonZeroU32::MIN),
-                &state,
-            )
-            .await?;
+        let Some(since) = since else {
+            let mut scan = self.scans.take(mailbox, state.uidvalidity);
+            let found = self.find_in_scan(&mut scan, message_id, &state).await;
+            self.scans.put(mailbox, scan);
+            return found;
+        };
+        let found = self.list_from(MESSAGE_ID_ITEMS, since, &state).await?;
         Ok(found
             .into_iter()
             .filter(|d| same_message_id(d.message_id.as_deref(), message_id))
             .filter_map(|d| d.uid)
             .collect())
+    }
+
+    /// Brings `scan` of the open mailbox up to date and returns the messages with `message_id` that are there now.
+    async fn find_in_scan(
+        &mut self,
+        scan: &mut Scan,
+        message_id: &str,
+        state: &MailboxState,
+    ) -> Result<Vec<NonZeroU32>> {
+        let Some(wanted) = canonical_id(message_id.as_bytes()) else {
+            return Ok(Vec::new());
+        };
+        let digest = self.scans.digest(&wanted);
+        let remembered = UidSet::from_uids(
+            scan.seen
+                .iter()
+                .filter(|(_, d)| *d == digest)
+                .map(|(uid, _)| *uid),
+        );
+        let mut hits = Vec::new();
+        if let Some(first) = scan.next {
+            let uids = self.list_uids(first, None, state).await?;
+            let (found, _) = self.fetch_uids(&uids, MESSAGE_ID_ITEMS, None).await?;
+            let answered = UidSet::from_uids(found.iter().filter_map(|d| d.uid));
+            // A message the server listed but did not answer is asked for again next time, and with it all above it.
+            let end = uids
+                .without_set(&answered)
+                .lowest()
+                .map_or(u32::MAX, |u| u.get() - 1);
+            for d in found {
+                let (Some(uid), Some(id)) = (d.uid, d.message_id.as_deref().and_then(canonical_id))
+                else {
+                    continue;
+                };
+                if id == wanted {
+                    hits.push(uid);
+                }
+                if uid.get() <= end {
+                    scan.seen.push((uid, self.scans.digest(&id)));
+                }
+            }
+            if let Some(last) = answered.within(1, end).highest(1).first() {
+                scan.next = last.checked_add(1);
+            }
+        }
+        if !remembered.is_empty() {
+            let (found, _) = self.fetch_uids(&remembered, MESSAGE_ID_ITEMS, None).await?;
+            hits.extend(
+                found
+                    .iter()
+                    .filter(|d| {
+                        d.message_id.as_deref().and_then(canonical_id).as_ref() == Some(&wanted)
+                    })
+                    .filter_map(|d| d.uid),
+            );
+        }
+        hits.sort_unstable();
+        hits.dedup();
+        Ok(hits)
     }
 
     /// Reconciles an ambiguous submission against `sent`. Only a provider that saves submissions to Sent
@@ -111,14 +233,19 @@ impl ImapSession {
 /// Whether a fetched `Message-ID` header value (unfolded) is `wanted`: both read through [`mime::message_id`], the
 /// parse the reconciliation's keyed hash is taken of, then compared as [`normalize_message_id`] forms.
 fn same_message_id(found: Option<&[u8]>, wanted: &str) -> bool {
-    let id = |value: &[u8]| {
-        mime::message_id(&[b"Message-ID: ".as_slice(), value, b"\r\n\r\n"].concat())
-            .map(|id| normalize_message_id(&id))
-    };
-    match (found.and_then(id), id(wanted.as_bytes())) {
+    match (
+        found.and_then(canonical_id),
+        canonical_id(wanted.as_bytes()),
+    ) {
         (Some(found), Some(wanted)) => found == wanted,
         _ => false,
     }
+}
+
+/// The form a `Message-ID` header value is compared in.
+fn canonical_id(value: &[u8]) -> Option<String> {
+    mime::message_id(&[b"Message-ID: ".as_slice(), value, b"\r\n\r\n"].concat())
+        .map(|id| normalize_message_id(&id))
 }
 
 #[cfg(test)]

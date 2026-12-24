@@ -13,9 +13,10 @@
 // so a Send pressed offline reaches the backend on the first run with a connection; a queued send that is not
 // accepted stays queued with its key for the next run, and `sendResults` keeps the last run's outcomes for the UI.
 // P16.22 (ADR-0028): after a successful sync the envelopes (sender, subject, snippet, attachment metadata) of the
-// messages the store holds without one are filled (src/sync/envelopes.ts).
-// P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure or a 429
-// there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
+// messages the store holds without one are filled (src/sync/envelopes.ts): headers first, then previews, the rows the
+// list says are on screen (`showing`) before the others (P20.08).
+// P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
+// a 503 there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
 // that changed something. User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
 // timer starts it when the undo delay of a queued send ends. `stop()` aborts the fill; `fillEnded()` tells when its last
 // store write is done.
@@ -109,12 +110,12 @@ export interface MailRuntimeOptions {
   /** Connectivity hints: an `online` event starts a run at once. */
   connectivity?: ConnectivityEvents;
   timers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
-  /** Clock of the health records and of the fill's pause after a 429 (default: now). */
+  /** Clock of the health records and of the fill's pause after a 429 or 503 (default: now). */
   now?: () => Date;
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
-/** Pause of the envelope fill after a 429 that names none. */
+/** Pause of the envelope fill after a 429 or 503 that names none. */
 const FILL_PAUSE_S = 30;
 /** Longest delay `setTimeout` takes; a longer one would fire at once. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -134,8 +135,9 @@ export class MailRuntime {
   private filling: Promise<void> | null = null;
   private fillAgain = false;
   private fillAbort: AbortController | null = null;
-  /** The backend throttled the fill until then (ms). */
+  /** The backend throttled the fill, or could not reach the provider: not before then (ms). */
   private fillNotBefore = 0;
+  private visible: readonly string[] = [];
   private sendTimer: ReturnType<typeof setTimeout> | undefined;
   private timer: unknown = null;
   private state: RuntimeStatus = 'idle';
@@ -197,6 +199,12 @@ export class MailRuntime {
     this.stopped = true;
     clearTimeout(this.sendTimer);
     this.fillAbort?.abort();
+  }
+
+  /** The messages on screen now, of any account (P20.08): their previews are filled next, without waiting for a run. */
+  showing(messageIds: readonly string[]): void {
+    this.visible = messageIds;
+    if (messageIds.length > 0 && this.state !== 'offline') this.startFill();
   }
 
   /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
@@ -299,11 +307,11 @@ export class MailRuntime {
       try {
         do {
           this.fillAgain = false;
-          await filler.fill({ signal: abort.signal, onStored: () => this.opts.onChange?.() });
+          await filler.fill({ signal: abort.signal, onStored: () => this.opts.onChange?.(), visible: () => this.visible });
         } while (this.fillAgain && !abort.signal.aborted);
       } catch (e) {
         // The mail state is committed; the next successful run tries again.
-        if (e instanceof ApiError && e.status === 429) {
+        if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
           this.fillNotBefore = this.now().getTime() + (e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000;
         }
       } finally {

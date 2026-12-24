@@ -484,7 +484,7 @@ impl ImapSession {
     /// range is open-ended, so mail that arrived after `EXAMINE` is included; the `n:*` rule (it always names the
     /// newest message) is honoured by filtering each answer. More UIDs than one command may answer with
     /// ([`crate::Limits::max_untagged`]) are refused: a hostile range is never expanded.
-    async fn list_uids(
+    pub(crate) async fn list_uids(
         &mut self,
         first: NonZeroU32,
         since: Option<u64>,
@@ -542,7 +542,7 @@ impl ImapSession {
 
     /// `UID FETCH` of `uids` in chunks ([`UidSet::fetch_chunks`]); only the messages asked for are returned. A
     /// message expunged meanwhile is absent.
-    async fn fetch_uids(
+    pub(crate) async fn fetch_uids(
         &mut self,
         uids: &UidSet,
         items: &str,

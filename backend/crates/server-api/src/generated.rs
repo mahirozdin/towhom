@@ -2940,6 +2940,30 @@ pub struct AttachmentPart {
 pub struct EnvelopeRequest {
     /// 1 to 50 distinct message IDs of the account.
     pub message_ids: Vec<String>,
+    /// `parts`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<EnvelopeParts>,
+}
+
+/// Which step of an envelope is wanted (P20.08). `headers`: addresses, subject and date, read in one batch per folder. `preview`: the full envelope with snippet and attachment descriptors. Absent: like `preview`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EnvelopeParts {
+    /// `headers`
+    #[serde(rename = "headers")]
+    Headers,
+    /// `preview`
+    #[serde(rename = "preview")]
+    Preview,
+}
+
+impl EnvelopeParts {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            EnvelopeParts::Headers => "headers",
+            EnvelopeParts::Preview => "preview",
+        }
+    }
 }
 
 /// The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted.
@@ -2965,7 +2989,7 @@ pub struct MessageEnvelope {
     pub bcc: Vec<ContextParticipant>,
     /// `reply_to`
     pub reply_to: Vec<ContextParticipant>,
-    /// The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope.
+    /// The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope (`parts: headers`, or a message over 4 MiB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
     /// Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).

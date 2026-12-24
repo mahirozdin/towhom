@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.06
+> Last updated: 2026-12-24 — P20.08
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -18,6 +18,7 @@ trait ProviderAdapter {
     async fn bootstrap(&self, account: AccountRef, page: Option<OpaqueCursor>) -> Result<SnapshotPage>;
     async fn changes(&self, account: AccountRef, cursor: OpaqueCursor) -> Result<ChangePage>;
     async fn fetch_message(&self, message: ProviderRef, fields: FetchFields) -> Result<MessagePayload>;
+    async fn fetch_headers(&self, messages: &[ProviderRef]) -> Result<Vec<Option<MessagePayload>>>;
     async fn search(&self, account: AccountRef, query: ProviderQuery) -> Result<SearchPage>;
     async fn apply(&self, command: ProviderCommand) -> Result<CommandOutcome>;
     async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
@@ -30,7 +31,9 @@ trait ProviderAdapter {
 Code (P5.12): [`backend/crates/provider-core/src/lib.rs`](../../backend/crates/provider-core/src/lib.rs) owns the trait
 (`Send` futures, typed `ProviderError` = taxonomy kind + `Retry-After`, never mail content). Every call is bound to an
 `AccountRef` (organization + account): another organization's account, an unknown account or a key of another account is
-`not_found`. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
+`not_found`. `fetch_headers` (P20.08, [ADR-0032](../adr/0032-envelopes-two-steps-and-user-work-first.md)) reads the envelope
+header fields of many messages of one account: one entry per message in order, `None` for one the provider has nothing for,
+any other failure fails the call; the default reads one message at a time (JMAP), IMAP one batch per folder. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
 commands are desired state (`applied: false` on replay) and an IMAP move returns the new key; `submit` is deduplicated by
 operation key (same key, other draft → `conflict`). `outgoing_message_id` (P20.04, [ADR-0031](../adr/0031-gmail-one-message-one-row.md))
 names the `Message-ID` that `submit` puts on the wire, the same on every retry: the draft's own one by default (JMAP submits
@@ -350,7 +353,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   refuses further commands; `4xx`/`5xx` after the marker is a definite rejection. Errors carry the reply code,
   never the server's text.
 - **Reconcile and Sent copy:** `find_by_message_id` reads `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]` on a read-only
-  `EXAMINE` (not `SEARCH HEADER`, which Stalwart does not answer) and returns every match.
+  `EXAMINE` (not `SEARCH HEADER`, which Stalwart does not answer) and returns every match. A lookup over the whole
+  mailbox (the check before every send) reads each message once per UIDVALIDITY (P20.08): the adapter keeps a digest
+  per UID under a random key, in memory only (I-06), and the next lookup reads only newer UIDs. A remembered match is
+  read again before it counts, so a message removed meanwhile is no hit.
   `reconcile_submission` → `SentReconciled` or `UnknownOutcome` (there is no resend outcome); a provider with
   `SentCopy::ClientAppends` is `UnknownOutcome` without a lookup. `append_sent_copy` appends `\Seen` to Sent only
   when no message with that id is there yet (exactly once across job retries); called only after a definite
@@ -369,6 +375,9 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
   cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot). Fetches use
   `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
+  a mailbox the connection still has open in the key's UIDVALIDITY is not opened again, except once when a message is
+  not found there, and always before a submission reads its draft (P20.08). `fetch_headers` groups by folder: 50
+  messages of one folder cost one `EXAMINE` and one `UID FETCH` of the address, `Subject` and `Date` fields;
   search runs `UID SEARCH TEXT` per folder (INBOX first, then folder order, newest UID first; scoped to the
   query's folder when it names one); a page that fills before every match was returned carries a stateless
   `next_page` naming the folder, its UIDVALIDITY and the UID it stopped at (older epoch → that folder again from

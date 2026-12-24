@@ -13,10 +13,13 @@
 //! P20.04 (ADR-0031): the mail goes out under a `Message-ID` of its own, `<operation@from-domain>` — on the wire, in
 //! the appended Sent copy and in the Sent lookup — and nothing else of the draft changes; `remove_draft` removes only
 //! the draft itself.
+//!
+//! P20.08: the lookup before a send reads each message of Sent once per epoch, and confirms a remembered hit at the
+//! provider.
 
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use domain::capability::SentCopy;
 use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
@@ -25,7 +28,7 @@ use provider_imap::{
     AdapterConfig, Credentials, ImapAdapter, ImapServer, Login, LoginSource, Security, SmtpServer,
 };
 use support::smtp::{SmtpScript, start as start_smtp};
-use support::{Script, ServerTls, loopback_guard, start, test_cert};
+use support::{LiveFolder, Script, ScriptFolder, ServerTls, loopback_guard, start, test_cert};
 
 const HOST: &str = "mail.example.test";
 const MESSAGE_ID: &str = "<p827-draft@towhom.test>";
@@ -504,4 +507,101 @@ async fn remove_draft_touches_nothing_that_is_not_the_draft() {
             .unwrap_or_else(|e| panic!("{case}: {e}"));
         assert!(!draft_removed(&t.commands()), "{case}: {:?}", t.commands());
     }
+}
+
+/// Sent holds the UIDs 1 to `n` (Message-IDs `<m{uid}@example.test>`); the handle changes it while the server runs.
+async fn sent_of(n: u32) -> (Setup, Arc<Mutex<LiveFolder>>) {
+    let live = Arc::<Mutex<LiveFolder>>::default();
+    let mut script = imap_script(true);
+    script.folder = Some(ScriptFolder {
+        uids: (1..=n).collect(),
+        live: live.clone(),
+        ..ScriptFolder::default()
+    });
+    (
+        Setup::new(script, smtp_script(), SentCopy::ProviderSaves).await,
+        live,
+    )
+}
+
+/// The UIDs in Sent whose Message-ID is `<m{n}@example.test>`.
+async fn lookup(t: &Setup, n: u32) -> Vec<u32> {
+    t.adapter
+        .find_by_message_id(&account(), t.folders[2], &format!("m{n}@example.test"))
+        .await
+        .expect("lookup")
+        .into_iter()
+        .map(|k| match k {
+            provider_core::ProviderKey::Imap(k) => k.uid.get(),
+            other => panic!("not an IMAP key: {other:?}"),
+        })
+        .collect()
+}
+
+/// The message commands sent since `from`, without their tags.
+fn uid_commands(t: &Setup, from: usize) -> Vec<String> {
+    t.commands()[from..]
+        .iter()
+        .filter_map(|l| l.split_once(' ').map(|(_, r)| r.to_owned()))
+        .filter(|l| l.starts_with("UID "))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_second_sent_lookup_reads_only_newer_messages() {
+    let (t, live) = sent_of(5_000).await;
+    assert_eq!(lookup(&t, 9_999).await, Vec::<u32>::new());
+    // The copy of an earlier send arrived meanwhile.
+    live.lock().unwrap().waiting.push(5_001);
+    let before = t.commands().len();
+    assert_eq!(lookup(&t, 5_001).await, [5_001]);
+    let items = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])";
+    assert_eq!(
+        uid_commands(&t, before),
+        [
+            "UID SEARCH UID 5001:*".to_owned(),
+            format!("UID FETCH 5001 {items}")
+        ]
+    );
+    // An older message is still found: remembered, then read again to be sure.
+    let before = t.commands().len();
+    assert_eq!(lookup(&t, 42).await, [42]);
+    assert_eq!(
+        uid_commands(&t, before),
+        [
+            "UID SEARCH UID 5002:*".to_owned(),
+            format!("UID FETCH 42 {items}")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_remembered_sent_message_that_was_expunged_is_no_hit() {
+    let (t, live) = sent_of(20).await;
+    assert_eq!(lookup(&t, 7).await, [7]);
+    live.lock().unwrap().gone.push(7);
+    assert_eq!(lookup(&t, 7).await, Vec::<u32>::new());
+    assert_eq!(lookup(&t, 8).await, [8]);
+}
+
+#[tokio::test]
+async fn a_new_uidvalidity_reads_the_whole_of_sent_again() {
+    let (t, live) = sent_of(20).await;
+    assert_eq!(lookup(&t, 7).await, [7]);
+    live.lock().unwrap().epoch = Some(10);
+    let before = t.commands().len();
+    assert_eq!(lookup(&t, 7).await, [7]);
+    assert_eq!(uid_commands(&t, before)[0], "UID SEARCH UID 1:*");
+}
+
+#[tokio::test]
+async fn a_failed_sent_lookup_forgets_nothing_and_skips_nothing() {
+    let (t, live) = sent_of(20).await;
+    live.lock().unwrap().hang_up = true;
+    t.adapter
+        .find_by_message_id(&account(), t.folders[2], "m7@example.test")
+        .await
+        .expect_err("connection lost");
+    live.lock().unwrap().hang_up = false;
+    assert_eq!(lookup(&t, 7).await, [7]);
 }

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-24 — P20.06
+> Last updated: 2026-12-24 — P20.08
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -291,18 +291,30 @@ Implemented in P12.04 ([`service::reminders`](../../backend/crates/service/src/r
 ### Message envelopes (P16.22)
 
 The feed never carries sender, subject, snippet or attachment metadata (I-06), so the client fills them separately
-([ADR-0028](../adr/0028-message-envelopes-transient-fetch.md)): after every successful run the mail runtime
+([ADR-0028](../adr/0028-message-envelopes-transient-fetch.md),
+[ADR-0032](../adr/0032-envelopes-two-steps-and-user-work-first.md)): after every successful run the mail runtime
 ([`sync/runtime.ts`](../../apps/client/src/sync/runtime.ts)) starts the envelope filler
-([`sync/envelopes.ts`](../../apps/client/src/sync/envelopes.ts)), which takes the account's messages without an
-envelope newest first (`LocalStore.listMissingEnvelopes`), asks `POST /v1/accounts/{id}/envelopes` for at most 50 per
-request and 4 requests per fill, and seals each answer with `putEnvelope` (sender `"Name" <address>` from From, else
-Sender; participants per role; attachment metadata, absent for a header-only envelope so the attachment flag stays
-unknown). IDs the backend lists as missing are not asked again by that runtime; a failed request changes nothing and
-never fails the run. The fill has its own lane (P20.05): one per runtime, awaited by no run; a run that ends during a fill
-starts one more afterwards; `onChange` fires after every stored answer; a `429` pauses only the lane, for at least
-`Retry-After` (30 s without one); `stop()` aborts the request and nothing is written after it. Backend: [`service::envelopes`](../../backend/crates/service/src/envelopes.rs) fetches each
-message transiently through the stream source (whole up to 4 MiB stored size, else `FetchFields::Headers`) and parses
-it with `mime` in RAM; nothing is stored ([REST](../api/rest.md#body-and-attachment-streams)).
+([`sync/envelopes.ts`](../../apps/client/src/sync/envelopes.ts)), which asks `POST /v1/accounts/{id}/envelopes` one request
+at a time and seals each answer with `putEnvelope` (sender `"Name" <address>` from From, else Sender; participants per role).
+
+- **Step 1, `parts: headers` (P20.08):** the messages without an envelope, newest first, 50 per request. The list shows
+  sender and subject at once; snippet and attachments are unknown, so the attachment flag stays unknown and the screen
+  shows nothing in their place.
+- **Step 2, `parts: preview`:** the full envelope of the messages that have only headers, 10 per request, because each
+  one is a whole-message read and new mail waits for the running request. The rows on screen come first and alone (the
+  list hands them in through `showing`, the open message first), then newest first. While headers are still missing, one
+  preview request follows every four header requests. An answer without attachment metadata is final (over 4 MiB).
+- **State:** the store keeps the step per message (`messages.envelope_state`), so a reload goes on where it stopped;
+  headers never replace a full envelope, and a preview re-indexes search and the attachment explorer. A backend from
+  before the steps answers step 1 with the full envelope, stored as complete.
+- **Failures:** IDs the backend lists as missing are not asked again by that runtime; a failed request changes nothing
+  and never fails the run. The fill has its own lane (P20.05): one per runtime, awaited by no run, at most 60 requests; a run
+  that ends during a fill starts one more afterwards; `onChange` fires after every stored answer; a `429` or `503` pauses
+  only the lane, for at least `Retry-After` (30 s without one); `stop()` aborts the request and nothing is written after it.
+- **Backend:** [`service::envelopes`](../../backend/crates/service/src/envelopes.rs) reads step 1 with one bulk call
+  (`ProviderAdapter::fetch_headers`: one `EXAMINE` and one `UID FETCH` per folder) and everything else message by message
+  (whole up to 4 MiB stored size, else `FetchFields::Headers`), parses with `mime` in RAM and stores nothing
+  ([REST](../api/rest.md#body-and-attachment-streams)).
 
 ### Local full-text search
 

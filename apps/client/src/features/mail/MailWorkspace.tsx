@@ -80,6 +80,8 @@ export interface MailWorkspaceProps {
   bodySource: BodySource;
   /** P20.05: runs the mail runtimes now (a queued or held Send); omitted = the send waits for their next run. */
   kick?(): void;
+  /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
+  onVisible?(messageIds: readonly string[]): void;
   /** Archives one message (the mail runtime's archive); without it the reader shows no Archive button. */
   onArchive?(message: StoredMessage): Promise<void>;
   /** A new value reloads lists, counts and folders (the store changed underneath). */
@@ -185,7 +187,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -350,6 +352,24 @@ export function MailWorkspace({ store, bodySource, kick, onArchive, refreshKey, 
   const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, actionViews !== undefined, libraryEntries ?? []),
     [accounts, folders, counts, labels, actionViews, libraryEntries]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
+  // P20.08: the open message's snippet and attachments are wanted before those of the rows around it.
+  const openId = open?.messageId;
+  const showRows = useCallback((ids: readonly string[]) => onVisible?.(openId === undefined ? ids : [openId, ...ids]), [onVisible, openId]);
+  useEffect(() => {
+    if (!panes.list && openId !== undefined) onVisible?.([openId]);
+  }, [panes.list, openId, onVisible]);
+  // The open message is a copy: when it was opened before its preview (or its headers) arrived, take it over.
+  const openWaits = open !== null && open.envelope?.attachments === undefined;
+  useEffect(() => {
+    if (openId === undefined || !openWaits) return undefined;
+    let live = true;
+    void Promise.resolve(store.call('getMessage', openId)).then((m) => {
+      if (live && m?.envelope) setOpen((o) => (o?.messageId === openId ? { ...o, envelope: m.envelope } : o));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, openId, openWaits, refreshKey]);
   const sendFrom = (current.kind === 'folder' ? current.accountId : active) ?? accounts?.[0]?.accountId ?? null;
 
   const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
@@ -700,7 +720,7 @@ export function MailWorkspace({ store, bodySource, kick, onArchive, refreshKey, 
               selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
           ) : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
-          <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore}
+          <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
             showImportance={!searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}

@@ -1407,6 +1407,31 @@ async fn stalwart_worker_adapter() {
         .expect("full");
     assert!(full.raw().windows(9).any(|w| w == b"Synthetic") && !full.flags().seen);
 
+    // P20.08: the envelope headers of every message at once; a key that names nothing is `None`.
+    let mut refs: Vec<ProviderRef> = all
+        .iter()
+        .map(|m| ProviderRef::new(acct, m.key.clone()))
+        .collect();
+    refs.push(ProviderRef::new(acct, {
+        let ProviderKey::Imap(k) = all[0].key.clone() else {
+            panic!()
+        };
+        ProviderKey::Imap(domain::provider::ImapKey {
+            uid: NonZeroU32::new(4_000_000).unwrap(),
+            ..k
+        })
+    }));
+    let heads = adapter.fetch_headers(&refs).await.expect("bulk headers");
+    assert_eq!(heads.len(), refs.len());
+    assert!(heads[all.len()].is_none());
+    for h in &heads[..all.len()] {
+        let h = h.as_ref().expect("live message");
+        let parsed = mime::parse(h.raw(), &mime::Limits::default()).expect("header block");
+        assert!(parsed.headers.subject.is_some() && !parsed.headers.from.is_empty());
+        assert!(!h.raw().windows(9).any(|w| w == b"Synthetic"));
+        assert!(!h.flags().seen, "a header read never marks as read");
+    }
+
     // Another client: \Seen on the oldest, a new message, the middle one expunged.
     let ProviderKey::Imap(oldest) = all[2].key.clone() else {
         panic!()

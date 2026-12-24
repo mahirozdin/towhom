@@ -724,6 +724,29 @@ async fn stalwart_worker_adapter() {
         .expect("full");
     assert!(full.raw().windows(9).any(|w| w == b"Synthetic"));
 
+    // P20.08: the envelope headers of every message at once; the message destroyed above (`all[1]`) and a key that
+    // names nothing are `None`.
+    let mut refs: Vec<ProviderRef> = all
+        .iter()
+        .map(|m| ProviderRef::new(acct, m.key.clone()))
+        .collect();
+    refs.push(ProviderRef::new(
+        acct,
+        domain::provider::ProviderKey::Jmap(domain::provider::JmapKey {
+            account: acct.account(),
+            email_id: domain::provider::OpaqueId::new("zzzz").unwrap(),
+        }),
+    ));
+    let heads = adapter.fetch_headers(&refs).await.expect("bulk headers");
+    assert_eq!(heads.len(), refs.len());
+    assert!(heads[1].is_none() && heads[all.len()].is_none());
+    for h in [&heads[0], &heads[2]] {
+        let h = h.as_ref().expect("live message");
+        let parsed = mime::parse(h.raw(), &mime::Limits::default()).expect("header block");
+        assert!(parsed.headers.subject.is_some() && !parsed.headers.from.is_empty());
+        assert!(!h.raw().windows(9).any(|w| w == b"Synthetic"));
+    }
+
     // Desired-state flag (a replay is a no-op) and a move to Trash.
     let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
     let flag = ProviderCommand::new(op, target.clone(), ProviderAction::SetFlagged(true));

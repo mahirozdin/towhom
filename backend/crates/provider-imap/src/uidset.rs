@@ -122,6 +122,33 @@ impl UidSet {
         out
     }
 
+    /// The set without `uids`.
+    pub(crate) fn without(&self, uids: impl IntoIterator<Item = NonZeroU32>) -> Self {
+        self.without_set(&Self::from_uids(uids))
+    }
+
+    /// The set without the UIDs of `drop`.
+    pub(crate) fn without_set(&self, drop: &Self) -> Self {
+        let mut ranges = Vec::new();
+        for &(a, b) in &self.ranges {
+            let mut start = Some(a);
+            for &(c, d) in drop.ranges.iter().filter(|r| r.0 <= b && r.1 >= a) {
+                let Some(s) = start else { break };
+                if c > s {
+                    ranges.push((s, c - 1));
+                }
+                start = d.checked_add(1).filter(|n| *n <= b);
+            }
+            ranges.extend(start.map(|s| (s, b)));
+        }
+        Self { ranges }
+    }
+
+    /// The lowest UID.
+    pub(crate) fn lowest(&self) -> Option<NonZeroU32> {
+        self.ranges.first().and_then(|r| NonZeroU32::new(r.0))
+    }
+
     /// Number of UIDs in the set.
     pub(crate) fn len(&self) -> u64 {
         self.ranges
@@ -267,6 +294,18 @@ mod tests {
         assert_eq!(s.within(3, 7).chunks(10), ["3,5,7"]);
         assert_eq!(s.within(10, u32::MAX), UidSet::default());
         assert_eq!(s.within(1, u32::MAX), s);
+    }
+
+    #[test]
+    fn without_drops_exactly_the_given_uids() {
+        let s = UidSet::parse("1:5,8,10:12").unwrap();
+        let drop = |uids: &[u32]| s.without(uids.iter().copied().map(nz)).chunks(10);
+        assert_eq!(drop(&[]), ["1:5,8,10:12"]);
+        assert_eq!(drop(&[1, 3, 8, 12, 99]), ["2,4:5,10:11"]);
+        assert_eq!(drop(&[5, 10]), ["1:4,8,11:12"]);
+        assert!(drop(&[1, 2, 3, 4, 5, 8, 10, 11, 12]).is_empty());
+        let top = UidSet::parse("4294967294:4294967295").unwrap();
+        assert_eq!(top.without([nz(u32::MAX)]).chunks(10), ["4294967294"]);
     }
 
     #[test]

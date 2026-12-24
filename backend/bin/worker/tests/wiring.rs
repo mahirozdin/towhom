@@ -216,6 +216,12 @@ impl ProviderAdapter for TestAdapter {
             fake.fetch_message(&m, f).await
         }
     }
+    fn fetch_headers(
+        &self,
+        m: &[ProviderRef],
+    ) -> impl Future<Output = provider_core::Result<Vec<Option<MessagePayload>>>> + Send {
+        self.fake.fetch_headers(m)
+    }
     fn search(
         &self,
         a: &AccountRef,
@@ -2410,6 +2416,19 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
         .await
         .expect("message fetched through the open account");
     assert!(String::from_utf8_lossy(body.raw()).contains(CANARY));
+    // P20.08: the bulk header read stays one call to the adapter, not one per message.
+    env.deliver(2);
+    let refs = [1, 2, 999].map(|n| ProviderRef::new(account(), key(n)));
+    let headers = port.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(
+        headers.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    assert_eq!(
+        env.fake
+            .calls(&account(), provider_core::fake::Op::FetchHeaders),
+        1
+    );
     port.capabilities(&account()).await.expect("capabilities");
     assert_eq!(
         connects.load(Ordering::SeqCst),

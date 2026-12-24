@@ -1368,7 +1368,9 @@ paths:
         answers its decoded top-level headers (subject, Date, From, Sender, To, Cc, Bcc, Reply-To), a snippet of the
         author's own text (quoted history and signature left out, whitespace collapsed, at most 200 characters) and
         the attachment descriptors (as listAttachments). A header-only envelope has no snippet and no attachments
-        (not known). Nothing is stored, queued, logged or cached (I-06): the client seals the envelope into its own
+        (not known). `parts` asks for one step only (P20.08, ADR-0032): `headers` reads the header fields of all
+        messages in one batch per folder and never has a snippet or attachments; `preview` is the full envelope, the
+        same answer as without `parts`. Nothing is stored, queued, logged or cached (I-06): the client seals the envelope into its own
         store. 1 to 50 distinct message IDs per request; an unknown, deleted, foreign or unparseable message is
         listed in `missing` (existence is never revealed). A provider failure fails the whole request (503,
         retryable). Building envelopes changes nothing, so the Idempotency-Key is only checked for presence. An
@@ -7954,6 +7956,14 @@ components:
           items:
             type: string
             format: uuid
+        parts:
+          $ref: '#/components/schemas/EnvelopeParts'
+    EnvelopeParts:
+      type: string
+      description: >-
+        Which step of an envelope is wanted (P20.08). `headers`: addresses, subject and date, read in one batch per
+        folder. `preview`: the full envelope with snippet and attachment descriptors. Absent: like `preview`.
+      enum: [headers, preview]
     MessageEnvelope:
       type: object
       description: >-
@@ -7999,7 +8009,7 @@ components:
           type: string
           description: >-
             The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a
-            header-only envelope.
+            header-only envelope (`parts: headers`, or a message over 4 MiB).
         attachments:
           type: array
           description: Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).

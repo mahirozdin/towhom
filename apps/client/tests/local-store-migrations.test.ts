@@ -75,6 +75,21 @@ describe('local store migrations (P6.01)', () => {
     expect(() => migrate(db)).toThrow(StoreSchemaTooNewError);
   });
 
+  it('v13 keeps the envelopes of the previous version complete: nothing is downloaded again (P20.08)', async () => {
+    const db = await memDb();
+    migrate(db, MIGRATIONS.slice(0, 12));
+    db.exec(`INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1);
+      INSERT INTO threads (thread_id, account_id, last_received_at) VALUES ('t1', 'a1', '2026-12-01T00:00:00Z');`);
+    const add = (id: string, envelope: string) => db.exec(`INSERT INTO messages (message_id, account_id, thread_id, received_at, seen, flagged, answered, draft, size, revision, envelope)
+      VALUES ('${id}', 'a1', 't1', '2026-12-01T00:00:00Z', 0, 0, 0, 0, 100, 1, ${envelope})`);
+    add('full', "X'0102'");
+    add('none', 'NULL');
+    expect(migrate(db)).toEqual({ from: 12, to: MIGRATIONS.length });
+    // 0 none, 1 headers, 2 complete, 3 preview unavailable
+    expect(db.selectArrays('SELECT message_id, envelope_state FROM messages ORDER BY message_id')).toEqual([['full', 2], ['none', 0]]);
+    expect(db.selectValue("SELECT hex(envelope) FROM messages WHERE message_id = 'full'")).toBe('0102');
+  });
+
   it('rejects a migration list with a gap or a duplicate version', async () => {
     const db = await memDb();
     const gap: Migration[] = [{ version: 1, name: 'a', sql: 'SELECT 1' }, { version: 3, name: 'c', sql: 'SELECT 1' }];

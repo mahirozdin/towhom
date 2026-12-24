@@ -152,11 +152,33 @@ pub struct ScriptFolder {
     pub changed: Option<Vec<u32>>,
     /// The server refuses `UID SEARCH … MODSEQ`.
     pub refuses_modseq_search: bool,
+    /// Messages whose body sections the server answers with `NIL`.
+    pub unreadable: Vec<u32>,
+    /// What the test changes while the server runs.
+    pub live: Arc<Mutex<LiveFolder>>,
+}
+
+/// Changes of a [`ScriptFolder`] while the server runs (P20.08).
+#[derive(Clone, Debug, Default)]
+pub struct LiveFolder {
+    /// Messages a session sees only once it opens the folder again.
+    pub waiting: Vec<u32>,
+    /// Messages that arrived after the server started.
+    pub arrived: Vec<u32>,
+    /// Expunged messages.
+    pub gone: Vec<u32>,
+    /// The UIDVALIDITY the next `EXAMINE` reports (default 9).
+    pub epoch: Option<u32>,
+    /// The connection closes instead of answering a `UID FETCH`.
+    pub hang_up: bool,
 }
 
 impl ScriptFolder {
     fn select(&self, set: &str) -> Vec<(usize, u32)> {
-        let all: Vec<u32> = self.uids.iter().copied().chain(self.arrives).collect();
+        let live = self.live.lock().unwrap().clone();
+        let mut all = self.uids.clone();
+        all.extend(live.arrived.iter().copied().chain(self.arrives));
+        all.retain(|u| !live.gone.contains(u));
         let max = all.last().copied().unwrap_or(0);
         let num = |s: &str| if s == "*" { max } else { s.parse().unwrap() };
         let ranges: Vec<(u32, u32)> = set
@@ -180,10 +202,20 @@ impl ScriptFolder {
 
     fn answer(&self, upper: &str) -> Option<String> {
         if upper.starts_with("EXAMINE") {
-            let next = self.uids.last().map_or(1, |u| u + 1);
+            let (epoch, arrived, gone) = {
+                let mut live = self.live.lock().unwrap();
+                let waiting = std::mem::take(&mut live.waiting);
+                live.arrived.extend(waiting);
+                (
+                    live.epoch.unwrap_or(9),
+                    live.arrived.clone(),
+                    live.gone.len(),
+                )
+            };
+            let next = arrived.last().or(self.uids.last()).map_or(1, |u| u + 1);
             let mut out = format!(
-                "* {} EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n* OK [UIDNEXT {next}] ok\r\n",
-                self.uids.len()
+                "* {} EXISTS\r\n* OK [UIDVALIDITY {epoch}] ok\r\n* OK [UIDNEXT {next}] ok\r\n",
+                self.uids.len() + arrived.len() - gone
             );
             if self.changed.is_some() {
                 out += "* OK [HIGHESTMODSEQ 20] ok\r\n";
@@ -230,7 +262,13 @@ impl ScriptFolder {
                     if items.contains("RFC822.SIZE") {
                         line += " RFC822.SIZE 100 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"";
                     }
-                    if items.contains("BODY.PEEK[HEADER.FIELDS") {
+                    if let Some(section) = envelope_section(items) {
+                        if self.unreadable.contains(u) {
+                            return line + &format!(" BODY[{section}] NIL)\r\n");
+                        }
+                        let h = script_message(*u, section);
+                        line += &format!(" BODY[{section}] {{{}}}\r\n{h}", h.len());
+                    } else if items.contains("BODY.PEEK[HEADER.FIELDS") {
                         let h = format!("Message-ID: <m{u}@example.test>\r\n\r\n");
                         line +=
                             &format!(" BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{h}", h.len());
@@ -239,6 +277,24 @@ impl ScriptFolder {
                 })
                 .collect(),
         )
+    }
+}
+
+/// The section of an envelope read (`BODY.PEEK[…]`): the whole message, its header or the envelope fields.
+fn envelope_section(items: &str) -> Option<&str> {
+    let (_, rest) = items.split_once("BODY.PEEK[")?;
+    let (section, _) = rest.split_once(']')?;
+    (matches!(section, "" | "HEADER") || section.starts_with("HEADER.FIELDS (FROM"))
+        .then_some(section)
+}
+
+/// What section `section` of the scripted message `uid` holds.
+fn script_message(uid: u32, section: &str) -> String {
+    let head = format!("From: Ali <ali{uid}@example.test>\r\nSubject: Konu {uid}\r\n\r\n");
+    if section.is_empty() {
+        head + "Merhaba\r\n"
+    } else {
+        head
     }
 }
 
@@ -592,6 +648,13 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             }
             log.lock().unwrap().push((tls, done.trim_end().to_string()));
             format!("{tag} OK IDLE terminated\r\n")
+        } else if upper.starts_with("UID FETCH")
+            && script
+                .folder
+                .as_ref()
+                .is_some_and(|f| f.live.lock().unwrap().hang_up)
+        {
+            return Ok(Phase::Closed);
         } else if let Some(untagged) = script.folder.as_ref().and_then(|f| f.answer(&upper)) {
             format!("{untagged}{tag} OK done\r\n")
         } else if let Some((_, untagged, tagged)) = (if conn > 0 {

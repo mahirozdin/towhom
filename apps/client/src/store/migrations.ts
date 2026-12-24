@@ -332,6 +332,17 @@ CREATE INDEX messages_attachment_unknown_idx ON messages (account_id) WHERE has_
     sql: `
 ALTER TABLE classifications ADD COLUMN categories TEXT;`,
   },
+  {
+    version: 13,
+    name: 'envelope steps (P20.08)',
+    // ADR-0032: an envelope arrives in two steps. 0 = none, 1 = headers only (the preview is pending), 2 = complete,
+    // 3 = the backend has no preview for it (header-only for good: attachments stay unknown). Envelopes from before
+    // this version came in one step: complete, so nothing is asked for again.
+    sql: `
+ALTER TABLE messages ADD COLUMN envelope_state INTEGER NOT NULL DEFAULT 0;
+UPDATE messages SET envelope_state = 2 WHERE envelope IS NOT NULL;
+CREATE INDEX messages_preview_pending_idx ON messages (account_id, received_at DESC, id DESC) WHERE envelope_state = 1;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

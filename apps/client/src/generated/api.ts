@@ -1192,7 +1192,11 @@ export interface AttachmentPart {
 export interface EnvelopeRequest {
   /** 1 to 50 distinct message IDs of the account. */
   message_ids: string[];
+  parts?: EnvelopeParts;
 }
+
+/** Which step of an envelope is wanted (P20.08). `headers`: addresses, subject and date, read in one batch per folder. `preview`: the full envelope with snippet and attachment descriptors. Absent: like `preview`. */
+export type EnvelopeParts = 'headers' | 'preview';
 
 /** The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted. */
 export interface MessageEnvelope {
@@ -1207,7 +1211,7 @@ export interface MessageEnvelope {
   cc: ContextParticipant[];
   bcc: ContextParticipant[];
   reply_to: ContextParticipant[];
-  /** The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope. */
+  /** The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope (`parts: headers`, or a message over 4 MiB). */
   snippet?: string;
   /** Attachment descriptors (as listAttachments); absent for a header-only envelope (not known). */
   attachments?: AttachmentPart[];

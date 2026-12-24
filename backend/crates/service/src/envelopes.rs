@@ -11,6 +11,9 @@
 //! extraction run in RAM; nothing is stored, queued, logged or cached (I-06): the envelope exists only in the
 //! response, and the client seals it into its own store.
 //!
+//! [`EnvelopeStep::Headers`] (P20.08, ADR-0032) reads the header fields of all messages with one bulk call instead: no
+//! snippet, attachments not known. The client asks for the full envelope of the same messages afterwards.
+//!
 //! A provider failure fails the whole request (`provider_unavailable`, retryable); a message the provider no longer
 //! has, or one that does not parse, is `missing`. An agent reaches this through the REST gate with `mail:body`
 //! (the operation's contract scope): the snippet is body text.
@@ -35,6 +38,15 @@ pub const ENVELOPE_FULL_FETCH_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Most characters of a snippet.
 pub const SNIPPET_CHARS: usize = 200;
+
+/// Which step of the envelopes a request wants (P20.08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvelopeStep {
+    /// Addresses, subject and date, from one bulk header read.
+    Headers,
+    /// The full envelope: the bounded fetch of each message.
+    Full,
+}
 
 /// One mailbox of an address header.
 #[derive(Clone, PartialEq, Eq)]
@@ -182,12 +194,13 @@ fn build(message: MessageId, raw: &[u8], full: bool) -> Option<Envelope> {
 
 impl Service {
     /// `POST /v1/accounts/{account}/envelopes`: the envelopes of `messages` (1 to [`MAX_ENVELOPE_BATCH`] distinct
-    /// IDs) of a granted account (module docs).
+    /// IDs) of a granted account, as far as `step` asks (module docs).
     pub async fn message_envelopes(
         &self,
         caller: &Caller,
         account: MailboxAccountId,
         messages: &[MessageId],
+        step: EnvelopeStep,
     ) -> Result<Envelopes, ServiceError> {
         if messages.is_empty() || messages.len() > MAX_ENVELOPE_BATCH {
             return Err(ServiceError::BadRequest(
@@ -223,13 +236,49 @@ impl Service {
             envelopes: Vec::new(),
             missing: Vec::new(),
         };
+        let reference = |key: &str| {
+            let key = parse_key(account, key).ok_or(ServiceError::Internal("provider_key"))?;
+            Ok::<_, ServiceError>(ProviderRef::new(
+                AccountRef::new(organization, account),
+                key,
+            ))
+        };
+        if step == EnvelopeStep::Headers {
+            let mut asked = Vec::with_capacity(live.len());
+            let mut refs = Vec::with_capacity(live.len());
+            for (message, id) in messages.iter().zip(&wanted) {
+                match live.get(id) {
+                    Some((key, _)) => {
+                        asked.push(*message);
+                        refs.push(reference(key)?);
+                    }
+                    None => out.missing.push(*message),
+                }
+            }
+            if refs.is_empty() {
+                return Ok(out);
+            }
+            let found = config
+                .source
+                .open_header_batch(&refs)
+                .await
+                .map_err(stream_error)?;
+            let mut found = found.into_iter();
+            for message in asked {
+                let raw = found.next().flatten();
+                match raw.and_then(|raw| build(message, &raw, false)) {
+                    Some(envelope) => out.envelopes.push(envelope),
+                    None => out.missing.push(message),
+                }
+            }
+            return Ok(out);
+        }
         for (message, id) in messages.iter().zip(&wanted) {
             let Some((key, size)) = live.get(id) else {
                 out.missing.push(*message);
                 continue;
             };
-            let key = parse_key(account, key).ok_or(ServiceError::Internal("provider_key"))?;
-            let reference = ProviderRef::new(AccountRef::new(organization, account), key);
+            let reference = reference(key)?;
             let mut full = u64::try_from(*size).unwrap_or(u64::MAX) <= ENVELOPE_FULL_FETCH_BYTES;
             let mut fetched = if full {
                 config.source.open_raw(&reference, &config.limits).await
@@ -296,5 +345,15 @@ Content-Type: text/html; charset=utf-8\r\n\r\n<p>Merhaba   <b>d\xc3\xbcnya</b></
         assert_eq!(e.subject.as_deref(), Some("S"));
         assert_eq!(e.from[0].name, "Ali");
         assert_eq!((e.snippet, e.attachments), (None, None));
+    }
+
+    #[test]
+    fn a_message_without_any_envelope_field_still_has_an_envelope() {
+        // What `HEADER.FIELDS (…)` answers for it: the closing empty line alone.
+        let e = build(message(), b"\r\n", false).expect("envelope");
+        assert_eq!((e.subject, e.sent_at), (None, None));
+        assert!(e.from.is_empty() && e.to.is_empty());
+        // No answer at all is no message.
+        assert!(build(message(), b"", false).is_none());
     }
 }

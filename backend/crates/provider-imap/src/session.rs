@@ -18,6 +18,7 @@ use crate::capability::ImapCapabilities;
 use crate::error::{ImapError, Result};
 use crate::mailbox::{Mailbox, MailboxName, MailboxState};
 use crate::parse::{Code, Response, Status, Untagged, Value, parse_response};
+use crate::sent::MessageIdScans;
 use crate::tls::{TlsTrust, handshake};
 use crate::wire::{Arg, Encoded, Limits, Wire, encode};
 
@@ -397,6 +398,8 @@ pub struct ImapSession {
     pub(crate) qresync_enabled: bool,
     /// Ticks once per answered command.
     pub(crate) progress: provider_core::Progress,
+    /// The Message-IDs whole-mailbox lookups already read; an adapter keeps them across its connections.
+    pub(crate) scans: MessageIdScans,
 }
 
 impl fmt::Debug for ImapSession {
@@ -493,6 +496,7 @@ impl ImapSession {
             writable: false,
             qresync_enabled: false,
             progress: provider_core::Progress::default(),
+            scans: MessageIdScans::default(),
         };
         if session.caps.atoms().next().is_none() {
             session.refresh_capabilities().await?;

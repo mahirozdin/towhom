@@ -525,6 +525,32 @@ pub trait ProviderAdapter {
         fields: FetchFields,
     ) -> impl Future<Output = Result<MessagePayload>> + Send;
 
+    /// The envelope header fields (`From`, `Sender`, `To`, `Cc`, `Bcc`, `Reply-To`, `Subject`, `Date`; more is allowed)
+    /// of `messages` of one account, for transient processing (P20.08, ADR-0032; never persisted, I-06). One entry per
+    /// message, in order: `None` when the provider no longer has it or answers nothing readable for it. Any other
+    /// failure fails the whole call. The default reads one message at a time; an adapter with a bulk read overrides it.
+    fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> impl Future<Output = Result<Vec<Option<MessagePayload>>>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let mut out = Vec::with_capacity(messages.len());
+            for message in messages {
+                out.push(
+                    match self.fetch_message(message, FetchFields::Headers).await {
+                        Ok(payload) => Some(payload),
+                        Err(e) if e.kind() == ProviderErrorKind::NotFound => None,
+                        Err(e) => return Err(e),
+                    },
+                );
+            }
+            Ok(out)
+        }
+    }
+
     /// Server-side search (`unsupported` without the capability).
     fn search(
         &self,

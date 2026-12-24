@@ -870,6 +870,21 @@ impl FakeMail {
         );
     }
 
+    /// The next bulk header read of `account` fails with a transient provider error (P20.08).
+    pub fn fail_next_headers(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::FetchHeaders);
+    }
+
+    /// How often `account` was asked for one message, and for the headers of many (P20.08).
+    pub fn reads(&self, org: &str, account: &str) -> (u64, u64) {
+        use provider_core::fake::Op;
+        let account = Self::account(org, account);
+        (
+            self.provider.calls(&account, Op::Fetch),
+            self.provider.calls(&account, Op::FetchHeaders),
+        )
+    }
+
     /// The stream configuration over this provider with [`stream_keyring`] and `limits`.
     pub fn streams(
         &self,

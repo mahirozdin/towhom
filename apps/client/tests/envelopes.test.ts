@@ -9,15 +9,19 @@
 //   * a header-only envelope (no snippet, attachments not known) leaves the attachment flag unknown;
 //   * messages that already have an envelope are never asked for again; an ID the backend lists as missing is not
 //     asked for again by the same runtime;
+//   * P20.08 (ADR-0032): two steps. `headers` for up to 50 messages at once, shown at once: the attachment flag stays
+//     unknown and nothing says "no attachments". Then `preview`, one request at a time, the rows on screen first, then
+//     newest first: snippet, attachments, search. The step a message has survives a reload; an older backend that
+//     ignores `parts` still fills both at once; 429 and 503 pause the lane;
 //   * a failing envelope request never fails the sync run, and no run waits for the envelopes (P20.05, ADR-0032).
 import { describe, expect, it } from 'vitest';
-import type { EnvelopeList, GetMessageEnvelopesOptions, MessageEnvelope as WireEnvelope } from '../src/generated/api';
+import { ApiError, type EnvelopeList, type GetMessageEnvelopesOptions, type MessageEnvelope as WireEnvelope } from '../src/generated/api';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import type { LocalProfile } from '../src/store/profile';
 import { EnvelopeFiller, envelopeFromWire, formatMailbox } from '../src/sync/envelopes';
 import { MailRuntime, type RuntimeStoreCaller } from '../src/sync/runtime';
-import { account, folder, memDb, message } from './store-support';
+import { account, folder, type MemDb, memDb, message } from './store-support';
 import { FakeBackend, rng } from './sync-support';
 
 const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
@@ -40,8 +44,19 @@ const ayse = (id: string): WireEnvelope => wire(id, {
   ],
 });
 
-async function store(n = 3) {
-  const s = await LocalStore.open({ db: await memDb(), profile: P, keyStore: new MemoryKeyStore() });
+/** What the header step answers for `e`: no snippet, no attachments. */
+function headersOf(e: WireEnvelope): WireEnvelope {
+  const h = { ...e };
+  delete h.snippet;
+  delete h.attachments;
+  return h;
+}
+
+/** The requests as `step:count`. */
+const steps = (calls: GetMessageEnvelopesOptions[]) => calls.map((c) => `${c.body.parts ?? 'full'}:${c.body.message_ids.length}`);
+
+async function store(n = 3, on: { db: MemDb; keyStore: MemoryKeyStore } | null = null) {
+  const s = await LocalStore.open({ ...(on ?? { db: await memDb(), keyStore: new MemoryKeyStore() }), profile: P });
   await s.upsertAccount(account(ACC));
   await s.upsertFolders(ACC, [folder('in', 'Gelen', 'inbox')]);
   await s.upsertMessages(ACC, Array.from({ length: n }, (_, i) =>
@@ -49,8 +64,11 @@ async function store(n = 3) {
   return s;
 }
 
-/** A fake backend endpoint: answers from `known`, records every request. */
-function backend(known: (id: string) => WireEnvelope | null) {
+/**
+ * A fake backend endpoint: answers from `known`, records every request. `old`: a backend from before `parts`, which
+ * ignores the field and always answers the full envelope.
+ */
+function backend(known: (id: string) => WireEnvelope | null, old = false) {
   const calls: GetMessageEnvelopesOptions[] = [];
   let fail = false;
   return {
@@ -64,7 +82,9 @@ function backend(known: (id: string) => WireEnvelope | null) {
         const missing: string[] = [];
         for (const id of o.body.message_ids) {
           const e = known(id);
-          if (e) envelopes.push(e); else missing.push(id);
+          if (!e) missing.push(id);
+          else if (o.body.parts === 'headers' && !old) envelopes.push(headersOf(e));
+          else envelopes.push(e);
         }
         return { envelopes, missing };
       },
@@ -112,8 +132,9 @@ describe('EnvelopeFiller', () => {
     const s = await store(120);
     const b = backend((id) => ayse(id));
     const filler = new EnvelopeFiller({ api: b.api, store: s, accountId: ACC, organizationId: 'org-1' });
-    expect(await filler.fill()).toBe(120);
-    expect(b.calls.map((c) => c.body.message_ids.length)).toEqual([50, 50, 20]);
+    expect(await filler.fill()).toBe(240); // 120 messages, two steps each
+    expect(steps(b.calls).slice(0, 3)).toEqual(['headers:50', 'headers:50', 'headers:20']);
+    expect(steps(b.calls).slice(3)).toEqual(Array(12).fill('preview:10'));
     expect(b.calls[0]?.body.message_ids[0]).toBe('m119');
     expect(b.calls.every((c) => c.accountId === ACC && c.organizationId === 'org-1' && c.idempotencyKey !== '')).toBe(true);
 
@@ -131,18 +152,114 @@ describe('EnvelopeFiller', () => {
 
     // Nothing is left to ask for.
     expect(await filler.fill()).toBe(0);
-    expect(b.calls.length).toBe(3);
+    expect(b.calls.length).toBe(15);
+  });
+
+  it('shows the headers at once with unknown attachments, then snippet, attachments and search (P20.08)', async () => {
+    const s = await store(1);
+    const b = backend((id) => ayse(id));
+    const seen: unknown[] = [];
+    const filler = new EnvelopeFiller({
+      store: s, accountId: ACC,
+      api: { getMessageEnvelopes: async (o) => {
+        if (o.body.parts === 'preview') {
+          // Between the steps: what the list, the filter and the search say about a pending preview.
+          const m = await s.getMessage('m000');
+          const by = await s.searchMail({ hasAttachment: true });
+          seen.push(m?.envelope, by.messages.length, by.coverage.mailboxes[0]?.attachmentsKnown,
+            (await s.searchMail({ text: 'ışık' })).messages.length, (await s.searchMail({ subject: 'yenileme' })).messages.length);
+        }
+        return b.api.getMessageEnvelopes(o);
+      } },
+    });
+    await filler.fill();
+    expect(steps(b.calls)).toEqual(['headers:1', 'preview:1']);
+    expect(seen).toEqual([{ sender: '"Ayşe Yılmaz" <ayse@ornek.com.tr>', subject: 'Yenileme özeti', snippet: '' }, 0, 0, 0, 1]);
+    const m = await s.getMessage('m000');
+    expect(m?.envelope).toMatchObject({ snippet: 'Lütfen IŞIK raporunu cuma gününden önce onaylayın.', hasAttachments: true });
+    expect((await s.searchMail({ text: 'ışık' })).messages).toHaveLength(1);
+    expect((await s.searchMail({ hasAttachment: true })).messages).toHaveLength(1);
+    expect((await s.listAttachments({ accountId: ACC })).items.map((a) => a.attachment.filename)).toEqual(['Teklif.pdf']);
+  });
+
+  it('asks for the previews of the rows on screen before newer hidden ones', async () => {
+    const s = await store(30);
+    const b = backend((id) => ayse(id));
+    const filler = new EnvelopeFiller({ api: b.api, store: s, accountId: ACC });
+    await filler.fill({ visible: () => ['m003', 'other-account', 'm002'] });
+    const previews = b.calls.filter((c) => c.body.parts === 'preview').map((c) => c.body.message_ids);
+    expect(previews[0]).toEqual(['m003', 'm002']); // alone: nothing else delays them
+    expect(previews[1]?.[0]).toBe('m029');
+    expect(previews.flat()).toHaveLength(30);
+  });
+
+  it('a long mailbox: rows on screen get a preview before every header is there', async () => {
+    const s = await store(260);
+    const b = backend((id) => ayse(id));
+    await new EnvelopeFiller({ api: b.api, store: s, accountId: ACC }).fill({ visible: () => ['m259'] });
+    expect(steps(b.calls).slice(0, 7)).toEqual(['headers:50', 'headers:50', 'headers:50', 'headers:50', 'preview:1', 'headers:50', 'headers:10']);
+  });
+
+  it('new mail gets its headers before the next preview request', async () => {
+    const s = await store(15);
+    const b = backend((id) => ayse(id));
+    const filler = new EnvelopeFiller({
+      store: s, accountId: ACC,
+      api: { getMessageEnvelopes: async (o) => {
+        if (b.calls.length === 1) await s.upsertMessages(ACC, [message('new', '2026-12-02T00:00:00Z', ['in'])]);
+        return b.api.getMessageEnvelopes(o);
+      } },
+    });
+    await filler.fill();
+    expect(steps(b.calls)).toEqual(['headers:15', 'preview:10', 'headers:1', 'preview:6']);
+  });
+
+  it('a reload between the steps continues with the previews; a preview the provider cannot give is not asked again', async () => {
+    const at = { db: await memDb(), keyStore: new MemoryKeyStore() };
+    const s = await store(3, at);
+    const b = backend((id) => (id === 'm001' ? wire(id, { subject: 'Büyük dosya' }) : ayse(id)));
+    const filler = new EnvelopeFiller({ api: b.api, store: s, accountId: ACC });
+    await expect(filler.fill({ onStored: () => { b.failNext(); } })).rejects.toThrow('Failed to fetch');
+    expect(steps(b.calls)).toEqual(['headers:3', 'preview:3']);
+
+    const reopened = await LocalStore.open({ ...at, profile: P });
+    b.calls.length = 0;
+    await new EnvelopeFiller({ api: b.api, store: reopened, accountId: ACC }).fill();
+    expect(steps(b.calls)).toEqual(['preview:3']);
+    expect((await reopened.getMessage('m000'))?.envelope?.snippet).toContain('IŞIK');
+    // m001 is over the size bound: header-only for good. Its attachments stay unknown and nobody asks again.
+    expect((await reopened.getMessage('m001'))?.envelope).toEqual({ sender: '', subject: 'Büyük dosya', snippet: '' });
+    expect(await new EnvelopeFiller({ api: b.api, store: reopened, accountId: ACC }).fill()).toBe(0);
+    expect(b.calls).toHaveLength(1);
+  });
+
+  it('headers that arrive late never replace a full envelope', async () => {
+    const s = await store(1);
+    const full = envelopeFromWire(ayse('m000'));
+    await s.putEnvelope('m000', full.envelope, full.participants);
+    const late = envelopeFromWire(headersOf(ayse('m000')));
+    await s.putEnvelope('m000', late.envelope, late.participants, 'headers');
+    expect((await s.getMessage('m000'))?.envelope).toMatchObject({ snippet: full.envelope.snippet, hasAttachments: true });
+    expect(await s.listMissingEnvelopes(ACC, 50, [], 'preview')).toEqual([]);
+  });
+
+  it('an older backend that ignores the step fills both with one request', async () => {
+    const s = await store(2);
+    const b = backend((id) => ayse(id), true);
+    expect(await new EnvelopeFiller({ api: b.api, store: s, accountId: ACC }).fill()).toBe(2);
+    expect(steps(b.calls)).toEqual(['headers:2']);
+    expect((await s.getMessage('m000'))?.envelope?.hasAttachments).toBe(true);
   });
 
   it('does not ask again for missing messages and keeps header-only envelopes as attachment-unknown', async () => {
     const s = await store(3);
     const b = backend((id) => (id === 'm000' ? null : id === 'm001' ? wire(id, { subject: 'Büyük dosya' }) : ayse(id)));
     const filler = new EnvelopeFiller({ api: b.api, store: s, accountId: ACC });
-    expect(await filler.fill()).toBe(2);
+    expect(await filler.fill()).toBe(4);
     expect((await s.getMessage('m001'))?.envelope).toEqual({ sender: '', subject: 'Büyük dosya', snippet: '' });
     expect((await s.getMessage('m000'))?.envelope).toBeNull();
     expect(await filler.fill()).toBe(0);
-    expect(b.calls.length).toBe(1);
+    expect(steps(b.calls)).toEqual(['headers:3', 'preview:2']);
   });
 
   it('a failed request fills nothing and the next fill retries', async () => {
@@ -152,7 +269,7 @@ describe('EnvelopeFiller', () => {
     b.failNext();
     await expect(filler.fill()).rejects.toThrow('Failed to fetch');
     expect((await s.getMessage('m000'))?.envelope).toBeNull();
-    expect(await filler.fill()).toBe(2);
+    expect(await filler.fill()).toBe(4);
   });
 });
 
@@ -193,5 +310,55 @@ describe('MailRuntime', () => {
     const m = await s.getMessage(id);
     expect(m?.envelope?.subject).toBe('Yenileme özeti');
     expect(m?.envelope?.sender).toBe('"Ayşe Yılmaz" <ayse@ornek.com.tr>');
+  });
+
+  it('showing() fetches the previews of the rows on screen without waiting for a run', async () => {
+    const { s, b, ms, api } = await setup();
+    const id = ms[1]?.message_id ?? '';
+    const real = api.getMessageEnvelopes;
+    let refuse = true;
+    api.getMessageEnvelopes = async (o) => {
+      if (o.body.parts === 'preview' && refuse) throw new TypeError('Failed to fetch');
+      return real(o);
+    };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER });
+    await rt.kick();
+    await rt.fillEnded();
+    expect((await s.getMessage(id))?.envelope).toMatchObject({ subject: 'Yenileme özeti', snippet: '' });
+    refuse = false;
+    rt.showing([id]);
+    await rt.fillEnded();
+    const previews = b.calls.filter((c) => c.body.parts === 'preview').map((c) => c.body.message_ids);
+    expect(previews[0]).toEqual([id]);
+    expect((await s.getMessage(id))?.envelope?.snippet).toContain('IŞIK');
+    rt.stop();
+  });
+
+  it('a 503 pauses the lane like a 429: 30 s when the backend names no delay', async () => {
+    const { s, ms, api } = await setup();
+    let asked = 0;
+    let down = true;
+    const real = api.getMessageEnvelopes;
+    api.getMessageEnvelopes = async (o) => {
+      asked++;
+      if (down) throw new ApiError({ status: 503, code: 'provider_unavailable', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds: undefined });
+      return real(o);
+    };
+    const at = { t: Date.now() };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER, now: () => new Date(at.t) });
+    await rt.kick();
+    await rt.fillEnded();
+    expect(asked).toBe(1);
+    down = false;
+    at.t += 29_000;
+    await rt.kick();
+    rt.showing([ms[0]?.message_id ?? '']);
+    await rt.fillEnded();
+    expect(asked).toBe(1);
+    at.t += 1_000;
+    await rt.kick();
+    await rt.fillEnded();
+    expect((await s.getMessage(ms[0]?.message_id ?? ''))?.envelope?.hasAttachments).toBe(true);
+    rt.stop();
   });
 });

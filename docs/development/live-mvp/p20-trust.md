@@ -601,7 +601,7 @@ missing; one unparseable header → only that one missing; connection lost → e
 
 #### P20.08c — Contract and service: headers first, preview second
 
-**Scope.** `contracts/openapi.yaml` first. `EnvelopeRequest` gets an optional `parts` [PROPOSED]: `headers` or `preview`. Absent = today's full
+**Scope.** `contracts/openapi.yaml` first. `EnvelopeRequest` gets an optional `parts`: `headers` or `preview`. Absent = today's full
 envelope, so older clients keep working. `headers`: addresses, subject, date through 08b; no `snippet`, no `attachments`.
 `preview`: the full envelope of ADR-0028 (whole message up to 4 MiB, else headers). `message_envelopes`
 (`backend/crates/service/src/envelopes.rs`) keeps grants, quota, `missing`, the `mail:body` scope for agents, and stores nothing (I-06).

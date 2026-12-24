@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Transient message reads for the worker adapter (P8.22; blueprint §8.2 scoped bodies, I-06, I-07).
 //!
-//! [`ImapSession::fetch_raw`] reads one message (header block or the whole message) by its canonical key in a
-//! read-only `EXAMINE` with `BODY.PEEK` — never `\Seen`-setting — and refuses a key of another UIDVALIDITY epoch.
+//! [`ImapSession::fetch_raw`] reads one message (header block or the whole message) by its canonical key with
+//! `BODY.PEEK` — never `\Seen`-setting — and refuses a key of another UIDVALIDITY epoch. It opens the mailbox
+//! read-only (`EXAMINE`) unless the connection still has it open (P20.08).
+//! [`ImapSession::fetch_envelope_headers`] reads the envelope header fields of many messages in one command.
 //! [`ImapSession::fetch_thread_headers`] reads the threading header fields (`Message-ID`, `In-Reply-To`,
 //! `References`, `Subject`) of a batch of UIDs; [`ImapSession::fetch_gm_msgids`] Gmail's `X-GM-MSGID` of a
 //! batch (search hits, P8.34). The bytes are handed to the caller and never stored here.
@@ -41,9 +43,14 @@ fn section_bytes(items: &[Value]) -> Option<Vec<u8>> {
     })
 }
 
+/// The FETCH items of an envelope header read (P20.08, ADR-0032).
+const ENVELOPE_ITEMS: &str =
+    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SENDER TO CC BCC REPLY-TO SUBJECT DATE)])";
+
 impl ImapSession {
-    /// Reads message `uid` of `mailbox` read-only. `Ok(None)` when the mailbox is in another UIDVALIDITY epoch
-    /// (the key is stale) or the UID no longer exists. Returns the flags at fetch time and the bytes.
+    /// Reads message `uid` of `mailbox` without changing it. `Ok(None)` when the mailbox is in another UIDVALIDITY
+    /// epoch (the key is stale) or the UID no longer exists. Returns the flags at fetch time and the bytes. A
+    /// mailbox this connection still has open is not opened again (P20.08a, [`Self::fetch_sections`]).
     pub async fn fetch_raw(
         &mut self,
         mailbox: &MailboxName,
@@ -51,36 +58,92 @@ impl ImapSession {
         uid: NonZeroU32,
         section: RawSection,
     ) -> Result<Option<(MessageFlags, Vec<u8>)>> {
-        self.require_auth()?;
-        let state = self.examine(mailbox).await?;
-        if state.uidvalidity != uidvalidity {
-            return Ok(None);
-        }
         let items = match section {
             RawSection::Header => "(UID FLAGS BODY.PEEK[HEADER])",
             RawSection::Full => "(UID FLAGS BODY.PEEK[])",
         };
-        let set = uid.to_string();
-        let done = self
-            .command(&[Arg::Raw("UID FETCH"), Arg::Raw(&set), Arg::Raw(items)])
+        let set = UidSet::from_uids([uid]);
+        let mut found = self
+            .fetch_sections(mailbox, uidvalidity, &set, items)
             .await?;
-        if done.status != Status::Ok {
-            return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
-        }
-        for u in done.untagged {
-            let Untagged::Fetch { items, .. } = u else {
-                continue;
-            };
-            let data = fetch_data(&items)?;
-            if data.uid != Some(uid) {
-                continue;
+        Ok(found.remove(&uid))
+    }
+
+    /// The flags and the envelope header fields (addresses, subject, date) of each of `uids` in `mailbox` (P20.08b):
+    /// at most one `EXAMINE` and one `UID FETCH` per 500 messages while every message is there. A message that is gone
+    /// or whose fields the server does not answer is absent.
+    pub async fn fetch_envelope_headers(
+        &mut self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+        uids: &[NonZeroU32],
+    ) -> Result<BTreeMap<NonZeroU32, (MessageFlags, Vec<u8>)>> {
+        let set = UidSet::from_uids(uids.iter().copied());
+        self.fetch_sections(mailbox, uidvalidity, &set, ENVELOPE_ITEMS)
+            .await
+    }
+
+    /// `items` (one body section) of the messages `uids` of `mailbox` in the epoch `uidvalidity`; nothing in another
+    /// epoch. A mailbox that is open in that epoch is read as it is. When a message is not found there, the mailbox is
+    /// opened again once and the missing ones are asked for once more: a session may not see new mail yet.
+    async fn fetch_sections(
+        &mut self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+        uids: &UidSet,
+        items: &str,
+    ) -> Result<BTreeMap<NonZeroU32, (MessageFlags, Vec<u8>)>> {
+        self.require_auth()?;
+        let mut out = BTreeMap::new();
+        let open = matches!(&self.selected, Some((name, state))
+            if name == mailbox && state.uidvalidity == uidvalidity);
+        if open {
+            match self.fetch_open(uids, items).await {
+                Ok(found) => out = found,
+                // The server may refuse a message that was expunged under this session.
+                Err(ImapError::CommandRefused) => {}
+                Err(e) => return Err(e),
             }
-            let Some(bytes) = section_bytes(&items) else {
-                continue;
-            };
-            return Ok(Some((data.flags.unwrap_or_default(), bytes)));
+            if out.len() as u64 >= uids.len() {
+                return Ok(out);
+            }
         }
-        Ok(None)
+        if self.examine(mailbox).await?.uidvalidity != uidvalidity {
+            return Ok(BTreeMap::new());
+        }
+        let missing = uids.without(out.keys().copied());
+        out.extend(self.fetch_open(&missing, items).await?);
+        Ok(out)
+    }
+
+    /// `items` of the messages `uids` of the open mailbox.
+    async fn fetch_open(
+        &mut self,
+        uids: &UidSet,
+        items: &str,
+    ) -> Result<BTreeMap<NonZeroU32, (MessageFlags, Vec<u8>)>> {
+        let mut out = BTreeMap::new();
+        for chunk in uids.fetch_chunks() {
+            let done = self
+                .command(&[Arg::Raw("UID FETCH"), Arg::Raw(&chunk), Arg::Raw(items)])
+                .await?;
+            if done.status != Status::Ok {
+                return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+            }
+            for u in done.untagged {
+                let Untagged::Fetch { items, .. } = u else {
+                    continue;
+                };
+                let data = fetch_data(&items)?;
+                let Some(uid) = data.uid.filter(|u| uids.contains(*u)) else {
+                    continue;
+                };
+                if let Some(bytes) = section_bytes(&items) {
+                    out.insert(uid, (data.flags.unwrap_or_default(), bytes));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The threading header block (`Message-ID`, `In-Reply-To`, `References`, `Subject`) of each of `uids` in

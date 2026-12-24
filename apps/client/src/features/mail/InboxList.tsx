@@ -34,10 +34,12 @@ export interface InboxListProps {
   selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage): void };
   /** P11.07: a short marker of where a row came from (search results the server added); null = none. */
   rowBadge?(message: StoredMessage): string | null;
+  /** P20.08: told the message IDs of the rendered rows whenever they change. */
+  onVisible?(messageIds: readonly string[]): void;
 }
 
 export function InboxList({
-  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, accountLabel, showImportance = false, rowAside, emptyText, selection, rowBadge,
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, accountLabel, showImportance = false, rowAside, emptyText, selection, rowBadge, onVisible,
 }: InboxListProps) {
   const t = useT();
   const [scrollTop, setScrollTop] = useState(0);
@@ -47,6 +49,11 @@ export function InboxList({
   useEffect(() => {
     if (wantMore) onLoadMore();
   }, [wantMore, onLoadMore]);
+  const rendered = state.items.slice(range.start, range.end);
+  const renderedIds = rendered.map((m) => m.messageId).join('\n');
+  useEffect(() => {
+    if (renderedIds !== '') onVisible?.(renderedIds.split('\n'));
+  }, [renderedIds, onVisible]);
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);
     setHeight(e.currentTarget.clientHeight || viewportHeight);
@@ -58,7 +65,7 @@ export function InboxList({
     <div className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
       style={{ overflowY: 'auto', height: '100%' }}>
       <ul aria-label={t('mail.inbox.label')} style={{ position: 'relative', height: range.total, margin: 0, padding: 0, listStyle: 'none' }}>
-        {state.items.slice(range.start, range.end).map((m, i) => (
+        {rendered.map((m, i) => (
           <Row key={m.messageId} message={m} index={range.start + i} setSize={state.hasMore ? -1 : state.items.length}
             current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}
             {...(selection ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}

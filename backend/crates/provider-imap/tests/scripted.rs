@@ -9,22 +9,28 @@
 //! * Legacy IMAP4rev1: plain `LIST` (no RETURN option), mUTF-7 names, NIL delimiter, `\Noselect`,
 //!   capability model without delta/push/move; keys from `UID FETCH`, never sequence numbers; the `n:*` rule.
 //! * Gmail: `X-GM-EXT-1`, special-use LIST, keys carry `X-GM-MSGID`, label model.
+//! * P20.08 (ADR-0032): reads of an open folder open it once; the envelope headers of up to 50 messages cost one
+//!   `EXAMINE` and one `UID FETCH` per folder; only an unreadable or missing message is left out.
 //! * Failure mapping: authentication, admin-disabled, throttling, missing UIDVALIDITY, UID 0, oversized
 //!   responses.
 
 mod support;
 
 use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
 
 use domain::capability::{ArchiveSemantics, DeltaSupport, MailboxModel, PushSupport};
 use domain::id::{FolderId, MailboxAccountId};
 use egress::{AddressClass, EgressError, EgressGuard, EgressPolicy};
-use provider_core::ProviderErrorKind;
+use provider_core::{AccountRef, ProviderAdapter, ProviderErrorKind, ProviderKey, ProviderRef};
 use provider_imap::{
-    Credentials, ImapError, ImapServer, ImapSession, Limits, MailboxName, Security, SpecialUse,
-    TlsTrust, UidRange,
+    AdapterConfig, Credentials, ImapAdapter, ImapError, ImapServer, ImapSession, Limits, Login,
+    LoginSource, MailboxName, RawSection, Security, SpecialUse, TlsTrust, UidRange,
 };
-use support::{Script, ServerTls, loopback_guard, plain_b64, start, test_cert};
+use support::{
+    LiveFolder, Loopback, Script, ScriptFolder, Server, ServerTls, TestCert, loopback_guard,
+    plain_b64, start, test_cert,
+};
 
 const HOST: &str = "imap.example.test";
 
@@ -729,4 +735,274 @@ async fn a_silent_server_times_out() {
     assert_eq!(err, ImapError::Timeout);
     assert_eq!(err.kind(), ProviderErrorKind::Transient);
     hold.abort();
+}
+
+// ── P20.08: envelope reads ──────────────────────────────────────────────────────────────────────────────────────
+
+/// A server whose every folder holds `uids` (UIDVALIDITY 9), and the handle that changes it while it runs.
+fn envelope_script(uids: Vec<u32>, unreadable: Vec<u32>) -> (Script, Arc<Mutex<LiveFolder>>) {
+    let mut script = Script::new(ServerTls::Implicit, "IMAP4rev1").reply(
+        "LIST",
+        "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren) \"/\" \"Work\"\r\n",
+        "OK LIST completed",
+    );
+    let live = Arc::<Mutex<LiveFolder>>::default();
+    script.folder = Some(ScriptFolder {
+        uids,
+        unreadable,
+        live: live.clone(),
+        ..ScriptFolder::default()
+    });
+    (script, live)
+}
+
+async fn envelope_session(srv: &Server, cert: &TestCert) -> ImapSession {
+    let mut s = ImapSession::connect(
+        &loopback_guard(),
+        &server(srv.port, Security::ImplicitTls),
+        &cert.trust(),
+        Limits::default(),
+    )
+    .await
+    .expect("connect");
+    s.login(&creds()).await.expect("login");
+    s
+}
+
+/// The `EXAMINE` and `UID FETCH` command lines, without their tags.
+fn mailbox_commands(srv: &Server) -> Vec<String> {
+    srv.commands()
+        .into_iter()
+        .filter_map(|(_, l)| l.split_once(' ').map(|(_, r)| r.to_owned()))
+        .filter(|l| l.starts_with("EXAMINE") || l.starts_with("UID "))
+        .collect()
+}
+
+fn examined(srv: &Server) -> usize {
+    mailbox_commands(srv)
+        .iter()
+        .filter(|l| l.starts_with("EXAMINE"))
+        .count()
+}
+
+/// The subject line number of a fetched block (`Konu <uid>`).
+async fn read(s: &mut ImapSession, mailbox: &str, epoch: u32, uid: u32) -> Option<String> {
+    s.fetch_raw(
+        &MailboxName::new(mailbox),
+        nz(epoch),
+        nz(uid),
+        RawSection::Full,
+    )
+    .await
+    .expect("fetch")
+    .map(|(_, raw)| String::from_utf8(raw).unwrap())
+}
+
+#[tokio::test]
+async fn reads_of_an_open_folder_do_not_open_it_again() {
+    let cert = test_cert(&[HOST]);
+    let (script, _) = envelope_script(vec![4, 9], vec![]);
+    let srv = start(script, &cert).await;
+    let mut s = envelope_session(&srv, &cert).await;
+    assert!(
+        read(&mut s, "INBOX", 9, 4)
+            .await
+            .unwrap()
+            .contains("Konu 4")
+    );
+    assert!(
+        read(&mut s, "INBOX", 9, 9)
+            .await
+            .unwrap()
+            .contains("Konu 9")
+    );
+    assert_eq!(examined(&srv), 1, "{:?}", mailbox_commands(&srv));
+    // Another folder closes the first one: A, B, A opens three times.
+    read(&mut s, "Work", 9, 4).await.unwrap();
+    read(&mut s, "INBOX", 9, 4).await.unwrap();
+    assert_eq!(examined(&srv), 3, "{:?}", mailbox_commands(&srv));
+    // Never `\Seen`-setting (I-07).
+    assert!(
+        mailbox_commands(&srv)
+            .iter()
+            .filter(|l| l.starts_with("UID FETCH"))
+            .all(|l| l.contains("BODY.PEEK["))
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_arrived_after_the_folder_was_opened_is_found() {
+    let cert = test_cert(&[HOST]);
+    let (script, live) = envelope_script(vec![4], vec![]);
+    let srv = start(script, &cert).await;
+    let mut s = envelope_session(&srv, &cert).await;
+    read(&mut s, "INBOX", 9, 4).await.unwrap();
+    live.lock().unwrap().waiting.push(5);
+    assert!(
+        read(&mut s, "INBOX", 9, 5)
+            .await
+            .unwrap()
+            .contains("Konu 5")
+    );
+    assert_eq!(examined(&srv), 2);
+    // A message that really is gone costs one more look, not an endless one.
+    live.lock().unwrap().gone.push(4);
+    assert_eq!(read(&mut s, "INBOX", 9, 4).await, None);
+    assert_eq!(examined(&srv), 3);
+}
+
+#[tokio::test]
+async fn a_new_uidvalidity_is_not_found_and_never_another_message() {
+    let cert = test_cert(&[HOST]);
+    let (script, live) = envelope_script(vec![4], vec![]);
+    let srv = start(script, &cert).await;
+    let mut s = envelope_session(&srv, &cert).await;
+    read(&mut s, "INBOX", 9, 4).await.unwrap();
+    // The folder was recreated: UID 7 of epoch 10 is another message than UID 7 of epoch 9.
+    {
+        let mut l = live.lock().unwrap();
+        l.epoch = Some(10);
+        l.waiting.push(7);
+    }
+    assert_eq!(read(&mut s, "INBOX", 9, 7).await, None);
+    assert_eq!(read(&mut s, "INBOX", 9, 4).await, None);
+    assert!(read(&mut s, "INBOX", 10, 7).await.is_some());
+}
+
+struct TestLogin;
+
+impl LoginSource for TestLogin {
+    async fn login(&self) -> Result<Login, provider_core::ProviderError> {
+        Ok(Login::Password(creds()))
+    }
+}
+
+fn work() -> FolderId {
+    "01900000-0000-7000-8000-0000000000f2".parse().unwrap()
+}
+
+fn owner() -> AccountRef {
+    AccountRef::new(
+        "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+        account(),
+    )
+}
+
+/// An adapter with `INBOX` ([`folder`]) and `Work` ([`work`]) mapped.
+async fn envelope_adapter(srv: &Server, cert: &TestCert) -> ImapAdapter<Loopback, TestLogin> {
+    let mut config = AdapterConfig::new(server(srv.port, Security::ImplicitTls), None);
+    config.trust = cert.trust();
+    let adapter = ImapAdapter::new(owner(), Arc::new(loopback_guard()), config, TestLogin);
+    adapter.list_folders(&owner()).await.expect("list folders");
+    adapter.use_folder_map([("INBOX", folder()), ("Work", work())]);
+    adapter
+}
+
+fn at(folder: FolderId, epoch: u32, uid: u32) -> ProviderRef {
+    ProviderRef::new(
+        owner(),
+        ProviderKey::Imap(domain::provider::ImapKey {
+            account: account(),
+            folder,
+            uidvalidity: nz(epoch),
+            uid: nz(uid),
+            gm_msgid: None,
+        }),
+    )
+}
+
+/// Which UIDs the answer names, by the subject each block carries; `None` = missing.
+fn subjects(found: &[Option<provider_core::MessagePayload>]) -> Vec<Option<u32>> {
+    found
+        .iter()
+        .map(|p| {
+            p.as_ref().map(|p| {
+                let raw = String::from_utf8(p.raw().to_vec()).unwrap();
+                let (_, rest) = raw.split_once("Subject: Konu ").unwrap();
+                rest.split_once("\r\n").unwrap().0.parse().unwrap()
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn fifty_envelope_headers_of_one_folder_cost_at_most_three_commands() {
+    let cert = test_cert(&[HOST]);
+    // Sparse UIDs, asked newest first.
+    let uids: Vec<u32> = (1..=60).map(|n| n * 3).collect();
+    let (script, _) = envelope_script(uids.clone(), vec![]);
+    let srv = start(script, &cert).await;
+    let adapter = envelope_adapter(&srv, &cert).await;
+    let wanted: Vec<u32> = uids.into_iter().rev().take(50).collect();
+    let refs: Vec<ProviderRef> = wanted.iter().map(|u| at(folder(), 9, *u)).collect();
+    let found = adapter.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(
+        subjects(&found),
+        wanted.iter().copied().map(Some).collect::<Vec<_>>()
+    );
+    let cmds = mailbox_commands(&srv);
+    assert!(cmds.len() <= 3, "{cmds:?}");
+    assert!(
+        cmds.iter()
+            .filter(|l| l.starts_with("UID FETCH"))
+            .all(|l| l.ends_with(
+                "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SENDER TO CC BCC REPLY-TO SUBJECT DATE)])"
+            )),
+        "headers only, never `\\Seen`-setting: {cmds:?}"
+    );
+}
+
+#[tokio::test]
+async fn envelope_headers_open_each_folder_once() {
+    let cert = test_cert(&[HOST]);
+    let (script, _) = envelope_script(vec![1, 2, 3, 4], vec![]);
+    let srv = start(script, &cert).await;
+    let adapter = envelope_adapter(&srv, &cert).await;
+    // Alternating folders, one stale epoch and one folder that is not mapped.
+    let unmapped = "01900000-0000-7000-8000-0000000000f3".parse().unwrap();
+    let refs = [
+        at(folder(), 9, 1),
+        at(work(), 9, 2),
+        at(folder(), 9, 3),
+        at(work(), 9, 4),
+        at(folder(), 8, 2),
+        at(unmapped, 9, 1),
+    ];
+    let found = adapter.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(
+        subjects(&found),
+        [Some(1), Some(2), Some(3), Some(4), None, None]
+    );
+    let cmds = mailbox_commands(&srv);
+    let fetches = cmds.iter().filter(|l| l.starts_with("UID FETCH")).count();
+    assert_eq!(fetches, 2, "{cmds:?}");
+    assert!(adapter.fetch_headers(&[]).await.expect("none").is_empty());
+}
+
+#[tokio::test]
+async fn only_an_expunged_or_unreadable_message_misses_its_headers() {
+    let cert = test_cert(&[HOST]);
+    let (script, live) = envelope_script(vec![1, 2, 3, 4], vec![3]);
+    live.lock().unwrap().gone.push(2);
+    let srv = start(script, &cert).await;
+    let adapter = envelope_adapter(&srv, &cert).await;
+    let refs: Vec<ProviderRef> = (1..=4).map(|u| at(folder(), 9, u)).collect();
+    let found = adapter.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(subjects(&found), [Some(1), None, None, Some(4)]);
+}
+
+#[tokio::test]
+async fn envelope_headers_fail_as_a_whole_when_the_connection_is_lost() {
+    let cert = test_cert(&[HOST]);
+    let (script, live) = envelope_script(vec![1, 2], vec![]);
+    live.lock().unwrap().hang_up = true;
+    let srv = start(script, &cert).await;
+    let adapter = envelope_adapter(&srv, &cert).await;
+    let refs = [at(folder(), 9, 1), at(folder(), 9, 2)];
+    let e = adapter.fetch_headers(&refs).await.expect_err("lost");
+    assert_eq!(e.kind(), ProviderErrorKind::Transient);
+    // The next call opens a new connection.
+    live.lock().unwrap().hang_up = false;
+    let found = adapter.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(subjects(&found), [Some(1), Some(2)]);
 }

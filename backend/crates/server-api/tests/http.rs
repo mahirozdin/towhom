@@ -533,6 +533,7 @@ fn request_for(
             org,
             &wire::EnvelopeRequest {
                 message_ids: vec![MSG_A[0].to_owned()],
+                parts: None,
             },
         ),
         "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),

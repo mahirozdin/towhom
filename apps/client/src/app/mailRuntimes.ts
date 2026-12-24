@@ -95,6 +95,8 @@ export interface MailRuntimes {
   readonly closed: Promise<void>;
   /** Runs every runtime now and, beside them, one account pass; settles with the pass. Never rejects. */
   kick(): Promise<void>;
+  /** The messages on screen now (P20.08): each account's runtime fills their previews first. */
+  showing(messageIds: readonly string[]): void;
   /**
    * Stops every runtime. `close` (default: unmount, a session change) keeps the local cache; `signOut` (the session
    * ended) wipes it (ADR-0002: sign-out deletes the local cache by default), opening the session's profile first when
@@ -327,6 +329,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     },
     closed,
     kick,
+    showing(messageIds) {
+      for (const rt of runtimes) rt.showing(messageIds);
+    },
     stop(mode = 'close', { everyProfile = true } = {}) {
       if (stopped) return;
       stopped = true;

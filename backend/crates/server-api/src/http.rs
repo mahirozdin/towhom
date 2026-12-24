@@ -105,6 +105,7 @@ use service::context::{ContextRequest, Representation};
 use service::discovery::{Discovered, DiscoverySource};
 use service::draft_parts::{AttachmentRef, AttachmentSource, NewAttachment};
 use service::drafts::{DraftContent, DraftView, InlinePart, RichBody, parse_rfc3339_ms};
+use service::envelopes::EnvelopeStep;
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
@@ -3427,9 +3428,13 @@ async fn message_envelopes(
                     .map_err(|_| ServiceError::BadRequest("message_ids must hold IDs"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let step = match body.parts {
+            Some(wire::EnvelopeParts::Headers) => EnvelopeStep::Headers,
+            Some(wire::EnvelopeParts::Preview) | None => EnvelopeStep::Full,
+        };
         let found = state
             .service
-            .message_envelopes(&c, account, &messages)
+            .message_envelopes(&c, account, &messages, step)
             .await?;
         let people = |list: Vec<service::envelopes::EnvelopeAddress>| {
             list.into_iter()

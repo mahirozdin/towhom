@@ -41,8 +41,8 @@ User work waits in two queues:
   never shown as "no attachments". Step 2 re-indexes the message for search and the attachment explorer.
 - **[DECISION] The rest of ADR-0028 stands for both steps:** nothing stored, queued, logged or cached on the backend
   (I-06), same grants and agent scope, unreadable messages in `missing`, a provider failure fails the request.
-- **[PROPOSED]** The request names the step it wants; without that field the answer is today's full envelope, so the
-  contract change is additive. P20.08 fixes the exact shape in `contracts/openapi.yaml` first (I-16).
+- **[DECISION]** The request names the step it wants (`EnvelopeRequest.parts`: `headers` or `preview`, P20.08); without
+  that field the answer is today's full envelope, so the contract change is additive (I-16).
 - The provider trait gets a bulk header read whose default reads one message at a time, so JMAP keeps working until it
   has its own bulk call.
 
@@ -77,7 +77,8 @@ User work waits in two queues:
 
 - Targets, none measured: 50 headers ≤ 2 s [TARGET]; first 50 subjects of a new account ≤ 15 s [TARGET]; opening a mail
   during a fill ≤ 1.5 s [TARGET]; an archive reaches the provider ≤ 5 s [TARGET].
-- A message costs two reads instead of one, and a full fill uses two requests per batch against the quota. Step 2 moves
+- A message costs two reads instead of one, and a full fill uses six requests per 50 messages against the quota (P20.08:
+  one for the headers, five for previews of 10, so the headers of new mail never wait for 50 whole-message reads). Step 2 moves
   the same bytes as before; one row per Gmail message (ADR-0031) lowers them. Step 2 must be paced.
 - A row can show sender and subject for a while without a snippet or attachment mark. The UI must not present that as an
   error or as "no attachments".

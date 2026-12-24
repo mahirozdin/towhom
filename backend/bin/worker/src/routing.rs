@@ -209,6 +209,19 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         self.settle(account, r)
     }
 
+    /// `messages` belong to the account of the first one; the adapter refuses any other account.
+    async fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
+        let Some(first) = messages.first() else {
+            return Ok(Vec::new());
+        };
+        let account = first.account();
+        let r = self.adapter(account).await?.fetch_headers(messages).await;
+        self.settle(account, r)
+    }
+
     async fn search(
         &self,
         account: &AccountRef,

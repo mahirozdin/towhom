@@ -303,7 +303,7 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
       asked.push({
         ids, signal: o.signal, fail: reject,
         answer: () => resolve({
-          envelopes: ids.map((id) => ({ message_id: id, subject: 'Toplantı', from: [], sender: [], to: [], cc: [], bcc: [], reply_to: [] })),
+          envelopes: ids.map((id) => ({ message_id: id, subject: 'Toplantı', from: [], sender: [], to: [], cc: [], bcc: [], reply_to: [], attachments: [] })),
           missing: [],
         }),
       });
