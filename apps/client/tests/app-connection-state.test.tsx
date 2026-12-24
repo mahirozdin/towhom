@@ -246,6 +246,35 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     expect(tab.assigned).toHaveLength(1);
   });
 
+  it('"Sign in again" also saves what is typed while the open draft is being saved', async () => {
+    const { s, tab } = await start();
+    await change(tab, s, 'auth_required');
+    await act(async () => tab.el.querySelector<HTMLElement>('[data-action="compose"]')?.click());
+    await tab.type('#composer-body', 'Yarım');
+    await tab.click('Reconnect');
+    s.refuse = () => refusal(401, 'step_up_required');
+    await tab.type(FIELD, 'good-pass');
+    await tab.submit(FORM);
+    await settle();
+    const real = tab.client.call.bind(tab.client) as (...x: unknown[]) => Promise<unknown>;
+    let go = (): void => undefined;
+    const held = new Promise<void>((res) => { go = res; });
+    const bodies: string[] = [];
+    vi.spyOn(tab.client, 'call').mockImplementation((async (method: string, ...args: unknown[]) => {
+      if (method === 'saveDraft') {
+        bodies.push((args[0] as { body: string }).body);
+        await held;
+      }
+      return real(method, ...args);
+    }) as never);
+    await tab.click('Sign in again');
+    await tab.type('#composer-body', 'Yarım kalan ve sonra');
+    go();
+    await settle();
+    expect(tab.assigned).toHaveLength(1);
+    expect(bodies.at(-1)).toContain('Yarım kalan ve sonra');
+  });
+
   it.each([
     [409, 'conflict', 'This mailbox no longer needs a new password.'],
     [403, 'scope_required', 'You do not have permission to reconnect this mailbox.'],

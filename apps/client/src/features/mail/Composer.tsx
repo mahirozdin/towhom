@@ -40,8 +40,8 @@
 // saves the composed HTML (the document, then the signature and quoted history in their own blocks outside the
 // editable document) as `html`, its plain-text alternative as `body` and the referenced images as `inline`; the
 // backend writes `multipart/alternative`. Switching to plain text keeps the text and drops the formatting.
-// P20.03: the composer registers its local save with the app (src/composer/openDrafts.ts), which runs it before another
-// tab takes the store over.
+// P20.03: the composer registers with the app (src/composer/openDrafts.ts), which saves it before another tab takes the
+// store over; every change is numbered, so a change made while a save is on its way is known to be unsaved.
 import { type ClipboardEvent, type FormEvent, type MutableRefObject, useContext, useEffect, useRef, useState } from 'react';
 import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
@@ -623,8 +623,31 @@ export function Composer({
   // P12 review r2: the save whose turn came during a send; it runs if the message comes back instead of being queued.
   const providerHeld = useRef<(() => Promise<void>) | null>(null);
   const dirty = useRef(false);
+  // The user's changes, numbered as they happen; the state is the number of the last one this render shows.
+  const changes = useRef(0);
+  const [change, setChange] = useState(0);
+  const changed = () => setChange(++changes.current);
+  const edited = () => {
+    dirty.current = true;
+    changed();
+  };
+  /** The change the last finished local save has; null while one is on its way and after one failed. */
+  const savedChange = useRef<number | null>(0);
   /** The local save started last (a Save, a Send or an autosave), which may still fail. */
   const lastSave = useRef<Promise<unknown>>(Promise.resolve());
+  const saveLocal = (input: Parameters<typeof saveDraft>[1]) => {
+    const saving = saveDraft(store, input);
+    lastSave.current = saving;
+    savedChange.current = null;
+    saving.then(() => {
+      savedChange.current = change;
+    }, () => {
+      savedChange.current = null;
+    });
+    return saving;
+  };
+  /** The files being read to be attached. */
+  const reading = useRef<Promise<unknown>>(Promise.resolve());
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
   const [aiOpen, setAiOpen] = useState(false);
   const [undoBody, setUndoBody] = useState<string | null>(null);
@@ -727,6 +750,7 @@ export function Composer({
   // A new document for the rich editor (switch to rich, AI apply or undo): the editor shows it, the fields follow it.
   const showRich = (html: string) => setRichDoc((d) => ({ html, version: d.version + 1 }));
   const setBody = (body: string) => {
+    changed();
     setFields((f) => {
       if (f.html === undefined) return { ...f, body };
       const html = textToHtml(body);
@@ -788,18 +812,22 @@ export function Composer({
   };
   const save = (f: ComposerFields = current()) => {
     persistSignature();
-    const saving = saveDraft(store, inputOf(f));
-    lastSave.current = saving;
-    return saving;
+    return saveLocal(inputOf(f));
   };
   // P20.03: another tab takes the store over: what was typed becomes a plain local draft. An address still being typed
   // is left out rather than losing the text with it. It rejects when the text could not be saved, and the composer then
   // says so: nobody may close it (P20 review r1).
   const openDrafts = useContext(OpenDraftsContext);
-  const saveOpen = useRef<(lastFailed: boolean) => Promise<void>>(async () => undefined);
+  const unsaved = () => {
+    richHandle.current?.flush(); // a change the rich editor has not reported yet
+    if (savedChange.current === null) return true;
+    const { status: at } = latest.current;
+    return savedChange.current !== changes.current && (at.step === 'review' || !isSending(at));
+  };
+  const open = useRef({ save: async (): Promise<void> => undefined, unsaved });
   useEffect(() => {
-    saveOpen.current = async (lastFailed) => {
-      if (!lastFailed && (!dirty.current || isSending(status))) return;
+    const saveOpen = async () => {
+      if (!unsaved()) return;
       const f = current();
       try {
         await save(f).catch((e: unknown) => {
@@ -812,10 +840,15 @@ export function Composer({
         throw e;
       }
     };
+    open.current = { save: saveOpen, unsaved };
   });
-  useEffect(() => openDrafts.register(async () => {
-    const failed = await lastSave.current.then(() => false, () => true);
-    await saveOpen.current(failed);
+  useEffect(() => openDrafts.register({
+    save: async () => {
+      await reading.current;
+      await lastSave.current.catch(() => undefined);
+      await open.current.save();
+    },
+    unsaved: () => open.current.unsaved(),
   }), [openDrafts]);
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
@@ -869,9 +902,7 @@ export function Composer({
         return; // an address still being typed: nothing to save yet
       }
       dirty.current = false;
-      const saving = saveDraft(store, input);
-      lastSave.current = saving;
-      saving.then(() => {
+      saveLocal(input).then(() => {
         const turn = ++providerNewest.current;
         const stopped = providerStopped.current;
         const run = async () => {
@@ -961,7 +992,7 @@ export function Composer({
         ...(richEditor?.load ? { load: richEditor.load } : {}),
         ...(richEditor?.options ? { options: richEditor.options } : {}),
         onToggle: (on) => {
-          dirty.current = true;
+          edited();
           setRichNotice(null);
           setStatus({ step: 'editing' });
           if (on) {
@@ -982,14 +1013,14 @@ export function Composer({
           });
         },
         onHtml: (html) => {
-          dirty.current = true;
+          edited();
           setUndoBody(null);
           setFields((f) => (f.html === undefined ? f : { ...f, html, body: htmlToText(html) }));
           setStatus((s) => (s.step === 'saved' || s.step === 'undone' || s.step === 'error' ? { step: 'editing' } : s));
         },
         onInline: (parts, report) => {
           if (Object.keys(parts).length) {
-            dirty.current = true;
+            edited();
             setInline((cur) => ({ ...cur, ...parts }));
           }
           setRichNotice(report.remoteDropped ? 'remoteDropped' : report.imagesRefused ? 'imageRefused' : null);
@@ -1000,24 +1031,26 @@ export function Composer({
         ...(offered.length ? { original: offered } : {}),
         ...(reply?.mode === 'forward' && !draft && reply.original.attachmentsUnknown ? { originalUnknown: true } : {}),
         onAdd: (files) => {
-          Promise.all(files.map((f) => attachFile(f, newId()))).then((added) => {
-            const next = checkAttachments([...(latest.current.attachments ?? []), ...added]);
-            dirty.current = true;
+          changed(); // picked: unsaved from here on, not only once the files are read
+          const added = Promise.all(files.map((f) => attachFile(f, newId()))).then((read) => {
+            const next = checkAttachments([...(latest.current.attachments ?? []), ...read]);
+            edited();
             setAttachments(next);
             setStatus({ step: 'editing' });
           }).catch((e: unknown) => {
             setStatus({ step: 'error', problem: e instanceof DraftError ? e.problem : 'bad_attachment' });
           });
+          reading.current = Promise.all([reading.current, added]);
         },
         onRemove: (key) => {
-          dirty.current = true;
+          edited();
           setAttachments((cur) => cur?.filter((a) => a.key !== key));
           setStatus({ step: 'editing' });
         },
         onKeepOriginal: (partId, keep) => {
           const o = offered.find((x) => x.partId === partId);
           if (!o) return;
-          dirty.current = true;
+          edited();
           setAttachments((cur) => {
             const rest = (cur ?? []).filter((a) => a.original !== partId);
             return keep
@@ -1033,7 +1066,7 @@ export function Composer({
           value: signature,
           onChange: (v: string) => {
             setSignature(v);
-            dirty.current = true;
+            edited();
           },
           onCommit: persistSignature,
         },
@@ -1048,7 +1081,7 @@ export function Composer({
       }}
       onChange={(f) => {
         if (f.body !== fields.body) setUndoBody(null);
-        dirty.current = true;
+        edited();
         setFields(f);
         setStatus({ step: 'editing' });
       }}

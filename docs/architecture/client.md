@@ -249,11 +249,13 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   single window) holds one exclusive Web Lock per origin for the life of the page; only its holder reads the record,
   refreshes and opens the store. A new tab waits 500 ms for it (a reload), then shows "Use here", which asks the holder over
   a `BroadcastChannel`. The holder saves the open composers as local drafts (`src/composer/openDrafts.ts`; an address still
-  being typed is left out), closes the store and its OPFS files (`releasablePool`), then lets go. When a composer could not be saved it answers `kept` and
+  being typed is left out) and, since they stay writable meanwhile, saves again until no change is unsaved; it closes them
+  in the same turn, before it waits for anything else (P20-R2-1). It then closes the store and its OPFS files (`releasablePool`), then lets go. When a composer could not be saved it answers `kept` and
   goes on, and the asking tab says so instead of taking the lock; the same when saving takes longer than 10 s (the asking
   tab withdraws, and the holder goes on). Once everything is saved the holder says `closing`. Without any answer in 3 s,
   or 10 s after `closing`, the lock is taken (`steal`) [PROPOSED times]. A mailbox-connect redirect never takes over: it hands its
-  URL to the active tab. Tests: `apps/client/tests/session-tabs.test.tsx`, `apps/client/e2e/session.spec.ts`.
+  URL to the active tab. Tests: `apps/client/tests/session-tabs.test.tsx`, `session-tabs-late-typing.test.tsx`,
+  `apps/client/e2e/session.spec.ts`.
 - **What a session's end does to the local store (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md);
   `wipesStore` in `src/session/signIn.ts`, applied by `App.tsx`):** `user` (Sign out, server switch, this device in the
   device list), `revoked` (`401 session_revoked`) and `account_deleted` wipe it; `expired`, `lockout` (app lock screen)

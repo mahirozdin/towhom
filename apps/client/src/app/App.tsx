@@ -55,6 +55,7 @@
 // the backend asks for a recent sign-in, "Sign in again" saves the open composers and starts the normal sign-in without
 // ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
@@ -475,11 +476,14 @@ export function App({
       onTakeOver: async (closing) => {
         // The text is only in this page, or the other tab stopped waiting for a slow save: this one goes on.
         if (!(await openDrafts.saveAll()) || !closing()) return false;
+        // Everything is saved at this moment only: the composers close now, before anything else is waited for.
+        flushSync(() => {
+          setSignedIn(null);
+          setStep('elsewhere');
+        });
         active = false;
         await redeeming;
-        const left = leave();
-        setStep('elsewhere');
-        await left;
+        await leave();
         return true;
       },
       onLost: () => {

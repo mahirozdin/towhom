@@ -160,8 +160,8 @@ data from this device", confirmed first. In code: `features/signin/SignOutQuesti
 offline; until the app knows, it shows "Opening ToWhom…", never the sign-in form. With an app lock it opens on the lock
 screen and the tries already used stay used. A cancelled or failed sign-in leaves the session as it was and shows its
 reason, dismissible. When the device's key storage fails, "Try again" and "Sign in instead" are offered. A second tab says
-"ToWhom is open in another tab" and offers "Use here"; the first tab keeps the text being written as a draft and shows the
-same screen. When that draft cannot be saved, or not within 10 s, the first tab stays open and in use, its composer says so, and the second
+"ToWhom is open in another tab" and offers "Use here"; the first tab keeps the text being written as a draft, also what
+is typed until it closes, and shows the same screen. When that draft cannot be saved, or not within 10 s, the first tab stays open and in use, its composer says so, and the second
 tab asks the user to finish or copy the message there. A public computer keeps nothing, so a reload ends at the sign-in form; the choice says that otherwise the user
 stays signed in and that a copied browser profile is not protected. In code: `features/signin/StartScreen.tsx`; locked by
 `apps/client/tests/session-record.test.tsx` and `session-tabs.test.tsx`.
