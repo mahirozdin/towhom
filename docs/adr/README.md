@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-19 — P16.22
+> Last updated: 2026-12-24 — P20.00, P16.22
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -40,6 +40,12 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0026 | [Membership invitations by product user ID](0026-membership-invitations-by-product-user-id.md) | Accepted | Owners/admins invite by product user ID; the membership stays `invited` (grants nothing) until the invitee accepts through a check on their own rows; role change and removal by status; every step audited (owner decision KR40) | — |
 | 0027 | [From aliases — JMAP identities live, IMAP/SMTP aliases declared and verified once](0027-from-aliases-store-and-verification.md) | Accepted | JMAP `Identity/get` read live and usable at once; IMAP/SMTP aliases stored field-encrypted in `sender_aliases` and verified by one human-triggered test submission; a draft's `from` must be a usable address (owner decision KR39) | — |
 | 0028 | [Message envelopes — fetched transiently through the backend, sealed on the client](0028-message-envelopes-transient-fetch.md) | Accepted | `POST /v1/accounts/{id}/envelopes` reads headers, a snippet and attachment descriptors from the provider transiently (whole message ≤ 4 MiB, else headers); nothing stored; the client fills missing envelopes after each sync and seals them (P16.22) | — |
+| 0029 | [The product session persists sealed on the device; only a decision by the user wipes local work](0029-product-session-persists-sealed.md) | Accepted | The rotating refresh token rests AES-GCM-sealed per backend instance; transient refresh failures never sign out; `session_revoked` differs from expiry; app lock at start; one active tab | — |
+| 0030 | [Without a decision model the app opens All Inbox and shows only what works](0030-start-view-without-decision-model.md) | Accepted | Server flags `classification` and `ai` decide; without them no Important, smart views or AI, one honest Settings line, new-mail notices only while the app is open | — |
+| 0031 | [Gmail: one message is one row, archive is a move out of INBOX, a sent mail has its own Message-ID](0031-gmail-one-message-one-row.md) | Accepted | Group by `X-GM-MSGID`; archive = `UID MOVE` INBOX → `\All`; a moved message keeps its row; an unreadable folder is not an empty folder; extends 0006 | — |
+| 0032 | [Envelopes arrive in two steps, and the user's work never waits for background sync](0032-envelopes-two-steps-and-user-work-first.md) | Accepted | Headers in one batch per folder, previews second; actions and due sends run before and between sync steps; amends 0028 | — |
+| 0033 | [Mailbox credential renewal: a refused sign-in stops the account, a new password resumes it](0033-mailbox-credential-renewal.md) | Accepted | The worker writes `connection_state`; one refusal stops all sign-ins, in the API process too; `PUT /v1/accounts/{id}/credential` keeps the account | — |
+| 0034 | [The client caches server-sanitized HTML, sealed](0034-client-caches-sanitized-html.md) | Accepted | HTML of the server pass is sealed beside the text and goes through the client pass and the sandbox on every render; no images; amends 0002 and 0003 | — |
 
 ## Blueprint numbering
 

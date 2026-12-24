@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-19
+- **Amended by:** [ADR-0032](0032-envelopes-two-steps-and-user-work-first.md) (2026-12-24): headers in one batch first, the bounded fetch for previews second, filling in its own lane
 - **Sources:** `TODO.md` P16.22 (found in the P16.04 fresh self-host e2e); blueprint §8.2, §8.6; ADR-0002, ADR-0005,
   ADR-0006, ADR-0011
 - **Invariants:** I-03, I-06, I-09, I-11, I-16

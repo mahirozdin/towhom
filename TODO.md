@@ -1,7 +1,7 @@
-# ToWhom Master TODO — P0 → P19
+# ToWhom Master TODO — P0 → P23
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3 (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) come next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -26,13 +26,17 @@
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | DONE | Product UX: compose, settings | — |
-| P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
+| P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.14 |
 | P14 | DONE | Agents | — |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17) |
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
+| P20 | NOT_STARTED | Live MVP: trust | P20.01 |
+| P21 | NOT_STARTED | Live MVP: wiring | P21.01 |
+| P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
+| P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
 
@@ -177,48 +181,7 @@ Foundation starts on the decided stack.
 
 ## P7 — Providers: MIME + IMAP/SMTP
 
-- **ID:** P7
-- **Durum:** NOT_STARTED
-- **Bağımlılık:** P5
-- **Amaç:** RAM-only MIME and TLS-only IMAP/SMTP pass the Stalwart suite and fuzzing.
-- **Blueprint:** P2 Providers · docs: [providers](docs/architecture/providers.md), [ADR-0006](docs/adr/0006-canonical-ids-threading-sync-protocol.md)
-
-### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P7.01 — MIME parse and canonicalize.**
-- [x] **P7.02 — Server sanitizer and text extraction.**
-- [x] **P7.03 — MIME/HTML fuzzing.**
-- [x] **P7.04 — SSRF egress guard.**
-- [x] **P7.05 — IMAP connect and IDs.**
-- [x] **P7.06 — IMAP delta and IDLE.**
-- [x] **P7.07 — IMAP mutations and search.**
-- [x] **P7.08 — SMTP submission.**
-- [x] **P7.09 — Hide explicit zero values in CSS hiding check.**
-- [x] **P7.10 — De-duplicate LIST mailboxes with a hash set.**
-- [x] **P7.11 — Let a later CSS declaration override an earlier zero.**
-- [x] **P7.12 — Treat type-invalid function values as non-overriding in the CSS hiding check.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P7 faz review.
-- [x] **P7.13 — Tokenise quoted strings and parentheses when splitting style declarations.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P7.14 — Evaluate zero for mixed-unit math functions in the CSS hiding check.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P7.15 — Do not treat verifiable-by-browser later declarations as invalid in the CSS hiding check.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P7 faz review.
-- [x] **P7.16 — Treat a negative literal opacity as zero in the CSS hiding check.** `backend/crates/mime/src/css.rs:653`: `opacity:-1` classifies NonZero (`is_zero_number("-1")` false) so the element is not hidden and `opacity:0;opacity:-1` wrongly overrides the zero; browsers clamp to 0 and `calc(-1)` already hides. Kaynak: P7 faz review.
-
-### Kabul kriterleri
-- Stalwart IMAP/SMTP contract suite + fuzz smoke green; no plaintext fallback; I-04 and leak scan green.
-
-### Doğrulama
-```bash
-cargo test -p mime -p provider-imap
-npm run verify:batch
-```
-
-### Artifact'ler
-`backend/crates/{mime,provider-imap}`, `tests/provider-contracts/`.
-
-### Riskler
-Quirks beyond Stalwart → scrubbed fixtures.
-
-### Handoff
-P8 adds JMAP, presets, sync.
+- **Durum:** DONE · 16 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p7)
 
 ## P8 — Providers: JMAP, presets, sync, send
 
@@ -351,7 +314,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.08 — Push delivery (E07).**
 - [ ] ⏸M15 **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification). Bilinen sorun P10-R1-4: `TODO.md:478` no evaluator/latency report in `docs/benchmarks/`, so "EN + TR quality/latency review recorded" is unmet; task failed in the phase run.
 - [x] **P10.10 — Classification to client.**
-- [x] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
+- [x] **P10.11 — Box groups with consistent counts (§4.1).** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P10.12 — Worker runs classification and `box.rescore` jobs.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
@@ -361,9 +324,9 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.18 — Classification pass must not outrun the account lease.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.20 — Do not leave deferred messages queued in the model pool.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** `backend/bin/worker/src/decide.rs:691`: `wait == config.wait` skips cancellation, so a ticket that times out still queued at the deadline runs for nobody and is resubmitted next pass; cancel on every timeout (P10-R2-1, minor). Kaynak: P10 faz review.
-- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** `backend/bin/worker/tests/decide.rs:1088`: the closed gate does not prove the first request was dequeued, so the queue-depth-zero assertion can fail on a delayed thread; wait until it is dequeued before the deferred wait (P10-R2-2, minor). Kaynak: P10 faz review.
-- [x] **P10.23 — The serving regression test must not hang after its timeout.** `backend/crates/decision-engine/tests/serving.rs:386`: on a panic with the gate closed, `ModelPool::drop` joins a worker blocked on the gate; open the gate in a drop guard (P10-R2-3, minor). Kaynak: P10 faz review.
+- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P10.23 — The serving regression test must not hang after its timeout.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
@@ -415,6 +378,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P13.11 — Raise the body limit on `POST /v1/ai/requests` to fit `MAX_DRAFT_CHARS`.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P13.12 — Record `policy_version` in the audit row when org AI policy denies.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P13.13 — Stop an unclosed `<name` in prose from widening guard false positives.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
+- [ ] **P13.14 — BYOK provider adapter.** A real `ModelProvider` for a user key and its wiring in the API process (`with_ai`, `with_byok`, `with_models`); until then the `ai` flag stays off ([ADR-0030](docs/adr/0030-start-view-without-decision-model.md)). Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (AI part): AI eval + injection suite green; nothing auto-sent (I-08); nothing persisted (I-06).
@@ -436,63 +400,7 @@ P14 reuses the context builder.
 
 ## P14 — Agents: REST, MCP, webhooks, approvals
 
-- **ID:** P14
-- **Durum:** NOT_STARTED
-- **Bağımlılık:** P13, P10
-- **Amaç:** Agents reach mail only through ToWhom's own REST/MCP/webhooks, scoped and approved.
-- **Blueprint:** P5 AI + agents · docs: [REST](docs/api/rest.md), [MCP](docs/api/mcp.md)
-
-### Alt işler
-- [x] **P14.01 — REST surface.** Memberships + invitations (KR40, ADR-0026) and audit trail in OpenAPI + clients; rest split to P14.18. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1401). Kritik yol.
-- [x] **P14.02 — Scopes, grants, limits.**
-- [x] **P14.03 — Approval queue (UX-16).**
-- [x] **P14.04 — MCP server and tools.** HTTP transport, per-call authz, read-only profile, 11 tools; rest split to P14.12. Kritik yol.
-- [x] **P14.05 — Webhooks.**
-- [x] **P14.06 — Developer settings (UX-15).**
-- [x] **P14.07 — Draft-only test (I-08, E15).**
-- [x] **P14.08 — One-gateway test (I-11, E16).** UI/REST/MCP share service layer, authz, quotas; all plans within limits; replay works; a bypassing handler fails. Kritik yol.
-- [x] **P14.09 — Tenancy acceptance (E17).**
-- [x] **P14.10 — Automation policies (draft-only).**
-- [x] **P14.11 — Audit agent calls as the agent.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
-- [x] **P14.12 — MCP OAuth, stdio, 2 tools.** OAuth code flow + consent REST, `mcp-stdio`, `mail.accounts.list`/`.webhooks.create`; UI → P14.19, 6 tools → P14.20. Kritik yol.
-- [x] **P14.13 — Wire webhook delivery and the remaining emitters.** Composition root (webhook root key file, guarded transport, delivery loop) and `message.*`/`thread.*`/`account.*`/`box.updated` events via `webhooks::emit_event`, with tests. Kaynak: P14.05. Kritik yol.
-- [x] **P14.14 — Enforce body/raw scopes for agent context and AI.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P14.15 — Gate agent trash/move behind `mail:delete` or approval.**
-- [x] **P14.16 — Key the approval recipients and payload hashes.**
-- [x] **P14.17 — Isolate webhook delivery failures per row.**
-- [x] **P14.18 — REST surface: mail, events.** Folders, messages, threads, events; tenancy → P14.25. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1418). Kaynak: P14.01. Kritik yol.
-- [x] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
-- [x] **P14.20 — Remaining MCP tools.** `mail.messages.list`/`.get`, `mail.threads.get`, `mail.events.list` over P14.18 REST, `mail.attachments.get`, `mail.messages.reply` (threaded reply draft + approval); cross-tenant tests. Kaynak: P14.12. Bağımlılık: P14.18. Kritik yol.
-- [x] **P14.21 — Revoke a removed member's grants, agent tokens and webhook endpoints.** Kaynak: P14 faz review (P14-R1-1).
-- [x] **P14.22 — Stop webhook_events growth for tenants without endpoints.** Kaynak: P14 faz review (P14-R1-2).
-- [x] **P14.23 — Bound unauthenticated /oauth/authorize pending store abuse.** Kaynak: P14 faz review (P14-R1-3).
-- [x] **P14.24 — Keep the MCP pending request on a recoverable grant failure.** Kaynak: P14 faz review (P14-R1-4).
-- [x] **P14.25 — REST surface: organizations, teams, mailbox grants, policies.**
-- [x] **P14.26 — Replay events that commit out of sequence order.**
-- [x] **P14.27 — Make a retried MCP reply recoverable.**
-- [x] **P14.28 — Let the MCP consent screen authorize a team mailbox.**
-- [x] **P14.29 — Let event replay return retained events without an active reader.**
-- [x] **P14.30 — Make a delayed grant-creation retry unable to restore revoked access.** `organizations.rs:871` only validates the idempotency key format, so a retry after another admin revoked the grant inserts a fresh grant; replay the original result or refuse, with a test. Kaynak: P14 faz review.
-- [x] **P14.31 — Make push delivery honor user-scoped `notification_previews` policies.** `organizations.rs:1019` accepts a user-scoped preview ban that the push worker ignores (it reads organization-scoped ones only), so sender and subject are still sent; evaluate or refuse that scope, with a test. Kaynak: P14 faz review.
-- [x] **P14.32 — Keep MCP consent usable when one organization's mailbox lookup fails.** `McpConsent.tsx:45` `Promise.all` rejects on a 404 from a revoked company membership, blocking personal grants and deny; tolerate per-organization failure, with a component test. Kaynak: P14 faz review.
-
-### Kabul kriterleri
-- Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.
-
-### Doğrulama
-```bash
-cargo test -p agent-api -p events
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`backend/crates/agent-api`, `contracts/{mcp,event-schemas,policy-schema}`.
-
-### Riskler
-Agent overreach.
-
-### Handoff
-P16 ships these when self-hosted.
+- **Durum:** DONE · 32 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p14)
 
 ## P15 — Commerce: entitlements, credits, billing
 
@@ -511,7 +419,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [ ] ⏸M07,M08,M10 **P15.05 — Store purchases.** StoreKit + Play Billing server-side receipt validation, restore, per-region rules; device checks in MV-05. Kritik yol.
 - [x] **P15.06 — Limits, trial, plan UI (E14, E18).**
 - [x] **P15.07 — Self-host entitlements and abuse controls.**
-- [x] **P15.08 — Wire the free-tier abuse controls.** `billing::abuse::AbuseGuard` in front of mailbox connect and send (official cloud only): account verification and risk-hold signals, the operator's abuse configuration variable, `429`/`403` mapping; amounts stay [TBD]. Kritik yol.
+- [x] **P15.08 — Wire the free-tier abuse controls.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P15.09 — Idempotent send replay skips the abuse check.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P15.10 — Writer for account_standing.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 
@@ -570,10 +478,10 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.26 — Resumed server check keeps the sign-in callback error.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
-- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
-- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
-- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
+- [x] **P16.29 — Smoke teardown only removes what this run started.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
@@ -627,17 +535,17 @@ P17 hardens the packaged builds.
 - [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.24 — Warm-start gate proves the worker served the files.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min. Measured 2026-12-24: 12.3, 12.3 and 12.5 min, all green: [verification.md](docs/development/verification.md#k2-time-budget).
+- [x] **P17.26 — Phase gate within 15 minutes.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.27 — Attachment replay test independent of the autosave timer.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.28 — Backup drill test passes on a real Bash 4.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.30 — Red smoke lane shows every failure.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P17.32 — Old and new model fetch scripts never share a partial file.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** The older script's failed verification deletes the shared final file between the new script's rename and copy (`tools/model-fetch/model_fetch.py:155`). Kaynak: P17 faz review.
-- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** With `FORCE_COLOR=1` the ANSI prefix hides the failure header from `infra/smoke/run.sh:105`. Kaynak: P17 faz review.
-- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); cause: Chromium drops the OPFS directory of an in-memory profile after about ten minutes, and the bench waited longer for its turn. Kaynak: P17 faz review.
-- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** With `..` through a removed directory in `ELECTRON_OVERRIDE_DIST_PATH` the `-x` check of `infra/smoke/run.sh:100` fails and an offline smoke stops in `install-electron`. Kaynak: P17 faz review.
+- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
@@ -706,6 +614,7 @@ Post-MVP only after M20.
 - [ ] ⏸M20 **P19.05 — Workspace onboarding.** Organization-owned Internal OAuth client; domain-wide-delegation spike before promising it.
 - [ ] ⏸M20 **P19.06 — Team plan.** Per-seat price, pooled credits, organization limits.
 - [ ] ⏸M20 **P19.07 — Verified Google OAuth track.** Only on owner opt-in: verification, CASA, policy gates.
+- [ ] ⏸M20 **P19.08 — Conversation grouping in the message list.** One row per conversation with a message count; the live MVP keeps a flat list. Kaynak: live run 2026-12-24.
 
 ### Kabul kriterleri
 - Each item has its own plan and gates before work starts.
@@ -723,6 +632,161 @@ Scope creep into MVP.
 
 ### Handoff
 —
+
+## P20 — Trust: nothing is lost, the screen is true
+
+- **ID:** P20
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** —
+- **Amaç:** No mail and no typed text is lost, and every status on the screen is true.
+- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0029](docs/adr/0029-product-session-persists-sealed.md), [ADR-0031](docs/adr/0031-gmail-one-message-one-row.md), [ADR-0032](docs/adr/0032-envelopes-two-steps-and-user-work-first.md), [ADR-0033](docs/adr/0033-mailbox-credential-renewal.md)
+
+### Alt işler
+Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.md).
+- [ ] **P20.01 — A failed token refresh never ends the session.** Network errors keep session and drafts; a retry uses the same key. [Spec](docs/development/live-mvp/p20-trust.md#p2001--a-failed-token-refresh-never-ends-the-session). Kritik yol.
+- [ ] ⛓P20.01 **P20.02 — A revoked session differs from an expired one.** Parts a, b: `session_revoked`, wipe rules, confirmation before unsent work is wiped. [Spec](docs/development/live-mvp/p20-trust.md#p2002--a-revoked-session-differs-from-an-expired-one). Kritik yol.
+- [ ] ⛓P20.02 **P20.03 — The session persists sealed on the device.** Parts a, b: a reload and an offline start open the mail; app lock at start; one active tab. [Spec](docs/development/live-mvp/p20-trust.md#p2003--the-session-persists-sealed-on-the-device). Kritik yol.
+- [ ] **P20.04 — The sent mail stays in Gmail's Sent.** Parts a, b: own Message-ID for the sent mail; the draft goes after the Sent copy. [Spec](docs/development/live-mvp/p20-trust.md#p2004--the-sent-mail-stays-in-gmails-sent). Kritik yol.
+- [ ] **P20.05 — Client: user work never waits for the envelope fill.** Parts a, b: own fill lane; a new mailbox appears by itself. [Spec](docs/development/live-mvp/p20-trust.md#p2005--client-user-work-never-waits-for-the-envelope-fill). Kritik yol.
+- [ ] ⛓P20.07 **P20.06 — Worker: user work first.** Parts a, b, c: sends and actions before the delta, during a listing and while sync fails; one undo delay. [Spec](docs/development/live-mvp/p20-trust.md#p2006--worker-user-work-first). Kritik yol.
+- [ ] **P20.07 — The first sync survives.** Parts a, b, c: lease heartbeat, at most 500 messages per command, no unused bodies. [Spec](docs/development/live-mvp/p20-trust.md#p2007--the-first-sync-survives). Kritik yol.
+- [ ] ⛓P20.05 **P20.08 — Envelopes in one batch per folder.** Parts a to d: 50 headers in at most 3 IMAP commands, previews second. [Spec](docs/development/live-mvp/p20-trust.md#p2008--envelopes-in-one-batch-per-folder). Kritik yol.
+- [ ] **P20.09 — Gmail archive and an honest undo.** Parts a, b: archive moves INBOX to All Mail; "Undone" only when it is true. [Spec](docs/development/live-mvp/p20-trust.md#p2009--gmail-archive-and-an-honest-undo). Kritik yol.
+- [ ] ⛓P20.06,P20.09 **P20.10 — A moved message keeps its identity.** Undo works after a sync; snooze and corrections stay. [Spec](docs/development/live-mvp/p20-trust.md#p2010--a-moved-message-keeps-its-identity). Kritik yol.
+- [ ] ⛓P20.10 **P20.11 — One Gmail message is one row.** Parts a, b: copies are grouped; search and projection follow. [Spec](docs/development/live-mvp/p20-trust.md#p2011--one-gmail-message-is-one-row). Kritik yol.
+- [ ] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** Parts a, b: one `NO` or one short folder list deletes nothing. [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder). Kritik yol.
+- [ ] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
+
+### Kabul kriterleri
+- Every part is merged with its red-then-green tests; no open blocker or major finding.
+- Separate security review of P20.02a, P20.03a, P20.04 and P20.13b recorded.
+
+### Doğrulama
+```bash
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{session,sync,app}`, `backend/crates/{auth,provider-imap,provider-sync,service}`, `backend/bin/worker`.
+
+### Riskler
+A send change could send twice → ambiguous-send tests stay unchanged; Gmail itself is proven only in P23.
+
+### Handoff
+P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
+
+## P21 — Wiring: what is built works in the shipped app
+
+- **ID:** P21
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P20
+- **Amaç:** Every built capability works in the real app, and a gate test keeps it so.
+- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0030](docs/adr/0030-start-view-without-decision-model.md), [ADR-0034](docs/adr/0034-client-caches-sanitized-html.md)
+
+### Alt işler
+Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wiring.md).
+- [ ] **P21.01 — Gate test over the real App.** A registry test fails when a capability is not wired in the real app. [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
+- [ ] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** Parts a, b, c: archive, delete, move, star, read, bulk, undo; sync health. [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures). Kritik yol.
+- [ ] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** Parts a, b, c: a server-only hit opens; Spam and Trash are left out by default. [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens). Kritik yol.
+- [ ] ⛓P21.01 **P21.04 — Attachments and remote images.** Save and preview work; images load only on a click, through the backend. [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images). Kritik yol.
+- [ ] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** Parts a, b, c: save on leaving, Drafts view, delete with the provider copy. [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost). Kritik yol.
+- [ ] ⛓P21.02,P21.05 **P21.06 — Send outcome.** Parts a, b: the outcome is stored and shown in the shell; a failed send keeps its text. [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome). Kritik yol.
+- [ ] ⛓P21.05 **P21.07 — The right sender.** Parts a, b: From is visible and switchable; a sender name per account. [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender). Kritik yol.
+- [ ] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** Parts a, b: sealed HTML cache; stable scroll position. [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place). Kritik yol.
+- [ ] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** Parts a, b: live channel client; local notification while the app is open. [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced). Kritik yol.
+- [ ] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** Usual keys, also on a Turkish Q keyboard. [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
+- [ ] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** Start on All Inbox; nothing promised that this server lacks. [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
+- [ ] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** Parts a to d: addresses, localized folder names, suggestions, headers. [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe). Kritik yol.
+
+### Kabul kriterleri
+- The registry of P21.01 has no `notWired` entry except `ai`.
+- EN + TR texts, keyboard use and one axe case for every new screen.
+
+### Doğrulama
+```bash
+npm run i18n:check && npm run contracts:check
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{app,features,sync,store}`, `contracts/openapi.yaml`.
+
+### Riskler
+Wired actions touch real mail → live runs set mark-on-open to manual first.
+
+### Handoff
+P22 dresses behaviour that already works.
+
+## P22 — Design: direction B
+
+- **ID:** P22
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P21
+- **Amaç:** Every screen follows the owner-chosen direction B ("airy and warm"), light and dark, desktop and phone.
+- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [UX](docs/product/ux.md)
+
+### Alt işler
+Full specification per task: [p22-design.md](docs/development/live-mvp/p22-design.md).
+- [ ] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
+- [ ] ⛓P22.01 **P22.02 — App shell, one screen at a time.** Mail, Settings and onboarding each fill the screen alone; finished onboarding never returns. [Spec](docs/development/live-mvp/p22-design.md#p2202--app-shell-one-screen-at-a-time).
+- [ ] ⛓P22.02 **P22.03 — List and sidebar.** Date, attachment mark and account dot; airy rows by default, dense as an option. [Spec](docs/development/live-mvp/p22-design.md#p2203--list-and-sidebar).
+- [ ] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
+- [ ] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
+- [ ] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
+- [ ] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
+- [ ] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** No sideways scrolling at 360 px. [Spec](docs/development/live-mvp/p22-design.md#p2208--phone-width-and-empty-loading-error-offline-states).
+
+### Kabul kriterleri
+- The specification is in the detail file before the first task starts.
+- AA contrast, keyboard use and 360 px width proven; two independent design reviews of real screens without an open defect.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/a11y.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{design,features,app}`.
+
+### Riskler
+A renamed element breaks a gate test → keep the `data-*` hooks.
+
+### Handoff
+P23 runs on the finished screens.
+
+## P23 — Live acceptance
+
+- **ID:** P23
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P22
+- **Amaç:** A real mailbox can be used for a day without lost mail, lost text or a wrong status.
+- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [testing](docs/quality/testing.md)
+
+### Alt işler
+Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/p23-live-acceptance.md).
+- [ ] **P23.01 — Live test kit in the repository.** Parts a, b, c: one command starts and removes a live stack; scripts touch only tagged test mail. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2301--live-test-kit-in-the-repository).
+- [ ] ⛓P23.01 **P23.02 — The acceptance checklist and its run on web and desktop.** 32 steps, each with a recorded result; needs the ignored `.env.live`. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
+- [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
+
+### Kabul kriterleri
+- All 32 steps recorded for one commit; every untagged message is as it was before.
+- No address, name, credential or mail content in the repository.
+
+### Doğrulama
+```bash
+python3 infra/scripts/test_live_kit.py
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`infra/compose/live/`, `docs/quality/live-acceptance.md`.
+
+### Riskler
+Harm to a real mailbox → tag rule, snapshot and comparison, stop at the first login or quota error.
+
+### Handoff
+The owner tries it on a private address; a permanent installation is a later round.
 
 <a id="manuel-isler"></a>
 ## Manuel işler — sistem dışı
@@ -748,10 +812,11 @@ Scope creep into MVP.
 | M17 | Self-hosted push relay decision A/B/C (G-07) | Relay build | P16.06 | OPEN |
 | M18 | Penetration test before GA | Release blocker | P17.08 | OPEN |
 | M19 | Approve store submissions | Owner-only publishing | P18.03 | OPEN |
-| M20 | Post-MVP go decision | Gates all of P19 | P19.01–P19.07 | OPEN |
+| M20 | Post-MVP go decision | Gates all of P19 | P19.01–P19.08 | OPEN |
 | M21 | Support model and SLA ([TBD]) | GA support | P18.02 | OPEN |
 | M22 | Recruit staged-beta cohort | Real users | P17.09 | OPEN |
 | M23 | §16.1 reference devices online for benches: Windows x64 with SSH, a Linux x64 reference device, idle Mac mini | Reference-device perf, E19 | P17.14, P17.10 | OPEN |
+| M24 | Rotate the Gmail app password of the live runs, because it was shared in chat: remove it at Google, create a new one, put it only into the ignored `.env.live`. After P23 | A shared credential must not stay valid | — | OPEN |
 
 ## Manuel doğrulama kuyruğu
 

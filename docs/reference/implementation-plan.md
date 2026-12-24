@@ -1,13 +1,13 @@
 # Implementation plan and release gates
 
-> Last updated: 2026-12-09 — P3.08
+> Last updated: 2026-12-24 — P20.00, P3.08
 > Source: blueprint §19 (intro, §19.1–§19.3) · Owner of: feasibility gates G-01…G-10, the blueprint phase plan, the blueprint phase → TODO.md phase mapping and the first ADRs
 
 Phases are a development order, not a schedule; there are no date commitments. All six surfaces reach GA
 together; from the first vertical slice every feature is built and tested on all surfaces, prioritizing
 Web → iOS → Android → macOS → Windows → Linux when effort must be sequenced.
 
-The blueprint's phases are coarser than the phases P0…P19 in [`TODO.md`](../../TODO.md). Blueprint phase
+The blueprint's phases are coarser than the phases P0…P23 in [`TODO.md`](../../TODO.md). Blueprint phase
 numbers appear in this document only in columns labelled "Blueprint phase"; elsewhere phases are referred to
 by name or by gate ID.
 
@@ -81,6 +81,10 @@ waits on an owner row in `TODO.md` (M04, M05, M06, M07, M08, M09, M12, M15, M16,
 | P17 | Hardening + beta — load/chaos/benchmarks, privacy deletion, security, accessibility audit, E01–E20 | P7 Hardening + beta | P15, P16 |
 | P18 | GA — signed releases, docs, status/runbooks, staged rollout | P8 GA | P17 |
 | P19 | Post-MVP — daily brief, calendar awareness, auto-send, team UI, SSO/SCIM, Workspace onboarding, Team plan | Post-MVP | P18 |
+| P20 | Live MVP — trust: session, send, sync, Gmail semantics, credential renewal | — (owner-approved round, 2026-12-24) | — |
+| P21 | Live MVP — wiring: every built capability in the shipped app | — | P20 |
+| P22 | Live MVP — design, direction B | — | P21 |
+| P23 | Live MVP — acceptance on a real Gmail account | — | P22 |
 
 Task-level detail, status and exit checks live in [`TODO.md`](../../TODO.md); the project-system choice to use
 finer phases is recorded in [ADR-0016](../adr/0016-project-system.md).

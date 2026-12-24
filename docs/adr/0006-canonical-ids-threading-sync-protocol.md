@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (design)
 - **Date:** 2026-12-03
+- **Extended by:** [ADR-0031](0031-gmail-one-message-one-row.md) (2026-12-24): Gmail copies are one message; a moved message keeps its row; the sent mail has its own
+  Message-ID
 - **Sources:** blueprint §7.1, §7.5, §7.6, §8.1–8.6, §13.2, §0.3, §20.3
 - **Invariants:** I-03, I-06, I-08
 

@@ -3,6 +3,8 @@
 - **Status:** Accepted — G-03 pass on Chromium, Firefox, WebKitGTK, Electron; iOS pending MV-01
 - **Verdict date:** 2026-12-08 (P1.06)
 - **Date:** 2026-12-03
+- **Amended by:** [ADR-0034](0034-client-caches-sanitized-html.md) (2026-12-24): the output of the server pass may rest sealed in the client store; the client pass and
+  the sandbox still run on every render
 - **Sources:** blueprint §6.5, §3.3 (UX-03), §3.4, §5.5, §14.1, §17.1, §19.1, §20.3
 - **Invariants:** I-06, I-01
 
