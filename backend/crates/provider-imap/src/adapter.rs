@@ -173,8 +173,9 @@ struct State {
     next_snapshot: u64,
     /// While a listing or a delta reads the folders: what this adapter changed meanwhile, in order.
     writes: Option<Vec<(ImapKey, Write)>>,
-    /// Where this adapter's last moves put a message, by the key the command named, oldest first. The stored key stays
-    /// the old one until the next sync, and an undo comes before it (P20.09).
+    /// Where this adapter's last moves put a message, by the key the command named, oldest first. The worker
+    /// stores the new key with the action's result (P20.10), except when another row holds it: then the stored key stays
+    /// the old one until the next sync, and an undo may come before it (P20.09).
     moved: VecDeque<(ImapKey, ImapKey)>,
 }
 

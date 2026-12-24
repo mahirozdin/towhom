@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-24 — P20.08
+> Last updated: 2026-12-24 — P20.10
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -306,7 +306,7 @@ Implemented by [`backend/migrations/20261209000006_change_feed.up.sql`](../../ba
 
 Implemented by [`backend/migrations/20261209000010_sync_generation.up.sql`](../../backend/migrations/20261209000010_sync_generation.up.sql) and [`provider_sync::pg`](../../backend/crates/provider-sync/src/pg.rs) ([sync](sync.md#delta-pipeline-store-backfill-and-batch-p807)).
 
-- `messages.sync_generation` (default 1, index on live rows per account) records the snapshot generation that last reported a row; a generation's last page tombstones the account's live rows below it. Rows of a reported but unchanged message only get the new generation (no event).
+- `messages.sync_generation` (default 1, index on live rows per account) records the snapshot generation that last reported a row; a generation's last page tombstones the account's live rows below it. Rows of a reported but unchanged message only get the new generation (no event). A row whose message ToWhom moved gets the generation being written, together with its new `provider_key` and location ([P20.10](sync.md#moved-messages-keep-their-row-p2010)).
 - `provider_key` text: `imap:<folder>:<uidvalidity>:<uid>[:<X-GM-MSGID>]` or `jmap:<Email id>` ([`provider_sync::key`](../../backend/crates/provider-sync/src/key.rs)).
 - Messages, locations, threads, change events and the checkpoint (`sync_states`, scope `account`, field-encrypted, bound to the account) commit in one fenced tenant transaction as `towhom_app`; tombstones are never revived, a re-delivered key gets a new row.
 

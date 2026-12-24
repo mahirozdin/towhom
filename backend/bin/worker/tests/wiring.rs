@@ -23,6 +23,8 @@
 //! * the worker writes the connection state (P20.13, ADR-0033): `connected` after a sync that succeeded, `auth_required`
 //!   after one refused mailbox sign-in, which also ends every attempt and costs the waiting work nothing, `degraded`
 //!   after three provider failures in a row; the API process signs in neither for such an account;
+//! * a message that ToWhom moved keeps its row (P20.10, ADR-0031): the row takes the provider's new key and folder with
+//!   the operation's result, so the next sync neither deletes nor creates anything and an undo names the new place;
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -39,7 +41,7 @@ use domain::id::{
     DraftId, FolderId, MailboxAccountId, MembershipId, OperationId, OrganizationId, Uuid,
 };
 use domain::mail::{MessageFlags, Timestamp};
-use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+use domain::provider::{ImapKey, JmapKey, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
@@ -133,6 +135,79 @@ struct TestAdapter {
     removals: Removals,
     list_down: Arc<AtomicBool>,
     password: Password,
+    imap: Imap,
+}
+
+/// The provider as an IMAP account shows itself (P20.10): messages carry IMAP keys, so a move gives a new one, and a
+/// snapshot is one listing that is served in pages; a message moved since is left out of the pages not served yet.
+#[derive(Clone, Default)]
+struct Imap {
+    on: Arc<AtomicBool>,
+    listing: Arc<Mutex<Vec<RemoteMessage>>>,
+    delta: Arc<Mutex<Option<OpaqueCursor>>>,
+    /// The keys the commands named, in order.
+    named: Arc<Mutex<Vec<ProviderKey>>>,
+    /// The keys that moves replaced.
+    gone: Arc<Mutex<Vec<ProviderKey>>>,
+    /// The new key to report instead of the real one for the next command.
+    answer: Arc<Mutex<Option<Option<ProviderKey>>>>,
+    /// Each runs once: after the folders were listed, when a page is ready to be returned, before the next delta is
+    /// read, and after the provider did a command.
+    on_listed: Arc<Mutex<Option<SubmitHook>>>,
+    on_page: Arc<Mutex<Option<SubmitHook>>>,
+    on_changes: Arc<Mutex<Option<SubmitHook>>>,
+    on_applied: Arc<Mutex<Option<SubmitHook>>>,
+}
+
+async fn run_hook(hook: &Mutex<Option<SubmitHook>>) {
+    let hook = hook.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook().await;
+    }
+}
+
+impl Imap {
+    async fn bootstrap(
+        &self,
+        fake: &FakeProvider,
+        a: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> provider_core::Result<SnapshotPage> {
+        const PAGE: usize = 4;
+        let from = match page {
+            Some(token) => token.expose().parse().expect("a page token"),
+            None => {
+                let mut all = Vec::new();
+                let mut p = fake.bootstrap(a, None).await?;
+                loop {
+                    all.append(&mut p.messages);
+                    let Some(next) = p.next_page else { break };
+                    p = fake.bootstrap(a, Some(next)).await?;
+                }
+                *self.listing.lock().unwrap() = all;
+                *self.delta.lock().unwrap() = p.delta_cursor;
+                run_hook(&self.on_listed).await;
+                0
+            }
+        };
+        let page = {
+            let all = self.listing.lock().unwrap();
+            let gone = self.gone.lock().unwrap();
+            let to = (from + PAGE).min(all.len());
+            let more = to < all.len();
+            SnapshotPage {
+                messages: all[from..to]
+                    .iter()
+                    .filter(|m| !gone.contains(&m.key))
+                    .cloned()
+                    .collect(),
+                next_page: more.then(|| OpaqueCursor::new(to.to_string()).unwrap()),
+                delta_cursor: self.delta.lock().unwrap().clone().filter(|_| !more),
+            }
+        };
+        run_hook(&self.on_page).await;
+        Ok(page)
+    }
 }
 
 /// Whether the provider refuses the account's password, and how often it was presented since (P20.13). The adapter
@@ -222,11 +297,15 @@ impl ProviderAdapter for TestAdapter {
         let hook = self.on_bootstrap.lock().unwrap().take();
         let (fake, a) = (self.fake.clone(), *a);
         let password = self.password.clone();
+        let imap = self.imap.clone();
         async move {
             if let Some(hook) = hook {
                 hook().await;
             }
             password.check()?;
+            if imap.on.load(Ordering::SeqCst) {
+                return imap.bootstrap(&fake, &a, p).await;
+            }
             fake.bootstrap(&a, p).await
         }
     }
@@ -236,10 +315,12 @@ impl ProviderAdapter for TestAdapter {
         c: OpaqueCursor,
     ) -> impl Future<Output = provider_core::Result<ChangePage>> + Send {
         self.calls.note("changes");
-        let (refused, page) = (self.password.check(), self.fake.changes(a, c));
+        let refused = self.password.check();
+        let (fake, a, imap) = (self.fake.clone(), *a, self.imap.clone());
         async move {
             refused?;
-            page.await
+            run_hook(&imap.on_changes).await;
+            fake.changes(&a, c).await
         }
     }
     fn fetch_message(
@@ -284,9 +365,20 @@ impl ProviderAdapter for TestAdapter {
         self.calls.note("apply");
         let refused = self.password.check();
         let applied = refused.is_ok().then(|| self.fake.apply(c));
+        let imap = self.imap.clone();
+        let named = c.target.key().clone();
         async move {
             refused?;
-            applied.expect("not refused").await
+            imap.named.lock().unwrap().push(named.clone());
+            let mut outcome = applied.expect("not refused").await?;
+            if outcome.new_key.is_some() {
+                imap.gone.lock().unwrap().push(named);
+            }
+            if let Some(answer) = imap.answer.lock().unwrap().take() {
+                outcome.new_key = answer;
+            }
+            run_hook(&imap.on_applied).await;
+            Ok(outcome)
         }
     }
     fn save_draft(
@@ -423,6 +515,7 @@ struct Env {
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
     password: Password,
+    imap: Imap,
     /// The connector answers with this error while it is set.
     connect_fails: Arc<Mutex<Option<ConnectError>>>,
 }
@@ -443,6 +536,7 @@ impl Env {
             removals: Removals::default(),
             list_down: Arc::new(AtomicBool::new(false)),
             password: Password::default(),
+            imap: Imap::default(),
             connect_fails: Arc::default(),
         }
     }
@@ -478,15 +572,32 @@ impl Env {
             removals: self.removals.clone(),
             list_down: self.list_down.clone(),
             password: self.password.clone(),
+            imap: self.imap.clone(),
         }
+    }
+    /// The account is an IMAP one ([`Imap`]).
+    fn imap(self) -> Self {
+        self.imap.on.store(true, Ordering::SeqCst);
+        self
     }
     fn folder(&self, p: &str) -> FolderId {
         self.map.lock().unwrap().as_ref().unwrap().get(p).unwrap()
     }
+    /// The IMAP key of UID `uid` in the folder `p`.
+    fn uid(&self, p: &str, uid: u32) -> ProviderKey {
+        ProviderKey::Imap(ImapKey {
+            account: acct(),
+            folder: self.folder(p),
+            uidvalidity: 1.try_into().unwrap(),
+            uid: uid.try_into().unwrap(),
+            gm_msgid: None,
+        })
+    }
     fn msg(&self, n: u32) -> RemoteMessage {
+        let imap = self.imap.on.load(Ordering::SeqCst);
         RemoteMessage {
-            key: key(n),
-            thread: Some(OpaqueId::new(format!("t{n}")).unwrap()),
+            key: if imap { self.uid("inbox", n) } else { key(n) },
+            thread: (!imap).then(|| OpaqueId::new(format!("t{n}")).unwrap()),
             locations: vec![self.folder("inbox")],
             flags: MessageFlags::default(),
             received_at: Timestamp(T0 - 3_600_000 * i64::from(n)),
@@ -661,6 +772,17 @@ async fn record_action_with(
     now: i64,
     max_attempts: u32,
 ) -> Uuid {
+    record(pool, op, (action, value, None), messages, now, max_attempts).await
+}
+
+async fn record(
+    pool: &PgPool,
+    op: Uuid,
+    (action, value, target): (&str, Option<bool>, Option<FolderId>),
+    messages: &[Uuid],
+    now: i64,
+    max_attempts: u32,
+) -> Uuid {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
         .bind(ORG_A)
@@ -670,8 +792,8 @@ async fn record_action_with(
     let ids: Vec<String> = messages.iter().map(|m| m.to_string()).collect();
     sqlx::query(
         "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, action,
-                                       message_ids, desired_value, requested_by_membership_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid)",
+                                       message_ids, desired_value, requested_by_membership_id, target_folder_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid, $10::uuid)",
     )
     .bind(op.to_string())
     .bind(ORG_A)
@@ -682,6 +804,7 @@ async fn record_action_with(
     .bind(&ids)
     .bind(value)
     .bind(MEMBER_A)
+    .bind(target.map(|f| f.to_string()))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -4114,4 +4237,359 @@ async fn the_api_provider_port_never_repeats_a_refused_sign_in() {
     assert!(port.fetch_headers(&refs).await.is_err());
     env.password.refuse(false);
     assert!(port.fetch_headers(&refs).await.is_ok());
+}
+
+// ---------------------------------------------------------------- P20.10: a moved message keeps its row
+
+/// The message row `id`: its key text, whether it is live, and its places (folder, UID).
+async fn row_of(db: &PgPool, id: Uuid) -> (String, bool, Vec<(String, Option<i64>)>) {
+    let r =
+        sqlx::query("SELECT provider_key, deleted_at IS NULL FROM messages WHERE id = $1::uuid")
+            .bind(id.to_string())
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let places = sqlx::query_as(
+        "SELECT folder_id::text, provider_uid FROM message_locations WHERE message_id = $1::uuid ORDER BY 1",
+    )
+    .bind(id.to_string())
+    .fetch_all(db)
+    .await
+    .unwrap();
+    (r.get(0), r.get(1), places)
+}
+
+/// What [`row_of`] shows of a live row at `key`.
+fn at(key: &ProviderKey) -> (String, bool, Vec<(String, Option<i64>)>) {
+    let ProviderKey::Imap(k) = key else {
+        panic!("an IMAP key")
+    };
+    (
+        provider_sync::key::key_text(key),
+        true,
+        vec![(k.folder.to_string(), Some(i64::from(k.uid.get())))],
+    )
+}
+
+/// The live row of UID `n` of the inbox.
+async fn inbox_row(db: &PgPool, env: &Env, n: u32) -> Uuid {
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE provider_key = $1 AND deleted_at IS NULL",
+    )
+    .bind(provider_sync::key::key_text(&env.uid("inbox", n)))
+    .fetch_one(db)
+    .await
+    .unwrap();
+    id.parse().unwrap()
+}
+
+/// `message.created`, `message.updated`, `message.deleted` changes.
+async fn message_events(db: &PgPool) -> [i64; 3] {
+    [
+        events(db, "message.created").await,
+        events(db, "message.updated").await,
+        events(db, "message.deleted").await,
+    ]
+}
+
+async fn hook_count(db: &PgPool, event_type: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM webhook_events WHERE event_type = $1")
+        .bind(event_type)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Trash, then the move back, with or without a sync in between.
+async fn there_and_back(server: &TestServer, sync_between: bool) {
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let mut w = synced(&pool, &env, &now, 2).await;
+    let id = inbox_row(&db, &env, 1).await;
+    let received = hook_count(&db, "message.received").await;
+    assert_eq!(message_events(&db).await, [2, 0, 0]);
+
+    record_action(&pool, uuid(0xaa01), "trash", &[id], None, T0).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    let trashed = env.uid("trash", 3);
+    assert_eq!(row_of(&db, id).await, at(&trashed));
+    assert_eq!(message_events(&db).await, [2, 1, 0]);
+    assert_eq!(hook_count(&db, "message.updated").await, 1);
+    let (payload, revision, stored): (String, i64, i64) = sqlx::query_as(
+        "SELECT c.safe_payload::text, c.entity_revision, m.revision FROM change_log c
+           JOIN messages m ON m.id = c.entity_id WHERE c.kind = 'message.updated'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(
+        payload.contains(&env.folder("trash").to_string()),
+        "{payload}"
+    );
+    assert!(
+        !payload.contains(&env.folder("inbox").to_string()),
+        "{payload}"
+    );
+    assert_eq!(revision, stored, "the change names the row's revision");
+
+    if sync_between {
+        w.hint();
+        w.cycle().await.unwrap();
+        assert_eq!(row_of(&db, id).await, at(&trashed));
+        assert_eq!(message_events(&db).await, [2, 1, 0], "nothing new to say");
+    }
+
+    let back = ("move", None, Some(env.folder("inbox")));
+    record(&pool, uuid(0xaa02), back, &[id], T0, 8).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert_eq!(
+        *env.imap.named.lock().unwrap(),
+        [env.uid("inbox", 1), trashed],
+        "the undo names the message in Trash"
+    );
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(row_of(&db, id).await, at(&env.uid("inbox", 4)));
+    assert_eq!(message_events(&db).await, [2, 2, 0]);
+    assert_eq!(hook_count(&db, "message.received").await, received);
+}
+
+#[tokio::test]
+async fn a_trashed_message_keeps_its_row_and_comes_back_after_a_sync() {
+    let server = TestServer::start().await.expect("test database");
+    there_and_back(&server, true).await;
+}
+
+#[tokio::test]
+async fn a_trashed_message_comes_back_before_the_next_sync() {
+    let server = TestServer::start().await.expect("test database");
+    there_and_back(&server, false).await;
+}
+
+#[tokio::test]
+async fn a_move_without_a_usable_new_key_is_applied_and_leaves_the_row() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let mut w = synced(&pool, &env, &now, 3).await;
+    // The key of another live row (Gmail's All Mail copy), no mapping, and a folder the account does not have.
+    let unmapped = ProviderKey::Imap(ImapKey {
+        account: acct(),
+        folder: FolderId::from_uuid(uuid(0xffff)),
+        uidvalidity: 1.try_into().unwrap(),
+        uid: 9.try_into().unwrap(),
+        gm_msgid: None,
+    });
+    let answers = [Some(env.uid("inbox", 3)), None, Some(unmapped)];
+    for (n, answer) in (1..).zip(answers) {
+        let id = inbox_row(&db, &env, n).await;
+        let before = row_of(&db, id).await;
+        *env.imap.answer.lock().unwrap() = Some(answer);
+        let op = uuid(0xaa10 + u64::from(n));
+        record_action(&pool, op, "trash", &[id], None, T0).await;
+        assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+        assert_eq!(op_state(&db, op).await, ("applied".to_owned(), None));
+        assert_eq!(row_of(&db, id).await, before, "answer {n}");
+    }
+    assert_eq!(message_events(&db).await, [3, 0, 0]);
+    // The next sync says where the messages are, as rows of their own.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(message_events(&db).await, [6, 0, 3]);
+}
+
+/// The first message moved, then the account refused: the retry must not look for it under its old key.
+#[tokio::test]
+async fn a_batch_cut_short_keeps_the_new_keys_of_what_did_move() {
+    let server = TestServer::start().await.expect("test database");
+    for sign_in in [false, true] {
+        let db = server.fresh_db().await.expect("db");
+        setup(&db).await;
+        let pool = app_pool(&db).await;
+        let now = Arc::new(AtomicI64::new(T0));
+        let env = Env::new().imap();
+        let w = synced(&pool, &env, &now, 2).await;
+        let (one, two) = (inbox_row(&db, &env, 1).await, inbox_row(&db, &env, 2).await);
+        let (fake, password) = (env.fake.clone(), env.password.clone());
+        *env.imap.on_applied.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                if sign_in {
+                    password.refuse(true);
+                } else {
+                    let limited = ScriptedFailure::new(ProviderErrorKind::RateLimited)
+                        .retry_after(Duration::from_secs(30));
+                    fake.script(&account(), Op::Apply, limited);
+                }
+            })
+        }));
+        let op = uuid(0xaa20);
+        record_action(&pool, op, "trash", &[one, two], None, T0).await;
+        let first = w.run_actions().await;
+        if sign_in {
+            let refused = WorkerError::Provider(ProviderErrorKind::Unauthorized);
+            assert_eq!(first.unwrap_err(), refused);
+        } else {
+            assert!(matches!(
+                first.unwrap()[..],
+                [ActionResult::Deferred { .. }]
+            ));
+        }
+        assert_eq!(op_state(&db, op).await.0, "pending");
+        assert_eq!(row_of(&db, one).await, at(&env.uid("trash", 3)));
+        assert_eq!(row_of(&db, two).await, at(&env.uid("inbox", 2)));
+
+        env.password.refuse(false);
+        env.imap.named.lock().unwrap().clear();
+        now.store(T0 + 300_000, Ordering::SeqCst);
+        assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+        assert_eq!(
+            *env.imap.named.lock().unwrap(),
+            [env.uid("trash", 3), env.uid("inbox", 2)]
+        );
+        assert_eq!(row_of(&db, one).await, at(&env.uid("trash", 3)));
+        assert_eq!(row_of(&db, two).await, at(&env.uid("trash", 4)));
+        assert_eq!(message_events(&db).await, [2, 2, 0]);
+    }
+}
+
+/// Where a snapshot of two pages is when the user trashes a message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moment {
+    /// Page 1 (UIDs 6 to 3) is read and committed right after; the action runs before page 2.
+    BetweenPages,
+    /// `bootstrap(None)` listed the folders and has not answered: no page of this generation is stored.
+    Listing,
+    /// Page 1 holds the message under its old key and is not committed yet.
+    PageOnItsWay,
+}
+
+#[tokio::test]
+async fn a_message_moved_during_a_snapshot_survives_its_sweep_as_one_row() {
+    let server = TestServer::start().await.expect("test database");
+    for (moment, uid) in [
+        (Moment::BetweenPages, 1),
+        (Moment::BetweenPages, 6),
+        (Moment::Listing, 1),
+        (Moment::Listing, 6),
+        (Moment::PageOnItsWay, 6),
+    ] {
+        let db = server.fresh_db().await.expect("db");
+        setup(&db).await;
+        let pool = app_pool(&db).await;
+        let now = Arc::new(AtomicI64::new(T0));
+        let env = Env::new().imap();
+        let config = if moment == Moment::BetweenPages {
+            config()
+        } else {
+            quick()
+        };
+        let mut w = synced_with(&pool, &env, &now, 6, config).await;
+        let id = inbox_row(&db, &env, uid).await;
+        let op = uuid(0xaa30);
+        env.fake.invalidate_cursors(&account());
+        let (pool_, db_) = (pool.clone(), db.clone());
+        let hook: SubmitHook = Box::new(move || {
+            Box::pin(async move {
+                record_action(&pool_, op, "trash", &[id], None, T0).await;
+                if moment != Moment::BetweenPages {
+                    let db = &db_;
+                    eventually("the action is applied", || async move {
+                        op_state(db, op).await.0 == "applied"
+                    })
+                    .await;
+                }
+            })
+        });
+        let slot = if moment == Moment::Listing {
+            &env.imap.on_listed
+        } else {
+            &env.imap.on_page
+        };
+        *slot.lock().unwrap() = Some(hook);
+        w.hint();
+        let report = w.cycle().await.unwrap();
+        assert!(
+            report.delta.expect("a delta").restarted,
+            "{moment:?}: a new snapshot"
+        );
+        assert_eq!(report.actions, [ActionResult::Applied], "{moment:?}");
+        assert_eq!(
+            row_of(&db, id).await,
+            at(&env.uid("trash", 7)),
+            "{moment:?} {uid}"
+        );
+        assert_eq!(message_events(&db).await, [6, 1, 0], "{moment:?} {uid}");
+    }
+}
+
+/// The delta sees both ends of the move before the action is written down.
+#[tokio::test]
+async fn a_delta_that_overtakes_the_action_does_not_replace_the_row() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let mut w = synced_with(&pool, &env, &now, 2, quick()).await;
+    w.hint();
+    w.cycle().await.unwrap();
+    let id = inbox_row(&db, &env, 1).await;
+    record_action(&pool, uuid(0xaa40), "trash", &[id], None, T0 + 1_000).await;
+    let moved = Arc::new(Notify::new());
+    let seen = moved.clone();
+    *env.imap.on_changes.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { seen.notified().await })
+    }));
+    *env.imap.on_applied.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            moved.notify_one();
+            // Long enough for the page to be read and, if nothing holds it, committed.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+    }));
+    w.hint();
+    let due = async {
+        eventually("the delta reads", || async {
+            env.imap.on_changes.lock().unwrap().is_none()
+        })
+        .await;
+        now.store(T0 + 2_000, Ordering::SeqCst);
+    };
+    let (report, ()) = tokio::join!(w.cycle(), due);
+    assert_eq!(report.unwrap().actions, [ActionResult::Applied]);
+    assert_eq!(row_of(&db, id).await, at(&env.uid("trash", 3)));
+    assert_eq!(message_events(&db).await, [2, 1, 0]);
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_the_lease_during_the_move_rewrites_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let w = synced(&pool, &env, &now, 1).await;
+    let id = inbox_row(&db, &env, 1).await;
+    let op = uuid(0xaa50);
+    record_action(&pool, op, "trash", &[id], None, T0).await;
+    let (pool_b, now_b) = (pool.clone(), now.clone());
+    *env.imap.on_applied.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            now_b.store(T0 + 601_000, Ordering::SeqCst);
+            claim(&pool_b, "worker-b", T0 + 601_000).await;
+        })
+    }));
+    assert_eq!(w.run_actions().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(row_of(&db, id).await, at(&env.uid("inbox", 1)));
+    assert_eq!(message_events(&db).await, [1, 0, 0]);
+    assert_eq!(op_state(&db, op).await.0, "pending");
 }

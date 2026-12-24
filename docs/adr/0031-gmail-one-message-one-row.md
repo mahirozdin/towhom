@@ -102,7 +102,7 @@ What Gmail did, observed on messages created for the test (single observations, 
 
 ## Enforcement
 
-The first five rows are tests to be added, red first; none exists yet.
+The first five rows are tests to be added, red first; those of P20.04, P20.09 and P20.10 exist.
 
 | Rule | Test | Task |
 |---|---|---|

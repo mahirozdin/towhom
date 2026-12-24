@@ -19,16 +19,26 @@
 //! * otherwise an item failure (a message gone locally or at the provider, a refused action) → operation `failed`
 //!   with the first failing item's error code. Items that did apply stay applied (no rollback, no toggle).
 //!
+//! A message that a move put elsewhere keeps its row (P20.10, ADR-0031): the provider's new key and folder go into the row
+//! ([`PgSyncStore::rekey_moved`]) in the transaction that writes the operation's state, also when only a part of the
+//! batch was done (the retry would otherwise look for a message that is gone). Without a new key, or when it belongs to
+//! another live row, the row stays as it is and the next delta decides; the operation is `applied` either way.
+//!
 //! The final state is written behind the account lease fence. Only human actions reach this path (classification,
 //! boxes, Screener and snooze never enqueue it, I-07).
 
+use std::collections::HashSet;
+
 use domain::error::ProviderErrorKind;
 use domain::id::{FolderId, OperationId, Uuid};
-use provider_core::{AccountRef, ProviderAction, ProviderAdapter, ProviderCommand, ProviderRef};
+use provider_core::{
+    AccountRef, ProviderAction, ProviderAdapter, ProviderCommand, ProviderKey, ProviderRef,
+};
 use provider_sync::batch::{ItemOutcome, run_batch};
 use provider_sync::key::parse_key;
+use provider_sync::pg::PgSyncStore;
 use sqlx::Row;
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgConnection, PgPool};
 
 use crate::WorkerError;
 use crate::jobs::{fence, tenant_tx};
@@ -65,6 +75,16 @@ pub struct ActionRun {
     pub generation: Option<u64>,
 }
 
+/// Where [`run_action`] writes down what it moved.
+#[derive(Debug)]
+pub struct MovedRows<'a> {
+    /// The store of the account's message rows.
+    pub store: &'a PgSyncStore,
+    /// Gets the keys the moves replaced. Such a key never names a message again, so a page that was read before the move
+    /// and still reports it must not be stored with it.
+    pub gone: &'a mut HashSet<ProviderKey>,
+}
+
 fn action_for(code: &str, value: Option<bool>, target: Option<FolderId>) -> Option<ProviderAction> {
     Some(match code {
         "set_read" => ProviderAction::SetSeen(value?),
@@ -87,13 +107,14 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
     owner: &str,
     lease: &AccountLease,
     adapter: &A,
+    rows: MovedRows<'_>,
     operation: Uuid,
     run: ActionRun,
 ) -> Result<ActionResult, WorkerError> {
     let ActionRun {
         max_per_chunk,
         now_ms,
-        ..
+        generation,
     } = run;
     let account = AccountRef::new(lease.organization, lease.account);
     let mut tx = tenant_tx(pool, lease.organization).await?;
@@ -148,10 +169,27 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         }
     }
     let report = run_batch(adapter, &commands, max_per_chunk).await;
+    let moved: Vec<(ProviderKey, ProviderKey)> = commands
+        .iter()
+        .zip(&report.outcomes)
+        .filter_map(|(c, o)| match o {
+            ItemOutcome::Applied { new_key: Some(new) } => {
+                Some((c.target.key().clone(), new.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    rows.gone.extend(moved.iter().map(|(old, _)| old.clone()));
     if let Some(e) = report.outcomes.iter().find_map(|o| match o {
         ItemOutcome::Deferred(e) => Some(*e),
         _ => None,
     }) {
+        if !moved.is_empty() {
+            let mut tx = tenant_tx(pool, lease.organization).await?;
+            fence(&mut tx, owner, lease, now_ms).await?;
+            rows.store.rekey_moved(&mut tx, &moved, generation).await?;
+            tx.commit().await?;
+        }
         if e.sign_in_refused() {
             return Err(e.into());
         }
@@ -170,7 +208,12 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
             _ => None,
         })
         .or(missing.then_some(ProviderErrorKind::NotFound.as_str()));
-    finish(pool, owner, lease, operation, failed, now_ms).await
+    let mut tx = tenant_tx(pool, lease.organization).await?;
+    fence(&mut tx, owner, lease, now_ms).await?;
+    rows.store.rekey_moved(&mut tx, &moved, generation).await?;
+    let result = settle(&mut tx, lease, operation, failed).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// The operation's job ran out of attempts on an account-level refusal (`code`): the operation fails with that code
@@ -224,6 +267,18 @@ async fn finish(
 ) -> Result<ActionResult, WorkerError> {
     let mut tx = tenant_tx(pool, lease.organization).await?;
     fence(&mut tx, owner, lease, now_ms).await?;
+    let result = settle(&mut tx, lease, operation, failed).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// [`finish`] inside the caller's fenced transaction.
+async fn settle(
+    conn: &mut PgConnection,
+    lease: &AccountLease,
+    operation: Uuid,
+    failed: Option<&'static str>,
+) -> Result<ActionResult, WorkerError> {
     let done = sqlx::query(
         "UPDATE operation_dedupe SET state = $3, result_code = $4
           WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND state = 'pending'",
@@ -236,9 +291,8 @@ async fn finish(
         "applied"
     })
     .bind(failed)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
     Ok(match (done.rows_affected(), failed) {
         (0, _) => ActionResult::Settled,
         (_, Some(code)) => ActionResult::Failed(code),

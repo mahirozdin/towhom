@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.09
+> Last updated: 2026-12-24 — P20.10
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -322,8 +322,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   failure. Move to INBOX is `UID COPY` from `\All` (the named copy when `\All` is hidden), but a move from Trash and
   Spam. The outcome's new key is set only when the named copy moved. All in one turn on the connection
   (`tests/gmail_actions.rs`).
-- **Undo before the next sync (P20.09):** the stored key is still the one from before a move, so the adapter remembers
-  its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
+- **Undo before the next sync (P20.09):** the worker stores a move's new key ([P20.10](sync.md#moved-messages-keep-their-row-p2010)), but not
+  when another row holds it: then the stored key is still the one from before the move, so the adapter remembers its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
   the folder the key names is `applied: false` only when `UID SEARCH UID` finds the message there; else `not_found` (no
   `COPYUID`, or the adapter was restarted in between), so the operation fails instead of passing as done.
 - **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`. **Drafts (P8.09):** `ImapSession::save_draft` appends to Drafts with `\Draft \Seen`, then for an edit selects Drafts and removes exactly the previous UID (`delete_permanently`: `UID EXPUNGE` with UIDPLUS, else `\Deleted` only); a changed UIDVALIDITY removes nothing (`ReplacedDraft::StaleEpoch`); a refused APPEND touches nothing.

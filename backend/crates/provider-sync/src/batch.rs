@@ -9,10 +9,11 @@
 //! * an account-level failure (`rate_limited`, `transient`, `unauthorized`) defers the rest of that
 //!   account's items (with the provider's `Retry-After`) — other accounts go on;
 //! * an item-level failure (`not_found`, `conflict`, `unsupported`, …) fails that item only;
-//! * commands are desired state, so a deferred item is safe to send again later.
+//! * commands are desired state, so a deferred item is safe to send again later;
+//! * an applied move carries the message's new key, when the provider named it: the caller stores it (P20.10).
 
 use domain::error::ProviderErrorKind;
-use provider_core::{AccountRef, ProviderAdapter, ProviderCommand, ProviderError};
+use provider_core::{AccountRef, ProviderAdapter, ProviderCommand, ProviderError, ProviderKey};
 
 /// One per-account chunk: input indices, in input order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,10 +51,13 @@ pub fn split_per_mailbox(commands: &[ProviderCommand], max_per_chunk: usize) -> 
 }
 
 /// The outcome of one batch item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemOutcome {
     /// Applied at the provider.
-    Applied,
+    Applied {
+        /// The key the message has now, when the action moved it and the provider said where to.
+        new_key: Option<ProviderKey>,
+    },
     /// The provider was already in the desired state.
     AlreadyInState,
     /// This item failed (no automatic retry).
@@ -75,7 +79,7 @@ impl BatchReport {
     pub fn succeeded(&self) -> usize {
         self.outcomes
             .iter()
-            .filter(|o| matches!(o, ItemOutcome::Applied | ItemOutcome::AlreadyInState))
+            .filter(|o| matches!(o, ItemOutcome::Applied { .. } | ItemOutcome::AlreadyInState))
             .count()
     }
 
@@ -105,20 +109,19 @@ where
     P: ProviderAdapter + Sync,
 {
     let mut outcomes: Vec<Option<ItemOutcome>> = vec![None; commands.len()];
-    let mut stopped: Vec<(AccountRef, ItemOutcome)> = Vec::new();
+    let mut stopped: Vec<(AccountRef, ProviderError)> = Vec::new();
     for chunk in split_per_mailbox(commands, max_per_chunk) {
         for i in chunk.items {
-            if let Some((_, deferred)) = stopped.iter().find(|(a, _)| *a == chunk.account) {
-                outcomes[i] = Some(*deferred);
+            if let Some((_, e)) = stopped.iter().find(|(a, _)| *a == chunk.account) {
+                outcomes[i] = Some(ItemOutcome::Deferred(*e));
                 continue;
             }
             outcomes[i] = Some(match adapter.apply(&commands[i]).await {
-                Ok(o) if o.applied => ItemOutcome::Applied,
+                Ok(o) if o.applied => ItemOutcome::Applied { new_key: o.new_key },
                 Ok(_) => ItemOutcome::AlreadyInState,
                 Err(e) if account_level(e.kind()) => {
-                    let deferred = ItemOutcome::Deferred(e);
-                    stopped.push((chunk.account, deferred));
-                    deferred
+                    stopped.push((chunk.account, e));
+                    ItemOutcome::Deferred(e)
                 }
                 Err(e) => ItemOutcome::Failed(e.kind()),
             });

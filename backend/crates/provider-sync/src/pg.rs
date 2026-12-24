@@ -758,16 +758,8 @@ impl PgSyncStore {
                 flags,
                 &folders,
             );
-            self.event(conn, &event, "message.updated", id, revision, payload)
+            self.message_updated(conn, id, revision, &event, payload)
                 .await?;
-            self.hook(
-                conn,
-                "message.updated",
-                WebhookData::new()
-                    .id("message_id", id)
-                    .int("revision", revision.max(1)),
-            )
-            .await?;
             applied.updated += 1;
         }
         sqlx::query(
@@ -840,7 +832,8 @@ impl PgSyncStore {
         &self,
         conn: &mut PgConnection,
         message: Uuid,
-        meta: &RemoteMessage,
+        key: &ProviderKey,
+        bits: i16,
         folders: &[Uuid],
     ) -> Result<(), StoreError> {
         let ids: Vec<String> = folders.iter().map(ToString::to_string).collect();
@@ -853,9 +846,8 @@ impl PgSyncStore {
         .await
         .map_err(unavailable)?;
         // A kept location takes the message's current flags (a read/flag change without a move, P8.18).
-        let bits = flag_bits(meta.flags);
         for folder in folders {
-            let uid = match &meta.key {
+            let uid = match key {
                 ProviderKey::Imap(k) if k.folder.uuid() == *folder => Some(i64::from(k.uid.get())),
                 _ => None,
             };
@@ -863,8 +855,12 @@ impl PgSyncStore {
                 "INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id,
                                                 provider_uid, flags)
                  VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
-                 ON CONFLICT (folder_id, message_id) DO UPDATE SET flags = EXCLUDED.flags
-                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags",
+                 ON CONFLICT (folder_id, message_id) DO UPDATE
+                    SET flags = EXCLUDED.flags,
+                        provider_uid = coalesce(EXCLUDED.provider_uid, message_locations.provider_uid)
+                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags
+                     OR message_locations.provider_uid IS DISTINCT FROM
+                        coalesce(EXCLUDED.provider_uid, message_locations.provider_uid)",
             )
             .bind(self.lease.organization.to_string())
             .bind(self.lease.account.to_string())
@@ -981,28 +977,15 @@ impl PgSyncStore {
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(unavailable)?;
-                self.set_locations(conn, row.id, meta, &folders).await?;
+                self.set_locations(conn, row.id, &meta.key, bits, &folders)
+                    .await?;
                 self.record_keys(conn, row.id, &keys).await?;
                 self.touch_thread(conn, thread, meta.received_at).await?;
                 let revision: i64 = r.get(0);
                 let event: String = r.get(1);
-                self.event(
-                    conn,
-                    &event,
-                    "message.updated",
-                    row.id,
-                    revision,
-                    Self::message_payload(meta, thread, &folders),
-                )
-                .await?;
-                self.hook(
-                    conn,
-                    "message.updated",
-                    WebhookData::new()
-                        .id("message_id", row.id)
-                        .int("revision", revision.max(1)),
-                )
-                .await?;
+                let payload = Self::message_payload(meta, thread, &folders);
+                self.message_updated(conn, row.id, revision, &event, payload)
+                    .await?;
                 if thread != row.thread {
                     self.thread_updated(conn, row.thread).await?;
                     self.thread_updated(conn, thread).await?;
@@ -1030,7 +1013,8 @@ impl PgSyncStore {
                 .await
                 .map_err(unavailable)?;
                 let id = parse_uuid(r.get::<&str, _>(0))?;
-                self.set_locations(conn, id, meta, &folders).await?;
+                self.set_locations(conn, id, &meta.key, bits, &folders)
+                    .await?;
                 self.record_keys(conn, id, &keys).await?;
                 self.touch_thread(conn, thread, meta.received_at).await?;
                 let revision: i64 = r.get(1);
@@ -1051,6 +1035,109 @@ impl PgSyncStore {
             }
         }
         Ok(())
+    }
+
+    /// Messages that an action of ToWhom moved keep their row (P20.10, ADR-0031): in `conn`'s transaction (already
+    /// scoped to the tenant and behind the lease fence) the row of each old key takes the new key and folder, with
+    /// one `message.updated` change and webhook event. The next delta then finds the row under the new key and none
+    /// under the old one.
+    ///
+    /// A row is left as it is when the old key has no live row, the new key already belongs to a live row (Gmail's
+    /// All Mail copy) or its folder is not a live one: the next delta tells the truth then.
+    ///
+    /// `generation` is the snapshot generation being written, which the store does not know before that snapshot's
+    /// first page (`None`: no engine runs, the stored one holds). The rows get it, or the sweep would drop them: the
+    /// listing was made without the new key.
+    pub async fn rekey_moved(
+        &self,
+        conn: &mut PgConnection,
+        moved: &[(ProviderKey, ProviderKey)],
+        generation: Option<u64>,
+    ) -> Result<(), StoreError> {
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let live = self.live_folders(conn).await?;
+        let generation = match generation {
+            Some(g) => i64::try_from(g).map_err(|_| StoreError::Unavailable)?,
+            None => sqlx::query_scalar(
+                "SELECT generation FROM sync_states WHERE mailbox_account_id = $1::uuid AND folder_scope = $2",
+            )
+            .bind(self.lease.account.to_string())
+            .bind(ACCOUNT_SCOPE)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(unavailable)?
+            .unwrap_or(0),
+        };
+        for (old, new) in moved {
+            let (ProviderKey::Imap(from), ProviderKey::Imap(to)) = (old, new) else {
+                continue;
+            };
+            let target = to.folder.uuid();
+            if to.account != self.lease.account || !live.contains(&target) {
+                continue;
+            }
+            let Some(row) = self.stored_row(conn, &key_text(old)).await? else {
+                continue;
+            };
+            if self.stored_row(conn, &key_text(new)).await?.is_some() {
+                continue;
+            }
+            let folders: Vec<Uuid> = row
+                .folders
+                .iter()
+                .copied()
+                .filter(|f| *f != from.folder.uuid())
+                .chain([target])
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let r = sqlx::query(
+                "UPDATE messages SET provider_key = $2, sync_generation = greatest(sync_generation, $3)
+                  WHERE id = $1::uuid
+                 RETURNING revision, uuidv7()::text",
+            )
+            .bind(row.id.to_string())
+            .bind(key_text(new))
+            .bind(generation)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+            self.set_locations(conn, row.id, new, row.flags, &folders)
+                .await?;
+            let payload = Self::payload(
+                row.thread,
+                row.received_ms,
+                u64::try_from(row.size).unwrap_or(0),
+                row.flags,
+                &folders,
+            );
+            self.message_updated(conn, row.id, r.get(0), r.get(1), payload)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// One `message.updated` change with its webhook event.
+    async fn message_updated(
+        &self,
+        conn: &mut PgConnection,
+        message: Uuid,
+        revision: i64,
+        event: &str,
+        payload: SafePayload,
+    ) -> Result<(), StoreError> {
+        self.event(conn, event, "message.updated", message, revision, payload)
+            .await?;
+        self.hook(
+            conn,
+            "message.updated",
+            WebhookData::new()
+                .id("message_id", message)
+                .int("revision", revision.max(1)),
+        )
+        .await
     }
 
     async fn tombstone(

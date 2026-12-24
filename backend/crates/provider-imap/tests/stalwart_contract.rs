@@ -1317,6 +1317,12 @@ async fn stalwart_worker_adapter() {
     config.trust = trust.clone();
     config.sent_copy = SentCopy::ClientAppends;
     config.page_size = 2;
+    let archive = MailboxName::new("Kept-P2010");
+    other
+        .raw_command("CREATE", &[b"Kept-P2010"])
+        .await
+        .expect("create");
+    config.archive = Some(archive.clone());
     let login = TestLogin(stalwart.creds(), std::sync::atomic::AtomicUsize::new(0));
     let adapter = ImapAdapter::new(acct, std::sync::Arc::new(loopback_guard()), config, login);
 
@@ -1516,6 +1522,39 @@ async fn stalwart_worker_adapter() {
             .any(|c| matches!(c, RemoteChange::Vanished(k) if *k == all[0].key))
     );
     assert!(after.changes.iter().any(|c| matches!(c, RemoteChange::Upsert(m) if m.key == ProviderKey::Imap(in_trash) && m.flags.flagged)));
+
+    // P20.10: archive, delta, back. The delta names the message by the key the archive returned, and that key takes it
+    // back.
+    let name_archived =
+        |key: ProviderKey, action| ProviderCommand::new(op, ProviderRef::new(acct, key), action);
+    let done = adapter
+        .apply(&name_archived(all[2].key.clone(), ProviderAction::Archive))
+        .await
+        .expect("archive");
+    let archived = done.new_key.expect("a new key");
+    let synced = adapter.changes(&acct, after.cursor).await.expect("delta");
+    assert!(
+        synced.changes.iter().any(
+            |c| matches!(c, RemoteChange::Upsert(m) if m.key == archived && m.received_at == all[2].received_at)
+        ) && synced.changes.contains(&RemoteChange::Vanished(all[2].key.clone())),
+        "{:?}",
+        synced.changes
+    );
+    let done = adapter
+        .apply(&name_archived(archived, back))
+        .await
+        .expect("back");
+    assert!(
+        matches!(done.new_key, Some(ProviderKey::Imap(k)) if k.folder == inbox_id),
+        "{done:?}"
+    );
+    for (mailbox, copies) in [(&inbox, 1), (&archive, 0)] {
+        let found = other
+            .find_by_message_id(mailbox, &seeded[0], None)
+            .await
+            .expect("lookup");
+        assert_eq!(found.len(), copies, "{mailbox:?}");
+    }
 
     // Drafts: save, replace (the old copy goes), find by Message-ID, submit.
     let draft_id = "<p822-draft@towhom.test>".to_owned();

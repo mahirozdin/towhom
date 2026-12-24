@@ -12,6 +12,7 @@
 //! backfill, the wait for a provider notice) and while the sync itself fails. Neither side is ever dropped for the
 //! other: a cut submission would have an unknown outcome, and a cut IDLE would leave its connection unusable.
 
+use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +41,7 @@ use storage::field::FieldKeyring;
 use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 
 use crate::WorkerError;
-use crate::actions::{ActionResult, ActionRun, run_action};
+use crate::actions::{ActionResult, ActionRun, MovedRows, run_action};
 use crate::connector::MailboxAdapter;
 use crate::decide::{ClassifyPass, Decisions, RescorePass};
 use crate::jobs::{
@@ -133,10 +134,16 @@ pub struct CycleReport {
     pub rescored: crate::decide::RescorePass,
 }
 
+/// The message keys that this worker's own moves replaced (P20.10), until a page read after them is stored. Holding the
+/// lock keeps a page commit and an action apart: a delta that saw both ends of a move would otherwise replace the row
+/// before the action wrote its new key.
+type MovedAway = tokio::sync::Mutex<HashSet<ProviderKey>>;
+
 /// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
-/// scheduled send may be waiting on).
+/// scheduled send may be waiting on) and leaving out what a page still reports under a key in [`MovedAway`].
 struct Recording<'s> {
     inner: &'s PgSyncStore,
+    moved_away: &'s MovedAway,
     vanished: Mutex<Vec<ProviderKey>>,
     vitals: &'s Vitals,
 }
@@ -154,10 +161,17 @@ impl SyncStore for Recording<'_> {
         next: &Checkpoint,
         sweep: bool,
     ) -> Result<Applied, StoreError> {
+        let gone = self.moved_away.lock().await;
+        let messages: Vec<RemoteMessage> = messages
+            .iter()
+            .filter(|m| !gone.contains(&m.key))
+            .cloned()
+            .collect();
         let applied = self
             .inner
-            .commit_snapshot_page(account, expected, messages, next, sweep)
+            .commit_snapshot_page(account, expected, &messages, next, sweep)
             .await?;
+        drop(gone);
         self.vitals.tick();
         Ok(applied)
     }
@@ -169,10 +183,21 @@ impl SyncStore for Recording<'_> {
         changes: &[RemoteChange],
         next: &Checkpoint,
     ) -> Result<Applied, StoreError> {
+        let mut gone = self.moved_away.lock().await;
+        let changes: Vec<RemoteChange> = changes
+            .iter()
+            .filter(|c| !matches!(c, RemoteChange::Upsert(m) if gone.contains(&m.key)))
+            .cloned()
+            .collect();
         let applied = self
             .inner
-            .commit_changes(account, expected, changes, next)
+            .commit_changes(account, expected, &changes, next)
             .await?;
+        if next.caught_up() {
+            // Every later page is read after those moves.
+            gone.clear();
+        }
+        drop(gone);
         self.vitals.tick();
         let mut v = self.vanished.lock().unwrap_or_else(|e| e.into_inner());
         v.extend(changes.iter().filter_map(|c| match c {
@@ -209,6 +234,7 @@ pub struct AccountWorker<A, B> {
     sync_down: AtomicBool,
     /// No user work before this time (Unix ms) after such a failure.
     held_until: AtomicI64,
+    moved_away: MovedAway,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -281,6 +307,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             mapped: AtomicBool::new(false),
             sync_down: AtomicBool::new(false),
             held_until: AtomicI64::new(i64::MIN),
+            moved_away: MovedAway::default(),
         })
     }
 
@@ -550,6 +577,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.sync_folders().await?;
         let recording = Recording {
             inner: &self.store,
+            moved_away: &self.moved_away,
             vanished: Mutex::new(Vec::new()),
             vitals: &self.vitals,
         };
@@ -734,6 +762,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 crate::jobs::return_job(&self.pool, &job).await?;
                 continue;
             }
+            let mut gone = self.moved_away.lock().await;
             self.keep_lease().await?;
             let Some(op) = job.ref_id else {
                 self.fail(
@@ -750,6 +779,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 &self.owner,
                 &self.lease,
                 &self.adapter,
+                MovedRows {
+                    store: &self.store,
+                    gone: &mut gone,
+                },
                 op,
                 ActionRun {
                     max_per_chunk: self.config.max_per_chunk,
@@ -758,6 +791,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 },
             )
             .await;
+            drop(gone);
             let result = match result {
                 // P20.13: no failure of this action. It waits, uncharged, for a new credential.
                 Err(e) if e.sign_in_refused() => {
