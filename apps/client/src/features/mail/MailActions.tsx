@@ -6,7 +6,7 @@ import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import {
   type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
-  destinationFolder, doneCount, failedCount, moveTargets,
+  destinationFolder, doneCount, failedCount, moveTargets, spamRequest,
 } from './mailActions';
 
 export interface ActionBarProps {
@@ -27,6 +27,7 @@ export function ActionBar({ targets, folders, selection, onAction }: ActionBarPr
   const allSeen = targets.every((m) => m.flags.seen);
   const allFlagged = targets.every((m) => m.flags.flagged);
   const moveTo = moveTargets(targets, folders);
+  const spam = spamRequest(targets, folders);
   return (
     <div className="mail-actions" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
       {selection ? (
@@ -45,6 +46,11 @@ export function ActionBar({ targets, folders, selection, onAction }: ActionBarPr
         onClick={() => onAction({ kind: 'set_read', value: !allSeen })}>
         {allSeen ? t('mail.actions.unread') : t('mail.actions.read')}
       </button>
+      {spam ? (
+        <button type="button" data-action={spam.spam ? 'spam' : 'not-spam'} onClick={() => onAction(spam)}>
+          {spam.spam ? t('mail.actions.spam') : t('mail.actions.notSpam')}
+        </button>
+      ) : null}
       {single !== undefined && moveTo.length > 0 ? (
         <label className="mail-actions-move">
           <span>{t('mail.actions.move')}</span>

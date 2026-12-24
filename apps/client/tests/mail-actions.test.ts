@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import type { MessageFlags } from '../src/generated/api';
 import {
   type BatchResult, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, runBatch, splitBatch,
-  undoBatch,
+  spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
 import type { MailStoreCaller } from '../src/store/mailbox';
@@ -270,6 +270,7 @@ describe('batch actions (P11.06)', () => {
   // P20.11 (ADR-0031): on Gmail one message is in several folders; a row leaves the list only with its label.
   const gmail = (['inbox', 'all', 'trash', 'junk', null, 'sent'] as const).map((role) => (
     { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0 }));
+  const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds }) as unknown as StoredMessage;
 
   it('on Gmail a row stays in a label list that its message stays in', () => {
     const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, gmail);
@@ -284,12 +285,24 @@ describe('batch actions (P11.06)', () => {
   });
 
   it('offers only moves that change something', () => {
-    const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds }) as unknown as StoredMessage;
     const ids = (...m: StoredMessage[]) => moveTargets(m, gmail).map((f) => f.folderId);
     expect(ids(at('g-all', 'g-inbox'))).toEqual(['g-all', 'g-trash', 'g-junk', 'g-label', 'g-sent']);
     expect(ids(at('g-all', 'g-label'))).toEqual(['g-inbox', 'g-trash', 'g-junk', 'g-sent']);
     expect(ids(at('g-all', 'g-inbox'), at('g-all'))).toContain('g-inbox');
     expect(ids(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toEqual([]);
+  });
+
+  it('spam (P21.02): outside Spam it reports, all in Spam takes back, a mixed or cross-mailbox selection offers neither', () => {
+    const offers = (...m: StoredMessage[]) => {
+      const r = spamRequest(m, gmail);
+      return r && [r.targetFolderId, r.spam];
+    };
+    expect(offers(at('g-all', 'g-inbox'), at('g-all'))).toEqual(['g-junk', true]);
+    expect(offers(at('g-junk'), at('g-junk'))).toEqual(['g-inbox', false]);
+    expect(offers(at('g-junk'), at('g-all'))).toBeNull();
+    expect(offers(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toBeNull();
+    expect(offers()).toBeNull();
+    expect(spamRequest([at('g-all')], gmail.filter((f) => f.role !== 'junk'))).toBeNull();
   });
 });
 

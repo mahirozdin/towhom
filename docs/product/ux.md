@@ -322,8 +322,14 @@ its other label lists and in All Mail, and the move menu names only folders that
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
 Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most
 once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
+**Next message (P21.02):** when the open message leaves the list (archive, delete, move, spam, snooze) the next older row
+of the same list opens, else the newer one, else none; one pane returns to the list. The user did not choose that message, so
+under "Mark it as read" it is marked only after 3 seconds. **Report spam** moves the targets of one mailbox to its Spam
+folder; when all are in it, **Not spam** moves them to its inbox. Without a Spam folder there is no button, and no text
+claims that the provider learns from it.
 **In the shipped app (P21.02):** `mailArea.tsx` hands the workspace its `actions`; a queued action or undo starts the
-outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx`.
+outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx` and
+`apps/client/tests/app-triage-flow.test.tsx`.
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
 
 **Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /

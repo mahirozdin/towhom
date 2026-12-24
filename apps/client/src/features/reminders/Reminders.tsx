@@ -88,7 +88,7 @@ async function localScheduled(store: MailStoreCaller): Promise<WaitingSend[]> {
 }
 
 export function useReminders(config: WorkspaceReminders | undefined, store: MailStoreCaller, refreshKey?: number,
-  onChanged?: () => void): RemindersState {
+  onChanged?: () => void, onSnoozed?: (messageIds: readonly string[]) => void): RemindersState {
   const now = useNow(config?.now);
   const [reminders, setReminders] = useState<ReminderView[]>([]);
   const [sends, setSends] = useState<ScheduledSendView[]>([]);
@@ -140,9 +140,13 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
     setPicking(null);
     setFailed(false);
     void Promise.all(messages.map((m) => config.source.create(kind, m.accountId, { messageId: m.messageId }, at)))
-      .then(() => reload(), () => setFailed(true))
+      .then(() => {
+        // before the rows leave the list, so the workspace still knows what comes next (P21.02)
+        if (kind === 'snooze') onSnoozed?.(messages.map((m) => m.messageId));
+        return reload();
+      }, () => setFailed(true))
       .then(() => onChanged?.());
-  }, [config, picking, reload, onChanged]);
+  }, [config, picking, reload, onChanged, onSnoozed]);
 
   const cancel = useCallback((id: string) => {
     if (!config) return;

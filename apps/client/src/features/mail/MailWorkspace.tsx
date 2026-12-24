@@ -11,7 +11,8 @@
 // once from an optimistic layer over the pager, committed through the outbox (mailActions.ts), with a result notice
 // (partial success) and Undo; the mark-read preference decides whether opening an unread message marks it read.
 // P21.02: wired in the shipped app. Nothing is marked read before the stored preference is known, and an opening marks
-// at most once: "Mark as unread" on the open message stays.
+// at most once: "Mark as unread" on the open message stays. When the open message leaves the list, the next older one
+// opens in its place (else the newer one; one pane: the list) and is marked read only after the delay.
 // P11.07 (`search`): a search form over the list (UX-05); while a search is active the list shows local results first,
 // then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
 // P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
@@ -58,7 +59,7 @@ import { type AttachmentLister, loadReplyContext } from './replyContext';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
   type ActionRequest, type BatchResult, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
-  markReadPreference, optimisticFlags, runBatch, undoBatch,
+  markReadPreference, nextOpen, optimisticFlags, runBatch, undoBatch,
 } from './mailActions';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
@@ -224,8 +225,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   // P21.02: null until the stored choice was read; nothing is marked read before that
   const [markRead, setMarkRead] = useState<MarkReadPreference | null>(null);
-  /** One opening of a message by the user: the automatic mark-read belongs to it, not to the message. */
-  const [opening, setOpening] = useState(0);
+  /** One opening of a message: the automatic mark-read belongs to it, not to the message. `byUser`: a row the user chose. */
+  const [opening, setOpening] = useState({ turn: 0, byUser: true });
   /** The opening whose read state is decided: marked by itself once, or set by the user. */
   const readDecided = useRef(-1);
   const tokens = useRef(0);
@@ -262,11 +263,17 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const listState = useMemo<PagerState>(() => (searching
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: found === null && !searchFailed, error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
-  const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1));
+  const snoozed = useRef<(messageIds: readonly string[]) => void>(() => undefined);
+  const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1), (ids) => snoozed.current(ids));
   const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
   const shown = rem.visible(optimistic.items);
   // a live snooze keeps its rows out (only then is a new list object made)
   const state = shown.length === optimistic.items.length ? optimistic : { ...optimistic, items: shown };
+  // The rows as last shown: while the list is read again it is empty for a moment, and what comes next is still asked.
+  const rows = useRef<readonly StoredMessage[]>([]);
+  useEffect(() => {
+    if (state.items.length > 0 || !state.loading) rows.current = state.items;
+  });
   const serverSearch = search?.server ?? unavailableServerSearch;
 
   // A search runs on submit and again when the store changed (an action, a sync); a newer run aborts the older one.
@@ -460,7 +467,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const openMessage = useCallback((m: StoredMessage) => {
     paneTurn.current++;
     setOpen(m);
-    if (m.messageId !== inReader.current) setOpening((n) => n + 1);
+    if (m.messageId !== inReader.current) setOpening((o) => ({ turn: o.turn + 1, byUser: true }));
     setComposing(false);
     go('reader');
   }, [go]);
@@ -488,13 +495,33 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     </button>
   ), [why, whyView, t]);
   /**
+   * The open message left the list with `ids` (P21.02): the next row opens in its place, where the user sees it; in one
+   * pane, behind a composer or without another row the workspace goes back to the list.
+   */
+  const leave = (ids: ReadonlySet<string>) => {
+    if (!open || !ids.has(open.messageId)) return;
+    const hidden = new Set([...ids, ...[...layer].filter(([, o]) => o.hide).map(([id]) => id)]);
+    const next = layout === 'one' || !panes.reader || composing ? null : nextOpen(rows.current, open.messageId, hidden);
+    paneTurn.current++;
+    setWhy(null);
+    setOpen(next);
+    if (next) setOpening((o) => ({ turn: o.turn + 1, byUser: false }));
+    else go('list');
+  };
+  useEffect(() => {
+    snoozed.current = (ids) => leave(new Set(ids));
+  });
+
+  /**
    * One action on `targets`: the optimistic layer shows the result in the same event (rows leave, flags flip), then
    * the batch commits through the store; once the pager re-read the store's projection the layer entries go, and a
    * chunk the store refused comes back (the notice says which part did not change).
    */
-  const act = (request: ActionRequest, targets: readonly StoredMessage[], quiet = false) => {
+  const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false) => {
+    // a second click before the next message is there names one that already left
+    const targets = asked.filter((m) => !layer.get(m.messageId)?.hide);
     if (targets.length === 0) return;
-    if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening;
+    if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening.turn;
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
     const hide = leavesList(request, current.kind === 'folder' ? current : null, folders);
@@ -512,12 +539,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     });
     if (open && ids.includes(open.messageId)) {
       if (hide) {
-        // the row leaves in this event; closing the reader (unmounting its frame) may follow a frame later
-        startTransition(() => {
-          setOpen(null);
-          setWhy(null);
-          go('list');
-        });
+        // the row leaves in this event; the reader (a new frame) may follow a frame later
+        startTransition(() => leave(new Set(ids)));
       } else {
         setOpen(optimisticFlags(open, request));
       }
@@ -577,8 +600,9 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   });
   const openUnread = open !== null && !open.flags.seen;
   useEffect(() => {
-    if (!actions || !openUnread || markRead === null || readDecided.current === opening) return undefined;
-    const delay = markReadDelay(markRead, actions.markReadDelayMs);
+    if (!actions || !openUnread || markRead === null || readDecided.current === opening.turn) return undefined;
+    // a message that opened by itself (the one before it left the list) is not read yet: never at once
+    const delay = markReadDelay(markRead === 'open' && !opening.byUser ? 'delay' : markRead, actions.markReadDelayMs);
     if (delay === null) return undefined;
     const h = setTimeout(() => markOpenRead.current(), delay);
     return () => clearTimeout(h);

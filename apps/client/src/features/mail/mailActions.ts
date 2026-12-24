@@ -24,10 +24,12 @@ export interface ActionRequest {
   targetFolderId?: string;
   /** move: the mailbox of the destination folder. */
   targetAccountId?: string;
+  /** move: the user reported spam (true) or took it back (false); only the words differ from any other move. */
+  spam?: boolean;
 }
 
 /** The label of an action in the UI and its result text. */
-export type ActionLabel = 'archive' | 'trash' | 'move' | 'read' | 'unread' | 'star' | 'unstar';
+export type ActionLabel = 'archive' | 'trash' | 'move' | 'read' | 'unread' | 'star' | 'unstar' | 'spam' | 'notSpam';
 
 export function actionLabel(r: ActionRequest): ActionLabel {
   switch (r.kind) {
@@ -35,6 +37,8 @@ export function actionLabel(r: ActionRequest): ActionLabel {
       return r.value ? 'read' : 'unread';
     case 'set_flagged':
       return r.value ? 'star' : 'unstar';
+    case 'move':
+      return r.spam === undefined ? 'move' : r.spam ? 'spam' : 'notSpam';
     default:
       return r.kind;
   }
@@ -222,6 +226,31 @@ export function moveTargets(targets: readonly StoredMessage[], folders: readonly
     const then = applyIntent({ seen: false, flagged: false, folders: now }, { kind: 'move', value: null, targetFolderId: f.folderId }, roles);
     return then.folders.join('\n') !== now.join('\n');
   }));
+}
+
+/**
+ * "Report spam" (P21.02): a move to the Spam folder of the targets' one mailbox, for targets outside it; "Not spam": a
+ * move to its inbox, for targets that are all in Spam. Null = neither is offered. Nothing tells the provider's filter.
+ */
+export function spamRequest(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): ActionRequest | null {
+  const accountId = targets[0]?.accountId;
+  if (accountId === undefined || targets.some((m) => m.accountId !== accountId)) return null;
+  const folderOf = (role: MailboxFolder['role']) => folders.find((f) => f.accountId === accountId && f.role === role)?.folderId;
+  const junk = folderOf('junk');
+  if (junk === undefined) return null;
+  const inJunk = targets.filter((m) => m.folderIds.includes(junk)).length;
+  if (inJunk === 0) return { kind: 'move', targetFolderId: junk, targetAccountId: accountId, spam: true };
+  const inbox = folderOf('inbox');
+  return inJunk === targets.length && inbox !== undefined
+    ? { kind: 'move', targetFolderId: inbox, targetAccountId: accountId, spam: false } : null;
+}
+
+/** The row that opens when the open one leaves `rows` (newest first): the next older one that stays, else the newer one. */
+export function nextOpen(rows: readonly StoredMessage[], openId: string, leaving: ReadonlySet<string>): StoredMessage | null {
+  const at = rows.findIndex((m) => m.messageId === openId);
+  if (at === -1) return null;
+  const stays = (m: StoredMessage) => m.messageId !== openId && !leaving.has(m.messageId);
+  return rows.slice(at + 1).find(stays) ?? rows.slice(0, at).reverse().find(stays) ?? null;
 }
 
 /** The flags a row shows right after a flag action, before the store's projection arrives. */
