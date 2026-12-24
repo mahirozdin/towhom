@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P20.08 acceptance, screen part (ADR-0032): the list tells which rows are on screen, the open message first, so their
 // previews are fetched before the others. While a preview is pending the screen shows nothing in its place, neither "no
-// preview" nor "no attachments"; when it arrives, the message that is already open shows its attachments.
+// preview" nor "no attachments"; when it arrives, the message that is already open shows its attachments. A forward
+// started before the preview asks the backend for the attachments, and says so when they cannot be had (P20 review r1).
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { loadReplyContext } from '../src/features/mail/replyContext';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import { type MailboxAccount, pendingImportance } from '../src/store/importance';
 import type { MessageEnvelope, StoredMessage } from '../src/store/localStore';
 import type { BodySource, MailStoreCaller } from '../src/store/mailbox';
+import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
+import { Backend, Device, SERVER, SUBJECT, loadChunks, settle } from './session-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -95,4 +98,65 @@ it('a forward started from a row without its preview offers the attachments the 
   f.preview(1);
   const { original } = await loadReplyContext(f.store, bodySource, stale, 'forward');
   expect(original.attachments).toEqual([{ partId: '2', filename: 'Teklif.pdf', mimeType: 'application/pdf', size: 9 }]);
+});
+
+it('a forward started before the preview is stored asks for the attachments; a reply does not', async () => {
+  const list = vi.fn(() => Promise.resolve([
+    { partId: '2', filename: 'Teklif.pdf', mimeType: 'application/pdf', size: 9 },
+    { partId: '3', filename: 'logo.png', mimeType: 'image/png', size: 4, inline: true },
+  ]));
+  const f = fixture(1);
+  const { original } = await loadReplyContext(f.store, bodySource, msg(1), 'forward', list);
+  expect(list).toHaveBeenCalledExactlyOnceWith('acc-a', 'm1', expect.any(AbortSignal));
+  expect(original.attachments).toEqual([{ partId: '2', filename: 'Teklif.pdf', mimeType: 'application/pdf', size: 9 }]);
+  expect(original.attachmentsUnknown).toBeUndefined();
+  await loadReplyContext(f.store, bodySource, msg(1), 'reply', list);
+  f.preview(1);
+  await loadReplyContext(f.store, bodySource, msg(1), 'forward', list);
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+it('an attachment list that never answers does not hold the forward back', async () => {
+  vi.useFakeTimers();
+  const opening = loadReplyContext(fixture(1).store, bodySource, msg(1), 'forward', () => new Promise(() => undefined));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect((await opening).original).toMatchObject({ attachments: [], attachmentsUnknown: true });
+});
+
+let device: Device | null = null;
+afterEach(async () => {
+  vi.useRealTimers();
+  await device?.dispose();
+  device = null;
+});
+
+it.each([
+  ['lists them', 200, true],
+  ['cannot list them', 503, false],
+])('in the app, Forward before the preview keeps the PDF or says it is missing: the backend %s', async (_name, status, kept) => {
+  await loadChunks();
+  localStorage.clear();
+  sessionStorage.clear();
+  new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));
+  device = new Device();
+  device.install();
+  const backend = new Backend();
+  const inner = backend.fetch;
+  (backend as { fetch: typeof fetch }).fetch = (async (input: RequestInfo | URL, init?: RequestInit) => (
+    /\/messages\/[^/]+\/attachments$/.test(new URL(String(input)).pathname)
+      ? new Response(JSON.stringify(status === 200
+        ? { attachments: [{ part_id: '2', filename: 'Teklif.pdf', content_type: 'application/pdf', size: 9, inline: false }] }
+        : { error: { code: 'provider_unavailable', message: 'x', retryable: true, request_id: 'r' } }), { status })
+      : inner(input, init))) as typeof fetch;
+  await device.seedMail(); // its envelope has no attachment metadata yet
+  const tab = await device.signIn(backend);
+  await settle();
+  const row = [...tab.el.querySelectorAll<HTMLElement>('.inbox-row')].find((r) => r.textContent?.includes(SUBJECT));
+  await act(async () => row?.click());
+  await settle();
+  await tab.click('Forward');
+  await settle();
+  const composer = tab.el.querySelector('[data-part="attachments"]');
+  expect(composer?.querySelector<HTMLInputElement>('[data-original-part="2"]')?.checked).toBe(kept ? true : undefined);
+  expect(composer?.querySelector('[role="alert"]')?.textContent ?? '').toMatch(kept ? /^$/ : /are not included/);
 });

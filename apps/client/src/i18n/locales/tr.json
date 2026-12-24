@@ -160,6 +160,7 @@
   "mail.compose.attachments.add": "Dosya ekle",
   "mail.compose.attachments.original": "İletilen iletinin eklenecek ekleri",
   "mail.compose.attachments.size": "{size} MB",
+  "mail.compose.attachments.originalUnknown": "İletilen iletinin ekleri yüklenemedi, bu yüzden bu iletide yoklar. Daha sonra yeniden iletin ya da dosyaları kendiniz ekleyin.",
   "mail.compose.attachments.remove": "{name} dosyasını çıkar",
   "mail.compose.attachments.removeShort": "Çıkar",
   "mail.compose.bcc.show": "Gizli alıcı ekle",

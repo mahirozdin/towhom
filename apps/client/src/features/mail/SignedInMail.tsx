@@ -17,6 +17,7 @@ import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { Settings, type SettingsProps } from '../settings/Settings';
 import type { SenderChoices } from '../settings/senderAliases';
+import type { AttachmentLister } from './replyContext';
 import { MailWorkspace, type WorkspaceActionViews, type WorkspaceScreener } from './MailWorkspace';
 
 export interface SignedInMailProps {
@@ -24,6 +25,8 @@ export interface SignedInMailProps {
   store: MailStoreCaller;
   /** Message bodies through the backend (`createBodySource`). */
   bodySource: BodySource;
+  /** The attachments of one message through the backend (`createAttachmentLister`), for a forward. */
+  listAttachments?: AttachmentLister;
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey?: number;
   /** P20.05: runs the mail runtimes now (a Send was queued). */
@@ -49,7 +52,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, refreshKey, kick, onVisible, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, listAttachments, refreshKey, kick, onVisible, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -65,6 +68,7 @@ export function SignedInMail({ store, bodySource, refreshKey, kick, onVisible, s
         <MailWorkspace
           store={store}
           bodySource={bodySource}
+          {...(listAttachments ? { listAttachments } : {})}
           screener={screener}
           actionViews={actionViews}
           library={{ entries: LIBRARY, open: () => setSection('boxes') }}

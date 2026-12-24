@@ -27,7 +27,7 @@ import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } f
 import { createRemindersSource } from '../sync/reminders';
 import { createScreenerDecider } from '../sync/screener';
 import { createSmartBoxSource } from '../sync/smartBoxes';
-import { createBodySource } from '../sync/streams';
+import { createAttachmentLister, createBodySource } from '../sync/streams';
 import { createTaskCorrector } from '../sync/taskCorrection';
 
 export interface MailAreaProps {
@@ -75,6 +75,7 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
     const o = { organizationId };
     return {
       bodySource: createBodySource(api, o),
+      listAttachments: createAttachmentLister(api, o),
       screener: { decide: createScreenerDecider(api, o) },
       actionViews: { correct: createTaskCorrector(api, o) },
       smartBoxes: createSmartBoxSource(api, o),

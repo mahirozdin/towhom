@@ -15,7 +15,7 @@
 // An ID the backend lists as missing (unknown, deleted, gone at the provider, unparseable) is not asked for again by
 // this filler; a failed request rejects and changes nothing, so a later fill asks again. The mail runtime runs the fill
 // in its own lane (P20.05, ADR-0032): `onStored` reports every stored answer, `signal` ends the fill at once.
-import type { ApiClient, ContextParticipant, MessageEnvelope as WireEnvelope } from '../generated/api';
+import type { ApiClient, AttachmentPart, ContextParticipant, MessageEnvelope as WireEnvelope } from '../generated/api';
 import { MAX_ATTACHMENTS, type AttachmentMeta } from '../store/attachments';
 import type { EnvelopeState, EnvelopeStep, MessageEnvelope, Participant } from '../store/localStore';
 
@@ -59,6 +59,15 @@ export function formatMailbox(p: ContextParticipant): string {
   return `"${name.replace(/(["\\])/g, '\\$1')}" <${address}>`;
 }
 
+/** Attachment descriptors as the store keeps them. */
+export function attachmentsFromWire(parts: readonly AttachmentPart[]): AttachmentMeta[] {
+  return parts.slice(0, MAX_ATTACHMENTS).map((a) => {
+    const meta: AttachmentMeta = { partId: a.part_id, filename: a.filename ?? '', mimeType: a.content_type, size: a.size };
+    if (a.inline) meta.inline = true;
+    return meta;
+  });
+}
+
 /** The store's envelope and participants of one wire envelope. */
 export function envelopeFromWire(w: WireEnvelope): { envelope: MessageEnvelope; participants: Participant[] } {
   const first = w.from[0] ?? w.sender[0];
@@ -68,11 +77,7 @@ export function envelopeFromWire(w: WireEnvelope): { envelope: MessageEnvelope; 
     snippet: w.snippet ?? '',
   };
   if (w.attachments !== undefined) {
-    envelope.attachments = w.attachments.slice(0, MAX_ATTACHMENTS).map((a) => {
-      const meta: AttachmentMeta = { partId: a.part_id, filename: a.filename ?? '', mimeType: a.content_type, size: a.size };
-      if (a.inline) meta.inline = true;
-      return meta;
-    });
+    envelope.attachments = attachmentsFromWire(w.attachments);
   }
   const participants: Participant[] = [];
   const roles: [Participant['role'], ContextParticipant[]][] = [

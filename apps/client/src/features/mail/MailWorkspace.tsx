@@ -52,7 +52,7 @@ import { MessageAi } from '../ai/MessageAi';
 import type { AiSource } from '../ai/aiPanel';
 import { Composer, type ComposerFields, type ComposerProps } from './Composer';
 import type { ReplyContext, ReplyMode } from '../../composer/reply';
-import { loadReplyContext } from './replyContext';
+import { type AttachmentLister, loadReplyContext } from './replyContext';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
   type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
@@ -96,6 +96,8 @@ export interface MailWorkspaceProps {
   ai?: AiSource;
   /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
   attachmentFiles?: AttachmentServices;
+  /** Lists a message's attachments for a forward whose original is not known yet; omitted = the forward says so. */
+  listAttachments?: AttachmentLister;
   /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
   health?: Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey'>;
   /** P10.06: the Screener on (switch, Allow / Deny); omitted = no Screener controls. */
@@ -187,7 +189,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -201,7 +203,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
   const [compose, setCompose] = useState<{ key: number; accountId?: string; initial?: Partial<ComposerFields>; reply?: ReplyContext }>({ key: 0 });
   // P12.01: Reply / Reply all / Forward of the open message.
   const answer = (message: StoredMessage, mode: ReplyMode) => {
-    void loadReplyContext(store, bodySource, message, mode).then((reply) => {
+    void loadReplyContext(store, bodySource, message, mode, listAttachments).then((reply) => {
       setCompose((c) => ({ key: c.key + 1, accountId: message.accountId, reply }));
       setComposing(true);
     });

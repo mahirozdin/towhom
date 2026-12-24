@@ -9,10 +9,13 @@
 //     INLINE_MAX_PARTS parts of at most INLINE_MAX_BYTES each; a failed inline part just stays missing.
 //   - createAttachmentSource: one attachment's bytes and the type the backend served (after its own declared-vs-sniffed
 //     check; executables and mismatches arrive as application/octet-stream).
+//   - createAttachmentLister: the attachment descriptors of one message, no bytes (a forward before its preview).
 // A refused stream (not_found, too_large, provider_unavailable) is "not available" for the UI; anything else fails.
 import { ApiError, type ApiClient } from '../generated/api';
 import { AttachmentUnavailableError, type AttachmentSource } from '../features/mail/attachmentFiles';
+import type { AttachmentLister } from '../features/mail/replyContext';
 import { BodyUnavailableError, type BodySource, type MessageBody } from '../store/mailbox';
+import { attachmentsFromWire } from './envelopes';
 
 export type StreamApi = Pick<ApiClient, 'getStreamGrant' | 'getMessageBody' | 'getAttachment'>;
 
@@ -78,6 +81,12 @@ export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySou
     if (Object.keys(inline).length) out.inline = inline;
     return out;
   };
+}
+
+/** The production AttachmentLister: a forward whose original's preview is not stored yet. */
+export function createAttachmentLister(api: Pick<ApiClient, 'listAttachments'>, o: StreamOptions = {}): AttachmentLister {
+  return async (accountId, messageId, signal) =>
+    attachmentsFromWire((await api.listAttachments({ accountId, messageId, ...common(o, signal) })).attachments);
 }
 
 /** The production AttachmentSource over the backend's stream endpoints. */

@@ -160,6 +160,7 @@
   "mail.compose.attachments.add": "Attach files",
   "mail.compose.attachments.original": "Attachments of the forwarded message to include",
   "mail.compose.attachments.size": "{size} MB",
+  "mail.compose.attachments.originalUnknown": "The attachments of the forwarded message could not be loaded, so they are not included. Forward it again later, or attach the files yourself.",
   "mail.compose.attachments.remove": "Remove {name}",
   "mail.compose.attachments.removeShort": "Remove",
   "mail.compose.bcc.show": "Add Bcc",

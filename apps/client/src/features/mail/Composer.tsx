@@ -191,6 +191,8 @@ export interface ComposerAttachments {
   list: readonly DraftAttachment[];
   /** A forward's original attachments the user may keep (by section number). */
   original?: readonly { partId: string; filename: string; mimeType: string; size: number }[];
+  /** The original's attachments could not be listed: the forward goes without them, and says so. */
+  originalUnknown?: boolean;
   onAdd(files: readonly File[]): void;
   onRemove(key: string): void;
   onKeepOriginal(partId: string, keep: boolean): void;
@@ -210,6 +212,7 @@ function AttachmentControls({ a, locked }: { a: ComposerAttachments; locked: boo
   return (
     <fieldset className="composer-attachments" data-part="attachments">
       <legend>{t('mail.compose.attachments')}</legend>
+      {a.originalUnknown ? <p role="alert">{t('mail.compose.attachments.originalUnknown')}</p> : null}
       {a.original?.length ? (
         <ul className="composer-attachments-original" aria-label={t('mail.compose.attachments.original')}>
           {a.original.map((o) => (
@@ -982,6 +985,7 @@ export function Composer({
       attachments={{
         list: attachments ?? [],
         ...(offered.length ? { original: offered } : {}),
+        ...(reply?.mode === 'forward' && !draft && reply.original.attachmentsUnknown ? { originalUnknown: true } : {}),
         onAdd: (files) => {
           Promise.all(files.map((f) => attachFile(f, newId()))).then((added) => {
             const next = checkAttachments([...(latest.current.attachments ?? []), ...added]);
