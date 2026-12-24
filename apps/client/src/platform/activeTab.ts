@@ -5,6 +5,7 @@
 // stops (its owner saves and closes the store) and lets go, or says that it cannot stop now (what is being written could
 // not be saved) and keeps the lock. One that does not answer loses the lock (`steal`), and so does one that hangs after
 // it said that everything is saved (`closing`); while it is still saving, the lock is never taken from it (P20 review r2).
+// The asking tab then withdraws; when that crosses `closing`, the tab that closed for nobody goes on again (P20.16).
 // Messages carry no token and no mail: a random tab ID and, for a mailbox-connect redirect, its URL.
 
 /** The slice of the Web Locks API used here. */
@@ -25,6 +26,11 @@ export interface ActiveTabHandlers {
    * long): then go on. Resolves to false = this tab goes on and keeps the lock.
    */
   onTakeOver(closing: () => boolean): Promise<boolean>;
+  /**
+   * Every tab that asked gave up after `closing` had said yes, and this tab holds the lock (still, or again): start as
+   * the active tab. Called once `onTakeOver` has settled.
+   */
+  onWithdrawn(): void;
   /** The lock was taken from this tab (it did not answer or did not close in time): stop at once. */
   onLost(): void;
   /** Another tab hands over what it received (`deliver`). */
@@ -60,6 +66,10 @@ export class ActiveTab {
   private readonly takers = new Set<string>();
   /** How far this tab is in stopping for them: not asked, saving (it may still go on), or saved and closing. */
   private leaving: 'no' | 'saving' | 'closing' = 'no';
+  /** The tabs this one let go for; one that gave up before it heard so still says `withdrawn`. */
+  private leftFor = new Set<string>();
+  /** The request for the lock after all of them withdrew; null once settled or claimed by `takeOver`. */
+  private resuming: Promise<boolean> | null = null;
   private release: () => void = () => undefined;
   private waiting: AbortController | null = null;
   private answered: () => void = () => undefined;
@@ -84,8 +94,10 @@ export class ActiveTab {
     if (m.t === 'taking' && m.id === this.id) this.answered();
     else if (m.t === 'closing' && m.id === this.id) this.saved();
     else if (m.t === 'kept' && m.id === this.id) this.refused();
-    else if (m.t === 'withdrawn') this.takers.delete(m.id);
-    else if (m.t === 'delivered' && m.id === this.id) this.received();
+    else if (m.t === 'withdrawn') {
+      this.takers.delete(m.id);
+      if (this.leftFor.delete(m.id) && this.leftFor.size === 0) void this.resume();
+    } else if (m.t === 'delivered' && m.id === this.id) this.received();
     else if (m.t === 'take' && this.active) {
       this.post({ t: 'taking', id: m.id });
       this.takers.add(m.id);
@@ -102,13 +114,29 @@ export class ActiveTab {
         const takers = [...this.takers];
         this.takers.clear();
         this.leaving = 'no';
-        if (left) this.letGo();
-        else for (const id of takers) this.post({ t: 'kept', id });
+        if (left && takers.length === 0) {
+          // They withdrew while this tab was closing.
+          if (this.active) this.handlers.onWithdrawn();
+        } else if (left) {
+          this.leftFor = new Set(takers);
+          this.letGo();
+        } else for (const id of takers) this.post({ t: 'kept', id });
       });
     } else if (m.t === 'deliver' && this.active) {
       this.handlers.onDeliver(m.payload);
       this.post({ t: 'delivered', id: m.id });
     }
+  }
+
+  /** Nobody took the lock this tab let go: takes it back, unless another tab holds it or "Use here" was pressed here. */
+  private async resume(): Promise<void> {
+    if (this.active || this.waiting) return;
+    const request = this.start();
+    this.resuming = request;
+    const held = await request;
+    if (this.resuming !== request) return;
+    this.resuming = null;
+    if (held) this.handlers.onWithdrawn();
   }
 
   private post(m: Message): void {
@@ -190,6 +218,10 @@ export class ActiveTab {
    * saved; never when it says that it cannot stop, or has not said within CLOSE_MS that its text is saved.
    */
   async takeOver(): Promise<TakeOver> {
+    this.leftFor.clear();
+    const resuming = this.resuming;
+    this.resuming = null;
+    if (await resuming) return 'held';
     let kept = false;
     let saving = false;
     const held = await this.within(ANSWER_MS, (extend) => {

@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.16–P20.20 (review) |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.17–P20.20 (review) |
 | P21 | NOT_STARTED | Live MVP: wiring | P21.01 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -658,7 +658,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
 - [x] **P20.14 — Bilinen sorun: a takeover save changes who a reviewed send goes to.** `apps/client/src/features/mail/Composer.tsx:825`: a recipient added while Send's first save runs is not in the review list, yet goes out if the send is confirmed after "Use here" saved. Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.15 — A missing `auth_time` never counts as a recent authentication.** Sign in again refuses it; an ordinary session without it never passes step-up. [Spec](docs/development/live-mvp/p20-trust.md#p2015--a-missing-auth_time-never-counts-as-a-recent-authentication). Kritik yol.
-- [ ] **P20.16 — A withdrawn takeover keeps the first tab open.** A save that ends just before `withdrawn` arrives must not leave both tabs without the mail (`apps/client/src/platform/activeTab.ts:96`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.16 — A withdrawn takeover keeps the first tab open.** A save that ends just before `withdrawn` arrives must not leave both tabs without the mail (`apps/client/src/platform/activeTab.ts:96`). Kaynak: P20 faz review. Kritik yol.
 - [ ] **P20.17 — A late retry still learns that the user ended the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2017--a-late-retry-still-learns-that-the-user-ended-the-session). Kritik yol.
 - [ ] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked). Kritik yol.
 - [ ] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited). Kritik yol.

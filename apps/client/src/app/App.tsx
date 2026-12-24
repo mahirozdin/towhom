@@ -487,6 +487,10 @@ export function App({
         await leave();
         return true;
       },
+      onWithdrawn: () => {
+        // The other tab gave up just as the save ended: the mail opens here again, the text is in its draft.
+        if (live) void begin();
+      },
       onLost: () => {
         active = false;
         void leave();

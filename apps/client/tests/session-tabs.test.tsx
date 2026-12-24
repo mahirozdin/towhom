@@ -4,7 +4,8 @@
 // tab holds a Web Lock for its life and is the only one that reads the session record, refreshes and opens the store; a
 // second tab says so and offers "Use here"; the first then saves the open composer, closes the store and lets go; one
 // that does not answer within 3 s loses the lock; one that cannot save what is being written keeps the session, and the
-// asking tab says so, also when the save is only slow (P20 review r1, r2); a mailbox-connect redirect never takes over; without Web Locks the
+// asking tab says so, also when the save is only slow (P20 review r1, r2); when the asking tab gives up just as that save
+// ends, one of the two tabs still has the mail (P20.16); a mailbox-connect redirect never takes over; without Web Locks the
 // app runs as a single window.
 import { act } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -172,6 +173,72 @@ describe('one active tab (P20.03b)', () => {
     await past(1000);
     expect(b.has(SIGNED_IN)).toBe(true);
     expect((await b.client.call('listDrafts'))[0]?.body).toContain('Ağır ağır kaydedilen metin');
+  });
+
+  /** The first tab's save ends while the second one's `withdrawn` is on its way: the first closes for nobody. */
+  const crossed = async (whileClosing: boolean) => {
+    const a = await open();
+    const b = await open();
+    await a.click('New message');
+    await a.type('#composer-body', 'Tam o anda kaydedilen metin');
+    const real = a.client.call.bind(a.client) as (...x: unknown[]) => Promise<unknown>;
+    let save = (): void => undefined;
+    const spy = vi.spyOn(a.client, 'call').mockImplementation(((method: string, ...args: unknown[]) => (method === 'saveDraft'
+      ? new Promise((resolve) => { save = () => resolve(real(method, ...args)); }) : real(method, ...args))) as never);
+    let close = (): void => undefined;
+    if (whileClosing) {
+      const realClose = a.client.close.bind(a.client);
+      vi.spyOn(a.client, 'close').mockImplementationOnce(() => new Promise((resolve) => { close = () => resolve(realClose()); }));
+    }
+    await b.click('Use here');
+    await past(5000);
+    device.channels.hold();
+    await past(6000);
+    expect(b.has('[data-start="unsaved"]')).toBe(true);
+    spy.mockRestore();
+    await act(async () => save());
+    await past(200);
+    expect(a.log).toContain('close');
+    expect(device.locks.holding).toBe(whileClosing);
+    return { a, b, close: () => act(async () => close()) };
+  };
+
+  it.each([
+    ['after the first tab let go', false],
+    ['while the first tab closes its store', true],
+  ])('a takeover withdrawn just as the save ends leaves the mail open in the first tab (%s)', async (_name, whileClosing) => {
+    const { a, b, close } = await crossed(whileClosing);
+    device.channels.flow();
+    await past(200);
+    await close();
+    await past(1000);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.text()).toContain(SUBJECT);
+    expect((await a.client.call('listDrafts'))[0]?.body).toContain('Tam o anda kaydedilen metin');
+    expect(b.has('[data-start="unsaved"]')).toBe(true);
+    expect(b.log).toEqual([]);
+    // It is the active tab again: the other one can still ask for the mail.
+    await b.click('Use here');
+    await past(1000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect((await b.client.call('listDrafts'))[0]?.body).toContain('Tam o anda kaydedilen metin');
+  });
+
+  it.each([
+    ['after the first tab let go', false],
+    ['while the first tab closes its store', true],
+  ])('a second "Use here" right after the withdrawn one gets the mail, and only that tab (%s)', async (_name, whileClosing) => {
+    const { a, b, close } = await crossed(whileClosing);
+    await b.click('Use here');
+    device.channels.flow();
+    await past(200);
+    await close();
+    await past(2000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    expect(b.text()).toContain(SUBJECT);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect(a.has(SIGNED_IN)).toBe(false);
   });
 
   it('a first tab that saved the text but cannot close its store loses the lock after 10 s', async () => {

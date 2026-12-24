@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P20.08
+> Last updated: 2026-12-24 — P20.16
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -252,7 +252,8 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   being typed is left out) and, since they stay writable meanwhile, saves again until no change is unsaved; it closes them
   in the same turn, before it waits for anything else (P20-R2-1). It then closes the store and its OPFS files (`releasablePool`), then lets go. When a composer could not be saved it answers `kept` and
   goes on, and the asking tab says so instead of taking the lock; the same when saving takes longer than 10 s (the asking
-  tab withdraws, and the holder goes on). Once everything is saved the holder says `closing`. Without any answer in 3 s,
+  tab withdraws, and the holder goes on; when the save ended just before that message arrived, the holder has closed for
+  nobody and opens the mail again, with the text in its draft, unless another tab holds the lock by then, P20.16). Once everything is saved the holder says `closing`. Without any answer in 3 s,
   or 10 s after `closing`, the lock is taken (`steal`) [PROPOSED times]. A mailbox-connect redirect never takes over: it hands its
   URL to the active tab. Tests: `apps/client/tests/session-tabs.test.tsx`, `session-tabs-late-typing.test.tsx`,
   `apps/client/e2e/session.spec.ts`.

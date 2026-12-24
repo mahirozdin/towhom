@@ -151,9 +151,22 @@ export class FakeLocks {
 /** BroadcastChannels of one origin; a muted one neither hears nor answers (a hung tab). */
 export class FakeChannels {
   private readonly all = new Set<{ fn: ((e: { data: unknown }) => void) | null; muted: boolean }>();
+  /** Messages on their way, in order; null = they arrive at once. */
+  private held: (() => void)[] | null = null;
+
+  /** From now on messages stay on their way until `flow`. */
+  hold(): void {
+    this.held ??= [];
+  }
+  flow(): void {
+    const held = this.held ?? [];
+    this.held = null;
+    for (const send of held) send();
+  }
 
   factory() {
     const all = this.all;
+    const send = (deliver: () => void) => (this.held ? void this.held.push(deliver) : deliver());
     const opened: { muted: boolean }[] = [];
     class Channel {
       private readonly me = { fn: null as ((e: { data: unknown }) => void) | null, muted: false };
@@ -166,7 +179,9 @@ export class FakeChannels {
       }
       postMessage(data: unknown) {
         if (this.me.muted) return;
-        for (const c of all) if (c !== this.me && !c.muted) void Promise.resolve().then(() => c.fn?.({ data }));
+        send(() => {
+          for (const c of all) if (c !== this.me && !c.muted) void Promise.resolve().then(() => c.fn?.({ data }));
+        });
       }
       close() {
         all.delete(this.me);
