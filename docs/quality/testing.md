@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-23 — P17.29, P17.28
+> Last updated: 2026-12-24 — P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -185,7 +185,10 @@ and their records: [load and chaos](../benchmarks/load-and-chaos.md).
 
 ## Client tests (one suite, run on every surface)
 
-- Component and integration tests.
+- Component and integration tests. A component test that hands a capability prop over itself does not prove that the
+  app has it. That proof is `apps/client/tests/app-workspace-capabilities.test.tsx` (P21.01): one probe per capability on
+  the signed-in `<App/>`, checked by the request that leaves the client. Tests over the real app share
+  `apps/client/tests/app-support.tsx` (sign-in, fake backend with a route table and a request log, `mailbox()`).
 - Playwright end-to-end on Chromium, WebKit and Firefox.
 - The same end-to-end scenarios driven against the Electron build and the Capacitor builds on emulators and
   real devices.

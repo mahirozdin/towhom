@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.17–P20.20 (review), P20.21–P20.23 (faz review) |
-| P21 | NOT_STARTED | Live MVP: wiring | P21.01 |
+| P21 | IN_PROGRESS | Live MVP: wiring | P21.02 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -688,14 +688,14 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 ## P21 — Wiring: what is built works in the shipped app
 
 - **ID:** P21
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P20
 - **Amaç:** Every built capability works in the real app, and a gate test keeps it so.
 - **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0030](docs/adr/0030-start-view-without-decision-model.md), [ADR-0034](docs/adr/0034-client-caches-sanitized-html.md)
 
 ### Alt işler
 Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wiring.md).
-- [ ] **P21.01 — Gate test over the real App.** A registry test fails when a capability is not wired in the real app. [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
+- [x] **P21.01 — Gate test over the real App.** A registry test fails when a capability is not wired in the real app. [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
 - [ ] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** Parts a, b, c: archive, delete, move, star, read, bulk, undo; sync health. [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures). Kritik yol.
 - [ ] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** Parts a, b, c: a server-only hit opens; Spam and Trash are left out by default. [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens). Kritik yol.
 - [ ] ⛓P21.01 **P21.04 — Attachments and remote images.** Save and preview work; images load only on a click, through the backend. [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images). Kritik yol.
