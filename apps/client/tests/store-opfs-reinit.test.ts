@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installOpfsPool } from '../src/store/opfsPool';
+import { type OpfsPool, installOpfsPool, releasablePool } from '../src/store/opfsPool';
 
 type Sqlite3 = Awaited<ReturnType<typeof sqlite3InitModule>>;
 const dist = join(dirname(createRequire(import.meta.url).resolve('@sqlite.org/sqlite-wasm/package.json')), 'dist');
@@ -65,5 +65,34 @@ describe('OPFS pool install retry (P8.37)', () => {
     const install = vi.spyOn(s, 'installOpfsSAHPoolVfs');
     await expect(installOpfsPool(s)).rejects.toThrow(/Missing required OPFS APIs/);
     expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: 'towhom-local', preserveOnInitFailure: true }));
+  });
+});
+
+describe('the pool is let go when the store closes (P20.03)', () => {
+  it('release pauses it once, the next use takes the files back, a failed return is tried again', async () => {
+    const log: string[] = [];
+    let paused = false;
+    let busy = false;
+    const p = {
+      isPaused: () => paused,
+      pauseVfs: () => void (log.push('pause'), (paused = true)),
+      unpauseVfs: async () => {
+        log.push('unpause');
+        if (busy) throw new Error('another tab holds the files');
+        paused = false;
+      },
+    } as unknown as OpfsPool;
+    const pool = releasablePool(async () => p);
+    await pool.release(); // never used (an in-memory session): nothing to let go
+    expect(log).toEqual([]);
+    expect(await pool.get()).toBe(p);
+    await pool.release();
+    await pool.release();
+    expect(log).toEqual(['pause']);
+    busy = true;
+    await expect(pool.get()).rejects.toThrow('another tab');
+    busy = false;
+    expect(await pool.get()).toBe(p);
+    expect(log).toEqual(['pause', 'unpause', 'unpause']);
   });
 });

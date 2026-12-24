@@ -1,6 +1,6 @@
 # Start-up and desktop memory benches
 
-> Last updated: 2026-12-23 — P17.35, P17.26, P17.24 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-24 — P20.03, P17.35, P17.26, P17.24 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P17.12, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the web cold-load, web/desktop warm-start and Electron memory benches, their setup, their regression gate and baseline, and the numbers measured on the development host
 
 **Question:** how long does the web app take from a cold first load to being usable, how long does the web app or the
@@ -34,8 +34,8 @@ hold idle and with a thread and the composer open — and does a change make any
   the store key stay: a bench that waited longer for its turn opened an empty store, and the inbox mark never came. The wait
   causes it, not the load (a loaded host only waits longer). The context is therefore a persistent one on a new directory per
   run, and a store that is not on disk after seeding fails the run at once (`warmProfileGap`). Firefox stays in its own context.
-- **Why a harness for the warm start.** The shipped app keeps its session tokens in memory only
-  ([`productSession.ts`](../../apps/client/src/session/productSession.ts)), so a restart of the shipped app ends at the sign-in screen, never at a cached inbox; the harness is the
+- **Why a harness for the warm start.** The shipped app starts at a cached inbox only from the session record a real sign-in left
+  (P20.03, [`sessionRecord.ts`](../../apps/client/src/session/sessionRecord.ts)), and the bench has no backend to sign in to; the harness is the
   signed-in start over the same store, worker and workspace. The cold load measures the shipped `index.html` itself.
 
 | Metric | Surfaces | What is timed | Samples | [TARGET] p95 |

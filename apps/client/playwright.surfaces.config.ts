@@ -5,12 +5,13 @@
 // matrix (P12.09), and the UX-01/02/03 inbox, provider-folder/pane-layout and reader scenarios (P11.18) in Chromium,
 // Firefox and WebKit (e2e/{actions,search,explorer,health,journeys,inbox,workspace,reader}.spec.ts) and in the Electron
 // shell (e2e/{…}-electron.spec.ts). The workspace's visual baselines stay Chromium-only (playwright.config.ts).
-// infra/smoke/run.sh starts the Vite server and passes SMOKE_WEB_URL; nothing here starts servers. Browsers: e2e/browsers.ts.
+// The persisted session (P20.03: reload, one active tab) runs in the three engines (session.spec.ts); the Electron
+// restart is in offline.spec.ts. infra/smoke/run.sh starts the Vite server and passes SMOKE_WEB_URL; nothing here starts servers. Browsers: e2e/browsers.ts.
 import { defineConfig } from '@playwright/test';
 import { chromePath, webkitExecutable } from './e2e/browsers';
 
 const webkitPath = webkitExecutable();
-const BROWSER_SPECS = /(actions|search|explorer|health|journeys|inbox|workspace|reader)\.spec\.ts$/;
+const BROWSER_SPECS = /(actions|search|explorer|health|journeys|inbox|workspace|reader|session)\.spec\.ts$/;
 const ELECTRON_SPECS = /(actions|search|explorer|health|journeys|inbox|workspace|reader)-electron\.spec\.ts$/;
 
 export default defineConfig({

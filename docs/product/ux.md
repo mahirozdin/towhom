@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.02
+> Last updated: 2026-12-24 — P20.03
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -154,6 +154,15 @@ session that expired or was left at the lock screen the sign-in screen says that
 remote sign-out that the session's data was removed. While data of an earlier session is on the device it offers "Remove
 data from this device", confirmed first. In code: `features/signin/SignOutQuestion.tsx`, `features/signin/SignInScreen.tsx`
 (`LeftBehindData`); locked by `apps/client/tests/app-mail-runtimes.test.tsx` and `app-settings.test.tsx`.
+
+**Staying signed in, tabs, public computer (P20.03):** after a reload or restart the mail is there without a sign-in, also
+offline; until the app knows, it shows "Opening ToWhom…", never the sign-in form. With an app lock it opens on the lock
+screen and the tries already used stay used. A cancelled or failed sign-in leaves the session as it was and shows its
+reason, dismissible. When the device's key storage fails, "Try again" and "Sign in instead" are offered. A second tab says
+"ToWhom is open in another tab" and offers "Use here"; the first tab keeps the text being written as a draft and shows the
+same screen. A public computer keeps nothing, so a reload ends at the sign-in form; the choice says that otherwise the user
+stays signed in and that a copied browser profile is not protected. In code: `features/signin/StartScreen.tsx`; locked by
+`apps/client/tests/session-record.test.tsx` and `session-tabs.test.tsx`.
 
 **UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
 area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and

@@ -59,6 +59,8 @@ export const DEFAULT_IDLE_MINUTES: IdleMinutes = 5;
 export const PBKDF2_ITERATIONS = 600_000;
 
 const LOCK_KEY_PREFIX = 'towhom.appLock.';
+/** Beside the record: wrong codes since the last right one (P20.03), so a reload never gives new tries. */
+const WRONG_KEY_PREFIX = 'towhom.appLockWrong.';
 
 /** What this device keeps for the app lock of one server: a salted hash, never the passcode. */
 export interface AppLockRecord {
@@ -102,6 +104,7 @@ export function passcodeProblem(passcode: string, repeat: string): PasscodeProbl
 /** The app lock settings of one server on this device (`instanceId` keeps servers apart, ADR-0002). */
 export class AppLockStore {
   private readonly key: string;
+  private readonly wrongKey: string;
 
   constructor(
     private readonly storage: KeyValueStorage | undefined,
@@ -109,6 +112,7 @@ export class AppLockStore {
     private readonly iterations: number = PBKDF2_ITERATIONS,
   ) {
     this.key = LOCK_KEY_PREFIX + instanceId;
+    this.wrongKey = WRONG_KEY_PREFIX + instanceId;
   }
 
   /** The stored record; anything unreadable counts as no lock. */
@@ -144,6 +148,7 @@ export class AppLockStore {
     } catch {
       return false;
     }
+    this.clearWrong();
     return this.storage !== undefined;
   }
 
@@ -163,6 +168,36 @@ export class AppLockStore {
       this.storage?.removeItem(this.key);
     } catch {
       // Blocked storage held nothing to remove.
+    }
+    this.clearWrong();
+  }
+
+  /** Wrong codes since the last right one, a sign-in or a change of the lock. */
+  wrongCodes(): number {
+    try {
+      const n = Number(this.storage?.getItem(this.wrongKey) ?? 0);
+      return Number.isInteger(n) && n > 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Uses up one try and returns how many are used; counted before the check, so closing the page saves none. */
+  countWrong(): number {
+    const n = this.wrongCodes() + 1;
+    try {
+      this.storage?.setItem(this.wrongKey, String(n));
+    } catch {
+      // Blocked storage: the lock screen counts in memory.
+    }
+    return n;
+  }
+
+  clearWrong(): void {
+    try {
+      this.storage?.removeItem(this.wrongKey);
+    } catch {
+      // Blocked storage held no count.
     }
   }
 

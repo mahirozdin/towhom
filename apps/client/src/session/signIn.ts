@@ -229,10 +229,13 @@ export async function completeSignIn(
   }
 }
 
-/** What survives an attempt: the refresh token and the key every attempt to rotate it carries (P20.03 stores both). */
+/** What survives an attempt, and a reload (the sealed session record, P20.03): never the access token. */
 export interface RefreshCredentials {
   readonly refreshToken: string;
+  /** The key every attempt to rotate this token carries. */
   readonly idempotencyKey: string;
+  /** Expiry of the refresh token by this device's clock (ms); the backend decides, the client never ends a session on it. */
+  readonly refreshExpiresAt: number;
 }
 
 export interface SessionTokensOptions {
@@ -241,7 +244,15 @@ export interface SessionTokensOptions {
   newKey?: () => string;
   /** Jitter of the pauses, 0..1. */
   random?: () => number;
+  /**
+   * Stores the credentials before they are used (P20.03): the first pair when the session starts, each rotated one
+   * before its tokens are handed out. A failure never stops the session: it goes on in memory.
+   */
+  persist?: (credentials: RefreshCredentials) => Promise<void>;
 }
+
+/** A write to the device's storage that hangs holds a refresh back no longer than this. */
+const PERSIST_TIMEOUT_MS = 3000;
 
 /**
  * Why a session ended (P20.02, ADR-0029); it decides what happens to the local store (`wipesStore`):
@@ -291,13 +302,16 @@ export class SessionTokens {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** An `online` event came while an attempt was on the wire: if it fails, the next one does not wait. */
   private cameOnline = false;
+  /** The write of the current credentials; settles always. Undefined when nothing is stored. */
+  private stored: Promise<void> | undefined;
+  private readonly persist: SessionTokensOptions['persist'];
   private readonly newKey: () => string;
   private readonly random: () => number;
   private readonly connectivity: ConnectivityEvents | undefined;
 
   constructor(
     private readonly endpoint: TokenEndpoint,
-    initial: TokenResponse,
+    initial: TokenResponse | RefreshCredentials,
     private readonly now: () => number = () => Date.now(),
     private readonly onSignedOut: (end: SessionEnd) => void = () => {},
     options: SessionTokensOptions = {},
@@ -305,14 +319,37 @@ export class SessionTokens {
     this.newKey = options.newKey ?? (() => crypto.randomUUID());
     this.random = options.random ?? Math.random;
     this.connectivity = options.connectivity;
-    this.apply(initial);
+    this.persist = options.persist;
+    if ('refreshToken' in initial) {
+      this.refreshCredentials = initial; // restored: no access token yet, the first use refreshes
+    } else {
+      const credentials = this.credentialsOf(initial);
+      this.stored = this.store(credentials);
+      this.apply(initial, credentials);
+    }
     // Registered before any mail runtime's listener, so a run started by the same event finds the pause lifted.
     this.connectivity?.addEventListener('online', this.onOnline);
   }
 
-  private apply(t: TokenResponse): void {
+  private credentialsOf(t: TokenResponse): RefreshCredentials {
+    return { refreshToken: t.refresh_token, idempotencyKey: this.newKey(), refreshExpiresAt: this.now() + t.refresh_expires_in * 1000 };
+  }
+
+  private store(credentials: RefreshCredentials): Promise<void> | undefined {
+    if (!this.persist) return undefined;
+    const write = this.persist(credentials).catch(() => undefined);
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, PERSIST_TIMEOUT_MS);
+      void write.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  private apply(t: TokenResponse, credentials: RefreshCredentials): void {
     this.access = t.access_token;
-    this.refreshCredentials = { refreshToken: t.refresh_token, idempotencyKey: this.newKey() };
+    this.refreshCredentials = credentials;
     this.accessExpiresAt = this.now() + t.expires_in * 1000;
     this.failures = 0;
     this.retryAt = 0;
@@ -358,12 +395,22 @@ export class SessionTokens {
     this.clearRetry();
     this.cameOnline = false;
     const epoch = this.epoch;
-    const flight: Promise<string | undefined> = this.request(presented)
+    // P20.03: the key is in the record before the request leaves, and the new token before it is used.
+    const sent = this.stored
+      ? this.stored.then(() => (epoch === this.epoch ? this.request(presented) : Promise.reject(new Error('the session ended'))))
+      : this.request(presented);
+    const flight: Promise<string | undefined> = sent
       .then(
-        (t) => {
+        async (t) => {
           // Signed out while the refresh was on the wire: the answer is dropped, never resurrecting the session.
           if (epoch !== this.epoch) return undefined;
-          this.apply(t);
+          const next = this.credentialsOf(t);
+          this.stored = this.store(next);
+          if (this.stored) {
+            await this.stored;
+            if (epoch !== this.epoch) return undefined;
+          }
+          this.apply(t, next);
           return this.access;
         },
         (e: unknown) => {
@@ -428,15 +475,23 @@ export class SessionTokens {
   };
 
   signOut(end: SessionEnd = 'user'): void {
+    const was = this.signedIn;
+    this.suspend();
+    if (was) this.onSignedOut(end);
+  }
+
+  /**
+   * Stops using the session here without ending it (P20.03: the page goes away, another tab takes over): no request,
+   * no retry, no token from now on, and nobody is told. The stored credentials continue it elsewhere.
+   */
+  suspend(): void {
     this.epoch++;
     this.inflight = undefined;
     this.clearRetry();
     this.connectivity?.removeEventListener('online', this.onOnline);
-    const was = this.signedIn;
     this.access = undefined;
     this.refreshCredentials = undefined;
     this.accessExpiresAt = 0;
     this.abort?.abort();
-    if (was) this.onSignedOut(end);
   }
 }

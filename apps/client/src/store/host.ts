@@ -51,6 +51,8 @@ export interface HostDeps {
   /** Key store for persistent profiles; ephemeral profiles always get a fresh memory store. */
   keyStore: KeyStore;
   memoryKeyStore(): KeyStore;
+  /** Lets go of the device's database files after a `close` (P20.03: another tab may open them); reopened on demand. */
+  release?(): Promise<void>;
 }
 
 /** A profile database file name (`profileDbFile`): the profile key, or null for any other file of the pool. */
@@ -126,6 +128,7 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
       }
       case 'close':
         await closeCurrent();
+        await deps.release?.();
         return null;
       case 'wipeProfiles': {
         // P8.36: crypto-erase and delete every persistent profile database not in `keep`, opened by nothing but its

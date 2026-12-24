@@ -4,6 +4,7 @@
 // detected once from the injected scope (globalThis by default), so tests run the same code with fakes. The service
 // worker script itself (versioned offline assets) is registered by URL; this module only wraps the browser APIs.
 import { IndexedDbKeyStore, MemoryKeyStore, type KeyStore } from '../store/keyStore';
+import { ActiveTab, type ChannelLike, type LocksLike } from './activeTab';
 import type {
   DevicePlatform,
   OpenFileOptions,
@@ -48,6 +49,7 @@ export interface WebScope {
       persisted?(): Promise<boolean>;
       estimate?(): Promise<{ quota?: number; usage?: number }>;
     } | undefined;
+    locks?: LocksLike | undefined;
   } | undefined;
   PushManager?: unknown;
   Notification?: {
@@ -64,6 +66,7 @@ export interface WebScope {
   location?: { origin: string; assign(url: string): void; pathname?: string; href?: string } | undefined;
   history?: { replaceState(data: unknown, unused: string, url?: string): void } | undefined;
   open?(url: string, target: string, features: string): unknown;
+  BroadcastChannel?: (new (name: string) => ChannelLike) | undefined;
 }
 
 /** Path of the web sign-in redirect URI (registered exactly on the backend). */
@@ -106,6 +109,9 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
     }
   }
 
+  const { locks } = nav;
+  const Channel = scope.BroadcastChannel;
+
   const pushManager = async (): Promise<PushManagerLike | null> => {
     if (!capabilities.webPush) return null;
     const reg = await nav.serviceWorker?.getRegistration();
@@ -116,6 +122,10 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
 
   return {
     capabilities,
+
+    activeTab: typeof locks?.request === 'function'
+      ? (handlers) => new ActiveTab(locks, Channel ? (name) => new Channel(name) : null, handlers)
+      : null,
 
     async registerServiceWorker(url) {
       if (!capabilities.serviceWorker || !nav.serviceWorker) return 'unsupported';

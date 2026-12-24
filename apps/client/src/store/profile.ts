@@ -56,3 +56,16 @@ export async function serverStamp(instanceId: string): Promise<string> {
   for (let i = 0; i < 16; i++) hex += (d[i] ?? 0).toString(16).padStart(2, '0');
   return `s-${hex}`;
 }
+
+/**
+ * Key store name of a server's product session key (P20.03, ADR-0029), so the session key and the mail profile's key
+ * are replaced independently. Same form as a profile key: the Electron vault accepts nothing else.
+ */
+export async function sessionKeyName(instanceId: string): Promise<string> {
+  if (typeof instanceId !== 'string' || instanceId.trim() === '') throw new InvalidProfileError('instanceId');
+  const text = `session|${instanceId.length}:${instanceId}`;
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  let hex = '';
+  for (let i = 0; i < 16; i++) hex += (d[i] ?? 0).toString(16).padStart(2, '0');
+  return `p-${hex}`;
+}

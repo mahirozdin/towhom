@@ -98,7 +98,7 @@ export function SignInView({
                 />{' '}
                 {t('signin.public.label')}
               </label>
-              <span id="signin-public-hint"> {t('signin.public.hint')}</span>
+              <span id="signin-public-hint"> {t('signin.public.hint')} {t('signin.public.stay')}</span>
             </p>
           )}
           {onSetupCodeChange && !state.server.official && (

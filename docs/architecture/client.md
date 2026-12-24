@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P20.02
+> Last updated: 2026-12-24 — P20.03
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -89,7 +89,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
   page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
-  redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry.
+  redeemed with the verifier; `SessionTokens` keeps the access token in memory and refreshes single-flight 30 s before expiry (the refresh token is also stored sealed, P20.03 below).
   Only a definite refusal (400, 401) ends the session: `onSignedOut(end)` says why (`SessionEnd`, P20.02); after any other failure (no answer within 15 s, 403, 429, 5xx, a
   malformed answer) session, tokens and store stay and the refresh is retried with the same token and
   `Idempotency-Key` after 1 s doubling to 60 s [PROPOSED] with jitter, never before `Retry-After`, at once on `online`
@@ -229,6 +229,27 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   runs and restarts). `src/features/mail/syncHealth.ts` (`buildSyncHealth`: level, stalest last sync, waiting /
   retrying / confirming / queued sends, rolled-back actions, per-mailbox issue from `connection_state`) and
   `SyncHealth.tsx` (`SyncHealthPanel`; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
+- **Session record and start (P20.03, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):**
+  `src/session/sessionRecord.ts` keeps one row per backend instance in the IndexedDB database `towhom-session`, sealed
+  with AES-GCM and bound to the instance: refresh token, its expiry, the pending `Idempotency-Key`, the server identity and
+  the organization ID; never the access token. Its key has its own name in the surface's `KeyStore` (`sessionKeyName`), so
+  it is replaced independently of the mail profile's. No record and no key exist for a "public computer" sign-in or
+  without `secureKeyStorage`. `SessionTokens` writes key and token before it uses them; a write that fails or takes over
+  3 s leaves the session in memory. The start in `App.tsx`: become the active tab → redeem a sign-in callback, if any →
+  else read the record of the configured server only → else the sign-in form; `StartScreen` is neutral until then. A
+  restored session opens its organization's store and runs the cached accounts without the network
+  (`startMailRuntimes({ organizationId })`); handshake, refresh and `GET /v1/me` follow, and another organization in the
+  answer closes that profile and opens the named one. An unreadable record or a lost key ends at the sign-in form and
+  leaves the mail store alone; a key store that fails offers "Try again". A failed callback leaves the session and shows
+  the error as a notice. A restored session starts behind the app lock when one is set. Tests:
+  `apps/client/tests/session-record.test.tsx`, `apps/client/e2e/session.spec.ts`, `apps/client/e2e/offline.spec.ts`.
+- **One active tab (P20.03):** `src/platform/activeTab.ts` (`PlatformAdapter.activeTab`, null without Web Locks: a
+  single window) holds one exclusive Web Lock per origin for the life of the page; only its holder reads the record,
+  refreshes and opens the store. A new tab waits 500 ms for it (a reload), then shows "Use here", which asks the holder over
+  a `BroadcastChannel`. The holder saves the open composers as local drafts (`src/composer/openDrafts.ts`; an address still
+  being typed is left out), closes the store and its OPFS files (`releasablePool`), then lets go. Without an answer in 3 s,
+  or 10 s after one, the lock is taken (`steal`) [PROPOSED times]. A mailbox-connect redirect never takes over: it hands its
+  URL to the active tab. Tests: `apps/client/tests/session-tabs.test.tsx`, `apps/client/e2e/session.spec.ts`.
 - **What a session's end does to the local store (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md);
   `wipesStore` in `src/session/signIn.ts`, applied by `App.tsx`):** `user` (Sign out, server switch, this device in the
   device list), `revoked` (`401 session_revoked`) and `account_deleted` wipe it; `expired`, `lockout` (app lock screen)
@@ -236,10 +257,12 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   drafts and queue. Before a `user` end `unsentWork` (`src/app/mailRuntimes.ts`) counts drafts, queued sends and actions
   the backend has not accepted; any, or a count that fails or takes over 3 s, opens `SignOutQuestion`. The rule that a
   sign-out with an unknown organization wipes every profile of the server does not apply to `revoked`. `wipeDevice` is the
-  sign-in screen's "Remove data from this device". Tests: `apps/client/tests/app-mail-runtimes.test.tsx`.
+  sign-in screen's "Remove data from this device". The session record is
+  deleted at every end except `replaced`, where the new session writes its own (P20.03). Tests:
+  `apps/client/tests/app-mail-runtimes.test.tsx`.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 - **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys; the OPFS pool is installed on the first persistent open only, so this mode also opens where OPFS sync access handles are unavailable (Playwright WebKit on Linux; P11.06). A failed install (another same-origin tab holds the pool) is retried on the next persistent open: the Worker forgets the rejection (`lazy.ts`, P8 review r1) and `store/opfsPool.ts` passes SQLite's `forceReinitIfPreviouslyFailed` so the library does not return its cached rejection either, plus `preserveOnInitFailure` so the failed attempt never deletes the pool the other tab uses (P8.37; test `apps/client/tests/store-opfs-reinit.test.ts`). Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
-- **Device security (P12.07):** `apps/client/src/features/security/` — the signed-in view lists the member's devices (`GET /v1/sessions`) with a sign-out per device (`DELETE /v1/sessions/{id}`; this device's = `current`, also called by the app's sign-out before the in-memory tokens are dropped). The optional app lock keeps only a salted PBKDF2-SHA-256 hash (600 000 iterations) per server in `localStorage`, never the passcode; after the chosen idle time (1/5/15/60 min, default 5) `AppLockGate` unmounts the signed-in content behind a passcode screen, and five wrong passcodes, or its sign-out, end the session and keep the local store (P20.02). It guards an unattended open app and is not encryption. "Public computer" is a sign-in screen choice carried through the redirect in session storage: the sign-in uses a one-off device ID that is never stored, no app lock is offered, and the session's store opens only through `openSessionStore(client, profile, { publicComputer })` (`src/store/client.ts`): in memory with memory keys for a public computer. The app shell starts and opens the store in P12.13 ([ADR-0022](../adr/0022-public-computer-store-open-with-app-shell-store.md)); the server address setting itself is still remembered.
+- **Device security (P12.07):** `apps/client/src/features/security/` — the signed-in view lists the member's devices (`GET /v1/sessions`) with a sign-out per device (`DELETE /v1/sessions/{id}`; this device's = `current`, also called by the app's sign-out before the tokens are dropped). The optional app lock keeps only a salted PBKDF2-SHA-256 hash (600 000 iterations) per server in `localStorage`, never the passcode; after the chosen idle time (1/5/15/60 min, default 5) `AppLockGate` unmounts the signed-in content behind a passcode screen, and five wrong passcodes, or its sign-out, end the session and keep the local store (P20.02); the wrong tries are counted in `localStorage` before each check, so a reload gives no new ones, and the right passcode, a change of the lock or a new sign-in clears them (P20.03). It guards an unattended open app and is not encryption. "Public computer" is a sign-in screen choice carried through the redirect in session storage: the sign-in uses a one-off device ID that is never stored, no app lock is offered, and the session's store opens only through `openSessionStore(client, profile, { publicComputer })` (`src/store/client.ts`): in memory with memory keys for a public computer. The app shell starts and opens the store in P12.13 ([ADR-0022](../adr/0022-public-computer-store-open-with-app-shell-store.md)); the server address setting itself is still remembered.
 - **Approval queue (P14.03, UX-16):** `apps/client/src/features/approvals/` — the signed-in view lists the agent requests (`GET /v1/approvals`) with their state; "Review" loads the exact preview (`GET /v1/approvals/{id}`: from, to, cc, subject and the plain-text body shown as text — never rendered, no image or link) and "Approve" sends the payload hash of that preview (`POST /v1/approvals/{id}/decide`); a draft that changed after the request (409) cannot be approved, only denied. Nothing is stored on the device.
 
 <sub>Blueprint §6.4</sub>

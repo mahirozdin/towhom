@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { App } from '../src/app/App';
+import { createWebAdapter } from '../src/platform/web';
 
 const clientRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -28,7 +29,12 @@ describe('client workspace (P4.02)', () => {
   });
 
   it('renders the application root', () => {
-    // P6.07: the root mounts the app shell inside #app-root (sign-in until a session exists).
-    expect(renderToStaticMarkup(<App />)).toMatch(/^<main id="app-root" data-backend="checking"><section class="signin"[^]*<\/main>$/);
+    // P6.07: the root mounts the app shell inside #app-root (sign-in until a session exists). P20.03: on a surface that
+    // can hold a session or another tab, the first render is neutral, because neither has been looked for yet.
+    expect(renderToStaticMarkup(<App adapter={createWebAdapter({})} />))
+      .toMatch(/^<main id="app-root" data-backend="checking"><section class="signin"[^]*<\/main>$/);
+    const locks = { request: async () => undefined };
+    expect(renderToStaticMarkup(<App adapter={createWebAdapter({ navigator: { locks } })} />))
+      .toMatch(/^<main id="app-root" data-backend="checking"><p role="status" data-start="starting">[^<]+<\/p><\/main>$/);
   });
 });

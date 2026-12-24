@@ -28,6 +28,9 @@
 // profile of another server still holding a draft, a queued send or an outbox action is kept (P8 review r1: that work
 // exists only here). P8.38: every profile is stamped with its server, so an unrecorded profile stamped with this
 // server is wiped even with such work; one from before the stamp cannot be tied to a server and is wiped too (KR45).
+// P20.03 (ADR-0029): a restored session names its organization itself (`organizationId`): its store opens and the stored
+// accounts run without waiting for the network; `GET /v1/me` confirms it in the background, and when the server names
+// another organization that profile is closed (kept) and the other one opened.
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
@@ -67,6 +70,13 @@ export interface MailRuntimesOptions {
   onChange?(): void;
   /** The device's record of persistent profiles (P8.35; the app: `localStorage`). Without it only an opened or known profile is wiped. */
   profiles?: KnownProfiles;
+  /** The organization the session record names (P20.03): opened at once, verified later. */
+  organizationId?: string;
+  /**
+   * The profile the mail views may use: called once its store is open and its accounts run, and with null when it is
+   * closed because the server named another organization.
+   */
+  onProfile?(organizationId: string | null): void;
   /** The previous session's `closed` on the same store: this one opens the store only after it settled. */
   after?: Promise<unknown>;
 }
@@ -75,7 +85,7 @@ export interface MailRuntimes {
   /** Settles after the first pass that opened the store and started the runtimes found (or on `stop()`). */
   readonly ready: Promise<readonly MailRuntime[]>;
   readonly runtimes: readonly MailRuntime[];
-  /** The organization `GET /v1/me` named (the store's profile); null until the bootstrap learned it. */
+  /** The organization of the store's profile (`GET /v1/me`, or the session record's); null until it is known. */
   readonly organizationId: string | null;
   /** Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped). */
   readonly closed: Promise<void>;
@@ -138,6 +148,8 @@ export function wipeDevice(store: MailRuntimeStore, profiles: KnownProfiles): Pr
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
+/** Pauses between tries to open the store: the page before this one may hold its files a moment longer (P20.03). */
+const OPEN_RETRY_MS = [250, 500, 1000, 2000];
 
 /**
  * Opens the session's store and keeps one runtime per account running. The bootstrap (`GET /v1/me`, store open) and
@@ -149,9 +161,15 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const interval = o.intervalMs ?? DEFAULT_INTERVAL_MS;
   const runtimes: MailRuntime[] = [];
   const started = new Set<string>();
-  let organizationId: string | null = null;
+  let organizationId: string | null = o.organizationId ?? null;
+  /** The server named this organization in this session. */
+  let verified = false;
+  let announced: string | null = null;
   let stopped = false;
   let opened = false;
+  /** Ends the runtimes' access to the profile that is about to close: a run on the wire never writes into the next one. */
+  let detach: () => void = () => undefined;
+  let profileStore = o.store;
   let pass: Promise<boolean> | null = null;
   let again = false;
   let settle: (r: readonly MailRuntime[]) => void = () => undefined;
@@ -159,37 +177,42 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   let markClosed: () => void = () => undefined;
   const closed = new Promise<void>((res) => { markClosed = res; });
 
-  /** One bootstrap + scan; true when the store is open and every account found has its runtime. */
-  const once = async (): Promise<boolean> => {
-    await o.after?.catch(() => undefined);
-    if (stopped) return true;
-    if (organizationId === null) {
-      const me = await o.api.getMe();
-      if (stopped) return true;
-      organizationId = me.organization_id;
+  const openStore = async (org: string): Promise<void> => {
+    if (opened) return;
+    const profile = profileFor(o.server, org);
+    for (let i = 0; ; i++) {
+      try {
+        await openSessionStore(o.store, profile, { publicComputer: o.publicComputer });
+        break;
+      } catch (e) {
+        const pause = OPEN_RETRY_MS[i];
+        if (stopped || pause === undefined) throw e;
+        await new Promise((res) => { setTimeout(res, pause); });
+        if (stopped) throw e;
+      }
     }
-    if (!opened) {
-      const profile = profileFor(o.server, organizationId);
-      await openSessionStore(o.store, profile, { publicComputer: o.publicComputer });
-      opened = true;
-      if (!o.publicComputer) o.profiles?.remember(profile);
-    }
-    if (stopped) return true;
-    const listed = await o.api.listAccounts({ organizationId }).catch(() => null);
-    if (stopped) return true;
-    // Revision-guarded upsert: a summary older than what the change feed already stored changes nothing.
-    for (const a of listed?.accounts ?? []) await o.store.call('upsertAccount', a);
-    if (stopped) return true;
+    opened = true;
+    let live = true;
+    detach = () => { live = false; };
+    const call = o.store.call.bind(o.store) as (...args: unknown[]) => Promise<unknown>;
+    profileStore = {
+      call: (...args: unknown[]) => (live ? call(...args) : Promise.reject(new Error('this profile was closed'))),
+    } as unknown as MailRuntimeStore;
+    if (!o.publicComputer) o.profiles?.remember(profile);
+  };
+
+  /** Starts a runtime for every stored account that has none yet. */
+  const scan = async (org: string): Promise<void> => {
     const accounts = await o.store.call('listAccounts');
-    if (stopped) return true;
+    if (stopped) return;
     for (const { accountId } of accounts) {
       if (started.has(accountId)) continue;
       started.add(accountId);
       const rt = new MailRuntime({
         api: o.api,
-        store: o.store,
+        store: profileStore,
         accountId,
-        organizationId,
+        organizationId: org,
         intervalMs: interval,
         ...(o.connectivity ? { connectivity: o.connectivity } : {}),
         ...(o.timers ? { timers: o.timers } : {}),
@@ -198,6 +221,49 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       runtimes.push(rt);
       void rt.start();
     }
+    if (announced !== org) {
+      announced = org;
+      o.onProfile?.(org);
+    }
+  };
+
+  /** One bootstrap + scan; true when the store is open and every account found has its runtime. */
+  const once = async (): Promise<boolean> => {
+    await o.after?.catch(() => undefined);
+    if (stopped) return true;
+    if (organizationId !== null && !verified) {
+      // Restored session: the cached mail first, whatever the network does.
+      await openStore(organizationId);
+      if (stopped) return true;
+      await scan(organizationId);
+      settle(runtimes);
+    }
+    if (!verified) {
+      const me = await o.api.getMe();
+      if (stopped) return true;
+      if (organizationId !== null && organizationId !== me.organization_id) {
+        for (const rt of runtimes) rt.stop();
+        runtimes.length = 0;
+        started.clear();
+        announced = null;
+        o.onProfile?.(null);
+        detach();
+        await o.store.close();
+        opened = false;
+      }
+      organizationId = me.organization_id;
+      verified = true;
+    }
+    const org = organizationId as string;
+    if (stopped) return true;
+    await openStore(org);
+    if (stopped) return true;
+    const listed = await o.api.listAccounts({ organizationId: org }).catch(() => null);
+    if (stopped) return true;
+    // Revision-guarded upsert: a summary older than what the change feed already stored changes nothing.
+    for (const a of listed?.accounts ?? []) await o.store.call('upsertAccount', a);
+    if (stopped) return true;
+    await scan(org);
     return true;
   };
 
@@ -254,6 +320,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       settle(runtimes);
       const end = async (): Promise<void> => {
         await (pass ?? Promise.resolve(true));
+        detach();
         if (mode === 'signOut') {
           if (organizationId !== null) {
             const profile = profileFor(o.server, organizationId);

@@ -1,0 +1,171 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P20.03b: one active tab per origin (ADR-0029). Expected behaviour (docs/development/live-mvp/p20-trust.md): the first
+// tab holds a Web Lock for its life and is the only one that reads the session record, refreshes and opens the store; a
+// second tab says so and offers "Use here"; the first then saves the open composer, closes the store and lets go; one
+// that does not answer within 3 s loses the lock; a mailbox-connect redirect never takes over; without Web Locks the
+// app runs as a single window.
+import { act } from 'react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ServerIdentity } from '../src/session/handshake';
+import { ServerAddressStore, endpointFor, parseServerAddress } from '../src/session/serverAddress';
+import { beginSignIn } from '../src/session/signIn';
+import { Backend, Device, ORG, PAGE, SERVER, SUBJECT, loadChunks, settle, turns } from './session-support';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ELSEWHERE = '[data-start="elsewhere"]';
+const SIGNED_IN = '[data-session="signed-in"]';
+/** Moves the clock, letting the work it starts finish. */
+const past = async (ms: number) => {
+  for (let i = 0; i < 20; i++) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms / 20);
+      await turns(2);
+    });
+  }
+  await settle();
+};
+
+let device: Device;
+let backend: Backend;
+
+beforeAll(loadChunks);
+
+beforeEach(async () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));
+  device = new Device();
+  device.install();
+  backend = new Backend();
+  await device.seedMail();
+  await (await device.signIn(backend)).unmount();
+  backend.calls.length = 0;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await device.dispose();
+});
+
+const open = async (path = '/', locks = true) => {
+  const tab = await device.open(backend, { path, locks, settle: false });
+  await past(1000);
+  return tab;
+};
+
+describe('one active tab (P20.03b)', () => {
+  it('two tabs refresh once in total; the second offers "Use here" and reads nothing', async () => {
+    const a = await open();
+    const b = await open();
+    expect(a.text()).toContain(SUBJECT);
+    expect(b.has(ELSEWHERE)).toBe(true);
+    expect(b.has('section.signin')).toBe(false);
+    expect(b.text()).toContain('ToWhom is open in another tab');
+    expect(b.log).toEqual([]);
+    expect(backend.refreshes).toHaveLength(1);
+  });
+
+  it('"Use here": the first tab closes the store, then the second opens it', async () => {
+    const a = await open();
+    const b = await open();
+    await b.click('Use here');
+    await past(1000);
+    expect(a.log.slice(0, 2)).toEqual([`open ${ORG}`, 'close']);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect(a.text()).not.toContain(SUBJECT);
+    expect(b.log).toEqual([`open ${ORG}`]);
+    expect(b.text()).toContain(SUBJECT);
+    // The second presents the token the first one stored, and the first is quiet from now on.
+    expect(backend.refreshes.map((r) => r.token)).toEqual(['twr_1', 'twr_2']);
+    backend.calls.length = 0;
+    await a.online();
+    await past(120_000);
+    expect(backend.refreshes).toEqual([]);
+    // And back again.
+    await a.click('Use here');
+    await past(1000);
+    expect(a.text()).toContain(SUBJECT);
+    expect(b.has(ELSEWHERE)).toBe(true);
+  });
+
+  it.each([
+    ['a finished address', 'mehmet@example.com', ['mehmet@example.com']],
+    ['an address still being typed', 'zeynep@example.com, mehm', ['zeynep@example.com']],
+  ])('text typed just before the takeover is a draft in the other tab (%s)', async (_name, to, saved) => {
+    const a = await open();
+    const b = await open();
+    await a.click('New message');
+    const body = 'Yarın 10:00’da görüşelim; çğıöşü 東京';
+    await a.type('#composer-to', to);
+    await a.type('#composer-subject', 'Yarım kalan');
+    await a.type('#composer-body', body);
+    await b.click('Use here');
+    await past(1000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    const drafts = await b.client.call('listDrafts');
+    expect(drafts).toMatchObject([{ subject: 'Yarım kalan', to: saved, status: 'draft' }]);
+    expect(drafts[0]?.body).toContain(body);
+  });
+
+  it('a first tab that does not answer loses the lock after 3 s', async () => {
+    const a = await open();
+    const b = await open();
+    a.mute();
+    await b.click('Use here');
+    await past(2900);
+    expect(b.has(SIGNED_IN)).toBe(false);
+    expect(b.has('[data-start="starting"]')).toBe(true);
+    await past(1000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    // The tab that lost it stops when it wakes up.
+    expect(a.has(SIGNED_IN)).toBe(false);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect(a.log).toContain('close');
+  });
+
+  it('a mailbox-connect redirect in a second tab leaves the first one alone and says it can be closed', async () => {
+    const a = await open();
+    const b = await open('/auth/callback?account_id=01900000-0000-7000-8000-00000000acc9&state=s&result=authorized');
+    expect(b.has('[data-mailbox-callback="returned"]')).toBe(true);
+    expect(b.log).toEqual([]);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.text()).toContain(SUBJECT);
+    expect(backend.refreshes).toHaveLength(1);
+  });
+
+  it('a sign-in coming back in a second tab waits for "Use here", then replaces the session', async () => {
+    const a = await open();
+    const address = parseServerAddress(SERVER);
+    const server = { instanceId: SERVER, address, endpoint: endpointFor(address, PAGE) } as unknown as ServerIdentity;
+    let authorize = '';
+    await beginSignIn(server, {
+      pending: sessionStorage, openSystemBrowser: async (u) => void (authorize = u),
+      redirectUri: `${PAGE}/auth/callback`, device: { id: 'dev-1', platform: 'web' },
+    });
+    const state = new URL(authorize).searchParams.get('state') ?? '';
+    const b = await open(`/auth/callback?code=twc_2&state=${encodeURIComponent(state)}`);
+    expect(b.has(ELSEWHERE)).toBe(true);
+    expect(backend.calls.some((c) => c.body.includes('twc_2'))).toBe(false);
+    await b.click('Use here');
+    await past(1000);
+    expect(b.text()).toContain(SUBJECT);
+    expect(backend.calls.filter((c) => c.body.includes('twc_2'))).toHaveLength(1);
+    expect(a.has(ELSEWHERE)).toBe(true);
+  });
+
+  it('closing the first tab frees the lock; a reload does not see itself as another tab', async () => {
+    const a = await open();
+    await a.unmount();
+    await past(1000);
+    expect(device.locks.holding).toBe(false);
+    const b = await open();
+    expect(b.has(SIGNED_IN)).toBe(true);
+  });
+
+  it('without Web Locks the app runs as a single window', async () => {
+    expect((await open('/', false)).has(SIGNED_IN)).toBe(true);
+  });
+});

@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-24 — P20.02
+> Last updated: 2026-12-24 — P20.03
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -159,7 +159,7 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   detection.
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
-  redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; every retry of a
+  redirect URI, constant-time `state`), keeps the access token in memory only and serializes refreshes; every retry of a
   refresh carries the same token and `Idempotency-Key`, only a `400` or `401` ends the session, and no authenticated
   request leaves without a token (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)). Only the user's
   decision deletes the local store (P20.02): `session_revoked`, a sign-out here (confirmed when unsent work would be
@@ -167,6 +167,16 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   same user signs in; it is not protected from someone who controls the browser profile, and the sign-in screen offers
   to delete it. A remote sign-out takes effect when the device next reaches the backend. A custom server is never
   shown as official ([client → sign-in](../architecture/client.md#client-rules)).
+- **Session at rest on the device (P20.03, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** the rotating
+  refresh token, its pending `Idempotency-Key`, the server identity and the organization ID are stored in one IndexedDB
+  record per server, sealed with AES-GCM and bound to that server; the key is separate from the mail key, non-extractable
+  in the page and wrapped by the OS where the surface offers it. No token is ever written in the clear, a record is read
+  only for the configured server (**I-12**), and a public computer stores nothing. The record is deleted with the session.
+  A restored session starts behind the app lock, agent access requests included, and wrong passcodes are counted across
+  reloads. **Not covered:** code running in the page can use the key (the CSP and the sandboxed reader are the defence,
+  DPoP is a follow-up), and a copied browser profile carries record and key; the sign-in screen says so. Between tabs only a
+  random tab ID and the mailbox-connect redirect URL (no token, no code) are exchanged, on a same-origin channel. Tests:
+  `apps/client/tests/session-record.test.tsx`, `apps/client/tests/session-tabs.test.tsx`.
 - **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
   reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
   provider's token endpoint and JWKS only over HTTPS with verified certificates, and returns to the client's exact

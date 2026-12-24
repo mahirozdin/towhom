@@ -195,8 +195,14 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   // P8 review r1: the mail runtimes learn the connected mailbox from the account list and start syncing it.
   await expect.poll(() => fake.hits.includes(`GET /v1/accounts/${CONNECTED}/snapshot`), { timeout: 45_000 }).toBe(true);
 
+  // P20.02: with the store open and nothing unsent the sign-out asks nothing. Playwright's WebKit has no OPFS in this
+  // context, so its store never opens and the app asks, because it cannot count what would be lost.
+  const counts = page.context().browser()?.browserType().name() !== 'webkit';
+  if (counts) await expect(page.getByRole('navigation', { name: 'Mail sections' })).toBeVisible({ timeout: 45_000 });
+
   // sign-out revokes the session at the backend and returns to the sign-in screen
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  if (!counts) await page.getByRole('button', { name: 'Sign out and delete', exact: true }).click();
   await expect(page.locator('section.signin')).toBeVisible();
   await expect(signedIn).toHaveCount(0);
   await expect.poll(() => fake.revoked).toEqual(['current']);

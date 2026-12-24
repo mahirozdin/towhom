@@ -40,7 +40,9 @@
 // saves the composed HTML (the document, then the signature and quoted history in their own blocks outside the
 // editable document) as `html`, its plain-text alternative as `body` and the referenced images as `inline`; the
 // backend writes `multipart/alternative`. Switching to plain text keeps the text and drops the formatting.
-import { type ClipboardEvent, type FormEvent, type MutableRefObject, useEffect, useRef, useState } from 'react';
+// P20.03: the composer registers its local save with the app (src/composer/openDrafts.ts), which runs it before another
+// tab takes the store over.
+import { type ClipboardEvent, type FormEvent, type MutableRefObject, useContext, useEffect, useRef, useState } from 'react';
 import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
@@ -62,10 +64,11 @@ import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
 import { newDraftId } from '../../composer/draftId';
+import { OpenDraftsContext } from '../../composer/openDrafts';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
-  type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, holdRunning, parseRecipients,
+  type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, holdRunning, isAddress, parseRecipients,
 } from '../../store/drafts';
 import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } from '../../store/mailbox';
 
@@ -780,6 +783,24 @@ export function Composer({
     persistSignature();
     return saveDraft(store, inputOf(f));
   };
+  // P20.03: another tab takes the store over: what was typed becomes a plain local draft. An address still being typed
+  // is left out rather than losing the text with it.
+  const openDrafts = useContext(OpenDraftsContext);
+  const saveOpen = useRef<() => Promise<void>>(async () => undefined);
+  useEffect(() => {
+    saveOpen.current = async () => {
+      if (!dirty.current || isSending(status)) return;
+      const f = current();
+      try {
+        await save(f);
+      } catch (e) {
+        if (draftProblem(e) !== 'bad_address') throw e;
+        const whole = (list: string) => parseRecipients(list).filter(isAddress).join(', ');
+        await save({ ...f, to: whole(f.to), cc: whole(f.cc), bcc: whole(f.bcc ?? '') });
+      }
+    };
+  });
+  useEffect(() => openDrafts.register(() => saveOpen.current()), [openDrafts]);
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
       const r = richOf(fields, richTail, inline);

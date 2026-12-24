@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-24 — P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-24 — P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -129,7 +129,8 @@ offline scope (offline, server outage, Retry now, reconnect sends the waiting ch
 removes local copies only, EN + TR); since P11.18 the UX-01 Important/Unified Inbox (account filter, "Why important?"),
 UX-02 provider folders and pane layouts and UX-03 reader (thread, real sender and Reply-To) scenarios, whose visual
 baselines stay Chromium-only in the default config; since P12.09 the E01 journeys — sign-in, connecting an iCloud mailbox and sign-out in
-the shipped app, read → compose → send on the mail harness — with each surface's reported capabilities checked against
+the shipped app, read → compose → send on the mail harness; since P20.03 the persisted session (reload, offline reload,
+one active tab) in the three browsers — with each surface's reported capabilities checked against
 the [capability matrix](../product/capability-matrix.md) ([ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)). Since P11.10 it ends with the client performance benches
 (`apps/client/playwright.perf.config.ts`, [client performance benches](../benchmarks/client-perf.md)): 100k-message
 list, open, search and scroll frame on the four surfaces, one worker; a median over the baseline × load factor × 2 + 5 ms (in-page CPU

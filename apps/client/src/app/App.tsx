@@ -46,6 +46,9 @@
 // P14.19: the MCP consent screen (MCP_CONSENT_PATH = the operator's TOWHOM_MCP_CONSENT_URL): the `request` ID is kept in
 // this tab's session storage across the sign-in; once signed in the consent screen replaces the app until the member
 // approves or denies (the browser then goes to the client redirect) or leaves a request that is gone.
+// P20.03 (ADR-0029): the session goes on after a reload from the device's sealed record (src/session/sessionRecord.ts):
+// the store opens and the cached mail shows without waiting for the network, behind the app lock when one is set. Only
+// one tab of the origin is active (src/platform/activeTab.ts); another one offers "Use here".
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -62,8 +65,9 @@ import { type MailboxCallback, parseMailboxCallback } from '../features/onboardi
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
 import { PageReloadRequired, connectToServer, keepBackend } from '../session/connect';
-import type { ServerIdentity } from '../session/handshake';
-import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
+import { HandshakeError, type ServerIdentity } from '../session/handshake';
+import { type SignedIn, deviceIdentity, finishSignIn, resumeSession, signInProblem } from '../session/productSession';
+import { type SessionRead, type SessionRecord, SessionRecords, type StoredSession } from '../session/sessionRecord';
 import {
   type KeyValueStorage, type ServerAddress, ServerAddressStore, addressText, endpointFor, parseServerAddress,
 } from '../session/serverAddress';
@@ -78,6 +82,9 @@ import type { MailAreaSettings } from './mailArea';
 import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
 import { captureConsentRequest, createMcpConsentSource, forgetConsentRequest } from '../features/mcp/mcpConsent';
 import { SignOutQuestion } from '../features/signin/SignOutQuestion';
+import { StartScreen, type StartStep } from '../features/signin/StartScreen';
+import { AppLockGate } from '../features/security/DeviceSecurity';
+import { OpenDrafts, OpenDraftsContext } from '../composer/openDrafts';
 import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
@@ -92,7 +99,7 @@ const McpConsentSignIn = lazy(() => import('../features/mcp/McpConsent').then((m
 /** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
 const SERVICE_WORKER_URL = '/sw.js';
 
-function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
+function webStorage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
   try {
     return globalThis[kind] ?? undefined;
   } catch {
@@ -193,8 +200,21 @@ export function App({
     if (appShell) surface.registerServiceWorker(SERVICE_WORKER_URL).catch(() => undefined);
   }, [appShell, surface]);
   const [backend, setBackend] = useState<BackendStatus>('checking');
-  const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
-  const pending = useMemo(() => storage('sessionStorage'), []);
+  const addresses = useMemo(() => new ServerAddressStore(webStorage('localStorage')), []);
+  const pending = useMemo(() => webStorage('sessionStorage'), []);
+  // P20.03: where the session outlives the page; null = this surface cannot keep keys, so nothing is stored.
+  const records = useMemo(() => (surface.capabilities.secureKeyStorage ? new SessionRecords(surface.keyStore()) : null), [surface]);
+  const openDrafts = useMemo(() => new OpenDrafts(), []);
+  const [startStep, setStartStep] = useState<StartStep | 'ready'>(() => (records || surface.activeTab ? 'starting' : 'ready'));
+  const start = useRef(startStep);
+  const setStep = useCallback((step: StartStep | 'ready') => {
+    start.current = step;
+    setStartStep(step);
+  }, []);
+  const actions = useRef<{ retry(): void; useHere(): void }>({ retry: () => undefined, useHere: () => undefined });
+  const [startLocked, setStartLocked] = useState(false);
+  // The identity a restored session's background handshake returned; the record's until then.
+  const [checkedServer, setCheckedServer] = useState<ServerIdentity | null>(null);
   const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
   const [publicComputer, setPublicComputer] = useState(false);
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
@@ -203,11 +223,16 @@ export function App({
   const sessionEnd = useRef<SessionEnd | null>(null);
   const [endedNotice, setEndedNotice] = useState<MessageKey | null>(null);
   const endSession = useCallback((end: SessionEnd, shared: boolean) => {
+    // P20.03: the record ends with the session; a replacing sign-in writes its own.
+    if (session.current && end !== 'replaced') void records?.remove(session.current.server.instanceId);
     session.current = null;
     sessionEnd.current = end;
     setSignedIn(null);
     setEndedNotice(endedMessage(end, shared));
-  }, []);
+  }, [records]);
+  // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
+  const store = useRef<MailRuntimeStore | null | undefined>(undefined);
+  const storeClosed = useRef<Promise<void>>(Promise.resolve());
   const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
   const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
@@ -282,64 +307,217 @@ export function App({
     return () => ctrl.abort();
   }, [addresses, pageOrigin, fetchFn, resumeAddress]);
 
-  // The redirect back from the system browser: redeem the code once, keep the tokens in memory.
+  // P20.03 (ADR-0029): the start. This tab first becomes the origin's active one, then a sign-in callback it was loaded
+  // for is redeemed, else the stored session goes on; until that is decided the screen is neutral. A tab that is not (or
+  // no longer) the active one uses neither session nor store.
   useEffect(() => {
-    if (!pending) return;
     let live = true;
+    const step = () => start.current;
     const hints = connectivityHints(connectivity);
-    const stop = surface.onAuthCallback((url) => {
-      const mailbox = parseMailboxCallback(url, pending);
-      if (mailbox) {
-        if (session.current) setMailboxCallback(mailbox);
-        else setMailboxReturned(true);
-        return;
-      }
+    const net = fetchFn ? { fetch: fetchFn } : {};
+    const tokenEndpoint = (server: ServerIdentity) => createTokenEndpoint(createBackendClient(server.endpoint, net));
+
+    /** Redeems a sign-in callback; settles when the session is in use or the error is shown. */
+    const complete = (url: string, storage: KeyValueStorage): Promise<void> => {
       // P12.16: this sign-in's session, so its sign-out (e.g. a slow revoke settling later) ends only itself.
       let mine: SignedIn | null = null;
       let shared = false;
-      void finishSignIn(url, {
+      return finishSignIn(url, {
         connect: () => {
           const saved = addressText(addresses.load());
-          return connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin), saved) ?? saved, {
+          return connectToServer(pendingServerAddress(storage, officialInstanceId(pageOrigin), saved) ?? saved, {
             store: addresses,
             pageOrigin,
             remember: false,
-            ...(fetchFn ? { fetch: fetchFn } : {}),
+            ...net,
           });
         },
-        tokenEndpoint: (server: ServerIdentity) =>
-          createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
-        pending,
+        tokenEndpoint,
+        pending: storage,
         ...(hints ? { connectivity: hints } : {}),
+        record: (server) => (publicComputerChosen(storage) ? undefined : records?.create(server)),
         onSignedOut: (end) => {
           if (mine !== null && session.current === mine) endSession(end, shared);
         },
       }).then(
         (s) => {
           mine = s;
-          session.current?.tokens.signOut('replaced');
-          session.current = s;
-          shared = publicComputerChosen(pending);
-          rememberPublicComputer(pending, false);
-          if (live) {
-            setSignInError(null);
-            setEndedNotice(null);
-            setPublicComputer(shared);
-            setSignedIn(s);
-          } else {
-            s.tokens.signOut('replaced');
+          shared = publicComputerChosen(storage);
+          rememberPublicComputer(storage, false);
+          const { instanceId } = s.server;
+          const before = session.current;
+          before?.tokens.signOut('replaced');
+          // A public computer keeps no record, also not the one of the session before it (ADR-0029).
+          if (shared) void records?.remove(instanceId);
+          if (before && before.server.instanceId !== instanceId) void records?.remove(before.server.instanceId);
+          new AppLockStore(webStorage('localStorage'), instanceId).clearWrong();
+          if (!live) {
+            s.tokens.suspend(); // the page went away meanwhile: the next start continues from the record
+            return;
           }
+          session.current = s;
+          setSignInError(null);
+          setEndedNotice(null);
+          setPublicComputer(shared);
+          setStartLocked(false);
+          setSignedIn(s);
         },
         (e: unknown) => {
           if (live) setSignInError(signInErrorMessage(e));
         },
       );
+    };
+
+    /** Continues the stored session: cached mail at once; handshake and refresh follow in the background. */
+    const resume = (stored: StoredSession, record: SessionRecord, server: ServerIdentity): void => {
+      const s: SignedIn = resumeSession({ ...stored, server }, record, {
+        tokenEndpoint,
+        ...(hints ? { connectivity: hints } : {}),
+        onSignedOut: (end) => {
+          if (session.current === s) endSession(end, false);
+        },
+      });
+      session.current = s;
+      setPublicComputer(false);
+      setStartLocked(true);
+      setSignedIn(s);
+      const check = (): void => {
+        hints?.removeEventListener('online', check);
+        if (!live || session.current !== s) return;
+        connectToServer(addressText(server.address), { store: addresses, pageOrigin, remember: false, ...net }).then((now) => {
+          if (session.current !== s || now.instanceId !== server.instanceId) return;
+          setCheckedServer(now);
+          void record.save({ server: now });
+        }, (e: unknown) => {
+          if (!live || session.current !== s) return;
+          if (e instanceof HandshakeError && e.problem === 'incompatible') setSignInError('signin.error.incompatible');
+          else hints?.addEventListener('online', check);
+        });
+      };
+      check();
+    };
+
+    /** The stored session of the configured server only: a record never goes to another one (I-12). */
+    const restore = async (): Promise<void> => {
+      let stored: SessionRead = { state: 'none' };
+      const address = addresses.load();
+      // A page reloaded for a server the user just chose on the sign-in form goes on there.
+      if (records && resumeAddress === null) {
+        try {
+          const endpoint = endpointFor(address, pageOrigin);
+          stored = await records.read(endpoint.httpBase);
+          if (!live || session.current || step() !== 'starting') return;
+          if (stored.state === 'session') {
+            const { server } = stored.session;
+            resume(stored.session, stored.record, { ...server, address, endpoint, official: address.kind === 'official' && server.official });
+          }
+        } catch {
+          // An address that cannot be used here has no session either.
+        }
+      }
+      setStep(stored.state === 'unavailable' ? 'retry' : 'ready');
+    };
+
+    /** Sign-in callbacks wait here until this tab is the active one. */
+    let active = false;
+    let callback: string | null = null;
+    let redeeming: Promise<void> = Promise.resolve();
+    const redeem = (url: string): void => {
+      if (pending) redeeming = redeeming.then(() => complete(url, pending));
+    };
+    /** Runs once this tab is the active one, and again on "Try again". */
+    const begin = async (): Promise<void> => {
+      active = true;
+      if (callback !== null) redeem(callback);
+      callback = null;
+      setStep('starting');
+      await redeeming;
+      if (!live || step() !== 'starting') return;
+      if (session.current) setStep('ready');
+      else await restore();
+      if (!live || mailbox === null || step() === 'retry') return;
+      if (session.current) setMailboxCallback(mailbox);
+      else setMailboxReturned(true);
+      mailbox = null;
+    };
+
+    /** Stops using session and store here; settles once the store is closed and the record is written. */
+    const leave = async (): Promise<void> => {
+      session.current?.tokens.suspend();
+      session.current = null;
+      sessionEnd.current = null;
+      setSignedIn(null);
+      await storeClosed.current;
+      await store.current?.close().catch(() => undefined);
+      await records?.settled();
+    };
+    const tab = surface.activeTab?.({
+      onTakeOver: async () => {
+        active = false;
+        await redeeming;
+        await openDrafts.saveAll();
+        const left = leave();
+        setStep('elsewhere');
+        await left;
+      },
+      onLost: () => {
+        active = false;
+        void leave();
+        setStep('elsewhere');
+      },
+      onDeliver: (url) => {
+        const returned = typeof url === 'string' ? parseMailboxCallback(url, pending) : null;
+        if (returned && session.current) setMailboxCallback(returned);
+      },
+    }) ?? null;
+
+    // A mailbox-connect redirect: the page's own (it came before the start) or one a running app received.
+    let started = false;
+    let mailboxPage: string | null = null;
+    let mailbox: MailboxCallback | null = null;
+    const stop = surface.onAuthCallback((url) => {
+      if (parseMailboxCallback(url)) {
+        if (!started) {
+          mailboxPage = url;
+          return;
+        }
+        const returned = parseMailboxCallback(url, pending);
+        if (session.current) setMailboxCallback(returned);
+        else if (step() === 'starting') mailbox = returned;
+        else setMailboxReturned(true);
+        return;
+      }
+      if (active) redeem(url);
+      else callback = url;
     });
+    // One turn later: a callback the page was loaded on has been delivered then.
+    void Promise.resolve().then(async () => {
+      if (!live) return;
+      started = true;
+      if (mailboxPage !== null) {
+        // The tab the provider's page opened in: it hands the result over and never takes the session.
+        void tab?.deliver(mailboxPage);
+        setMailboxReturned(true);
+        setStep('ready');
+        return;
+      }
+      if (!tab || await tab.start()) await begin();
+      else if (live) setStep('elsewhere');
+    });
+    actions.current = {
+      retry: () => void begin(),
+      useHere: () => {
+        setStep('starting');
+        void tab?.takeOver().then((held) => (held && live ? begin() : undefined));
+      },
+    };
     return () => {
       live = false;
       stop();
+      const left = leave();
+      void left.then(() => tab?.stop());
     };
-  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession]);
+  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession, records, resumeAddress, openDrafts, setStep]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
   // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
@@ -353,9 +531,6 @@ export function App({
       ...(fetchFn ? { fetch: fetchFn } : {}),
     })
     : null), [signedIn, fetchFn]);
-  // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
-  const store = useRef<MailRuntimeStore | null | undefined>(undefined);
-  const storeClosed = useRef<Promise<void>>(Promise.resolve());
   const localStoreClient = useCallback((): MailRuntimeStore | null => {
     if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
     return store.current;
@@ -387,17 +562,17 @@ export function App({
           store: sessionStore,
           server: signedIn.server,
           publicComputer,
-          profiles: knownProfiles(storage('localStorage')),
+          profiles: knownProfiles(webStorage('localStorage')),
           after,
           wakeUps: surface,
           onChange: () => setMailRefresh((k) => k + 1),
+          ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
+          onProfile: (organizationId) => {
+            if (ended) return;
+            setMailStore(organizationId === null ? null : { store: sessionStore as unknown as MailStoreCaller, organizationId });
+            if (organizationId !== null) void signedIn.record?.save({ organizationId });
+          },
           ...(hints ? { connectivity: hints } : {}),
-        });
-        const started = running;
-        void started.ready.then(() => {
-          const organizationId = started.organizationId;
-          if (ended || organizationId === null) return;
-          setMailStore({ store: sessionStore as unknown as MailStoreCaller, organizationId });
         });
         void running.closed.then(markClosed);
       }, () => undefined);
@@ -419,7 +594,7 @@ export function App({
     if (signedIn) return undefined;
     let live = true;
     void storeClosed.current.then(() => {
-      if (live) setLeftBehind(knownProfiles(storage('localStorage')).all().length > 0);
+      if (live) setLeftBehind(knownProfiles(webStorage('localStorage')).all().length > 0);
     });
     return () => {
       live = false;
@@ -430,17 +605,18 @@ export function App({
     if (!client) return false;
     const wipe = storeClosed.current
       .then(loadRuntimes)
-      .then((m) => m.wipeDevice(client, knownProfiles(storage('localStorage'))))
+      .then((m) => m.wipeDevice(client, knownProfiles(webStorage('localStorage'))))
       .catch(() => false);
     // A session signed in meanwhile opens its store only after the wipe.
     storeClosed.current = wipe.then(() => undefined);
+    void records?.removeAll();
     const removed = await wipe;
     if (removed) {
       setLeftBehind(false);
       setEndedNotice(null);
     }
     return removed;
-  }, [localStoreClient]);
+  }, [localStoreClient, records]);
   // P20.02: the open question before a sign-out that would delete unsent work.
   const [question, setQuestion] = useState<{ work: UnsentWork | null; answer(signOut: boolean): void } | null>(null);
   const asking = useRef(false);
@@ -492,7 +668,7 @@ export function App({
       redirectUri: surface.authRedirectUri(),
       device: shared
         ? publicDeviceIdentity(surface.devicePlatform())
-        : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
+        : deviceIdentity(webStorage('localStorage'), surface.devicePlatform()),
       ...(opts?.bootstrapCode ? { bootstrapCode: opts.bootstrapCode } : {}),
     });
   }, [pending, surface]);
@@ -501,12 +677,13 @@ export function App({
     // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
     // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
     const ending = session.current;
+    if (!ending) return; // already ended
     // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
     void surface.unsubscribePush().catch(() => false);
     const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
     endSession(end, false);
     setPublicComputer(false);
-    void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut(end));
+    void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending.tokens.signOut(end));
   }, [surface, api, endSession]);
   const signOut = useCallback(() => {
     void confirmWipe().then((yes) => { if (yes) endHere('user'); });
@@ -524,10 +701,12 @@ export function App({
     startSignIn(server, { publicComputer });
   }, [addresses, confirmWipe, endHere, startSignIn, publicComputer, surface]);
   // P12.13: the session's part of Settings.
+  const server = !signedIn ? null
+    : checkedServer?.instanceId === signedIn.server.instanceId && signedIn.restored ? checkedServer : signedIn.server;
   const settings = useMemo<MailAreaSettings | undefined>(() => {
-    if (!signedIn) return undefined;
+    if (!server) return undefined;
     return {
-      server: signedIn.server,
+      server,
       // Only verifies: the address is remembered when the member switches.
       checkServer: (input) => connectToServer(input, { store: addresses, pageOrigin, remember: false, ...(fetchFn ? { fetch: fetchFn } : {}) }),
       onChanged: () => setMailRefresh((k) => k + 1),
@@ -535,21 +714,25 @@ export function App({
       // A public computer keeps no device ID in storage (P12.07); it never registers push either.
       deviceId: (publicComputer
         ? publicDeviceIdentity(surface.devicePlatform())
-        : deviceIdentity(storage('localStorage'), surface.devicePlatform())).id,
+        : deviceIdentity(webStorage('localStorage'), surface.devicePlatform())).id,
       publicComputer,
       preparePush: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
     };
-  }, [signedIn, addresses, pageOrigin, fetchFn, publicComputer, surface]);
+  }, [server, addresses, pageOrigin, fetchFn, publicComputer, surface]);
+  const appLock = useMemo(
+    () => (signedIn && !publicComputer ? new AppLockStore(webStorage('localStorage'), signedIn.server.instanceId) : undefined),
+    [signedIn, publicComputer],
+  );
   const security = useMemo<DeviceSecurityProps | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
       sessions: createSessionsSource(api),
-      appLock: publicComputer ? undefined : new AppLockStore(storage('localStorage'), signedIn.server.instanceId),
+      appLock,
       publicComputer,
       confirmSignOutHere: confirmWipe,
       onSignedOut: () => dropSession('user'),
     };
-  }, [signedIn, api, publicComputer, confirmWipe, dropSession]);
+  }, [signedIn, api, appLock, publicComputer, confirmWipe, dropSession]);
   // P14.03: the approval queue over the session's backend client.
   const approvals = useMemo<ApprovalQueueProps | undefined>(
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
@@ -570,12 +753,12 @@ export function App({
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
       <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
-        {...(signedIn ? { push: { adapter: surface, server: signedIn.server, publicComputer } } : {})}
+        {...(server ? { push: { adapter: surface, server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>
   ) : undefined;
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
-    if (!signedIn || !api) return undefined;
+    if (!server || !api) return undefined;
     return {
       api,
       openExternal: (url) => surface.openExternalLink(url),
@@ -590,8 +773,8 @@ export function App({
         const push = createPushRegistrar({
           api,
           adapter: surface,
-          server: signedIn.server,
-          deviceId: deviceIdentity(storage('localStorage'), surface.devicePlatform()).id,
+          server,
+          deviceId: deviceIdentity(webStorage('localStorage'), surface.devicePlatform()).id,
           publicComputer,
           organizationId: async () => (await api.getMe()).organization_id,
           prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
@@ -600,22 +783,33 @@ export function App({
         return surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') });
       },
     };
-  }, [signedIn, api, surface, pending, locale, publicComputer]);
+  }, [server, api, surface, pending, locale, publicComputer]);
+  const unlocked = useCallback(() => setStartLocked(false), []);
+  const waiting = startStep !== 'ready' && !signedIn;
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
+        <OpenDraftsContext value={openDrafts}>
+        {waiting ? (
+          <StartScreen step={startStep} onRetry={() => actions.current.retry()} onSignIn={() => setStep('ready')}
+            onUseHere={() => actions.current.useHere()} />
+        ) : (
+        <>
         {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
         {consentRequest && !signedIn ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
         {consentSource ? (
-          <Suspense fallback={null}>
-            <McpConsent source={consentSource} navigate={toClient} onClose={leaveConsent} />
-          </Suspense>
+          // P20.03: a restored session answers no consent request before the app lock's passcode either.
+          <AppLockGate store={appLock} startLocked={startLocked} onUnlocked={unlocked} onLockout={lockOut}>
+            <Suspense fallback={null}>
+              <McpConsent source={consentSource} navigate={toClient} onClose={leaveConsent} />
+            </Suspense>
+          </AppLockGate>
         ) : (
           <AppShell
             session={null}
             onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
             mailboxReturned={mailboxReturned}
-            signedIn={signedIn?.server ?? null}
+            signedIn={server}
             signInError={signInError}
             initialAddress={resumeAddress ?? addressText(addresses.load())}
             autoConnect={resumeCheck}
@@ -626,12 +820,18 @@ export function App({
             signIn={startSignIn}
             signOut={signOut}
             lockOut={lockOut}
+            startLocked={startLocked}
+            onUnlocked={unlocked}
+            dismissNotice={() => setSignInError(null)}
             signOutQuestion={question ? <SignOutQuestion work={question.work} onAnswer={question.answer} /> : null}
             sessionEnded={endedNotice}
             leftBehind={leftBehind}
             removeLocalData={removeLocalData}
           />
         )}
+        </>
+        )}
+        </OpenDraftsContext>
       </I18nProvider>
     </main>
   );

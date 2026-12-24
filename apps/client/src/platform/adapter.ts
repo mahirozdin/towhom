@@ -5,6 +5,7 @@
 // adapter per surface: web (web.ts, P6.02), Electron (P6.08), Capacitor (P6.09). A flag is true only when the
 // surface really offers the capability; the UI never pretends an unavailable one exists.
 import type { KeyStore } from '../store/keyStore';
+import type { ActiveTab, ActiveTabHandlers } from './activeTab';
 
 export interface PlatformCapabilities {
   /** Service worker for versioned offline assets. */
@@ -118,4 +119,9 @@ export interface PlatformAdapter {
    * dedupes it). Returns unsubscribe.
    */
   onPushWakeUp(listener: (payload: unknown) => void): () => void;
+  /**
+   * One active tab per origin (P20.03b, ADR-0029): makes this page's handle on the origin's lock. Null where the surface
+   * has no Web Locks; the app then runs as a single window.
+   */
+  readonly activeTab: ((handlers: ActiveTabHandlers) => ActiveTab) | null;
 }
