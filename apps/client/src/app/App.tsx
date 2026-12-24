@@ -235,6 +235,8 @@ export function App({
   }, []);
   const actions = useRef<{ retry(): void; useHere(): void }>({ retry: () => undefined, useHere: () => undefined });
   const [startLocked, setStartLocked] = useState(false);
+  // P20.16: this tab let go for another one and shows none of the session it may still hold.
+  const [aside, setAside] = useState(false);
   // The identity a restored session's background handshake returned; the record's until then.
   const [checkedServer, setCheckedServer] = useState<ServerIdentity | null>(null);
   const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
@@ -337,6 +339,10 @@ export function App({
     const step = () => start.current;
     const hints = connectivityHints(connectivity);
     const net = fetchFn ? { fetch: fetchFn } : {};
+    /** The session's store is in memory only (a public computer): closing it deletes what is in it. */
+    let inMemory = false;
+    /** P20.16: a session without a record, kept after this tab let go until another tab holds the lock. */
+    let kept: SignedIn | null = null;
     const tokenEndpoint = (server: ServerIdentity) => createTokenEndpoint(createBackendClient(server.endpoint, net));
 
     /** Redeems a sign-in callback; settles when the session is in use or the error is shown. */
@@ -378,6 +384,7 @@ export function App({
             return;
           }
           session.current = s;
+          inMemory = shared;
           setSignInError(null);
           setEndedNotice(null);
           setPublicComputer(shared);
@@ -400,6 +407,7 @@ export function App({
         },
       });
       session.current = s;
+      inMemory = false;
       setPublicComputer(false);
       setStartLocked(true);
       setSignedIn(s);
@@ -453,6 +461,12 @@ export function App({
       if (callback !== null) redeem(callback);
       callback = null;
       setStep('starting');
+      if (kept !== null && session.current === kept) {
+        setStartLocked(true); // as after a restore: an app lock that is set asks first
+        setSignedIn(kept);
+      }
+      kept = null;
+      setAside(false);
       await redeeming;
       if (!live || step() !== 'starting') return;
       if (session.current) setStep('ready');
@@ -465,6 +479,8 @@ export function App({
 
     /** Stops using session and store here; settles once the store is closed and the record is written. */
     const leave = async (): Promise<void> => {
+      kept = null;
+      setAside(false);
       session.current?.tokens.suspend();
       session.current = null;
       sessionEnd.current = null;
@@ -479,17 +495,32 @@ export function App({
         if (!(await openDrafts.saveAll()) || !closing()) return false;
         // Everything is saved at this moment only: the composers close now, before anything else is waited for.
         flushSync(() => {
-          setSignedIn(null);
+          setAside(true);
+          if (!inMemory) setSignedIn(null);
           setStep('elsewhere');
         });
         active = false;
         await redeeming;
-        await leave();
+        const only = session.current;
+        if (!only || only.record) {
+          await leave();
+          return true;
+        }
+        // No record: this page alone can go on with the session. It is dropped once another tab holds the lock.
+        kept = only;
+        if (!inMemory) {
+          setSignedIn(null);
+          await storeClosed.current;
+          await store.current?.close().catch(() => undefined);
+        }
         return true;
       },
       onWithdrawn: () => {
         // The other tab gave up just as the save ended: the mail opens here again, the text is in its draft.
         if (live) void begin();
+      },
+      onTaken: () => {
+        if (kept) void leave();
       },
       onLost: () => {
         active = false;
@@ -855,14 +886,14 @@ export function App({
     };
   }, [signedIn, api, organizationId, mailStore, pending, surface, openDrafts, publicComputer, confirmWipe, startSignIn, kickMail]);
   const unlocked = useCallback(() => setStartLocked(false), []);
-  const waiting = startStep !== 'ready' && !signedIn;
+  const waiting = aside || (startStep !== 'ready' && !signedIn);
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         <OpenDraftsContext value={openDrafts}>
         <ReconnectContext value={reconnector}>
         {waiting ? (
-          <StartScreen step={startStep} onRetry={() => actions.current.retry()} onSignIn={() => setStep('ready')}
+          <StartScreen step={startStep === 'ready' ? 'elsewhere' : startStep} onRetry={() => actions.current.retry()} onSignIn={() => setStep('ready')}
             onUseHere={() => actions.current.useHere()} />
         ) : (
         <>

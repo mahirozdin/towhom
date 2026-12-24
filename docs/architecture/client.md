@@ -253,7 +253,9 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   in the same turn, before it waits for anything else (P20-R2-1). It then closes the store and its OPFS files (`releasablePool`), then lets go. When a composer could not be saved it answers `kept` and
   goes on, and the asking tab says so instead of taking the lock; the same when saving takes longer than 10 s (the asking
   tab withdraws, and the holder goes on; when the save ended just before that message arrived, the holder has closed for
-  nobody and opens the mail again, with the text in its draft, unless another tab holds the lock by then, P20.16). Once everything is saved the holder says `closing`. Without any answer in 3 s,
+  nobody and opens the mail again, with the text in its draft, unless another tab holds the lock by then, P20.16). A session without a record (public computer, no secure key storage)
+  exists only in the holder's page: it stays there unseen, a public computer's in-memory store open, until a tab that got
+  the lock says `held`; only then is it dropped. Once everything is saved the holder says `closing`. Without any answer in 3 s,
   or 10 s after `closing`, the lock is taken (`steal`) [PROPOSED times]. A mailbox-connect redirect never takes over: it hands its
   URL to the active tab. Tests: `apps/client/tests/session-tabs.test.tsx`, `session-tabs-late-typing.test.tsx`,
   `apps/client/e2e/session.spec.ts`.

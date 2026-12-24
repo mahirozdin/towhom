@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { ServerIdentity } from '../src/session/handshake';
 import { ServerAddressStore, endpointFor, parseServerAddress } from '../src/session/serverAddress';
 import { beginSignIn } from '../src/session/signIn';
-import { Backend, Device, ORG, PAGE, SERVER, SUBJECT, loadChunks, settle, turns } from './session-support';
+import { Backend, Device, ORG, PAGE, SERVER, SUBJECT, type Tab, loadChunks, settle, turns } from './session-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -176,9 +176,9 @@ describe('one active tab (P20.03b)', () => {
   });
 
   /** The first tab's save ends while the second one's `withdrawn` is on its way: the first closes for nobody. */
-  const crossed = async (whileClosing: boolean) => {
-    const a = await open();
-    const b = await open();
+  const crossed = async (whileClosing: boolean, tabs?: { a: Tab; b: Tab }) => {
+    const a = tabs?.a ?? await open();
+    const b = tabs?.b ?? await open();
     await a.click('New message');
     await a.type('#composer-body', 'Tam o anda kaydedilen metin');
     const real = a.client.call.bind(a.client) as (...x: unknown[]) => Promise<unknown>;
@@ -198,7 +198,8 @@ describe('one active tab (P20.03b)', () => {
     spy.mockRestore();
     await act(async () => save());
     await past(200);
-    expect(a.log).toContain('close');
+    if (!tabs) expect(a.log).toContain('close');
+    expect(a.has(ELSEWHERE)).toBe(true);
     expect(device.locks.holding).toBe(whileClosing);
     return { a, b, close: () => act(async () => close()) };
   };
@@ -239,6 +240,80 @@ describe('one active tab (P20.03b)', () => {
     expect(b.text()).toContain(SUBJECT);
     expect(a.has(ELSEWHERE)).toBe(true);
     expect(a.has(SIGNED_IN)).toBe(false);
+  });
+
+  /** A first tab whose session has no record on the device, and a second tab beside it. */
+  const unrecorded = async (o: { publicComputer?: boolean; secure?: boolean }) => {
+    vi.useRealTimers();
+    await device.dispose();
+    device = new Device();
+    device.install();
+    const a = await device.signIn(backend, o);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    expect(a.has(SIGNED_IN)).toBe(true);
+    const b = await device.open(backend, { ...(o.secure === undefined ? {} : { secure: o.secure }), settle: false });
+    await past(1000);
+    expect(b.has(ELSEWHERE)).toBe(true);
+    return { a, b };
+  };
+  const UNRECORDED: [string, { publicComputer?: boolean; secure?: boolean }][] = [
+    ['a public computer', { publicComputer: true }],
+    ['a surface that cannot keep keys', { secure: false }],
+  ];
+
+  it.each(UNRECORDED)('a takeover withdrawn just as the save ends keeps a session that is only in the first tab (%s)', async (_name, o) => {
+    const { a, b } = await crossed(false, await unrecorded(o));
+    device.channels.flow();
+    await past(1000);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.has('[data-start]')).toBe(false);
+    expect((await a.client.call('listDrafts'))[0]?.body).toContain('Tam o anda kaydedilen metin');
+    expect(b.has('[data-start="unsaved"]')).toBe(true);
+    // The session still works: it reaches the backend with its token.
+    backend.calls.length = 0;
+    await a.online();
+    await past(1000);
+    const asked = backend.calls.filter((c) => c.url.endsWith('/v1/accounts'));
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((c) => c.auth?.startsWith('Bearer twa_'))).toBe(true);
+  });
+
+  it.each(UNRECORDED)('"Use here" in the first tab opens it as well when the other one never says that it gave up (%s)', async (_name, o) => {
+    const { a, b } = await crossed(false, await unrecorded(o));
+    await b.unmount();
+    await a.click('Use here');
+    device.channels.flow();
+    await past(2000);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect((await a.client.call('listDrafts'))[0]?.body).toContain('Tam o anda kaydedilen metin');
+  });
+
+  it('a third tab that starts in between gets the lock, and the first one drops what it kept', async () => {
+    const { a } = await crossed(false, await unrecorded({ publicComputer: true }));
+    const c = await device.open(backend, { settle: false });
+    device.channels.flow();
+    await past(2000);
+    expect(c.has('section.signin')).toBe(true);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect(a.has(SIGNED_IN)).toBe(false);
+    expect(a.log.at(-1)).toBe('close');
+  });
+
+  it.each(UNRECORDED)('a session that is only in the first tab ends there once the other tab took over (%s)', async (_name, o) => {
+    const { a, b } = await unrecorded(o);
+    await b.click('Use here');
+    await past(1000);
+    expect(b.has('section.signin')).toBe(true);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect(a.log.at(-1)).toBe('close');
+    backend.calls.length = 0;
+    await a.online();
+    await past(700_000);
+    expect(backend.calls).toEqual([]);
+    await a.click('Use here');
+    await past(1000);
+    expect(a.has(SIGNED_IN)).toBe(false);
+    expect(a.has('section.signin')).toBe(true);
   });
 
   it('a first tab that saved the text but cannot close its store loses the lock after 10 s', async () => {

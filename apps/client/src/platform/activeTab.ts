@@ -6,6 +6,7 @@
 // not be saved) and keeps the lock. One that does not answer loses the lock (`steal`), and so does one that hangs after
 // it said that everything is saved (`closing`); while it is still saving, the lock is never taken from it (P20 review r2).
 // The asking tab then withdraws; when that crosses `closing`, the tab that closed for nobody goes on again (P20.16).
+// Whoever gets the lock says `held`: until then the tab that let go may still need what only it has.
 // Messages carry no token and no mail: a random tab ID and, for a mailbox-connect redirect, its URL.
 
 /** The slice of the Web Locks API used here. */
@@ -31,6 +32,8 @@ export interface ActiveTabHandlers {
    * the active tab. Called once `onTakeOver` has settled.
    */
   onWithdrawn(): void;
+  /** Another tab holds the lock now: what this tab kept in case it goes on again is no longer needed. */
+  onTaken(): void;
   /** The lock was taken from this tab (it did not answer or did not close in time): stop at once. */
   onLost(): void;
   /** Another tab hands over what it received (`deliver`). */
@@ -50,7 +53,7 @@ const RECEIPT_MS = 1000;
 /** `held`: this tab is the active one now; `kept`: the other tab could not save (in time); `stopped`: this tab went away. */
 export type TakeOver = 'held' | 'kept' | 'stopped';
 
-type Message = { t: 'take' | 'taking' | 'closing' | 'kept' | 'withdrawn' | 'delivered'; id: string } | { t: 'deliver'; id: string; payload: unknown };
+type Message = { t: 'take' | 'taking' | 'closing' | 'kept' | 'withdrawn' | 'held' | 'delivered'; id: string } | { t: 'deliver'; id: string; payload: unknown };
 
 function isMessage(v: unknown): v is Message {
   const m = v as Partial<Message> | null;
@@ -97,6 +100,8 @@ export class ActiveTab {
     else if (m.t === 'withdrawn') {
       this.takers.delete(m.id);
       if (this.leftFor.delete(m.id) && this.leftFor.size === 0) void this.resume();
+    } else if (m.t === 'held') {
+      if (!this.active) this.handlers.onTaken();
     } else if (m.t === 'delivered' && m.id === this.id) this.received();
     else if (m.t === 'take' && this.active) {
       this.post({ t: 'taking', id: m.id });
@@ -169,6 +174,7 @@ export class ActiveTab {
         return new Promise<void>((release) => {
           this.active = true;
           this.release = release;
+          this.post({ t: 'held', id: this.id });
           resolve(true);
         });
       };
