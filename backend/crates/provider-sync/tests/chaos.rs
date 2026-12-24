@@ -969,6 +969,7 @@ async fn chaos_run(seed: u64, db: PgPool) {
                     idempotency_key: k,
                     digest: [digest; 32],
                     requested_by: member(),
+                    undo_window_ms: None,
                 };
                 let now = Timestamp(world.now());
                 let r = if rng.chance(50) {

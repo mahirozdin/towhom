@@ -50,6 +50,19 @@ pub enum ActionResult {
     Settled,
 }
 
+/// How [`run_action`] runs one operation.
+#[derive(Clone, Copy, Debug)]
+pub struct ActionRun {
+    /// Provider batch chunk size.
+    pub max_per_chunk: usize,
+    /// The time (Unix ms).
+    pub now_ms: i64,
+    /// The generation the sync engine is writing right now, when the action runs between or during its steps (P20.06).
+    /// The stored checkpoint does not know it before the first page of a snapshot is committed. `None`: no engine is
+    /// running and the stored checkpoint holds.
+    pub generation: Option<u64>,
+}
+
 fn action_for(code: &str, value: Option<bool>, target: Option<FolderId>) -> Option<ProviderAction> {
     Some(match code {
         "set_read" => ProviderAction::SetSeen(value?),
@@ -72,9 +85,13 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
     lease: &AccountLease,
     adapter: &A,
     operation: Uuid,
-    max_per_chunk: usize,
-    now_ms: i64,
+    run: ActionRun,
 ) -> Result<ActionResult, WorkerError> {
+    let ActionRun {
+        max_per_chunk,
+        now_ms,
+        ..
+    } = run;
     let account = AccountRef::new(lease.organization, lease.account);
     let mut tx = tenant_tx(pool, lease.organization).await?;
     let Some(row) = sqlx::query(

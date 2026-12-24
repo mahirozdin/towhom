@@ -7,11 +7,13 @@
 //!
 //! * **Folder map:** the provider's mailboxes → `PgSyncStore::sync_folders`, handed to the adapter.
 //! * **Delta:** provider notices (IDLE / EventSource) or the poll interval are hints through `HintGate`;
-//!   `sync_until_caught_up` runs in the interactive lane; `ReconcilePolicy` takes a controlled snapshot on schedule
+//!   the engine is stepped until it is caught up; `ReconcilePolicy` takes a controlled snapshot on schedule
 //!   and when the account is (re)taken.
 //! * **Actions:** `mail.action` jobs of the account run through `run_batch` ([`actions`]).
+//! * **User work first (P20.06):** actions and due sends run before, between and beside the background steps, and while
+//!   the sync fails ([`account`]).
 //! * **Backfill:** `sync.backfill` jobs step the staged backfill, its state kept in the job record ([`jobs`]).
-//! * **Send hooks:** `recover` when the account is taken, `submit_due` every cycle, `pause_changed_drafts` with the
+//! * **Send hooks:** `recover` when the account is taken, `submit_one` for each due send, `pause_changed_drafts` with the
 //!   draft keys the delta saw vanish, `cancel_scheduled` when the credential is revoked; the user is told through
 //!   an `operation.updated` change event.
 //!

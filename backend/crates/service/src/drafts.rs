@@ -1051,7 +1051,11 @@ pub(crate) fn send_error(e: SendError) -> ServiceError {
     }
 }
 
-/// Digest of a send request: the same key with another draft, revision or time is a conflict.
+/// Longest undo window a send request may name (P20.06).
+pub const MAX_UNDO_WINDOW_SECONDS: i64 = 30;
+
+/// Digest of a send request: the same key with another draft, revision or time is a conflict. The undo window is not
+/// part of it.
 pub fn send_digest(
     account: MailboxAccountId,
     draft: DraftId,
@@ -1734,7 +1738,9 @@ impl Service {
     }
 
     /// `POST /v1/drafts/{draft}/send` with `Idempotency-Key: key`: Send of `revision` after the undo window, or
-    /// scheduled for `send_at` (Unix ms).
+    /// scheduled for `send_at` (Unix ms). `undo_window_seconds` (0–[`MAX_UNDO_WINDOW_SECONDS`]) replaces the engine's
+    /// undo window for this send of a human (P20.06); a scheduled or an agent send refuses it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_draft(
         &self,
         caller: &Caller,
@@ -1742,6 +1748,7 @@ impl Service {
         draft: DraftId,
         revision: i64,
         send_at: Option<i64>,
+        undo_window_seconds: Option<i64>,
         approval: Option<domain::id::Uuid>,
     ) -> Result<Operation, ServiceError> {
         validate_key(key)?;
@@ -1760,6 +1767,18 @@ impl Service {
             }
             (Some(_), None) => return Err(ServiceError::ScopeRequired),
             _ => {}
+        }
+        if let Some(window) = undo_window_seconds {
+            if !(0..=MAX_UNDO_WINDOW_SECONDS).contains(&window) {
+                return Err(ServiceError::BadRequest(
+                    "undo_window_seconds must be between 0 and 30",
+                ));
+            }
+            if send_at.is_some() || agent.is_some() {
+                return Err(ServiceError::BadRequest(
+                    "undo_window_seconds is only for an immediate first-party send",
+                ));
+            }
         }
         let config = self.drafts_config()?;
         // What an invisible draft answers: like the engine for a draft it does not hold.
@@ -1832,6 +1851,7 @@ impl Service {
             idempotency_key: key.to_owned(),
             digest: send_digest(account, draft, revision, send_at),
             requested_by: membership,
+            undo_window_ms: undo_window_seconds.map(|s| s * 1_000),
         };
         let reference = AccountRef::new(organization, account);
         let sent = config

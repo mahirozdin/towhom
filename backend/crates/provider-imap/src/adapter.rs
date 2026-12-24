@@ -13,6 +13,10 @@
 //!   flags, size, internal date; threading header fields read with `BODY.PEEK`), all messages are ordered newest
 //!   first and served in pages. The per-folder cursors and the known UIDs are taken with the listing, so the
 //!   delta cursor of the last page covers mail that arrived during the snapshot (a duplicate is harmless).
+//!   The connection is given away after every command group of the listing (at most 500 messages, P20.06), so an
+//!   action or a submission never waits for the whole of it; each group opens its mailbox again when needed.
+//! * **User work during a listing or delta** ([`ImapAdapter::note_write`], P20.06): what this adapter changed since a
+//!   folder was read is corrected in the pages not served yet: a message moved away is dropped, a flag is as written.
 //! * **Delta** ([`ProviderAdapter::changes`]): QRESYNC / CONDSTORE / full compare per folder ([`ImapSession::delta`])
 //!   against the known UIDs. Per-folder cursors and known UIDs live in this adapter's memory only: the opaque
 //!   account cursor names this adapter instance and its generation, so a cursor of another process, of an older
@@ -50,11 +54,13 @@ use provider_core::{
 };
 use tokio::sync::Mutex;
 
-use crate::delta::{DeltaOutcome, DeltaStrategy, FolderCursor, FolderTarget, KnownMessages};
+use crate::delta::{
+    DeltaOutcome, DeltaStrategy, FolderCursor, FolderTarget, KnownMessages, ListingItems,
+};
 use crate::error::ImapError;
 use crate::fetch::RawSection;
 use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
-use crate::mutate::{ArchiveTarget, SystemFlag, archive_target};
+use crate::mutate::{ArchiveTarget, DeleteOutcome, SystemFlag, archive_target};
 use crate::search::SearchQuery;
 use crate::session::{Credentials, ImapServer, ImapSession, OAuthBearer};
 use crate::smtp::{
@@ -62,6 +68,7 @@ use crate::smtp::{
     outgoing_message_id, with_message_id,
 };
 use crate::tls::TlsTrust;
+use crate::uidset::UidSet;
 use crate::wire::Limits;
 
 /// How the account signs in, asked for every new connection and dropped after the login.
@@ -137,6 +144,21 @@ struct Folder {
     known: BTreeMap<NonZeroU32, Known>,
 }
 
+impl Folder {
+    /// The cached flags of the message follow a write (same epoch only).
+    fn note(&mut self, key: &ImapKey, write: Write) {
+        if self
+            .cursor
+            .is_some_and(|c| c.uidvalidity != key.uidvalidity)
+        {
+            return;
+        }
+        if let Some(known) = self.known.get_mut(&key.uid) {
+            write.correct(&mut known.flags);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     mailboxes: Vec<Mailbox>,
@@ -147,12 +169,67 @@ struct State {
     synced: bool,
     snapshot: Option<Snapshot>,
     next_snapshot: u64,
+    /// While a listing or a delta reads the folders: what this adapter changed meanwhile, in order.
+    writes: Option<Vec<(ImapKey, Write)>>,
+}
+
+/// A change this adapter made at the provider (P20.06).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Write {
+    /// The message left its folder (moved, archived, deleted).
+    Gone,
+    /// `\Seen` as written.
+    Seen(bool),
+    /// `\Flagged` as written.
+    Flagged(bool),
+}
+
+impl Write {
+    fn correct(self, flags: &mut MessageFlags) {
+        match self {
+            Self::Gone => {}
+            Self::Seen(v) => flags.seen = v,
+            Self::Flagged(v) => flags.flagged = v,
+        }
+    }
+}
+
+/// A message's identity in its folder.
+fn place(key: &ImapKey) -> (FolderId, NonZeroU32, NonZeroU32) {
+    (key.folder, key.uidvalidity, key.uid)
+}
+
+fn is_at(key: &ProviderKey, at: &ImapKey) -> bool {
+    matches!(key, ProviderKey::Imap(k) if place(k) == place(at))
 }
 
 #[derive(Debug)]
 struct Snapshot {
     id: u64,
     messages: Vec<RemoteMessage>,
+    /// Listed messages that left their folder since; left out when their page is served. They keep their place in
+    /// `messages`, because a page token is an offset.
+    gone: BTreeSet<(FolderId, NonZeroU32, NonZeroU32)>,
+}
+
+impl Snapshot {
+    fn note(&mut self, key: &ImapKey, write: Write) {
+        if write == Write::Gone {
+            self.gone.insert(place(key));
+        } else if let Some(m) = self.messages.iter_mut().find(|m| is_at(&m.key, key)) {
+            write.correct(&mut m.flags);
+        }
+    }
+
+    fn page(&self, from: usize, to: usize) -> Vec<RemoteMessage> {
+        self.messages
+            .get(from..to)
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| !matches!(&m.key, ProviderKey::Imap(k) if self.gone.contains(&place(k))))
+            .cloned()
+            .collect()
+    }
 }
 
 /// One IMAP + SMTP account.
@@ -440,15 +517,33 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     /// The folder map after enumeration: provider mailbox name → ToWhom folder. A changed map invalidates the
     /// in-memory delta state (the next delta is a controlled snapshot).
     pub fn use_folder_map<'a>(&self, map: impl IntoIterator<Item = (&'a str, FolderId)>) {
+        let mailboxes = self.state().mailboxes.clone();
+        self.set_folders(map.into_iter().map(|(name, folder)| {
+            let special = mailboxes
+                .iter()
+                .find(|m| m.name().as_bytes() == name.as_bytes())
+                .and_then(Mailbox::special_use);
+            (name, folder, special)
+        }));
+    }
+
+    /// The folder map while the enumeration fails (P20.06): the special uses are the stored ones, so Drafts, Sent and
+    /// Trash are found although nothing was listed on this connection.
+    pub fn use_stored_folders<'a>(
+        &self,
+        map: impl IntoIterator<Item = (&'a str, FolderId, Option<SpecialUse>)>,
+    ) {
+        self.set_folders(map);
+    }
+
+    fn set_folders<'a>(
+        &self,
+        map: impl IntoIterator<Item = (&'a str, FolderId, Option<SpecialUse>)>,
+    ) {
         let mut st = self.state();
         let mut folders = BTreeMap::new();
-        for (name, folder) in map {
+        for (name, folder, special) in map {
             let name = MailboxName::new(name.as_bytes().to_vec());
-            let special = st
-                .mailboxes
-                .iter()
-                .find(|m| m.name() == &name)
-                .and_then(Mailbox::special_use);
             let previous = st.folders.get(&folder).filter(|f| f.name == name);
             folders.insert(
                 folder,
@@ -535,6 +630,109 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .map(|(id, _)| *id)
     }
 
+    /// Starts recording the writes of this adapter, for [`State::writes`].
+    fn record_writes(&self) {
+        self.state().writes = Some(Vec::new());
+    }
+
+    /// How many writes were recorded so far: the ones after it happened while or after a folder was read.
+    fn writes_so_far(&self) -> usize {
+        self.state().writes.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Remembers a write the provider accepted, so that a page read before it does not undo it and a later action on
+    /// the same message compares against the written state (Mark read then Mark unread both reach the provider). Only
+    /// the same epoch's cache entry is touched. A message that left its folder stays known: the next delta reports it
+    /// as vanished.
+    fn note_write(&self, key: ImapKey, write: Write) {
+        let mut st = self.state();
+        if let Some(writes) = st.writes.as_mut() {
+            writes.push((key, write));
+        }
+        if let Some(snapshot) = st.snapshot.as_mut() {
+            snapshot.note(&key, write);
+        }
+        if let Some(folder) = st.folders.get_mut(&key.folder) {
+            folder.note(&key, write);
+        }
+    }
+
+    /// The threading header blocks of `uids`, one command per turn on the connection.
+    async fn thread_header_blocks(
+        &self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+        uids: &UidSet,
+    ) -> Result<BTreeMap<NonZeroU32, Vec<u8>>, ProviderError> {
+        let mut out = BTreeMap::new();
+        for chunk in uids.fetch_chunks() {
+            out.extend(
+                self.with_session(async |s| {
+                    s.reopen(mailbox, uidvalidity).await?;
+                    s.thread_header_chunk(&chunk, uids).await
+                })
+                .await?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// Every message of `mailbox`, one command group per turn on the connection (P20.06).
+    async fn list_folder(
+        &self,
+        mailbox: &MailboxName,
+    ) -> Result<(FolderCursor, BTreeMap<NonZeroU32, Known>), ProviderError> {
+        let (cursor, uids) = self
+            .with_session(async |s| s.begin_listing(mailbox).await)
+            .await?;
+        let epoch = cursor.uidvalidity;
+        let mut flags = BTreeMap::new();
+        for chunk in uids.fetch_chunks() {
+            let data = self
+                .with_session(async |s| {
+                    s.listing_chunk(mailbox, epoch, &chunk, ListingItems::Flags)
+                        .await
+                })
+                .await?;
+            for d in data {
+                if let Some(uid) = d.uid.filter(|u| uids.contains(*u)) {
+                    let f = d.flags.ok_or(ImapError::Protocol)?;
+                    flags.insert(uid, (f, d.gm_msgid));
+                }
+            }
+        }
+        let mut known = BTreeMap::new();
+        for chunk in UidSet::from_uids(flags.keys().copied()).fetch_chunks() {
+            let data = self
+                .with_session(async |s| {
+                    s.listing_chunk(mailbox, epoch, &chunk, ListingItems::Metadata)
+                        .await
+                })
+                .await?;
+            for d in data {
+                // Expunged between the two commands: absent here, so it is left out.
+                let (Some(uid), Some(size), Some(received_at)) = (d.uid, d.size, d.received_at)
+                else {
+                    continue;
+                };
+                let Some((flags, gm_msgid)) = flags.get(&uid).copied() else {
+                    continue;
+                };
+                known.insert(
+                    uid,
+                    Known {
+                        flags,
+                        size,
+                        received_at,
+                        gm_msgid: gm_msgid.or(d.gm_msgid),
+                        gm_thrid: d.gm_thrid,
+                    },
+                );
+            }
+        }
+        Ok((cursor, known))
+    }
+
     /// Lists every mapped folder for a snapshot; commits the cursors and known UIDs.
     async fn take_snapshot(&self) -> Result<Snapshot, ProviderError> {
         let folders: Vec<(FolderId, Folder)> = self
@@ -544,59 +742,29 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .map(|(id, f)| (*id, f.clone()))
             .collect();
         let account = self.account.account();
-        let mut listed: Vec<(FolderId, Folder)> = Vec::new();
+        // Each folder with the number of writes made before it was read.
+        let mut listed: Vec<(FolderId, usize, Folder)> = Vec::new();
         let mut messages: Vec<RemoteMessage> = Vec::new();
+        self.record_writes();
         for (id, folder) in folders {
-            let target = FolderTarget {
-                account,
-                folder: id,
-                mailbox: folder.name.clone(),
-            };
-            let previous = folder.known.clone();
-            let outcome = self
-                .with_session(async |s| {
-                    s.delta(&target, None, &KnownMessages::new(), DeltaStrategy::Auto)
-                        .await
-                })
-                .await;
-            let delta = match outcome {
-                Ok(DeltaOutcome::Delta(d)) => d,
+            let before = self.writes_so_far();
+            let (cursor, known) = match self.list_folder(&folder.name).await {
+                Ok(l) => l,
                 // A folder that went away since the enumeration: the next enumeration tombstones it.
                 Err(e) if e.kind() == ProviderErrorKind::NotFound => continue,
-                Ok(DeltaOutcome::UidValidityChanged { .. }) => return Err(invalid()),
                 Err(e) => return Err(e),
             };
-            let mut known = BTreeMap::new();
-            for c in &delta.changes {
-                let Some(new) = c.new else {
-                    continue;
-                };
-                known.insert(
-                    c.key.uid,
-                    Known {
-                        flags: c.flags,
-                        size: new.size,
-                        received_at: new.received_at,
-                        gm_msgid: c.key.gm_msgid,
-                        gm_thrid: new.gm_thrid,
-                    },
-                );
-            }
+            let uidvalidity = cursor.uidvalidity;
             // Threading headers: only for UIDs this instance has not read before in the same epoch.
-            let same_epoch = folder
-                .cursor
-                .is_some_and(|c| c.uidvalidity == delta.cursor.uidvalidity);
-            let wanted: Vec<NonZeroU32> = known
-                .keys()
-                .filter(|u| !(same_epoch && previous.contains_key(u)))
-                .copied()
-                .collect();
-            let uidvalidity = delta.cursor.uidvalidity;
+            let same_epoch = folder.cursor.is_some_and(|c| c.uidvalidity == uidvalidity);
+            let wanted = UidSet::from_uids(
+                known
+                    .keys()
+                    .filter(|u| !(same_epoch && folder.known.contains_key(u)))
+                    .copied(),
+            );
             let blocks = self
-                .with_session(async |s| {
-                    s.fetch_thread_headers(&target.mailbox, uidvalidity, &wanted)
-                        .await
-                })
+                .thread_header_blocks(&folder.name, uidvalidity, &wanted)
                 .await?;
             for (uid, k) in &known {
                 let key = ImapKey {
@@ -614,8 +782,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             }
             listed.push((
                 id,
+                before,
                 Folder {
-                    cursor: Some(delta.cursor),
+                    cursor: Some(cursor),
                     known,
                     ..folder
                 },
@@ -627,18 +796,25 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 .then_with(|| a.key.cmp(&b.key))
         });
         let mut st = self.state();
-        for (id, f) in listed {
+        st.next_snapshot += 1;
+        let mut snapshot = Snapshot {
+            id: st.next_snapshot,
+            messages,
+            gone: BTreeSet::new(),
+        };
+        let writes = st.writes.take().unwrap_or_default();
+        for (id, before, mut folder) in listed {
+            for (key, write) in writes.iter().skip(before).filter(|(k, _)| k.folder == id) {
+                folder.note(key, *write);
+                snapshot.note(key, *write);
+            }
             if let Some(slot) = st.folders.get_mut(&id) {
-                *slot = f;
+                *slot = folder;
             }
         }
         st.generation += 1;
         st.synced = true;
-        st.next_snapshot += 1;
-        Ok(Snapshot {
-            id: st.next_snapshot,
-            messages,
-        })
+        Ok(snapshot)
     }
 
     async fn do_bootstrap(
@@ -666,7 +842,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let end = offset
             .saturating_add(self.config.page_size.max(1))
             .min(snap.messages.len());
-        let messages = snap.messages.get(offset..end).unwrap_or_default().to_vec();
+        let messages = snap.page(offset, end);
         let id = snap.id;
         if end < snap.messages.len() {
             Ok(SnapshotPage {
@@ -695,8 +871,10 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         };
         let account = self.account.account();
         let mut changes = Vec::new();
-        let mut updated: Vec<(FolderId, Folder)> = Vec::new();
+        let mut updated: Vec<(FolderId, usize, Folder)> = Vec::new();
+        self.record_writes();
         for (id, folder) in folders {
+            let before = self.writes_so_far();
             let target = FolderTarget {
                 account,
                 folder: id,
@@ -737,17 +915,15 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             };
             let mut next = folder.known.clone();
             let uidvalidity = delta.cursor.uidvalidity;
-            let new_uids: Vec<NonZeroU32> = delta
-                .changes
-                .iter()
-                .filter(|c| c.new.is_some())
-                .map(|c| c.key.uid)
-                .collect();
+            let new_uids = UidSet::from_uids(
+                delta
+                    .changes
+                    .iter()
+                    .filter(|c| c.new.is_some())
+                    .map(|c| c.key.uid),
+            );
             let blocks = self
-                .with_session(async |s| {
-                    s.fetch_thread_headers(&target.mailbox, uidvalidity, &new_uids)
-                        .await
-                })
+                .thread_header_blocks(&target.mailbox, uidvalidity, &new_uids)
                 .await?;
             for c in &delta.changes {
                 let k = match (c.new, next.get(&c.key.uid)) {
@@ -781,6 +957,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             }
             updated.push((
                 id,
+                before,
                 Folder {
                     cursor: Some(delta.cursor),
                     known: next,
@@ -792,9 +969,20 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if st.generation != generation {
             return Err(invalid());
         }
-        for (id, f) in updated {
+        let writes = st.writes.take().unwrap_or_default();
+        for (id, before, mut folder) in updated {
+            for (key, write) in writes.iter().skip(before).filter(|(k, _)| k.folder == id) {
+                folder.note(key, *write);
+                changes.retain_mut(|c| match c {
+                    RemoteChange::Upsert(m) if is_at(&m.key, key) => {
+                        write.correct(&mut m.flags);
+                        *write != Write::Gone
+                    }
+                    _ => true,
+                });
+            }
             if let Some(slot) = st.folders.get_mut(&id) {
-                *slot = f;
+                *slot = folder;
             }
         }
         st.generation += 1;
@@ -967,6 +1155,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         s.move_messages(key.uidvalidity, &[key.uid], &dest).await
                     })
                     .await?;
+                self.note_write(key, Write::Gone);
                 Ok(self.moved_key(key, &dest, &outcome))
             }
         };
@@ -979,7 +1168,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     });
                 }
                 set_flag(SystemFlag::Seen, v).await?;
-                self.remember_flags(key, |f| f.seen = v);
+                self.note_write(key, Write::Seen(v));
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -993,7 +1182,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     });
                 }
                 set_flag(SystemFlag::Flagged, v).await?;
-                self.remember_flags(key, |f| f.flagged = v);
+                self.note_write(key, Write::Flagged(v));
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -1021,6 +1210,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         Ok((target, moved))
                     })
                     .await?;
+                if !matches!(&outcome.0, ArchiveTarget::Folder(d) if *d == folder.name) {
+                    self.note_write(key, Write::Gone);
+                }
                 Ok(match outcome {
                     (ArchiveTarget::Folder(dest), Some(m)) => self.moved_key(key, &dest, &m),
                     (_, None) => CommandOutcome {
@@ -1034,26 +1226,6 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 })
             }
             ProviderAction::SetLabel { .. } => Err(err(ProviderErrorKind::Unsupported)),
-        }
-    }
-
-    /// Records a flag write the provider accepted in the known-message cache, so a later action on the same
-    /// message before the next delta compares against the written state (Mark read then Mark unread both
-    /// reach the provider). Only the same epoch's entry is touched; the next delta still reports the
-    /// provider's real flags.
-    fn remember_flags(&self, key: ImapKey, change: impl FnOnce(&mut MessageFlags)) {
-        let mut st = self.state();
-        let Some(folder) = st.folders.get_mut(&key.folder) else {
-            return;
-        };
-        if folder
-            .cursor
-            .is_some_and(|c| c.uidvalidity != key.uidvalidity)
-        {
-            return;
-        }
-        if let Some(known) = folder.known.get_mut(&key.uid) {
-            change(&mut known.flags);
         }
     }
 
@@ -1187,10 +1359,10 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         // submission itself stands either way. The draft goes only once a Sent copy is confirmed (appended or
         // already there; for a provider that keeps it, found by Message-ID): without one — no mapped Sent, a
         // refused append, a provider copy not (yet) visible — the draft is the only sender-side copy and stays.
-        let _ = self
+        let removed = self
             .with_session(async |s| {
                 let Some((_, sent)) = &sent else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let confirmed = if client_appends {
                     s.append_sent_copy(sent, &raw, &submitted.message_id, None)
@@ -1202,15 +1374,19 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         .is_empty()
                 };
                 if !confirmed {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let state = s.select(&folder.name).await?;
-                if state.uidvalidity == key.uidvalidity {
-                    s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                if state.uidvalidity != key.uidvalidity {
+                    return Ok(false);
                 }
-                Ok(())
+                let done = s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                Ok(done == DeleteOutcome::Expunged)
             })
             .await;
+        if removed == Ok(true) {
+            self.note_write(key, Write::Gone);
+        }
         Ok(SubmissionOutcome::Accepted)
     }
 
@@ -1231,21 +1407,29 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         else {
             return Ok(());
         };
-        self.with_session(async |s| {
-            let found = s
-                .fetch_raw(&drafts, key.uidvalidity, key.uid, RawSection::Header)
-                .await?;
-            let own = found.and_then(|(_, head)| mime::message_id(&head));
-            if own.is_none_or(|id| normalize_message_id(&id) != normalize_message_id(message_id)) {
-                return Ok(());
-            }
-            let state = s.select(&drafts).await?;
-            if state.uidvalidity == key.uidvalidity {
-                s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
-            }
-            Ok(())
-        })
-        .await
+        let removed = self
+            .with_session(async |s| {
+                let found = s
+                    .fetch_raw(&drafts, key.uidvalidity, key.uid, RawSection::Header)
+                    .await?;
+                let own = found.and_then(|(_, head)| mime::message_id(&head));
+                if own
+                    .is_none_or(|id| normalize_message_id(&id) != normalize_message_id(message_id))
+                {
+                    return Ok(false);
+                }
+                let state = s.select(&drafts).await?;
+                if state.uidvalidity != key.uidvalidity {
+                    return Ok(false);
+                }
+                let done = s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                Ok(done == DeleteOutcome::Expunged)
+            })
+            .await?;
+        if removed {
+            self.note_write(key, Write::Gone);
+        }
+        Ok(())
     }
 
     /// P12.21 (ADR-0027): submits a declared alias's one-time test message through the account's submission server

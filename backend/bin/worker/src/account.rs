@@ -6,7 +6,14 @@
 //! Provider calls are fenced too ([`AccountWorker::keep_lease`]): before each phase of a cycle, each action job, each
 //! backfill step and each submission the lease is renewed (or, without a renewal setting, checked), so a worker whose
 //! lease expired or was taken over stops before its next provider call instead of at the end of the cycle.
+//!
+//! **User work first (P20.06; ADR-0032).** The user's actions and due sends run before the delta, after every committed
+//! page, beside every longer piece of background work ([`AccountWorker::alongside`]: a listing, the classification, the
+//! backfill, the wait for a provider notice) and while the sync itself fails. Neither side is ever dropped for the
+//! other: a cut submission would have an unknown outcome, and a cut IDLE would leave its connection unusable.
 
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +26,7 @@ use provider_core::{
 };
 use provider_sync::backfill::{Backfill, BackfillStatus};
 use provider_sync::pg::{PgSendStore, PgSyncStore, SyncLease};
-use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport, sync_until_caught_up};
+use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport};
 use provider_sync::send::{
     DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, SendStore,
     retryable_before_submission, send_state_code,
@@ -33,7 +40,7 @@ use storage::field::FieldKeyring;
 use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 
 use crate::WorkerError;
-use crate::actions::{ActionResult, run_action};
+use crate::actions::{ActionResult, ActionRun, run_action};
 use crate::connector::MailboxAdapter;
 use crate::decide::{ClassifyPass, Decisions, RescorePass};
 use crate::jobs::{
@@ -76,6 +83,8 @@ pub struct AccountConfig {
     pub job_lease_ms: u64,
     /// Delay before a backfill that failed a step or is paused is looked at again (ms).
     pub backfill_retry_ms: i64,
+    /// How often due user work is looked for while background work or the wait for a notice is running (P20.06).
+    pub user_work_every: Duration,
 }
 
 impl Default for AccountConfig {
@@ -91,6 +100,8 @@ impl Default for AccountConfig {
             backfill_steps: 4,
             job_lease_ms: 120_000,
             backfill_retry_ms: 60_000,
+            // [TARGET] a due send or a new action wakes an idle worker within 2 seconds (ADR-0032).
+            user_work_every: Duration::from_secs(2),
         }
     }
 }
@@ -102,7 +113,7 @@ pub struct CycleReport {
     pub delta: Option<RunReport>,
     /// A reconciliation snapshot was started.
     pub reconciled: bool,
-    /// Scheduled sends paused because their draft vanished.
+    /// Scheduled sends paused because their draft vanished (seen by the delta or right before the submission).
     pub paused: Vec<SendRecord>,
     /// `mail.action` outcomes.
     pub actions: Vec<ActionResult>,
@@ -192,6 +203,12 @@ pub struct AccountWorker<A, B> {
     vitals: Arc<Vitals>,
     decisions: Option<Decisions>,
     push: service::reminders::PushGateways,
+    /// The adapter has a folder map (user work needs it).
+    mapped: AtomicBool,
+    /// The last sync attempt failed at the provider. A transient failure of user work then costs no attempt.
+    sync_down: AtomicBool,
+    /// No user work before this time (Unix ms) after such a failure.
+    held_until: AtomicI64,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -261,6 +278,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             vitals: Arc::default(),
             decisions: None,
             push: service::reminders::PushGateways::default(),
+            mapped: AtomicBool::new(false),
+            sync_down: AtomicBool::new(false),
+            held_until: AtomicI64::new(i64::MIN),
         })
     }
 
@@ -340,11 +360,38 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Taking the account: sends a previous holder left mid-submission become `unknown_outcome` (never
     /// resubmitted), then the folder map is built. Returns how many sends were recovered.
+    ///
+    /// When the provider does not list its mailboxes (any failure but a refused login), the user's work still runs once
+    /// on the stored folder map (P20.06); the listing error is returned either way.
     pub async fn start(&mut self) -> Result<usize, WorkerError> {
         let account = self.account();
         let recovered = self.engine().recover(&account).await?;
-        self.sync_folders().await?;
+        if let Err(e) = self.sync_folders().await {
+            if let WorkerError::Provider(kind) = e
+                && kind != ProviderErrorKind::Unauthorized
+            {
+                self.sync_down.store(true, Ordering::SeqCst);
+                // Of any other failure of that work the listing error is the one to report.
+                if self.user_work_on_stored_folders().await == Err(WorkerError::LeaseLost) {
+                    return Err(WorkerError::LeaseLost);
+                }
+            }
+            return Err(e);
+        }
         Ok(recovered)
+    }
+
+    async fn user_work_on_stored_folders(&self) -> Result<(), WorkerError> {
+        let account = self.account();
+        let map = self.store.folder_map(&account).await?;
+        if map.is_empty() {
+            // Never listed: nothing the user could have acted on.
+            return Ok(());
+        }
+        let roles = self.store.folder_roles(&account).await?;
+        self.adapter.use_stored_folders(&map, &roles);
+        self.mapped.store(true, Ordering::SeqCst);
+        self.run_user_work(None, &mut CycleReport::default()).await
     }
 
     /// Mailbox enumeration → folder map → adapter.
@@ -357,6 +404,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .map_err(|e| WorkerError::Provider(e.kind()))?;
         let (map, _) = self.store.sync_folders(&account, &remote).await?;
         self.adapter.use_folder_map(&map);
+        self.mapped.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -366,8 +414,135 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.gate.hint()
     }
 
-    /// One delta run (with a reconciliation snapshot when due) after a fresh mailbox enumeration; paused sends of
-    /// vanished drafts are returned.
+    /// The user's work that is due now (P20.06): the `mail.action` jobs, then the due sends. `generation`: see
+    /// [`ActionRun::generation`].
+    async fn run_user_work(
+        &self,
+        generation: Option<u64>,
+        report: &mut CycleReport,
+    ) -> Result<(), WorkerError> {
+        self.keep_lease().await?;
+        report
+            .actions
+            .extend(self.run_actions_in(generation).await?);
+        for send in self.run_sends().await? {
+            if send.state == SendState::ProviderDraft {
+                report.paused.push(send);
+            } else {
+                report.submitted.push(send);
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::run_user_work`] if the database says that some is due.
+    async fn run_due_user_work(
+        &self,
+        generation: Option<u64>,
+        report: &mut CycleReport,
+    ) -> Result<(), WorkerError> {
+        if self.vitals.lost() {
+            return Err(WorkerError::LeaseLost);
+        }
+        let now = self.now();
+        if self.held(now) {
+            return Ok(());
+        }
+        // A database that does not answer this look is asked again at the next one.
+        let due = crate::jobs::user_work_due(&self.pool, &self.lease, ACTION_JOB, now)
+            .await
+            .unwrap_or(false);
+        if !due {
+            return Ok(());
+        }
+        match self.run_user_work(generation, report).await {
+            // The sync is failing already and its error is the one to report; this work is tried again.
+            Err(e) if e != WorkerError::LeaseLost && self.sync_down.load(Ordering::SeqCst) => {
+                self.hold(now);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn held(&self, now: i64) -> bool {
+        now < self.held_until.load(Ordering::SeqCst)
+    }
+
+    /// Leaves the user's work alone for the first retry delay of a send: the provider is unreachable.
+    fn hold(&self, now: i64) {
+        self.held_until.store(
+            now.saturating_add(self.config.send.retry_base_ms),
+            Ordering::SeqCst,
+        );
+    }
+
+    /// While the whole provider is unreachable (the sync fails too), a transient failure of user work is no failure of
+    /// that work: it waits as it is instead of using up its attempts during an outage.
+    fn outage(&self, transient: bool) -> bool {
+        transient && self.sync_down.load(Ordering::SeqCst)
+    }
+
+    /// Runs `background` to its end and, every [`AccountConfig::user_work_every`], the user's due work beside it on the
+    /// same adapter (its connection serves one command group at a time). Both stay polled; `background` is dropped only
+    /// when the account cannot go on (`Err`: the lease is lost or the database failed), user work never.
+    async fn alongside<T>(
+        &self,
+        generation: Option<u64>,
+        report: &mut CycleReport,
+        background: impl Future<Output = T>,
+    ) -> Result<T, WorkerError> {
+        let mut background = pin!(background);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut background => return Ok(done),
+                () = tokio::time::sleep(self.config.user_work_every) => {}
+            }
+            let mut done = None;
+            {
+                let mut work = pin!(self.run_due_user_work(generation, report));
+                loop {
+                    tokio::select! {
+                        biased;
+                        worked = &mut work => {
+                            worked?;
+                            break;
+                        }
+                        d = &mut background, if done.is_none() => done = Some(d),
+                    }
+                }
+            }
+            if let Some(done) = done {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// Pauses the scheduled sends whose provider draft the committed pages reported as vanished, and tells the user.
+    async fn pause_vanished(
+        &self,
+        recording: &Recording<'_>,
+        report: &mut CycleReport,
+    ) -> Result<(), WorkerError> {
+        let vanished =
+            std::mem::take(&mut *recording.vanished.lock().unwrap_or_else(|e| e.into_inner()));
+        if vanished.is_empty() {
+            return Ok(());
+        }
+        let paused = self
+            .engine()
+            .pause_changed_drafts(&self.account(), &vanished)
+            .await?;
+        for p in &paused {
+            self.notify(p, Some(DRAFT_CHANGED)).await?;
+        }
+        report.paused.extend(paused);
+        Ok(())
+    }
+
+    /// One delta run (with a reconciliation snapshot when due) after a fresh mailbox enumeration, with the user's work
+    /// beside every step and after every committed page.
     async fn delta(&mut self, report: &mut CycleReport) -> Result<(), WorkerError> {
         let account = self.account();
         let now = self.now();
@@ -399,23 +574,18 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             self.last_reconciled = Some(now);
             self.reconnected = false;
         }
-        let run = sync_until_caught_up(&mut engine, self.config.max_pages).await;
-        drop(engine);
-        let vanished = recording
-            .vanished
-            .into_inner()
-            .unwrap_or_else(|e| e.into_inner());
-        if !vanished.is_empty() {
-            let paused = self
-                .engine()
-                .pause_changed_drafts(&account, &vanished)
+        let mut run = RunReport::default();
+        while run.pages < self.config.max_pages.max(1) && !run.caught_up {
+            let generation = engine.checkpoint().generation;
+            let step = self
+                .alongside(Some(generation), report, engine.step())
                 .await?;
-            for p in &paused {
-                self.notify(p, Some(DRAFT_CHANGED)).await?;
-            }
-            report.paused.extend(paused);
+            self.pause_vanished(&recording, report).await?;
+            run.record(&step?, engine.checkpoint());
+            self.run_user_work(Some(engine.checkpoint().generation), report)
+                .await?;
         }
-        let run = run?;
+        drop(engine);
         if run.restarted {
             // A refused cursor (UIDVALIDITY change, `cannotCalculateChanges`): enumerate the mailboxes again.
             self.sync_folders().await?;
@@ -431,20 +601,25 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(())
     }
 
-    /// One cycle: the delta run while hints are pending (each hint during a run is one follow-up), then the
-    /// classification pass, the account's `mail.action` jobs, a few backfill steps, the due sends, the reminder due
-    /// pass and the `box.rescore` jobs.
+    /// One cycle: the user's work (`mail.action` jobs, then due sends), the delta run while hints are pending (each
+    /// hint during a run is one follow-up), the classification pass, the Sent reconciliation, a few backfill steps, the
+    /// reminder due pass and the `box.rescore` jobs. User work that falls due meanwhile runs beside them. A failing delta
+    /// ends the cycle with its error; the user's work has run by then.
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
         let mut report = CycleReport::default();
-        self.keep_lease().await?;
+        self.run_user_work(None, &mut report).await?;
         if self.gate.running() {
             loop {
                 let r = self.delta(&mut report).await;
                 if let Err(e) = r {
                     // Release the gate so the next hint runs again.
                     while self.gate.finished() {}
+                    if matches!(e, WorkerError::Provider(_)) {
+                        self.sync_down.store(true, Ordering::SeqCst);
+                    }
                     return Err(e);
                 }
+                self.sync_down.store(false, Ordering::SeqCst);
                 if !self.gate.finished() {
                     break;
                 }
@@ -452,14 +627,18 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         }
         self.keep_lease().await?;
         // New mail is classified first (then pushed); custom-box rescoring is the lowest-priority work of a cycle.
-        report.classified = self.run_classification().await?;
+        report.classified = self
+            .alongside(None, &mut report, self.run_classification())
+            .await??;
         report.confirmed = self.reconcile_sent().await?;
         report.drafts_settled = self.remove_sent_drafts().await?;
-        report.actions = self.run_actions().await?;
-        report.backfilled = self.run_backfill().await?;
-        report.submitted = self.run_sends().await?;
+        report.backfilled = self
+            .alongside(None, &mut report, self.run_backfill())
+            .await??;
         report.reminders = self.run_reminders().await?;
-        report.rescored = self.run_box_rescore().await?;
+        report.rescored = self
+            .alongside(None, &mut report, self.run_box_rescore())
+            .await??;
         Ok(report)
     }
 
@@ -526,6 +705,13 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Runs the account's due `mail.action` jobs.
     pub async fn run_actions(&self) -> Result<Vec<ActionResult>, WorkerError> {
+        self.run_actions_in(None).await
+    }
+
+    async fn run_actions_in(
+        &self,
+        generation: Option<u64>,
+    ) -> Result<Vec<ActionResult>, WorkerError> {
         let now = self.now();
         let jobs = crate::jobs::claim_account_jobs(
             &self.pool,
@@ -567,11 +753,22 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 &self.lease,
                 &self.adapter,
                 op,
-                self.config.max_per_chunk,
-                self.now(),
+                ActionRun {
+                    max_per_chunk: self.config.max_per_chunk,
+                    now_ms: self.now(),
+                    generation,
+                },
             )
             .await?;
             let result = match result {
+                ActionResult::Deferred { code, .. }
+                    if self.outage(code == ProviderErrorKind::Transient.as_str()) =>
+                {
+                    crate::jobs::return_job(&self.pool, &job).await?;
+                    self.hold(self.now());
+                    deferred = true;
+                    result
+                }
                 ActionResult::Deferred {
                     code,
                     retry_after_ms,
@@ -701,7 +898,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// Submits the account's due sends (undo window over, scheduled time reached, retry due), oldest first; the
-    /// lease is kept before each submission.
+    /// lease is kept before each submission. A scheduled send whose draft turned out to be gone is paused
+    /// (`provider_draft`) and the user is told.
     pub async fn run_sends(&self) -> Result<Vec<SendRecord>, WorkerError> {
         let account = self.account();
         let now = Timestamp(self.now());
@@ -714,6 +912,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         for op in due {
             self.keep_lease().await?;
             let record = match self.check_sent(op).await? {
+                SentCheck::Retry(e) if self.outage(e.kind() == ProviderErrorKind::Transient) => {
+                    self.hold(now.0);
+                    break;
+                }
                 // The check may heal: no submission without its evidence; retry it on the transient-retry path.
                 SentCheck::Retry(e) => self.engine().postpone(&account, op, now, e).await?,
                 SentCheck::Clear { .. } | SentCheck::NoEvidence => {
@@ -722,6 +924,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     self.engine().submit_one(&account, op, now).await?
                 }
             };
+            if record.state == SendState::ProviderDraft {
+                self.notify(&record, Some(DRAFT_CHANGED)).await?;
+            }
             out.push(record);
         }
         Ok(out)
@@ -1013,11 +1218,47 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         notify(&self.pool, &self.owner, &self.lease, send, code, self.now()).await
     }
 
-    /// Waits for a provider notice or the poll interval (`max`), then hints a run.
-    pub async fn wait(&self, max: Duration) -> bool {
-        let notice = self.adapter.wait_for_change(max).await;
+    /// Waits for a provider notice, the poll interval (`max`) or `stop`, then hints a run; `Ok(true)`: a notice came.
+    /// The user's due work runs meanwhile (P20.06) without ending the wait or asking for a delta, and is finished before
+    /// this returns.
+    pub async fn wait(
+        &self,
+        max: Duration,
+        stop: impl Future<Output = ()>,
+        report: &mut CycleReport,
+    ) -> Result<bool, WorkerError> {
+        let notice = async {
+            tokio::select! {
+                biased;
+                () = stop => false,
+                notice = self.adapter.wait_for_change(max) => notice,
+            }
+        };
+        let notice = self.alongside(None, report, notice).await?;
         self.gate.hint();
-        notice
+        Ok(notice)
+    }
+
+    /// The pause after the account failed with `error`, `max` long or until `stop`: the user's due work goes on
+    /// (P20.06), unless the login was refused or no folder is known. Ends early only when the lease is lost.
+    pub async fn pause(&self, max: Duration, stop: impl Future<Output = ()>, error: WorkerError) {
+        let rest = async {
+            tokio::select! {
+                () = stop => {}
+                () = tokio::time::sleep(max) => {}
+            }
+        };
+        if error == WorkerError::Provider(ProviderErrorKind::Unauthorized)
+            || !self.mapped.load(Ordering::SeqCst)
+        {
+            rest.await;
+            return;
+        }
+        // Whatever failed: user work that fails now waits for its next look and does not end the pause.
+        self.sync_down.store(true, Ordering::SeqCst);
+        let _ = self
+            .alongside(None, &mut CycleReport::default(), rest)
+            .await;
     }
 }
 

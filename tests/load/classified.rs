@@ -47,7 +47,7 @@ use provider_core::{
 use provider_imap::{AdapterConfig, Credentials, ImapAdapter, ImapServer, MailboxName};
 use provider_jmap::{JmapAuth, JmapClient, JmapServer};
 use provider_sync::NoBodies;
-use provider_sync::folders::{FolderMap, RemoteFolder};
+use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 use serde_json::{Value, json};
 use service::harness::*;
 use sqlx::postgres::PgPool;
@@ -398,6 +398,10 @@ impl MailboxAdapter for Watched {
 
     fn use_folder_map(&self, map: &FolderMap) {
         self.inner.use_folder_map(map);
+    }
+
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>) {
+        self.inner.use_stored_folders(map, roles);
     }
 
     async fn wait_for_change(&self, max: Duration) -> bool {

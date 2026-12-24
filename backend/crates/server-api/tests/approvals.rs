@@ -144,6 +144,7 @@ fn send(revision: i64, approval: Option<&str>) -> wire::SendDraftRequest {
     wire::SendDraftRequest {
         draft_revision: revision,
         send_at: None,
+        undo_window_seconds: None,
         approval_id: approval.map(str::to_owned),
     }
 }

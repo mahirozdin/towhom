@@ -2336,7 +2336,15 @@ async fn send_draft(
             .transpose()?;
         state
             .service
-            .send_draft(&c, &key, id, body.draft_revision, send_at, approval)
+            .send_draft(
+                &c,
+                &key,
+                id,
+                body.draft_revision,
+                send_at,
+                body.undo_window_seconds,
+                approval,
+            )
             .await
     };
     run.await

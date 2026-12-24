@@ -320,7 +320,7 @@ describe('attachments reach the provider draft through the backend', () => {
     expect(calls.map((c) => c.op)).toEqual(['create', 'upload', 'send']);
     expect(calls[1]?.upload?.idempotencyKey).toBe(`draft-${D1}-send-1-aa-r1`);
     expect(pins).toEqual([2]);
-    expect(calls[2]?.body).toEqual({ draft_revision: 2 });
+    expect(calls[2]?.body).toEqual({ draft_revision: 2, undo_window_seconds: 0 });
   });
 });
 

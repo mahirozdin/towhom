@@ -1026,7 +1026,9 @@ paths:
         worker submits it later; `accepted` never means delivered. The same Idempotency-Key with the same payload
         replays the first operation; another payload, or a draft revision that moved, is 409 conflict; a draft
         that already has a live or possibly delivered send is 409 conflict. A scheduled send of a draft the
-        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry). MVP
+        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry).
+        `undo_window_seconds` shortens or lengthens the undo window of this send (a client that already held it
+        sends 0); it is not part of the compared payload. MVP
         is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope and an `approval_id`
         that a human approved in the approval queue (P14.03), bound to this account, draft and revision, unexpired
         and unused (else 403 without one, 409 otherwise); it is used once. Needs a send grant (send_as,
@@ -7554,6 +7556,15 @@ components:
           type: string
           format: date-time
           description: Scheduled send time (RFC 3339); absent = send after the undo window.
+        undo_window_seconds:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 30
+          description: >-
+            P20.06: how long the backend holds this send for an undo; absent = the server's window (engine default
+            10 s). A client whose own undo delay is already over sends 0. With `send_at`, or on an agent send, it is
+            bad_request. A replay under the same Idempotency-Key returns the first operation whatever the value.
         approval_id:
           type: string
           format: uuid

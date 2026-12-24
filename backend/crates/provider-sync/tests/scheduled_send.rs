@@ -89,6 +89,7 @@ fn request(op_n: u64, draft: u64, revision: i64, key: &str, d: u8) -> SendReques
         idempotency_key: key.to_owned(),
         digest: [d; 32],
         requested_by: member(),
+        undo_window_ms: None,
     }
 }
 fn provider() -> FakeProvider {

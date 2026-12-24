@@ -101,32 +101,43 @@ impl ImapSession {
         if state.uidvalidity != uidvalidity {
             return Ok(out);
         }
-        let wanted: std::collections::BTreeSet<NonZeroU32> = uids.iter().copied().collect();
         let set = UidSet::from_uids(uids.iter().copied());
         for chunk in set.fetch_chunks() {
-            let done = self
-                .command(&[
-                    Arg::Raw("UID FETCH"),
-                    Arg::Raw(&chunk),
-                    Arg::Raw(
-                        "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES SUBJECT)])",
-                    ),
-                ])
-                .await?;
-            if done.status != Status::Ok {
-                return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
-            }
-            for u in done.untagged {
-                let Untagged::Fetch { items, .. } = u else {
-                    continue;
-                };
-                let data = fetch_data(&items)?;
-                let Some(uid) = data.uid.filter(|u| wanted.contains(u)) else {
-                    continue;
-                };
-                if let Some(bytes) = section_bytes(&items) {
-                    out.insert(uid, bytes);
-                }
+            out.extend(self.thread_header_chunk(&chunk, &set).await?);
+        }
+        Ok(out)
+    }
+
+    /// One command of [`Self::fetch_thread_headers`] on the open mailbox: the messages of `chunk` (one of the
+    /// [`UidSet::fetch_chunks`] of `wanted`).
+    pub(crate) async fn thread_header_chunk(
+        &mut self,
+        chunk: &str,
+        wanted: &UidSet,
+    ) -> Result<BTreeMap<NonZeroU32, Vec<u8>>> {
+        let mut out = BTreeMap::new();
+        let done = self
+            .command(&[
+                Arg::Raw("UID FETCH"),
+                Arg::Raw(chunk),
+                Arg::Raw(
+                    "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES SUBJECT)])",
+                ),
+            ])
+            .await?;
+        if done.status != Status::Ok {
+            return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+        }
+        for u in done.untagged {
+            let Untagged::Fetch { items, .. } = u else {
+                continue;
+            };
+            let data = fetch_data(&items)?;
+            let Some(uid) = data.uid.filter(|u| wanted.contains(*u)) else {
+                continue;
+            };
+            if let Some(bytes) = section_bytes(&items) {
+                out.insert(uid, bytes);
             }
         }
         Ok(out)

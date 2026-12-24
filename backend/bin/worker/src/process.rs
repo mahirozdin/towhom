@@ -3,7 +3,7 @@
 //!
 //! [`Worker::run`] claims free or expired account leases on every tick and runs one task per claimed account
 //! ([`Worker::drive`]): connect → [`AccountWorker::start`] → cycles, each followed by a lease renewal and a wait for
-//! a provider notice or the poll interval. Inside a cycle the account worker renews the lease before every phase,
+//! a provider notice or the poll interval, during which the user's due actions and sends still run (P20.06). Inside a cycle the account worker renews the lease before every phase,
 //! action job, backfill step and submission ([`AccountWorker::keep_lease`]), so a cycle longer than the lease never
 //! keeps calling the provider after another worker took the account. A lost lease ends the task without another write (every write is
 //! fenced); a revoked credential cancels the account's scheduled sends; a shutdown releases the lease so another
@@ -29,7 +29,7 @@ use sqlx::postgres::PgPool;
 use tokio::sync::watch;
 
 use crate::WorkerError;
-use crate::account::{AccountConfig, AccountWorker, Clock, revoke};
+use crate::account::{AccountConfig, AccountWorker, Clock, CycleReport, revoke};
 use crate::connector::{ConnectError, Connector, MailboxAdapter};
 use crate::jobs::{fence, tenant_tx};
 use crate::keys::FieldRoots;
@@ -425,12 +425,17 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
                     .config
                     .poll
                     .min(Duration::from_millis(self.config.lease_ms / 3));
-                tokio::select! {
-                    _ = worker.wait(wait) => {}
-                    _ = shutdown.changed() => return Ok::<Ended, WorkerError>(Ended::Shutdown),
-                }
-                if *shutdown.borrow() {
-                    return Ok(Ended::Shutdown);
+                let mut stopped = false;
+                let stop = async {
+                    let _ = shutdown.changed().await;
+                    stopped = true;
+                };
+                // A shutdown ends the wait, never a submission that runs beside it.
+                let mut report = CycleReport::default();
+                worker.wait(wait, stop, &mut report).await?;
+                self.metrics.record_cycle(preset, &report);
+                if stopped || *shutdown.borrow() {
+                    return Ok::<Ended, WorkerError>(Ended::Shutdown);
                 }
             }
         }
@@ -443,11 +448,12 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             Err(WorkerError::LeaseLost) => Ended::LeaseLost,
             Err(e) => {
                 // Back off while still holding the lease (it expires on its own if this process dies), then give
-                // it back; the next claim retries. A rejected credential is re-checked by the next connect.
-                tokio::select! {
-                    _ = tokio::time::sleep(self.config.retry_after) => {}
-                    _ = shutdown.changed() => {}
-                }
+                // it back; the next claim retries. A rejected credential is re-checked by the next connect. The
+                // user's due actions and sends still leave during the pause (P20.06).
+                let stop = async {
+                    let _ = shutdown.changed().await;
+                };
+                worker.pause(self.config.retry_after, stop, e).await;
                 self.release(worker.lease()).await;
                 Ended::Failed(e)
             }

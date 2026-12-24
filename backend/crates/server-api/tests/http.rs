@@ -444,6 +444,7 @@ fn request_for(
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                undo_window_seconds: None,
                 approval_id: None,
             },
         ),
@@ -1236,6 +1237,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                undo_window_seconds: None,
                 approval_id: None,
             },
         ),
@@ -1843,6 +1845,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                         &wire::SendDraftRequest {
                             draft_revision: 1,
                             send_at: None,
+                            undo_window_seconds: None,
                             approval_id: Some(grants.approval.clone()),
                         },
                     ),

@@ -1,6 +1,6 @@
 # P20 — Trust: task specifications
 
-> Last updated: 2026-12-24 — P20.00
+> Last updated: 2026-12-24 — P20.06
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); [ADR-0029](../../adr/0029-product-session-persists-sealed.md), [ADR-0031](../../adr/0031-gmail-one-message-one-row.md), [ADR-0032](../../adr/0032-envelopes-two-steps-and-user-work-first.md), [ADR-0033](../../adr/0033-mailbox-credential-renewal.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P20.01–P20.13
 
 P20 has one goal: nothing the user wrote or received is lost, and the screen tells the truth. It adds no feature.
@@ -941,7 +941,7 @@ P23.02, not this phase; until then say "tested against a scripted server", not "
 | # | Point | Decided by |
 |---|---|---|
 | 1 | Refresh retry window 300 s or 24 h | security review of P20.02a; 300 s until then |
-| 2 | One undo delay through `undo_window_seconds` | [PROPOSED]; P20.06c |
+| 2 | One undo delay through `undo_window_seconds` | [PROPOSED], built as proposed in P20.06c; owner may still change it |
 | 3 | A normal new sign-in may return an old authentication time from the identity provider (only the unused step-up flow asks for `max_age=0`); then "Sign in again" would not satisfy P20.13b | test with the provider used in the trial, in P20.13c |
 | 4 | Web Locks on `capacitor://` | unknown; P20.03b continues without a lock |
 | 5 | Trashing a Gmail message that is only in All Mail; archive with a user label | not tested live; P23.02 |

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.03
+> Last updated: 2026-12-24 — P20.06
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -225,7 +225,8 @@ with "Back to editing" (nothing queued). Own addresses: the From addresses of th
 (store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
 device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
 stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
-the composer and restarts; when it ends the composer kicks the mail runtime. **Size** (`size.ts`): the estimate
+the composer and restarts; when it ends the composer kicks the mail runtime. This hold is the only undo delay: the
+dispatcher asks the backend for none of its own (`undo_window_seconds: 0`, P20.06). **Size** (`size.ts`): the estimate
 counts text as UTF-8 and binary parts base64-encoded; with the mailbox's limit known the composer warns from 90 %
 and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for the rich editor (formatting kept as
 elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,

@@ -121,6 +121,9 @@ pub struct SendRequest {
     pub digest: [u8; 32],
     /// The member who pressed Send (a human action, I-08).
     pub requested_by: MembershipId,
+    /// Undo window of this send (ms); `None`: [`SendConfig::undo_window_ms`]. Not part of the digest, and a scheduled
+    /// send ignores it (P20.06).
+    pub undo_window_ms: Option<i64>,
 }
 
 /// A recorded send (`operation_dedupe` row of action `send`).
@@ -356,7 +359,7 @@ impl std::error::Error for SendError {}
 /// Engine settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendConfig {
-    /// Undo window after Send (ms).
+    /// Undo window after Send (ms) when the request names none.
     pub undo_window_ms: i64,
     /// Submission attempts before a retryable failure becomes permanent.
     pub max_attempts: u32,
@@ -483,7 +486,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         request: &SendRequest,
         now: Timestamp,
     ) -> Result<SendRecord, SendError> {
-        let due = Timestamp(now.0.saturating_add(self.config.undo_window_ms.max(0)));
+        let window = request.undo_window_ms.unwrap_or(self.config.undo_window_ms);
+        let due = Timestamp(now.0.saturating_add(window.max(0)));
         let (record, _created) = self.store.insert_send(account, request, due, false).await?;
         Ok(record)
     }

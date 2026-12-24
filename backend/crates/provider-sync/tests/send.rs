@@ -125,6 +125,7 @@ fn request(op_n: u64, draft: u64, revision: i64, key: &str, d: u8) -> SendReques
         idempotency_key: key.to_owned(),
         digest: digest(d),
         requested_by: member(MEMBER_A),
+        undo_window_ms: None,
     }
 }
 

@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.06 |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.08 |
 | P21 | NOT_STARTED | Live MVP: wiring | P21.01 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -648,7 +648,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] ⛓P20.02 **P20.03 — The session persists sealed on the device.** Parts a, b: a reload and an offline start open the mail; app lock at start; one active tab. [Spec](docs/development/live-mvp/p20-trust.md#p2003--the-session-persists-sealed-on-the-device). Kritik yol.
 - [x] **P20.04 — The sent mail stays in Gmail's Sent.** Parts a, b: own Message-ID for the sent mail; the draft goes after the Sent copy. [Spec](docs/development/live-mvp/p20-trust.md#p2004--the-sent-mail-stays-in-gmails-sent). Kritik yol.
 - [x] **P20.05 — Client: user work never waits for the envelope fill.** Parts a, b: own fill lane; a new mailbox appears by itself. [Spec](docs/development/live-mvp/p20-trust.md#p2005--client-user-work-never-waits-for-the-envelope-fill). Kritik yol.
-- [ ] ⛓P20.07 **P20.06 — Worker: user work first.** Parts a, b, c: sends and actions before the delta, during a listing and while sync fails; one undo delay. [Spec](docs/development/live-mvp/p20-trust.md#p2006--worker-user-work-first). Kritik yol.
+- [x] ⛓P20.07 **P20.06 — Worker: user work first.** Parts a, b, c: sends and actions before the delta, during a listing and while sync fails; one undo delay. [Spec](docs/development/live-mvp/p20-trust.md#p2006--worker-user-work-first). Kritik yol.
 - [x] **P20.07 — The first sync survives.** Parts a, b, c: lease heartbeat, at most 500 messages per command, no unused bodies. [Spec](docs/development/live-mvp/p20-trust.md#p2007--the-first-sync-survives). Kritik yol.
 - [ ] ⛓P20.05 **P20.08 — Envelopes in one batch per folder.** Parts a to d: 50 headers in at most 3 IMAP commands, previews second. [Spec](docs/development/live-mvp/p20-trust.md#p2008--envelopes-in-one-batch-per-folder). Kritik yol.
 - [ ] **P20.09 — Gmail archive and an honest undo.** Parts a, b: archive moves INBOX to All Mail; "Undone" only when it is true. [Spec](docs/development/live-mvp/p20-trust.md#p2009--gmail-archive-and-an-honest-undo). Kritik yol.

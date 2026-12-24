@@ -13,6 +13,8 @@
 //!   until the send is cancelled; cancel is final and repeatable; too late (submitting) is 409;
 //! * `send_at` schedules (`scheduled`, the time echoed); a scheduled send of a draft the backend does not hold is
 //!   409 `waiting_for_sync`, an immediate one 404;
+//! * one undo delay (P20.06, docs/development/live-mvp/p20-trust.md): `undo_window_seconds` 0 = due now, absent = the
+//!   server's 10 s, outside 0–30 or with `send_at` = 400; it is not part of the compared payload;
 //! * a read-only grantee is 403 everywhere, a draft-only grantee may draft but not send (403); another tenant, an
 //!   ungranted member or a foreign draft/operation answers exactly like an unknown one (cross-tenant negatives);
 //! * header injection through an address or the subject cannot add a header; bad input is 400; a provider failure
@@ -126,6 +128,7 @@ fn send_body(revision: i64, at: Option<&str>) -> wire::SendDraftRequest {
     wire::SendDraftRequest {
         draft_revision: revision,
         send_at: at.map(str::to_owned),
+        undo_window_seconds: None,
         approval_id: None,
     }
 }
@@ -2061,4 +2064,78 @@ async fn inline_data_with_escaped_slashes_fits_the_draft_body_cap() {
             .iter()
             .all(|(_, inline, b)| *inline && b.len() == MAX_INLINE_BYTES && b[100] == 0xFF)
     );
+}
+
+/// P20.06: the client's undo delay is the only one: it sends `undo_window_seconds: 0` when its own hold is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_undo_window_comes_from_the_request() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let drafts = [D1, D2, D3];
+    for d in drafts {
+        let c = create(d, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY));
+        let r = call(
+            app,
+            wire::create_draft_request(&format!("c-{d}"), None, org, &c),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.show());
+    }
+    let body = |window: Option<i64>, at: Option<&str>| wire::SendDraftRequest {
+        undo_window_seconds: window,
+        ..send_body(1, at)
+    };
+    let send = async |draft: &str, key: &str, body: wire::SendDraftRequest| {
+        call(
+            app,
+            wire::send_draft_request(draft, key, None, org, &body),
+            U_OWNER_A,
+        )
+        .await
+    };
+    // Refused before anything is recorded.
+    for (window, at) in [
+        (Some(-1), None),
+        (Some(31), None),
+        (Some(0), Some("2030-01-01T00:00:00Z")),
+        (Some(10), Some("2030-01-01T00:00:00Z")),
+    ] {
+        let r = send(D1, "bad", body(window, at)).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{window:?} {at:?}: {}",
+            r.show()
+        );
+    }
+    // How long after the request the send is due, in whole seconds.
+    let mut first = String::new();
+    for (draft, window, seconds) in [(D1, Some(0), 0), (D2, None, 10), (D3, Some(30), 30)] {
+        let r = send(draft, &format!("s-{draft}"), body(window, None)).await;
+        assert_eq!(r.status, 202, "{}", r.show());
+        assert_eq!(r.json()["send_state"], "pending_undo");
+        let op = r.json()["operation_id"].as_str().expect("id").to_owned();
+        let due = e
+            .f
+            .count(&format!(
+                "SELECT round(extract(epoch FROM due_at - created_at))::bigint FROM operation_dedupe WHERE id = '{op}'"
+            ))
+            .await;
+        assert_eq!(due, seconds, "{window:?}");
+        if draft == D1 {
+            first = op;
+        }
+    }
+    // The window is not part of the payload: a replay without it (or with another) is the first operation.
+    for window in [None, Some(5)] {
+        let r = send(D1, &format!("s-{D1}"), body(window, None)).await;
+        assert_eq!(
+            (r.status, r.json()["operation_id"].as_str()),
+            (202, Some(first.as_str())),
+            "{}",
+            r.show()
+        );
+    }
 }

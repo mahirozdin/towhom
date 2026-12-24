@@ -985,6 +985,8 @@ export interface SendDraftRequest {
   draft_revision: number;
   /** Scheduled send time (RFC 3339); absent = send after the undo window. */
   send_at?: string;
+  /** P20.06: how long the backend holds this send for an undo; absent = the server's window (engine default 10 s). A client whose own undo delay is already over sends 0. With `send_at`, or on an agent send, it is bad_request. A replay under the same Idempotency-Key returns the first operation whatever the value. */
+  undo_window_seconds?: number;
   /** Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A first-party send with it is bad_request. */
   approval_id?: string;
 }

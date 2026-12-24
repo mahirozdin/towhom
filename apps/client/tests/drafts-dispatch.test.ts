@@ -160,7 +160,7 @@ describe('dispatchPendingSends', () => {
       draft_id: D1, account_id: ACC,
       content: { to: ['ayşe@örnek.tr'], cc: ['b@example.test'], subject: 'Toplantı', body_text: 'Yarın 10:00' },
     });
-    expect(b.calls.at(1)).toMatchObject({ key: `key-${D1}`, org: ORG, body: { draft_revision: 1 } });
+    expect(b.calls.at(1)).toMatchObject({ key: `key-${D1}`, org: ORG, body: { draft_revision: 1, undo_window_seconds: 0 } });
     expect(b.calls.every((c) => c.org === ORG)).toBe(true);
     // The plain draft stays local and is never sent (no human Send, I-08).
     expect(q.drafts.map((d) => d.draftId)).toEqual([D2]);
@@ -185,7 +185,7 @@ describe('dispatchPendingSends', () => {
     expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     // Second run: the revision pinned before the first send request is replayed as is (no save, no edit).
     expect(b.calls.slice(2).map((c) => `${c.method} ${c.path}`)).toEqual([`POST /v1/drafts/${D1}/send`]);
-    expect(b.calls.at(-1)?.body).toEqual({ draft_revision: 1 });
+    expect(b.calls.at(-1)?.body).toEqual({ draft_revision: 1, undo_window_seconds: 0 });
     expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.key)).toEqual([`key-${D1}`, `key-${D1}`]);
     expect(b.sends.size).toBe(1);
     expect(q.drafts).toEqual([]);
@@ -199,7 +199,7 @@ describe('dispatchPendingSends', () => {
     expect(out.at(0)?.outcome).toBe('sent');
     const patch = b.calls.find((c) => c.method === 'PATCH');
     expect(patch?.body).toMatchObject({ base_revision: 3, content: { subject: 'Toplantı', body_text: 'Yarın 10:00' } });
-    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4, undo_window_seconds: 0 } });
   });
 
   it('keeps drafts queued on network and retryable failures, reports refusals, and filters by account', async () => {
@@ -230,7 +230,7 @@ describe('dispatchPendingSends', () => {
     const second = await dispatchPendingSends(q, b.api);
     expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     expect(b.calls.some((c) => c.method === 'PATCH')).toBe(false);
-    expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body)).toEqual([{ draft_revision: 1 }, { draft_revision: 1 }]);
+    expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body)).toEqual([{ draft_revision: 1, undo_window_seconds: 0 }, { draft_revision: 1, undo_window_seconds: 0 }]);
     expect(b.sends.size).toBe(1);
     expect(q.drafts).toEqual([]);
   });
@@ -243,7 +243,7 @@ describe('dispatchPendingSends', () => {
     expect(q.drafts.at(0)).toMatchObject({ status: 'pending_send', sendKey: `key-${D1}`, sendRevision: null });
     const second = await dispatchPendingSends(q, b.api);
     expect(second.at(0)?.outcome).toBe('sent');
-    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4, undo_window_seconds: 0 } });
     expect(b.sends.size).toBe(1);
   });
 });
@@ -369,7 +369,7 @@ describe('a claim left by a closed or crashed app does not hold the queued send 
     b.drafts.set(D1, { revision: 1, held: false, account: ACC, content: {} }); // the create reached the backend
     const out = await dispatchPendingSends(store, b.api);
     expect(out.at(0)?.outcome).toBe('sent');
-    expect(b.calls.at(-1)).toMatchObject({ key: sendKey, body: { draft_revision: 1 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: sendKey, body: { draft_revision: 1, undo_window_seconds: 0 } });
     expect(b.sends.size).toBe(1);
   });
 });

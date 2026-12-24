@@ -108,6 +108,7 @@ fn send_body(approval: Option<&str>) -> wire::SendDraftRequest {
     wire::SendDraftRequest {
         draft_revision: 1,
         send_at: None,
+        undo_window_seconds: None,
         approval_id: approval.map(str::to_owned),
     }
 }
@@ -265,6 +266,7 @@ async fn scenario(app: &Router, t: &Tenant) -> Vec<(&'static str, u16, String)> 
             &wire::SendDraftRequest {
                 draft_revision: revision,
                 send_at: None,
+                undo_window_seconds: None,
                 approval_id: Some(approval.clone()),
             },
         ),

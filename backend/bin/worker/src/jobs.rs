@@ -148,6 +148,45 @@ pub async fn claim_account_jobs(
     Ok(out.into_iter().map(|(_, j)| j).collect())
 }
 
+/// Whether the account has user work due at `now_ms` (P20.06): a `job_type` job [`claim_account_jobs`] would claim, or
+/// a send whose time has come. One read-only query over the partial indexes of due jobs and due sends; no fence, because
+/// the work itself passes it.
+pub(crate) async fn user_work_due(
+    pool: &PgPool,
+    lease: &AccountLease,
+    job_type: &str,
+    now_ms: i64,
+) -> Result<bool, WorkerError> {
+    let mut tx = tenant_tx(pool, lease.organization).await?;
+    let due = sqlx::query_scalar(
+        "SELECT EXISTS (
+                SELECT 1 FROM operation_dedupe
+                 WHERE mailbox_account_id = $1::uuid AND action = 'send'
+                   AND send_state IN ('scheduled', 'pending_undo', 'retry_wait')
+                   AND due_at <= to_timestamp($4::float8 / 1000))
+             OR EXISTS (
+                SELECT 1 FROM jobs c
+                 WHERE c.priority = $3 AND c.status IN ('ready', 'retry')
+                   AND c.next_run_at <= to_timestamp($4::float8 / 1000)
+                   AND c.mailbox_account_id = $1::uuid AND c.type = $2
+                   AND NOT EXISTS (
+                           SELECT 1 FROM jobs o
+                            WHERE o.mailbox_account_id = c.mailbox_account_id AND o.type = c.type
+                              AND (o.created_at, o.id) < (c.created_at, c.id)
+                              AND (o.status = 'running'
+                                   OR (o.status IN ('ready', 'retry')
+                                       AND o.next_run_at > to_timestamp($4::float8 / 1000)))))",
+    )
+    .bind(lease.account.to_string())
+    .bind(job_type)
+    .bind(Lane::Interactive.priority())
+    .bind(now_ms)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.rollback().await?;
+    Ok(due)
+}
+
 /// Hands a claimed job back unrun (an older job of its account was deferred first): it is due again as it was and
 /// the claim does not count as an attempt. `Ok(false)`: the job lease was lost.
 pub async fn return_job(pool: &PgPool, job: &LeasedJob) -> Result<bool, WorkerError> {

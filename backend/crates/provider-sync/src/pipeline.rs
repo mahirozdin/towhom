@@ -7,7 +7,8 @@
 //!   from the stored cursor, and a lost hint is covered by the next poll or reconciliation.
 //! * **Delta run:** [`sync_until_caught_up`] steps the engine (each page committed atomically with its
 //!   cursor, metadata and change events) until the provider has nothing more waiting, bounded by a
-//!   page budget so one account cannot starve the worker.
+//!   page budget so one account cannot starve the worker. The worker steps the engine itself
+//!   ([`RunReport::record`]) and runs the user's work between and during the steps (P20.06).
 //! * **Reconciliation:** [`ReconcilePolicy`] says when a periodic or on-reconnect reconciliation is due;
 //!   [`crate::InitialSync::reconcile`] runs it as a controlled snapshot generation. A refused cursor
 //!   (`cursor_invalid`: UIDVALIDITY change, `cannotCalculateChanges`, expired state) takes the same
@@ -18,8 +19,8 @@ use std::sync::Mutex;
 
 use provider_core::ProviderAdapter;
 
-use crate::engine::{BodySink, InitialSync, SyncError};
-use crate::store::{Applied, SyncStore};
+use crate::engine::{BodySink, InitialSync, StepReport, SyncError};
+use crate::store::{Applied, Checkpoint, SyncStore};
 
 /// Default page budget of one delta run.
 pub const DEFAULT_MAX_PAGES: u32 = 64;
@@ -104,6 +105,19 @@ pub struct RunReport {
     pub caught_up: bool,
 }
 
+impl RunReport {
+    /// Adds one step, after which the engine stands at `checkpoint`. The run is over once [`Self::caught_up`] is set.
+    pub fn record(&mut self, step: &StepReport, checkpoint: &Checkpoint) {
+        self.pages += 1;
+        self.restarted |= step.restarted;
+        self.applied.created += step.applied.created;
+        self.applied.updated += step.applied.updated;
+        self.applied.removed += step.applied.removed;
+        self.applied.unchanged += step.applied.unchanged;
+        self.caught_up = !step.restarted && checkpoint.caught_up();
+    }
+}
+
 /// Steps `engine` until it is caught up with the provider or `max_pages` pages were read. An error
 /// leaves everything committed so far in place; the caller retries with a fresh engine.
 pub async fn sync_until_caught_up<P, S, B>(
@@ -116,18 +130,9 @@ where
     B: BodySink + Sync,
 {
     let mut report = RunReport::default();
-    while report.pages < max_pages.max(1) {
+    while report.pages < max_pages.max(1) && !report.caught_up {
         let step = engine.step().await?;
-        report.pages += 1;
-        report.restarted |= step.restarted;
-        report.applied.created += step.applied.created;
-        report.applied.updated += step.applied.updated;
-        report.applied.removed += step.applied.removed;
-        report.applied.unchanged += step.applied.unchanged;
-        if !step.restarted && engine.checkpoint().caught_up() {
-            report.caught_up = true;
-            break;
-        }
+        report.record(&step, engine.checkpoint());
     }
     Ok(report)
 }

@@ -16,6 +16,8 @@
 //      skips step 1 and replays exactly that request, so the backend returns the first operation (whatever its state
 //      by now) and one Send is one send. A 409 for a pinned revision means the backend never recorded the key with it
 //      (the draft moved): the pin is dropped and the next run saves again under the same key.
+//      The Undo Send hold on the device is over by then, so the request asks for no second one at the backend
+//      (`undo_window_seconds: 0`, P20.06).
 //   3. Accepted → the local draft is removed (the provider copy and the send operation take over; undo is a cancel
 //      of that operation). Network failures, 429 and retryable errors keep the draft queued for the next run with
 //      the same key; any other refusal keeps it queued too and is reported with its code for the UI (a definite
@@ -151,7 +153,7 @@ export async function dispatchPendingSends(
         ...org,
         draftId: d.draftId,
         idempotencyKey: sendKey,
-        body: { draft_revision: revision, ...(d.sendAt ? { send_at: d.sendAt } : {}) },
+        body: { draft_revision: revision, ...(d.sendAt ? { send_at: d.sendAt } : { undo_window_seconds: 0 }) },
       });
       await store.finishSend(d.draftId, sendKey);
       results.push({ draftId: d.draftId, outcome: 'sent', operation });

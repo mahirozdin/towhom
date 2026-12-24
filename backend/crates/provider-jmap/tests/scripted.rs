@@ -1172,14 +1172,20 @@ async fn a_retried_submission_after_a_lost_response_delivers_once() {
             ..Limits::default()
         };
         let adapter = JmapAdapter::new(acct, connect(&server, limits).await);
-        adapter.list_folders(&acct).await.unwrap();
         let folders = [("mb-in", 1u8), ("mb-d", 2), ("mb-s", 3)].map(|(m, i)| {
             let f: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
                 .parse()
                 .unwrap();
             (m, f)
         });
-        adapter.use_folder_map(folders);
+        if lose {
+            adapter.list_folders(&acct).await.unwrap();
+            adapter.use_folder_map(folders);
+        } else {
+            // P20.06: the enumeration failed; the stored roles name Drafts and Sent as well as a listing does.
+            let roles = [("inbox", "mb-in"), ("drafts", "mb-d"), ("sent", "mb-s")];
+            adapter.use_stored_folders(folders, roles);
+        }
         let key = ProviderKey::Jmap(domain::provider::JmapKey {
             account: acct.account(),
             email_id: domain::provider::OpaqueId::new("e7").unwrap(),

@@ -24,7 +24,7 @@
 //! A row's location outside the folder map is left out until the next mailbox enumeration; the next
 //! reconciliation then reports it as a change.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -1228,6 +1228,30 @@ impl PgSyncStore {
         }
         tx.commit().await.map_err(unavailable)?;
         Ok((map, changes))
+    }
+
+    /// The special-use roles of the account's live folders, by provider mailbox id.
+    pub async fn folder_roles(
+        &self,
+        account: &AccountRef,
+    ) -> Result<BTreeMap<String, FolderRole>, StoreError> {
+        if !self.covers(account) {
+            return Err(StoreError::Fenced);
+        }
+        let mut tx = self.scoped().await?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT provider_id, role FROM folders
+              WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND role IS NOT NULL",
+        )
+        .bind(self.lease.account.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, role)| Some((id, FolderRole::parse(&role)?)))
+            .collect())
     }
 
     /// The account's current folder map (live folders).

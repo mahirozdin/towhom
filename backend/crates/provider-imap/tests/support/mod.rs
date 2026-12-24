@@ -99,6 +99,8 @@ pub enum ServerTls {
 pub enum IdleMode {
     /// Sends these CRLF-terminated lines at once, then waits for `DONE`.
     Push(String),
+    /// Sends these lines after this long, unless `DONE` comes first.
+    Later(Duration, String),
     /// Sends nothing until `DONE`.
     Silent,
     /// Closes the TCP connection without a word (NAT drop, server crash).
@@ -575,6 +577,13 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     return Ok(Phase::Closed);
                 }
                 IdleMode::Push(lines) => s.get_mut().write_all(lines.as_bytes()).await?,
+                IdleMode::Later(after, lines) => {
+                    // `fill_buf` takes nothing out of the stream, so it may be dropped.
+                    let quiet = tokio::time::timeout(after, s.fill_buf()).await.is_err();
+                    if quiet {
+                        s.get_mut().write_all(lines.as_bytes()).await?;
+                    }
+                }
                 IdleMode::Silent => {}
             }
             let mut done = String::new();

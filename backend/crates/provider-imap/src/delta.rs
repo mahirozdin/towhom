@@ -253,6 +253,15 @@ pub(crate) struct FetchData {
     pub(crate) message_id: Option<Vec<u8>>,
 }
 
+/// What [`ImapSession::listing_chunk`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListingItems {
+    /// The flags.
+    Flags,
+    /// Size, receive time and Gmail's ids.
+    Metadata,
+}
+
 fn flags_of(v: &Value) -> Result<MessageFlags> {
     let Value::List(items) = v else {
         return Err(ImapError::Protocol);
@@ -636,6 +645,67 @@ impl ImapSession {
                 })
             })
             .collect()
+    }
+
+    /// Opens `mailbox` read-only unless this connection still has it open in the epoch `uidvalidity` (P20.06): user
+    /// work may have opened another mailbox between two steps of a listing.
+    pub(crate) async fn reopen(
+        &mut self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+    ) -> Result<()> {
+        self.require_auth()?;
+        let epoch = match &self.selected {
+            Some((name, state)) if name == mailbox => state.uidvalidity,
+            _ => self.examine(mailbox).await?.uidvalidity,
+        };
+        if epoch == uidvalidity {
+            Ok(())
+        } else {
+            Err(ImapError::UidValidityMismatch)
+        }
+    }
+
+    /// The first step of a folder's first listing (P20.06): the cursor to commit with it and the UIDs to fetch with
+    /// [`Self::listing_chunk`]. The commands are those of [`Self::delta`] without a cursor.
+    pub(crate) async fn begin_listing(
+        &mut self,
+        mailbox: &MailboxName,
+    ) -> Result<(FolderCursor, UidSet)> {
+        self.require_auth()?;
+        let qresync = self.caps.has("QRESYNC");
+        let modseqs = qresync || self.caps.has("CONDSTORE");
+        let enabled = qresync && self.enable_qresync().await?;
+        let params = (modseqs && !enabled).then_some("(CONDSTORE)");
+        let (state, _) = self.examine_with(mailbox, params).await?;
+        let uids = self.list_uids(NonZeroU32::MIN, None, &state).await?;
+        let cursor = FolderCursor {
+            uidvalidity: state.uidvalidity,
+            highest_modseq: state.highest_modseq.filter(|_| modseqs),
+            uidnext: state.uidnext,
+        };
+        Ok((cursor, uids))
+    }
+
+    /// One command of a first listing: `items` of the messages in `chunk` (one of [`UidSet::fetch_chunks`]).
+    pub(crate) async fn listing_chunk(
+        &mut self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+        chunk: &str,
+        items: ListingItems,
+    ) -> Result<Vec<FetchData>> {
+        self.reopen(mailbox, uidvalidity).await?;
+        let items = match (items, self.caps.gmail()) {
+            (ListingItems::Flags, false) => "(UID FLAGS)",
+            (ListingItems::Flags, true) => "(UID FLAGS X-GM-MSGID)",
+            (ListingItems::Metadata, false) => "(UID RFC822.SIZE INTERNALDATE)",
+            (ListingItems::Metadata, true) => {
+                "(UID RFC822.SIZE INTERNALDATE X-GM-MSGID X-GM-THRID)"
+            }
+        };
+        let (data, _) = self.uid_fetch(chunk, items, None, (1, u32::MAX)).await?;
+        Ok(data)
     }
 
     async fn enable_qresync(&mut self) -> Result<bool> {

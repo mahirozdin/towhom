@@ -301,6 +301,20 @@ impl<R: Resolve> JmapAdapter<R> {
             .collect();
     }
 
+    /// The folder map while the enumeration fails (P20.06): `roles` (role → `Mailbox` id, as last stored) stand in for
+    /// the ones [`Self::list_folders`] would have read.
+    pub fn use_stored_folders<'a>(
+        &self,
+        map: impl IntoIterator<Item = (&'a str, FolderId)>,
+        roles: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        self.state().roles = roles
+            .into_iter()
+            .map(|(role, id)| (role.to_owned(), id.to_owned()))
+            .collect();
+        self.use_folder_map(map);
+    }
+
     /// Waits at most `max` for an EventSource `StateChange`. `false` on timeout, without EventSource (after
     /// waiting `max`) and on a failure (the stream is dropped and opened again next time).
     pub async fn wait_for_change(&self, max: Duration) -> bool {

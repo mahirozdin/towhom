@@ -11,12 +11,13 @@
 //! The IMAP and JMAP adapters ([`crate::adapters`]) and the production connector ([`crate::production`]) came with
 //! P8.22; tests use a fake.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
 use provider_core::{AccountRef, Progress, ProviderAdapter, ProviderError};
-use provider_sync::folders::{FolderMap, RemoteFolder};
+use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 
 /// One account's provider connection, as the worker drives it.
 pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
@@ -30,8 +31,14 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     /// the adapter reports use these ids.
     fn use_folder_map(&self, map: &FolderMap);
 
+    /// The stored folder map and special-use roles (by provider mailbox id), when the enumeration failed (P20.06):
+    /// the user's actions and sends still find Drafts, Sent and Trash.
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>);
+
     /// Waits at most `max` for a provider change notice (IDLE / EventSource). `true`: a notice came; `false`: the
-    /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it.
+    /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it. Never drop
+    /// a running wait to do something else: an IMAP connection would be left inside its IDLE. Keep it and run the other
+    /// calls beside it (they use another connection).
     fn wait_for_change(&self, max: Duration) -> impl Future<Output = bool> + Send;
 
     /// Ticks whenever the provider answered one of this adapter's commands (P20.07a): the sign of life of a call that

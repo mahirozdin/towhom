@@ -156,6 +156,7 @@ fn send(revision: i64, approval: Option<&str>, send_at: Option<&str>) -> wire::S
     wire::SendDraftRequest {
         draft_revision: revision,
         send_at: send_at.map(str::to_owned),
+        undo_window_seconds: None,
         approval_id: approval.map(str::to_owned),
     }
 }
@@ -613,6 +614,15 @@ async fn e15_no_send_without_a_human_and_injected_mail_cannot_change_recipients(
 
     // 5. Bypasses with a real approved approval: another draft, another agent, a human passing it.
     let a = e.approved(&omni, D_OK, &[RECIPIENT]).await;
+    // P20.06: the approval path keeps the server's undo window; naming one is refused and spends nothing.
+    let hurried = wire::SendDraftRequest {
+        undo_window_seconds: Some(0),
+        ..send(2, Some(&a.approval_id), None)
+    };
+    is(
+        &e.send(&omni, D_OK, "s-hurried", &hurried).await,
+        (400, "bad_request"),
+    );
     e.draft(D_OTHER).await;
     let r = e
         .send(

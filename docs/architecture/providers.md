@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.07
+> Last updated: 2026-12-24 — P20.06
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -258,6 +258,11 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   those are fetched in chunks. A server that refuses the `MODSEQ` key gets every UID in chunks. The QRESYNC report is one
   `EXAMINE` answer that cannot be split, so `Auto` uses it only while at most 500 messages are known (and their UIDs fit
   the command); a larger folder uses CONDSTORE.
+- **User work during a listing (P20.06):** the snapshot takes the command connection per command group (`EXAMINE` with
+  the `UID SEARCH`, then each `UID FETCH`), so an action or a submission runs between two of them. Each group opens
+  its mailbox again if another one is open; a changed UIDVALIDITY ends the listing (`cursor_invalid`). What the adapter
+  itself changed since a folder was read is corrected in the snapshot and delta pages not served yet: a message that
+  left its folder is dropped (and stays known, so the next delta reports it as vanished), a flag is as written.
 - **Tombstones:** expunged known messages come back as `vanished` keys; a server-sent UID range is kept as
   ranges and only intersected with known UIDs (never expanded), so an unknown UID never becomes a tombstone.
   The caller commits changes, tombstones and the new cursor in one transaction.
@@ -357,7 +362,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 
 - **Worker adapter (P8.22):** [`ImapAdapter`](../../backend/crates/provider-imap/src/adapter.rs) is the canonical
   `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand;
-  the credential is asked of a `LoginSource` for every new connection. Snapshot = every mapped folder listed
+  the credential is asked of a `LoginSource` for every new connection. While the enumeration fails, the stored special
+  uses find Drafts, Sent and Trash (`use_stored_folders`, P20.06). Snapshot = every mapped folder listed
   (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.
   Delta = `ImapSession::delta` per folder against known UIDs kept in the adapter's memory; the opaque account
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
