@@ -668,7 +668,7 @@ affects every IMAP account. ADR-0031.
 
 **Scope.** `C/features/mail/mailActions.ts`, `undoBatch` adds `c.messageIds.length` whatever happened. Return `{ undone, notUndone }`: `cancelled` / `dismissed` count the
 chunk; `compensated` counts the distinct message IDs in the returned actions; the rest is not undone. A store error for one chunk
-does not hide the others. `MailActions.tsx` / `MailWorkspace.tsx`: "Undone", "{n} of {total} undone", or "Could not be undone. {n} messages are in
+does not hide the others. `compensated` moves are only queued, so their notice says "being moved back", not "Undone". `MailActions.tsx` / `MailWorkspace.tsx`: "Undone", "{n} of {total} undone", or "Could not be undone. {n} messages are in
 {folder}." The folder is the action's destination (Trash, Archive or All Mail, the chosen folder). EN + TR.
 
 **First red tests** (`CT/mail-actions.test.ts`): trash 1 message, send, the sync removes the row and adds one with a **new** ID in Trash → `undone` 0, `notUndone` 1

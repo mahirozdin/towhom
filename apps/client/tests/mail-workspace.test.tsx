@@ -211,30 +211,40 @@ describe('undo notice (P20.09)', () => {
   const left = (count: number, accountId = 'acc-a') => ({ accountId, count });
 
   it('says "Undone" only when every message is back', () => {
-    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 0, left: [] })).toBe('Undone');
+    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 0, movingBack: 0, left: [] })).toBe('Undone');
+  });
+
+  it('never says "Undone" for messages whose way back is only queued', () => {
+    const sent = (undone: number, notUndone: number): UndoResult =>
+      ({ undone, notUndone, movingBack: undone, left: notUndone > 0 ? [left(notUndone)] : [] });
+    expect(text({ kind: 'trash' }, sent(1, 0))).toBe('1 message is being moved back.');
+    expect(text({ kind: 'trash' }, sent(2, 0))).toBe('2 messages are being moved back.');
+    expect(text({ kind: 'trash' }, sent(2, 1))).toBe('2 of 3 messages are being moved back. 1 message is in Trash.');
+    expect(text({ kind: 'trash' }, sent(1, 0), 'tr')).toBe('1 ileti geri taşınıyor.');
+    expect(text({ kind: 'trash' }, sent(2, 1), 'tr')).toBe('3 iletinin 2 tanesi geri taşınıyor. 1 ileti şu klasörde: Trash.');
   });
 
   it('names Trash when nothing could be undone', () => {
-    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 3, left: [left(3)] })).toBe('Could not be undone. 3 messages are in Trash.');
-    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, left: [left(1)] })).toBe('Could not be undone. 1 message is in Trash.');
-    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, left: [left(1)] }, 'tr')).toBe('Geri alınamadı. 1 ileti şu klasörde: Trash.');
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 3, movingBack: 0, left: [left(3)] })).toBe('Could not be undone. 3 messages are in Trash.');
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1)] })).toBe('Could not be undone. 1 message is in Trash.');
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1)] }, 'tr')).toBe('Geri alınamadı. 1 ileti şu klasörde: Trash.');
   });
 
   it('counts a partial undo and names the folder of the rest', () => {
-    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 1, left: [left(1)] })).toBe('2 of 3 undone. 1 message is in Trash.');
-    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 1, left: [left(1)] }, 'tr')).toBe('3 iletinin 2 tanesi geri alındı. 1 ileti şu klasörde: Trash.');
+    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 1, movingBack: 0, left: [left(1)] })).toBe('2 of 3 undone. 1 message is in Trash.');
+    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 1, movingBack: 0, left: [left(1)] }, 'tr')).toBe('3 iletinin 2 tanesi geri alındı. 1 ileti şu klasörde: Trash.');
   });
 
   it('archive names Archive, else All Mail, per mailbox; a move names the chosen folder', () => {
-    expect(text({ kind: 'archive' }, { undone: 0, notUndone: 3, left: [left(2), left(1, 'acc-b')] }))
+    expect(text({ kind: 'archive' }, { undone: 0, notUndone: 3, movingBack: 0, left: [left(2), left(1, 'acc-b')] }))
       .toBe('Could not be undone. 2 messages are in All Mail. 1 message is in Old mail.');
-    expect(text({ kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' }, { undone: 0, notUndone: 1, left: [left(1)] }))
+    expect(text({ kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1)] }))
       .toBe('Could not be undone. 1 message is in Projects.');
   });
 
   it('names no folder when none is known or the action moved nothing', () => {
-    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, left: [left(1, 'acc-b')] })).toBe('Could not be undone.');
-    expect(text({ kind: 'set_read', value: true }, { undone: 0, notUndone: 1, left: [left(1)] })).toBe('Could not be undone.');
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1, 'acc-b')] })).toBe('Could not be undone.');
+    expect(text({ kind: 'set_read', value: true }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1)] })).toBe('Could not be undone.');
   });
 });
 

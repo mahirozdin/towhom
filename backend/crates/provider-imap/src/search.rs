@@ -218,6 +218,26 @@ impl ImapSession {
         Ok(found.uids.last().copied())
     }
 
+    /// Whether the selected mailbox has a message with this UID.
+    pub(crate) async fn has_message(&mut self, uid: NonZeroU32) -> Result<bool> {
+        let n = uid.to_string();
+        let done = self
+            .command(&[Arg::Raw("UID SEARCH UID"), Arg::Raw(&n)])
+            .await?;
+        if done.status != Status::Ok {
+            return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+        }
+        Ok(done.untagged.iter().any(|u| match u {
+            Untagged::Search(set) => set.contains(uid),
+            Untagged::Esearch {
+                uid: true,
+                all: Some(all),
+                ..
+            } => all.contains(uid),
+            _ => false,
+        }))
+    }
+
     /// [`ImapSession::search`] restricted to UIDs strictly below `below` (all UIDs without one): the next page
     /// of a search whose previous page ended at `below`. `total` counts the matches below `below`.
     pub async fn search_below(

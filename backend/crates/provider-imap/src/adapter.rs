@@ -36,7 +36,7 @@
 //!
 //! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -173,7 +173,13 @@ struct State {
     next_snapshot: u64,
     /// While a listing or a delta reads the folders: what this adapter changed meanwhile, in order.
     writes: Option<Vec<(ImapKey, Write)>>,
+    /// Where this adapter's last moves put a message, by the key the command named, oldest first. The stored key stays
+    /// the old one until the next sync, and an undo comes before it (P20.09).
+    moved: VecDeque<(ImapKey, ImapKey)>,
 }
+
+/// How many moves [`State::moved`] remembers. An older one is not followed: its undo fails visibly.
+const MOVES_KEPT: usize = 4096;
 
 /// A change this adapter made at the provider (P20.06).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1194,12 +1200,42 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(SearchPage { hits, next_page })
     }
 
+    /// The key the message has now, when this adapter moved it since the caller read `key`.
+    fn followed(&self, key: ImapKey) -> ImapKey {
+        self.state()
+            .moved
+            .iter()
+            .find(|(from, _)| place(from) == place(&key))
+            .map_or(key, |(_, to)| *to)
+    }
+
+    fn remember_move(&self, from: ImapKey, to: ImapKey) {
+        let mut st = self.state();
+        st.moved.retain(|(k, _)| place(k) != place(&from));
+        if st.moved.len() >= MOVES_KEPT {
+            st.moved.pop_front();
+        }
+        st.moved.push_back((from, to));
+    }
+
     async fn do_apply(&self, command: &ProviderCommand) -> Result<CommandOutcome, ProviderError> {
         if !command.target.is_consistent() {
             return Err(err(ProviderErrorKind::NotFound));
         }
         self.check(command.target.account())?;
-        let key = *self.imap_key(command.target.key())?;
+        let named = *self.imap_key(command.target.key())?;
+        let outcome = self.apply_at(self.followed(named), command.action).await?;
+        if let Some(ProviderKey::Imap(to)) = outcome.new_key {
+            self.remember_move(named, to);
+        }
+        Ok(outcome)
+    }
+
+    async fn apply_at(
+        &self,
+        key: ImapKey,
+        action: ProviderAction,
+    ) -> Result<CommandOutcome, ProviderError> {
         let folder = self.folder(key.folder)?;
         // The desired state is always written: what the last sync read may be older than another client's change, and the
         // user's work runs before the delta (P20 review r1). A repeated store changes nothing.
@@ -1220,6 +1256,18 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             let name = folder.name.clone();
             async move {
                 if dest == name {
+                    // Already there only when it really is: a message that left since is never reported as moved.
+                    let there = self
+                        .with_session(async |s| {
+                            if s.examine(&name).await?.uidvalidity != key.uidvalidity {
+                                return Err(ImapError::UidValidityMismatch);
+                            }
+                            s.has_message(key.uid).await
+                        })
+                        .await?;
+                    if !there {
+                        return Err(err(ProviderErrorKind::NotFound));
+                    }
                     return Ok(CommandOutcome {
                         applied: false,
                         new_key: None,
@@ -1235,7 +1283,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Ok(self.moved_key(key, &dest, &outcome))
             }
         };
-        match command.action {
+        match action {
             ProviderAction::SetSeen(v) => {
                 set_flag(SystemFlag::Seen, v).await?;
                 self.note_write(key, Write::Seen(v));

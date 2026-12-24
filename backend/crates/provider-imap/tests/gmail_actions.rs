@@ -8,6 +8,8 @@
 //! * Back to INBOX is a copy from `\All` (the All Mail copy stays); from Trash and Spam it is a move.
 //! * A UID the server no longer has moves nothing although the answer is `OK`: the message is looked up again by its
 //!   Gmail id before anything is called done.
+//! * Undo before the next sync still names the key from before the action: the adapter follows the message to where it
+//!   moved it, and a move to the folder the key names is "already there" only when the message is there.
 //! * Another server keeps the `\Archive` folder and the plain move.
 
 mod support;
@@ -482,4 +484,85 @@ async fn another_server_keeps_the_archive_folder_and_the_plain_move() {
             "UID MOVE 8 \"INBOX\"".to_owned()
         ]
     );
+}
+
+fn unchanged() -> Result<CommandOutcome, ProviderErrorKind> {
+    Ok(CommandOutcome {
+        applied: false,
+        new_key: None,
+    })
+}
+
+#[tokio::test]
+async fn undo_before_the_next_sync_moves_the_message_back() {
+    // Deleted: the stored key still says INBOX, the message is in Trash.
+    let s = script(GMAIL, None)
+        .reply("UID MOVE 4 ", "* OK [COPYUID 13 4 5] ok\r\n", "OK Success")
+        .reply("UID MOVE 5 ", "* OK [COPYUID 11 5 9] ok\r\n", "OK Success")
+        .reply("UID MOVE 9 ", "* OK [COPYUID 13 9 6] ok\r\n", "OK Success")
+        .reply("UID MOVE 6 ", "* OK [COPYUID 11 6 10] ok\r\n", "OK Success");
+    let (srv, a) = adapter(s, None).await;
+    let key = || copy("INBOX", 4);
+    for (action, new_key) in [
+        (ProviderAction::Trash, copy(TRASH, 5)),
+        (back(), copy("INBOX", 9)),
+        // Once more, still with the first key.
+        (ProviderAction::Trash, copy(TRASH, 6)),
+        (back(), copy("INBOX", 10)),
+    ] {
+        assert_eq!(act(&a, key(), action).await, applied(Some(new_key)));
+    }
+    assert_eq!(
+        commands(&srv),
+        [
+            select("INBOX"),
+            format!("UID MOVE 4 \"{TRASH}\""),
+            select(TRASH),
+            "UID MOVE 5 \"INBOX\"".to_owned(),
+            select("INBOX"),
+            format!("UID MOVE 9 \"{TRASH}\""),
+            select(TRASH),
+            "UID MOVE 6 \"INBOX\"".to_owned(),
+        ]
+    );
+
+    // Archived: back from All Mail, which keeps its copy.
+    let s = script(GMAIL, None)
+        .reply("UID MOVE 4 ", "* OK [COPYUID 12 4 40] ok\r\n", "OK Success")
+        .reply("UID COPY 40 ", "", "OK [COPYUID 11 40 9] Success");
+    let (srv, a) = adapter(s, None).await;
+    assert_eq!(
+        act(&a, key(), ProviderAction::Archive).await,
+        applied(Some(copy(ALL, 40)))
+    );
+    assert_eq!(act(&a, key(), back()).await, applied(None));
+    assert_eq!(
+        commands(&srv)[2..],
+        [select(ALL), "UID COPY 40 \"INBOX\"".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_move_to_the_folder_the_key_names_is_done_only_when_the_message_is_there() {
+    // It never left INBOX.
+    let s = script(GMAIL, None).reply("UID SEARCH", "* SEARCH 4\r\n", "OK Success");
+    let (srv, a) = adapter(s, None).await;
+    assert_eq!(act(&a, copy("INBOX", 4), back()).await, unchanged());
+    assert!(!commands(&srv).iter().any(|c| c.starts_with("UID MOVE")));
+
+    // It left and nobody knows where to (no COPYUID, or another process moved it): never reported as done.
+    for found in ["* SEARCH\r\n", "* SEARCH 3\r\n"] {
+        let s = script("IMAP4rev1 MOVE", None)
+            .reply("UID MOVE 4 ", "", "OK Success")
+            .reply("UID SEARCH", found, "OK Success");
+        let (_srv, a) = adapter(s, None).await;
+        assert_eq!(
+            act(&a, copy("INBOX", 4), ProviderAction::Trash).await,
+            applied(None)
+        );
+        assert_eq!(
+            act(&a, copy("INBOX", 4), back()).await,
+            Err(ProviderErrorKind::NotFound)
+        );
+    }
 }

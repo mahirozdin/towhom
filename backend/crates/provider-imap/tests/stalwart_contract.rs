@@ -1477,6 +1477,21 @@ async fn stalwart_worker_adapter() {
     let flag = ProviderCommand::new(op, target.clone(), ProviderAction::SetFlagged(true));
     assert!(adapter.apply(&flag).await.expect("flag").applied);
     let trash = use_of(SpecialUse::Trash);
+    // Undo before the next sync, still with the key from before the move, brings the message back (P20.09).
+    let ProviderKey::Imap(first) = *target.key() else {
+        panic!("an IMAP key")
+    };
+    let back = ProviderAction::Move { to: first.folder };
+    for (action, folder) in [(ProviderAction::Trash, trash), (back, first.folder)] {
+        let done = adapter
+            .apply(&ProviderCommand::new(op, target.clone(), action))
+            .await
+            .expect("there and back");
+        assert!(
+            matches!(done.new_key, Some(ProviderKey::Imap(k)) if k.folder == folder && k.uid != first.uid),
+            "{done:?}"
+        );
+    }
     let moved = adapter
         .apply(&ProviderCommand::new(
             op,

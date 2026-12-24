@@ -93,7 +93,8 @@ async function mount() {
 
 describe('the undo notice of the workspace (P20.09)', () => {
   const cases: [string, () => unknown, string][] = [
-    ['restored', () => ({ outcome: 'compensated', actions: [{ messageIds: ['m2'] }] }), 'Undone'],
+    // it left the device: the provider still has it in Trash, the way back is only queued
+    ['sent before, on its way back', () => ({ outcome: 'compensated', actions: [{ messageIds: ['m2'] }] }), '1 message is being moved back.'],
     ['cancelled on the device', () => ({ outcome: 'cancelled', actions: [] }), 'Undone'],
     ['nothing restored', () => ({ outcome: 'compensated', actions: [] }), 'Could not be undone. 1 message is in Trash.'],
     ['store failure', () => Promise.reject(new Error('disk full')), 'Could not be undone. 1 message is in Trash.'],

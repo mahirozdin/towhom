@@ -97,9 +97,13 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
   if (notice.phase === 'saving') text = t('mail.actions.summary', { label, count: notice.total });
   else if (notice.phase === 'undoing') text = t('mail.actions.undoing');
   else if (notice.phase === 'undone') {
-    const { undone, notUndone, left } = notice.undo;
+    const { undone, notUndone, movingBack, left } = notice.undo;
+    // a message the provider may still have in Trash is never called "Undone" (P20.09)
     text = [
-      notUndone === 0 ? t('mail.actions.undone')
+      movingBack > 0
+        ? notUndone > 0 ? t('mail.actions.undoMovingPartial', { done: undone, total: undone + notUndone })
+          : undone === 1 ? t('mail.actions.undoMovingOne') : t('mail.actions.undoMoving', { count: undone })
+        : notUndone === 0 ? t('mail.actions.undone')
         : undone === 0 ? t('mail.actions.undoFailed') : t('mail.actions.undoPartial', { done: undone, total: undone + notUndone }),
       ...left.flatMap(({ accountId, count }) => {
         const folder = destinationFolder(request, accountId, folders)?.name;

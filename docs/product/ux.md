@@ -309,7 +309,8 @@ notice says what changed, with **Undo**: an action not yet sent is cancelled; on
 actions back to the previous state (read/star value, previous inbox folder). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
-"Undone" appears only when every message is back (P20.09); else "2 of 3 undone." or "Could not be undone.", followed by
+"Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
+back." instead: the provider still has to do it. Else "2 of 3 undone." or "Could not be undone.", followed by
 where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).

@@ -322,6 +322,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   failure. Move to INBOX is `UID COPY` from `\All` (the named copy when `\All` is hidden), but a move from Trash and
   Spam. The outcome's new key is set only when the named copy moved. All in one turn on the connection
   (`tests/gmail_actions.rs`).
+- **Undo before the next sync (P20.09):** the stored key is still the one from before a move, so the adapter remembers
+  its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
+  the folder the key names is `applied: false` only when `UID SEARCH UID` finds the message there; else `not_found` (no
+  `COPYUID`, or the adapter was restarted in between), so the operation fails instead of passing as done.
 - **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`. **Drafts (P8.09):** `ImapSession::save_draft` appends to Drafts with `\Draft \Seen`, then for an edit selects Drafts and removes exactly the previous UID (`delete_permanently`: `UID EXPUNGE` with UIDPLUS, else `\Deleted` only); a changed UIDVALIDITY removes nothing (`ReplacedDraft::StaleEpoch`); a refused APPEND touches nothing.
 - **Search:** `ImapSession::search` on an examined or selected mailbox: a `SearchQuery` tree (text, from/to/cc,
   subject, body, since/before, seen, flagged, size, and/or/not; depth ≤ 8, ≤ 64 keys), every user value sent

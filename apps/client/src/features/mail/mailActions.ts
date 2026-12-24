@@ -135,6 +135,8 @@ async function commitChunk(store: MailStoreCaller, request: ActionRequest, accou
 export interface UndoResult {
   undone: number;
   notUndone: number;
+  /** Those of `undone` that already left the device: their way back is queued, the provider has not moved them yet. */
+  movingBack: number;
   /** The messages not undone, per mailbox. */
   left: { accountId: string; count: number }[];
 }
@@ -145,7 +147,9 @@ export interface UndoResult {
  * not restored (ADR-0031), and a chunk whose undo fails does not hide the others.
  */
 export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise<UndoResult> {
+  const moves = r.request.kind !== 'set_read' && r.request.kind !== 'set_flagged';
   let undone = 0;
+  let movingBack = 0;
   const left = new Map<string, number>();
   for (const c of [...r.queued].reverse()) {
     let restored = 0;
@@ -153,6 +157,7 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
       const { outcome, actions } = await store.call('undoAction',
         { actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior });
       restored = outcome === 'compensated' ? new Set(actions.flatMap((a) => a.messageIds)).size : c.messageIds.length;
+      if (moves && outcome === 'compensated') movingBack += restored;
     } catch {
       // nothing of this chunk was undone
     }
@@ -163,6 +168,7 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
   return {
     undone,
     notUndone: [...left.values()].reduce((n, c) => n + c, 0),
+    movingBack,
     left: [...left].map(([accountId, count]) => ({ accountId, count })),
   };
 }
