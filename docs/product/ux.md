@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.11
+> Last updated: 2026-12-24 — P20.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -224,7 +224,10 @@ composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run 
 duplicates removed; a warning when the user got the original only as Bcc, since replying to all would reveal it);
 an **organization mailbox** (own address not at a public mail service) lists recipients outside its domains; a
 visible list of ≥ 10 recipients across ≥ 3 outside domains suggests Bcc. The review is confirmed with Send or left
-with "Back to editing" (nothing queued). Own addresses: the From addresses of the mailbox's cached Sent mail
+with "Back to editing" (nothing queued). What is sent is the draft as it was when Send was pressed: the fields are
+read-only from then on, and a change that still arrives (a file that was being read, an AI text applied or undone) stops
+the send and returns to editing, so nobody gets the message who was not in the review (P20.14; locked by
+`apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
 (store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
 device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
 stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing

@@ -42,6 +42,9 @@
 // backend writes `multipart/alternative`. Switching to plain text keeps the text and drops the formatting.
 // P20.03: the composer registers with the app (src/composer/openDrafts.ts), which saves it before another tab takes the
 // store over; every change is numbered, so a change made while a save is on its way is known to be unsaved.
+// P20.14: a send is of the draft as it was when Send was pressed, which is what the review lists: the fields are
+// read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
+// send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
 import { type ClipboardEvent, type FormEvent, type MutableRefObject, useContext, useEffect, useRef, useState } from 'react';
 import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
@@ -360,7 +363,7 @@ export function ComposerView({
   const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
   const reviewing = status.step === 'review';
-  const locked = queued || holding || reviewing;
+  const locked = queued || holding || reviewing || (status.step === 'saving' && status.send === true);
   const busy = status.step === 'saving';
   const over = size?.state === 'over';
   const submit = (e: FormEvent) => {
@@ -860,7 +863,16 @@ export function Composer({
       return { state: sizeState(bytes, messageLimitBytes), bytes, limit: messageLimitBytes };
     })()
     : null;
+  /** The change Send was pressed at: what its save holds and its review lists. */
+  const sentChange = useRef(0);
+  /** Stops a send whose draft changed after Send was pressed: nothing is queued, the user sends again. */
+  const stoppedByChange = () => {
+    if (changes.current === sentChange.current) return false;
+    setStatus({ step: 'editing' });
+    return true;
+  };
   const hold = () => {
+    if (stoppedByChange()) return;
     if (sendAt && sendAt.getTime() <= clock().getTime()) {
       setStatus({ step: 'error', problem: 'bad_send_time' });
       return;
@@ -1099,8 +1111,10 @@ export function Composer({
           setStatus({ step: 'error', problem: 'bad_attachment' });
           return;
         }
+        sentChange.current = changes.current;
         setStatus({ step: 'saving', send: true });
         save(f).then(() => {
+          if (stoppedByChange()) return;
           const review = sendReview({
             to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
           }, {
@@ -1132,6 +1146,7 @@ export function Composer({
           <button type="button" data-action="ai-undo" onClick={() => {
             setBody(undoBody);
             setUndoBody(null);
+            setStatus({ step: 'editing' });
           }}>{t('ai.undo')}</button>
         ) : null}
         {aiOpen ? (

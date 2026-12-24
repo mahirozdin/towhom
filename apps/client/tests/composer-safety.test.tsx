@@ -11,10 +11,12 @@
 //   * the window is a device setting chosen in the composer (5/10/20/30 s);
 //   * over the mailbox's message limit Send is blocked, near it a warning shows;
 //   * pasted text loses control characters; typing does no store work (typing budget);
+//   * who gets the message is who the review listed, whatever changes or is saved for another tab after Send (P20.14);
 //   * English and Turkish.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OpenDrafts, OpenDraftsContext } from '../src/composer/openDrafts';
 import { Composer, type ComposerProps } from '../src/features/mail/Composer';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
@@ -76,11 +78,13 @@ const settle = () => act(async () => {
   }
 });
 
-async function render(props: ComposerProps, locale: Locale = 'en') {
+async function render(props: ComposerProps, locale: Locale = 'en', drafts = new OpenDrafts()) {
   host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(<I18nProvider locale={locale}><Composer newId={() => D1} {...props} /></I18nProvider>));
+  await act(async () => root.render(<I18nProvider locale={locale}><OpenDraftsContext.Provider value={drafts}>
+    <Composer newId={() => D1} {...props} />
+  </OpenDraftsContext.Provider></I18nProvider>));
   await settle();
   const el = host;
   const click = async (sel: string) => {
@@ -245,6 +249,114 @@ describe('send review', () => {
     await ui.send();
     expect(ui.el.querySelector('[data-review="reveals-bcc"]')).toBeNull();
     expect([...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent)).toEqual(['bora@client.example']);
+    await ui.unmount();
+  });
+});
+
+describe('what changes after Send (P20.14)', () => {
+  /** The composer over a store whose first draft save waits for `go`. */
+  const slowFirstSave = async (props: Partial<ComposerProps> = {}) => {
+    const store = await openStore();
+    const base = caller(store);
+    let go = (): void => undefined;
+    let held: Promise<void> | null = new Promise<void>((res) => { go = res; });
+    const slow = {
+      call: async (m: string, ...a: unknown[]) => {
+        if (m === 'saveDraft' && held) {
+          const wait = held;
+          held = null;
+          await wait;
+        }
+        return (base.call as (...x: unknown[]) => Promise<unknown>)(m, ...a);
+      },
+    } as unknown as MailStoreCaller;
+    const drafts = new OpenDrafts();
+    const ui = await render({ store: slow, accountId: 'acc-1', own: [ME], ...props }, 'en', drafts);
+    const finishSave = async () => {
+      await act(async () => go());
+      await settle();
+    };
+    /** Another tab asks for the store: the open composers are saved, and this one stays (the other gave up). */
+    const takeoverSave = async () => {
+      await act(async () => void await drafts.saveAll());
+      await settle();
+    };
+    /** Types like a user: a read-only field takes nothing. */
+    const typeIfOpen = async (sel: string, value: string) => {
+      if (!ui.el.querySelector<HTMLInputElement>(sel)?.readOnly) await ui.type(sel, value);
+    };
+    const external = () => [...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent);
+    return { ...ui, store, finishSave, takeoverSave, typeIfOpen, external };
+  };
+
+  it.each(['#composer-to', '#composer-cc', '#composer-bcc'])(
+    'a recipient typed in %s while Send saves is never sent to without being in the review', async (sel) => {
+      const ui = await slowFirstSave();
+      await ui.click('[data-action="show-bcc"]');
+      await ui.type('#composer-to', 'bora@client.example');
+      await ui.send();
+      const more = 'eklenen@other.example';
+      await ui.typeIfOpen(sel, sel === '#composer-to' ? `bora@client.example,${more}` : more);
+      await ui.finishSave();
+      expect(ui.step()).toBe('review');
+      const listed = ui.external();
+      await ui.takeoverSave();
+      await ui.click('[data-action="confirm-send"]');
+      expect(ui.step()).toBe('holding');
+      const d = await ui.store.getDraft(D1);
+      expect(d?.status).toBe('pending_send');
+      expect([...(d?.to ?? []), ...(d?.cc ?? []), ...(d?.bcc ?? [])]).toEqual(listed);
+      await ui.unmount();
+    });
+
+  it('the fields are read-only while Send saves and open again when that save fails', async () => {
+    const ui = await slowFirstSave();
+    const to = () => ui.el.querySelector<HTMLInputElement>('#composer-to');
+    await ui.type('#composer-to', 'bora@client.example, yarim');
+    await ui.send();
+    expect(ui.step()).toBe('saving');
+    expect(to()?.readOnly).toBe(true);
+    await ui.finishSave();
+    expect(ui.step()).toBe('error');
+    expect(to()?.readOnly).toBe(false);
+    await ui.unmount();
+  });
+
+  it('a plain Save leaves the fields writable', async () => {
+    const ui = await slowFirstSave();
+    await ui.type('#composer-to', 'bora@client.example');
+    await ui.click('.composer-actions button[type="button"]');
+    expect(ui.step()).toBe('saving');
+    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.readOnly).toBe(false);
+    await ui.finishSave();
+    await ui.unmount();
+  });
+
+  it('a file that is read while Send saves stops that send: the next Send reviews and sends all of it', async () => {
+    const ui = await slowFirstSave();
+    await ui.type('#composer-to', 'bora@client.example');
+    let read = (): void => undefined;
+    const file = { name: 'rapor.pdf', type: 'application/pdf', size: 3, arrayBuffer: () => new Promise((res) => {
+      read = () => res(new Uint8Array([1, 2, 3]).buffer);
+    }) };
+    await act(async () => {
+      const input = ui.el.querySelector<HTMLInputElement>('#composer-attach');
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input?.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await ui.send();
+    await act(async () => read());
+    await settle();
+    await ui.typeIfOpen('#composer-to', 'bora@client.example,eklenen@other.example');
+    await ui.finishSave();
+    expect(ui.step()).toBe('editing');
+    expect((await ui.store.getDraft(D1))?.status).toBe('draft');
+    await ui.send();
+    expect(ui.external()).toEqual(['bora@client.example', 'eklenen@other.example']);
+    await ui.click('[data-action="confirm-send"]');
+    const d = await ui.store.getDraft(D1);
+    expect(d).toMatchObject({ status: 'pending_send', to: ['bora@client.example', 'eklenen@other.example'] });
+    expect(d?.attachments).toMatchObject([{ name: 'rapor.pdf' }]);
     await ui.unmount();
   });
 });
