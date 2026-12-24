@@ -11,7 +11,8 @@
 //! * IDLE drop: the watcher reconnects with backoff and its first delta finds the mail that arrived while
 //!   the connection was down. Polling without IDLE. Permanent failure stops the watcher.
 //! * P20.07b: no `UID FETCH` of a listing names more than 500 messages; a sparse folder costs few commands; mail
-//!   arriving during the listing is found; a slow server never times a command out.
+//!   arriving during the listing is found; a slow server never times a command out. The same holds for changed flags of
+//!   known messages (everything marked read), and a few changes in a large folder cost few commands.
 //! * Read-only throughout: `EXAMINE`, `BODY.PEEK`, never `SELECT`/`STORE`/`EXPUNGE` (I-07).
 
 mod support;
@@ -895,7 +896,11 @@ fn named(line: &str) -> Option<u64> {
 
 fn folder_script(uids: Vec<u32>, arrives: Option<u32>) -> Script {
     let mut script = Script::new(ServerTls::Implicit, "IMAP4rev1");
-    script.folder = Some(ScriptFolder { uids, arrives });
+    script.folder = Some(ScriptFolder {
+        uids,
+        arrives,
+        ..ScriptFolder::default()
+    });
     script
 }
 
@@ -1033,8 +1038,8 @@ async fn many_arrivals_since_the_cursor_are_fetched_in_chunks() {
                 "OK [READ-ONLY] EXAMINE completed",
             )
             .reply(
-                "UID FETCH 1:2 (UID FLAGS MODSEQ) (CHANGEDSINCE 10)",
-                seen,
+                "UID SEARCH UID 1:* MODSEQ 11",
+                &format!("* SEARCH 1{found} (MODSEQ 14)\r\n"),
                 "OK done",
             )
             .reply(
@@ -1042,22 +1047,38 @@ async fn many_arrivals_since_the_cursor_are_fetched_in_chunks() {
                 &format!("* SEARCH{found}\r\n"),
                 "OK done",
             );
+        // CONDSTORE names the changed known message together with the arrivals.
+        let sets = if qresync {
+            [
+                ("3:502", 3, 502),
+                ("503:1002", 503, 1_002),
+                ("1003:1202", 1_003, 1_202),
+            ]
+        } else {
+            [
+                ("1,3:501", 3, 501),
+                ("502:1001", 502, 1_001),
+                ("1002:1202", 1_002, 1_202),
+            ]
+        };
+        for (i, (set, a, b)) in sets.into_iter().enumerate() {
+            let known = if i == 0 && !qresync { seen } else { "" };
+            script = script.reply(
+                &format!("UID FETCH {set} (UID FLAGS MODSEQ) (CHANGEDSINCE 10)"),
+                &format!("{known}{}", lines(a, b, "FLAGS () MODSEQ (14)")),
+                "OK done",
+            );
+        }
         for (a, b) in [(3, 502), (503, 1_002), (1_003, 1_202)] {
-            script = script
-                .reply(
-                    &format!("UID FETCH {a}:{b} (UID FLAGS MODSEQ) (CHANGEDSINCE 10)"),
-                    &lines(a, b, "FLAGS () MODSEQ (14)"),
-                    "OK done",
-                )
-                .reply(
-                    &format!("UID FETCH {a}:{b} (UID RFC822.SIZE INTERNALDATE)"),
-                    &lines(
-                        a,
-                        b,
-                        "RFC822.SIZE 9 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"",
-                    ),
-                    "OK done",
-                );
+            script = script.reply(
+                &format!("UID FETCH {a}:{b} (UID RFC822.SIZE INTERNALDATE)"),
+                &lines(
+                    a,
+                    b,
+                    "RFC822.SIZE 9 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"",
+                ),
+                "OK done",
+            );
         }
         let srv = start(script, &cert).await;
         let mut s = session(srv.port, &cert).await;
@@ -1081,5 +1102,111 @@ async fn many_arrivals_since_the_cursor_are_fetched_in_chunks() {
         assert!(d.changes[0].flags.seen && d.changes[0].new.is_none());
         assert!(d.changes[1..].iter().all(|c| c.new.is_some()));
         assert_eq!(d.cursor.highest_modseq, Some(15));
+    }
+}
+
+/// A delta of a folder with mod-sequences since MODSEQ 10; `known` messages are unread.
+async fn changes_since(
+    srv: &support::Server,
+    cert: &TestCert,
+    known_uids: &[u32],
+    uidnext: u32,
+) -> provider_imap::FolderDelta {
+    let limits = Limits {
+        command_timeout: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let mut s = ImapSession::connect(&loopback_guard(), &server(srv.port), &cert.trust(), limits)
+        .await
+        .expect("connect");
+    s.login(&creds()).await.expect("login");
+    let cursor = FolderCursor {
+        uidvalidity: nz(9),
+        highest_modseq: Some(10),
+        uidnext: Some(uidnext),
+    };
+    delta(
+        s.delta(
+            &target(),
+            Some(&cursor),
+            &known(known_uids),
+            DeltaStrategy::Auto,
+        )
+        .await
+        .expect("delta"),
+    )
+}
+
+fn modseq_script(caps: &str, uids: Vec<u32>, changed: Vec<u32>) -> Script {
+    let mut script = Script::new(ServerTls::Implicit, caps).reply(
+        "ENABLE QRESYNC",
+        "* ENABLED QRESYNC\r\n",
+        "OK enabled",
+    );
+    script.folder = Some(ScriptFolder {
+        uids,
+        changed: Some(changed),
+        ..ScriptFolder::default()
+    });
+    script
+}
+
+#[tokio::test]
+async fn a_whole_folder_marked_read_arrives_in_chunks_on_a_slow_link() {
+    // 2,500 changed messages take 5 s on this link, 500 take 1 s; a command may take 3 s.
+    let cert = test_cert(&[HOST]);
+    let all: Vec<u32> = (1..=2_500).collect();
+    for caps in ["IMAP4rev1 CONDSTORE", QRESYNC_CAPS] {
+        for refuses in [false, true] {
+            let mut script = modseq_script(caps, all.clone(), all.clone());
+            script.folder.as_mut().unwrap().refuses_modseq_search = refuses;
+            script.pace = Some((50, Duration::from_millis(100)));
+            let srv = start(script, &cert).await;
+            let d = changes_since(&srv, &cert, &all, 2_501).await;
+            let uids: Vec<u32> = d.changes.iter().map(|c| c.key.uid.get()).collect();
+            assert_eq!(uids, all, "{caps}");
+            assert!(d.changes.iter().all(|c| c.flags.seen && c.new.is_none()));
+            assert!(d.vanished.is_empty(), "{caps}");
+            assert_eq!(d.cursor.highest_modseq, Some(20));
+            let cmds = commands(&srv);
+            assert_eq!(cmds.iter().filter_map(|c| named(c)).max(), Some(500));
+            assert_read_only(&cmds);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_few_changes_in_a_large_folder_cost_few_commands() {
+    let cert = test_cert(&[HOST]);
+    // 40,000 messages; 1 and 30,000 changed, 77 was expunged, 40,001 arrived.
+    let known_uids: Vec<u32> = (1..=40_000).collect();
+    let uids: Vec<u32> = (1..=40_001).filter(|u| *u != 77).collect();
+    for caps in ["IMAP4rev1 CONDSTORE", QRESYNC_CAPS] {
+        let script = modseq_script(caps, uids.clone(), vec![1, 30_000, 40_001]);
+        let srv = start(script, &cert).await;
+        let d = changes_since(&srv, &cert, &known_uids, 40_001).await;
+        let got: Vec<(u32, bool)> = d
+            .changes
+            .iter()
+            .map(|c| (c.key.uid.get(), c.new.is_some()))
+            .collect();
+        assert_eq!(got, [(1, false), (30_000, false), (40_001, true)], "{caps}");
+        assert_eq!(d.vanished, [key(9, 77)], "{caps}");
+        let cmds = commands(&srv);
+        assert!(cmds.iter().filter_map(|c| named(c)).all(|n| n <= 500));
+        let mail = cmds
+            .iter()
+            .filter(|c| c.contains("UID FETCH") || c.contains("UID SEARCH"))
+            .count();
+        // The changed UIDs, their flags, the listing that finds the expunged one (3 windows), the new one's metadata.
+        assert_eq!(mail, 6, "{caps}");
+
+        // Nothing changed: one search, no fetch.
+        let srv = start(modseq_script(caps, known_uids.clone(), vec![]), &cert).await;
+        let d = changes_since(&srv, &cert, &known_uids, 40_001).await;
+        assert!(d.changes.is_empty() && d.vanished.is_empty(), "{caps}");
+        let cmds = commands(&srv);
+        assert_eq!(cmds.iter().filter(|c| c.contains("UID SEARCH")).count(), 1);
+        assert!(cmds.iter().all(|c| named(c).is_none()), "{caps}");
     }
 }

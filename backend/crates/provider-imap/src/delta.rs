@@ -3,7 +3,10 @@
 //!
 //! * **QRESYNC** (RFC 7162 §3.2): `ENABLE QRESYNC`, then `EXAMINE box (QRESYNC (uidvalidity modseq known))`
 //!   returns `VANISHED (EARLIER)` for expunged UIDs and one `FETCH` per changed or new message.
-//! * **CONDSTORE** (RFC 7162 §3.1): `EXAMINE box (CONDSTORE)`, then `UID FETCH 1:* (…) (CHANGEDSINCE m)`.
+//!   Used while the answer to that one command stays small (500 known messages), else CONDSTORE.
+//! * **CONDSTORE** (RFC 7162 §3.1): `EXAMINE box (CONDSTORE)`, then `UID FETCH 1:* (…) (CHANGEDSINCE m)`; in a
+//!   folder of more than 500 messages the changed UIDs first (`UID SEARCH UID 1:* MODSEQ m+1`), then
+//!   their flags in chunks (P20.07b).
 //!   Expunges are found by count: when `EXISTS` = known + new, nothing vanished; otherwise the folder's UIDs
 //!   are listed and compared with the known ones.
 //! * **Full** (legacy IMAP4rev1, `NOMODSEQ`, or no cursor yet): every UID with its flags, compared with the
@@ -34,6 +37,9 @@ use crate::wire::Arg;
 /// UIDs per `UID SEARCH` window when listing a folder with more messages than this (one answer line per window,
 /// far below [`crate::Limits::max_response`]).
 const LIST_WINDOW: u32 = 20_000;
+/// The same for the changed messages, which are asked on every delta: one command for all but huge folders (80,000 UIDs
+/// of ten digits still fit the default [`crate::Limits::max_response`]).
+const CHANGED_WINDOW: u32 = 80_000;
 /// Most ranges per UID set sent in one command.
 const MAX_SET_RANGES: usize = 400;
 
@@ -99,7 +105,8 @@ impl FolderCursor {
 /// Which delta method to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeltaStrategy {
-    /// The best the server offers: QRESYNC, else CONDSTORE, else a full compare.
+    /// The best the server offers: QRESYNC (while at most 500 messages are known: its report is one
+    /// answer that cannot be split), else CONDSTORE, else a full compare.
     #[default]
     Auto,
     /// QRESYNC only (`unsupported` without it).
@@ -463,25 +470,36 @@ impl ImapSession {
     }
 
     /// The UIDs of the selected folder from `first` on, asked with `UID SEARCH` (P20.07b): one command while the
-    /// folder holds at most [`LIST_WINDOW`] messages, however sparse its UIDs are, else one per UID window. The last
+    /// folder holds at most [`LIST_WINDOW`] messages, however sparse its UIDs are, else one per UID window. With
+    /// `since`, only the messages changed after that modseq ([`CHANGED_WINDOW`]). The last
     /// range is open-ended, so mail that arrived after `EXAMINE` is included; the `n:*` rule (it always names the
     /// newest message) is honoured by filtering each answer. More UIDs than one command may answer with
     /// ([`crate::Limits::max_untagged`]) are refused: a hostile range is never expanded.
-    async fn list_uids(&mut self, first: NonZeroU32, state: &MailboxState) -> Result<UidSet> {
+    async fn list_uids(
+        &mut self,
+        first: NonZeroU32,
+        since: Option<u64>,
+        state: &MailboxState,
+    ) -> Result<UidSet> {
         let mut out = UidSet::default();
-        let end = if state.exists <= LIST_WINDOW {
+        // The criterion names the lowest modseq that matches.
+        let (window, changed) = match since {
+            Some(m) => (CHANGED_WINDOW, format!(" MODSEQ {}", m.saturating_add(1))),
+            None => (LIST_WINDOW, String::new()),
+        };
+        let end = if state.exists <= window {
             1
         } else {
             state.uidnext.unwrap_or(1)
         };
         let mut start = first.get();
         loop {
-            let last = start.saturating_add(LIST_WINDOW - 1);
+            let last = start.saturating_add(window - 1);
             let open = last >= end.saturating_sub(1);
             let set = if open {
-                format!("{start}:*")
+                format!("{start}:*{changed}")
             } else {
-                format!("{start}:{last}")
+                format!("{start}:{last}{changed}")
             };
             let done = self
                 .command(&[Arg::Raw("UID SEARCH UID"), Arg::Raw(&set)])
@@ -544,7 +562,7 @@ impl ImapSession {
         first: NonZeroU32,
         state: &MailboxState,
     ) -> Result<Vec<FetchData>> {
-        let uids = self.list_uids(first, state).await?;
+        let uids = self.list_uids(first, None, state).await?;
         let (mut out, _) = self.fetch_uids(&uids, items, None).await?;
         out.sort_by_key(|d| d.uid);
         out.dedup_by_key(|d| d.uid);
@@ -568,8 +586,32 @@ impl ImapSession {
                 .await;
         }
         let first = NonZeroU32::new(from).ok_or(ImapError::Protocol)?;
-        let uids = self.list_uids(first, state).await?;
+        let uids = self.list_uids(first, None, state).await?;
         self.fetch_uids(&uids, items, Some(&changed)).await
+    }
+
+    /// Every message of the selected folder that changed after modseq `since`, arrivals included. One command while the
+    /// folder holds at most [`MAX_FETCH_UIDS`] messages, else the changed UIDs first and a fetch in chunks. A server
+    /// that refuses the `MODSEQ` search key gets every UID in chunks: slower, but each command stays bounded.
+    async fn changed(
+        &mut self,
+        items: &str,
+        since: u64,
+        state: &MailboxState,
+    ) -> Result<(Vec<FetchData>, Vec<Untagged>)> {
+        let modifier = format!("(CHANGEDSINCE {since})");
+        if state.exists <= MAX_FETCH_UIDS {
+            return self
+                .uid_fetch("1:*", items, Some(&modifier), (1, u32::MAX))
+                .await;
+        }
+        let uids = match self.list_uids(NonZeroU32::MIN, Some(since), state).await {
+            Err(ImapError::CommandRefused | ImapError::CommandRejected) => {
+                self.list_uids(NonZeroU32::MIN, None, state).await?
+            }
+            uids => uids?,
+        };
+        self.fetch_uids(&uids, items, Some(&modifier)).await
     }
 
     /// Every message of the selected folder with its re-map evidence (UID, size, internal date, the
@@ -623,8 +665,15 @@ impl ImapSession {
         self.require_auth()?;
         let has_q = self.caps.has("QRESYNC");
         let has_c = self.caps.has("CONDSTORE") || has_q;
+        let since = cursor.and_then(|c| c.highest_modseq.map(|m| (c.uidvalidity, m)));
+        // The QRESYNC report is part of the EXAMINE answer, one line per changed message, so it cannot be split. It is
+        // bounded only by the known UIDs sent along (P20.07b).
+        let known_set = UidSet::from_uids(known.keys().copied());
+        let names_known = !known_set.is_empty() && known_set.range_count() <= MAX_SET_RANGES;
+        let small_report =
+            since.is_none() || (names_known && known_set.len() <= u64::from(MAX_FETCH_UIDS));
         let mut mode = match strategy {
-            DeltaStrategy::Auto if has_q => DeltaMode::Qresync,
+            DeltaStrategy::Auto if has_q && small_report => DeltaMode::Qresync,
             DeltaStrategy::Auto if has_c => DeltaMode::Condstore,
             DeltaStrategy::Auto | DeltaStrategy::Full => DeltaMode::Full,
             DeltaStrategy::Qresync if has_q => DeltaMode::Qresync,
@@ -639,14 +688,12 @@ impl ImapSession {
             }
             mode = DeltaMode::Condstore;
         }
-        let since = cursor.and_then(|c| c.highest_modseq.map(|m| (c.uidvalidity, m)));
         let params = match (mode, since) {
             (DeltaMode::Qresync, Some((uv, m))) => {
-                let set = UidSet::from_uids(known.keys().copied());
                 let mut p = format!("(QRESYNC ({uv} {m}");
-                if !set.is_empty() && set.range_count() <= MAX_SET_RANGES {
+                if names_known {
                     p.push(' ');
-                    p.push_str(&set.chunks(MAX_SET_RANGES)[0]);
+                    p.push_str(&known_set.chunks(MAX_SET_RANGES)[0]);
                 }
                 p.push_str("))");
                 Some(p)
@@ -733,26 +780,7 @@ impl ImapSession {
             (DeltaMode::Condstore, Some(m)) => {
                 used_mode = DeltaMode::Condstore;
                 let items = format!("(UID FLAGS MODSEQ{gm_items})");
-                // The known messages cost one command: its answer holds only the changed ones, and splitting it
-                // would cost a command per 500 messages of the folder on every delta. Many arrivals are split.
-                let changed = format!("(CHANGEDSINCE {m})");
-                let split = many_arrivals(from, &state);
-                let (mut data, mut other) = (Vec::new(), Vec::new());
-                if !split {
-                    (data, other) = self
-                        .uid_fetch("1:*", &items, Some(&changed), (1, u32::MAX))
-                        .await?;
-                } else if from > 1 {
-                    let last = from - 1;
-                    (data, other) = self
-                        .uid_fetch(&format!("1:{last}"), &items, Some(&changed), (1, last))
-                        .await?;
-                }
-                if split {
-                    let (arrived, more) = self.arrivals(from, &items, m, &state).await?;
-                    data.extend(arrived);
-                    other.extend(more);
-                }
+                let (data, other) = self.changed(&items, m, &state).await?;
                 let mut expunged_during = false;
                 let mut exists = state.exists;
                 for u in other {
@@ -772,7 +800,7 @@ impl ImapSession {
                     .count();
                 seen = data;
                 if expunged_during || exists as usize != known.len() + new_count {
-                    server_uids = Some(self.list_uids(NonZeroU32::MIN, &state).await?);
+                    server_uids = Some(self.list_uids(NonZeroU32::MIN, None, &state).await?);
                 }
             }
             _ => {

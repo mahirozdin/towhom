@@ -252,9 +252,12 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `UID SEARCH UID <first>:*` (one command up to 20,000 messages however sparse the UIDs are, else one per 20,000-UID
   window; the open end finds mail that arrived after `EXAMINE`), then `UID FETCH` of at most 500 of them [TARGET] in
   at most 400 ranges. Flags, metadata, fingerprints, threading headers, `X-GM-MSGID` and the Message-ID scan all fetch
-  this way, and so do arrivals when more than 500 UIDs were assigned since the cursor. Not split: the changes of
-  already known messages (the `CHANGEDSINCE` fetch, the QRESYNC report); the answer holds only what changed, and
-  splitting would cost a command per 500 messages of the folder on every delta.
+  this way, and so do arrivals when more than 500 UIDs were assigned since the cursor. Changes of
+  already known messages keep to the same bound without a command per 500 messages of the folder: with more than 500
+  messages in it, `UID SEARCH UID 1:* MODSEQ <m+1>` names the changed UIDs (one command up to 80,000 messages), and only
+  those are fetched in chunks. A server that refuses the `MODSEQ` key gets every UID in chunks. The QRESYNC report is one
+  `EXAMINE` answer that cannot be split, so `Auto` uses it only while at most 500 messages are known (and their UIDs fit
+  the command); a larger folder uses CONDSTORE.
 - **Tombstones:** expunged known messages come back as `vanished` keys; a server-sent UID range is kept as
   ranges and only intersected with known UIDs (never expanded), so an unknown UID never becomes a tombstone.
   The caller commits changes, tombstones and the new cursor in one transaction.

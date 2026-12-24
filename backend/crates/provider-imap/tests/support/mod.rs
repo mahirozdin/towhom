@@ -146,6 +146,10 @@ pub struct ScriptFolder {
     pub uids: Vec<u32>,
     /// A message that arrives after `EXAMINE` answered.
     pub arrives: Option<u32>,
+    /// CONDSTORE: these messages have MODSEQ 20 (`HIGHESTMODSEQ`), every other one 10. `None`: no mod-sequences.
+    pub changed: Option<Vec<u32>>,
+    /// The server refuses `UID SEARCH … MODSEQ`.
+    pub refuses_modseq_search: bool,
 }
 
 impl ScriptFolder {
@@ -165,30 +169,61 @@ impl ScriptFolder {
             .collect()
     }
 
+    fn modseq(&self, uid: u32) -> u64 {
+        match &self.changed {
+            Some(c) if c.contains(&uid) => 20,
+            _ => 10,
+        }
+    }
+
     fn answer(&self, upper: &str) -> Option<String> {
         if upper.starts_with("EXAMINE") {
             let next = self.uids.last().map_or(1, |u| u + 1);
-            return Some(format!(
+            let mut out = format!(
                 "* {} EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n* OK [UIDNEXT {next}] ok\r\n",
                 self.uids.len()
-            ));
+            );
+            if self.changed.is_some() {
+                out += "* OK [HIGHESTMODSEQ 20] ok\r\n";
+            }
+            // The resync report: one FETCH per changed message, all in the answer of this one command.
+            if let Some((_, resync)) = upper.split_once("(QRESYNC (") {
+                let since: u64 = resync.split([' ', ')']).nth(1).unwrap().parse().unwrap();
+                out += &self.answer(&format!(
+                    "UID FETCH 1:* (UID FLAGS MODSEQ) (CHANGEDSINCE {since})"
+                ))?;
+            }
+            return Some(out);
         }
-        if let Some(set) = upper.strip_prefix("UID SEARCH UID ") {
+        if let Some(criteria) = upper.strip_prefix("UID SEARCH UID ") {
+            let (set, least) = match criteria.split_once(" MODSEQ ") {
+                Some(_) if self.refuses_modseq_search => return None,
+                Some((set, n)) => (set, n.parse().unwrap()),
+                None => (criteria, 0),
+            };
             let found: String = self
                 .select(set)
                 .iter()
+                .filter(|(_, u)| self.modseq(*u) >= least)
                 .map(|(_, u)| format!(" {u}"))
                 .collect();
             return Some(format!("* SEARCH{found}\r\n"));
         }
         let (set, items) = upper.strip_prefix("UID FETCH ")?.split_once(' ')?;
+        let since: Option<u64> = items
+            .split_once("(CHANGEDSINCE ")
+            .map(|(_, n)| n.trim_end_matches(')').parse().unwrap());
         Some(
             self.select(set)
                 .iter()
+                .filter(|(_, u)| since.is_none_or(|n| self.modseq(*u) > n))
                 .map(|(seq, u)| {
                     let mut line = format!("* {seq} FETCH (UID {u}");
                     if items.contains("FLAGS") {
                         line += " FLAGS (\\Seen)";
+                    }
+                    if items.contains("MODSEQ") {
+                        line += &format!(" MODSEQ ({})", self.modseq(*u));
                     }
                     if items.contains("RFC822.SIZE") {
                         line += " RFC822.SIZE 100 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"";

@@ -825,6 +825,68 @@ fn subject_message(subject_header: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// P20.07b: in a folder of more than 500 messages the changed UIDs are asked first (`UID SEARCH … MODSEQ`), then
+/// fetched in chunks.
+#[tokio::test]
+async fn stalwart_bulk_flag_change() {
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let trust = cert.trust();
+    let mut s = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let mut m = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let name = format!("Bulk-{}", random_hex(4));
+    let mbox = MailboxName::new(name.clone());
+    m.raw_command("CREATE", &[name.as_bytes()])
+        .await
+        .expect("create");
+    for n in 1..=503 {
+        m.append(&mbox, &[], &message(n)).await.expect("append");
+    }
+    let target = FolderTarget {
+        account: account(),
+        folder: folder(),
+        mailbox: mbox,
+    };
+    let first = as_delta(
+        s.delta(&target, None, &KnownMessages::new(), DeltaStrategy::Auto)
+            .await
+            .expect("first delta"),
+    );
+    let all = uids_of(&first);
+    assert_eq!(all.len(), 503);
+    let known: KnownMessages = first
+        .changes
+        .iter()
+        .map(|c| (c.key.uid, KnownMessage::default()))
+        .collect();
+
+    // One message, then every message but the last, marked read by another session.
+    m.raw_command("SELECT", &[name.as_bytes()])
+        .await
+        .expect("select");
+    for changed in [1, 502] {
+        let set = format!("{}:{}", all[0], all[changed - 1]);
+        m.raw_command(&format!("UID STORE {set} +FLAGS.SILENT (\\Seen)"), &[])
+            .await
+            .expect("store");
+        let d = as_delta(
+            s.delta(&target, Some(&first.cursor), &known, DeltaStrategy::Auto)
+                .await
+                .expect("delta"),
+        );
+        assert_eq!(d.mode, DeltaMode::Condstore);
+        assert_eq!(uids_of(&d), all[..changed]);
+        assert!(d.changes.iter().all(|c| c.flags.seen && c.new.is_none()));
+        assert!(d.vanished.is_empty());
+        let next = as_delta(
+            s.delta(&target, Some(&d.cursor), &known, DeltaStrategy::Auto)
+                .await
+                .expect("next delta"),
+        );
+        assert!(next.changes.is_empty(), "nothing changed since the cursor");
+    }
+}
+
 /// Polls a text search until it returns `want` matches (or 30 s pass) and returns the UIDs.
 async fn text_search(s: &mut ImapSession, q: &SearchQuery, want: usize) -> Vec<NonZeroU32> {
     let start = Instant::now();
