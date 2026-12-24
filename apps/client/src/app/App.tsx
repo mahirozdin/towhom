@@ -475,10 +475,17 @@ export function App({
       onTakeOver: async () => {
         active = false;
         await redeeming;
-        await openDrafts.saveAll();
+        if (!(await openDrafts.saveAll())) {
+          // The text is only in this page: it goes on, and the other tab says why.
+          active = true;
+          if (callback !== null) redeem(callback);
+          callback = null;
+          return false;
+        }
         const left = leave();
         setStep('elsewhere');
         await left;
+        return true;
       },
       onLost: () => {
         active = false;
@@ -528,7 +535,11 @@ export function App({
       retry: () => void begin(),
       useHere: () => {
         setStep('starting');
-        void tab?.takeOver().then((held) => (held && live ? begin() : undefined));
+        void tab?.takeOver().then((taken) => {
+          if (!live || taken === 'stopped') return;
+          if (taken === 'kept') setStep('unsaved');
+          else void begin();
+        });
       },
     };
     return () => {
@@ -829,12 +840,14 @@ export function App({
     });
     return {
       ...reconnect,
-      signInAgain: (accountId: string) => void openDrafts.saveAll().then(async () => {
+      signInAgain: async (accountId: string) => {
+        if (!(await openDrafts.saveAll())) return false;
         // A public computer keeps its store in memory: leaving the page loses unsent work, so ask first.
-        if (publicComputer && !(await confirmWipe())) return;
+        if (publicComputer && !(await confirmWipe())) return true;
         returnTo(accountId);
         startSignIn(signedIn.server, { publicComputer, again: true });
-      }),
+        return true;
+      },
     };
   }, [signedIn, api, organizationId, mailStore, pending, surface, openDrafts, publicComputer, confirmWipe, startSignIn, kickMail]);
   const unlocked = useCallback(() => setStartLocked(false), []);

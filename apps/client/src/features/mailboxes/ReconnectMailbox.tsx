@@ -27,7 +27,7 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
   const [secret, setSecret] = useState('');
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState<MessageKey | null>(null);
-  const [problem, setProblem] = useState<ReconnectProblem | 'not_opened' | null>(null);
+  const [problem, setProblem] = useState<ReconnectProblem | 'not_opened' | 'unsaved' | null>(null);
   // The provider took a password: a refusal some other day starts with the notice again.
   if (state === 'connected' && open) setOpen(false);
   if (!reconnector || state !== 'auth_required') return null;
@@ -59,6 +59,10 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
   const authorize = () => {
     start();
     reconnector.authorize(accountId).then((opened) => setProblem(opened ? null : 'not_opened'), fail).finally(() => setBusy(false));
+  };
+
+  const signInAgain = () => {
+    void reconnector.signInAgain(accountId).then((left) => setProblem(left ? 'step_up' : 'unsaved'));
   };
 
   if (!open) {
@@ -93,8 +97,8 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
           {t(problem === 'not_opened' ? 'onboarding.connect.problem.not_opened' : `mail.reconnect.problem.${problem}`)}
         </p>
       ) : null}
-      {problem === 'step_up' ? (
-        <button type="button" data-action="sign-in-again" onClick={() => reconnector.signInAgain(accountId)}>{t('mail.reconnect.signInAgain')}</button>
+      {problem === 'step_up' || problem === 'unsaved' ? (
+        <button type="button" data-action="sign-in-again" onClick={signInAgain}>{t('mail.reconnect.signInAgain')}</button>
       ) : null}
       <button type="button" onClick={() => {
         setSecret('');

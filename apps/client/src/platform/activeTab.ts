@@ -2,7 +2,8 @@
 // One active tab per origin (P20.03b, ADR-0029): a refresh invalidates the previous access token and the local store
 // admits one connection, so only the tab holding this exclusive Web Lock reads the session record and opens the store.
 // It holds the lock for the life of the page. Another tab may ask for it over a BroadcastChannel; the active one then
-// stops (its owner saves and closes the store) and lets go. One that does not answer loses the lock (`steal`).
+// stops (its owner saves and closes the store) and lets go, or says that it cannot stop now (what is being written could
+// not be saved) and keeps the lock. One that does not answer loses the lock (`steal`).
 // Messages carry no token and no mail: a random tab ID and, for a mailbox-connect redirect, its URL.
 
 /** The slice of the Web Locks API used here. */
@@ -17,8 +18,11 @@ export interface ChannelLike {
 }
 
 export interface ActiveTabHandlers {
-  /** Another tab takes over: stop using the session and the store; the lock is released once this settles. */
-  onTakeOver(): Promise<void>;
+  /**
+   * Another tab takes over: stop using the session and the store; the lock is released once this settles. False = this
+   * tab cannot stop without losing work: it goes on and keeps the lock.
+   */
+  onTakeOver(): Promise<boolean>;
   /** The lock was taken from this tab (it did not answer in time): stop at once. */
   onLost(): void;
   /** Another tab hands over what it received (`deliver`). */
@@ -35,7 +39,10 @@ export const CLOSE_MS = 10_000;
 /** How long `deliver` waits for the active tab's receipt. */
 const RECEIPT_MS = 1000;
 
-type Message = { t: 'take' | 'taking' | 'delivered'; id: string } | { t: 'deliver'; id: string; payload: unknown };
+/** `held`: this tab is the active one now; `kept`: the other tab could not stop; `stopped`: this tab went away. */
+export type TakeOver = 'held' | 'kept' | 'stopped';
+
+type Message = { t: 'take' | 'taking' | 'kept' | 'delivered'; id: string } | { t: 'deliver'; id: string; payload: unknown };
 
 function isMessage(v: unknown): v is Message {
   const m = v as Partial<Message> | null;
@@ -47,10 +54,12 @@ export class ActiveTab {
   private readonly channel: ChannelLike | null;
   private active = false;
   private stopped = false;
-  private yielding = false;
+  /** The tabs waiting for this one to stop; empty = nobody asked. */
+  private readonly takers = new Set<string>();
   private release: () => void = () => undefined;
   private waiting: AbortController | null = null;
   private answered: () => void = () => undefined;
+  private refused: () => void = () => undefined;
   private received: () => void = () => undefined;
 
   constructor(private readonly locks: LocksLike, openChannel: ((name: string) => ChannelLike) | null, private readonly handlers: ActiveTabHandlers) {
@@ -68,14 +77,18 @@ export class ActiveTab {
 
   private onMessage(m: Message): void {
     if (m.t === 'taking' && m.id === this.id) this.answered();
+    else if (m.t === 'kept' && m.id === this.id) this.refused();
     else if (m.t === 'delivered' && m.id === this.id) this.received();
     else if (m.t === 'take' && this.active) {
       this.post({ t: 'taking', id: m.id });
-      if (this.yielding) return;
-      this.yielding = true;
-      void this.handlers.onTakeOver().catch(() => undefined).then(() => {
-        this.yielding = false;
-        this.letGo();
+      const asked = this.takers.size > 0;
+      this.takers.add(m.id);
+      if (asked) return;
+      void this.handlers.onTakeOver().catch(() => true).then((left) => {
+        const takers = [...this.takers];
+        this.takers.clear();
+        if (left) this.letGo();
+        else for (const id of takers) this.post({ t: 'kept', id });
       });
     } else if (m.t === 'deliver' && this.active) {
       this.handlers.onDeliver(m.payload);
@@ -157,14 +170,23 @@ export class ActiveTab {
     return this.within(LOCK_GRACE_MS);
   }
 
-  /** "Use here": asks the active tab to stop, else takes the lock. False only when this tab was stopped meanwhile. */
-  async takeOver(): Promise<boolean> {
+  /** "Use here": asks the active tab to stop; takes the lock when it does not answer, never when it says it cannot. */
+  async takeOver(): Promise<TakeOver> {
+    let kept = false;
     const held = await this.within(ANSWER_MS, (extend) => {
       this.answered = () => extend(CLOSE_MS);
+      this.refused = () => {
+        kept = true;
+        this.waiting?.abort();
+      };
       this.post({ t: 'take', id: this.id });
     });
     this.answered = () => undefined;
-    return held || (!this.stopped && this.request({ steal: true }));
+    this.refused = () => undefined;
+    if (held) return 'held';
+    if (this.stopped) return 'stopped';
+    if (kept) return 'kept';
+    return (await this.request({ steal: true })) ? 'held' : 'stopped';
   }
 
   /** Hands `payload` to the active tab; false when none took it. */

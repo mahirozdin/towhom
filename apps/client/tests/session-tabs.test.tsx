@@ -3,7 +3,8 @@
 // P20.03b: one active tab per origin (ADR-0029). Expected behaviour (docs/development/live-mvp/p20-trust.md): the first
 // tab holds a Web Lock for its life and is the only one that reads the session record, refreshes and opens the store; a
 // second tab says so and offers "Use here"; the first then saves the open composer, closes the store and lets go; one
-// that does not answer within 3 s loses the lock; a mailbox-connect redirect never takes over; without Web Locks the
+// that does not answer within 3 s loses the lock; one that cannot save what is being written keeps the session, and the
+// asking tab says so (P20 review r1); a mailbox-connect redirect never takes over; without Web Locks the
 // app runs as a single window.
 import { act } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -108,6 +109,40 @@ describe('one active tab (P20.03b)', () => {
     const drafts = await b.client.call('listDrafts');
     expect(drafts).toMatchObject([{ subject: 'Yarım kalan', to: saved, status: 'draft' }]);
     expect(drafts[0]?.body).toContain(body);
+  });
+
+  it.each(['typed', 'sent'])('a draft the first tab cannot save keeps it open, however long the other tab waits (%s)', async (when) => {
+    const a = await open();
+    const b = await open();
+    await a.click('New message');
+    await a.type('#composer-to', 'mehmet@example.com');
+    await a.type('#composer-body', 'Kaydedilemeyen metin');
+    const real = a.client.call.bind(a.client) as (...x: unknown[]) => Promise<unknown>;
+    let refuse = (): void => undefined;
+    const spy = vi.spyOn(a.client, 'call').mockImplementation(((method: string, ...args: unknown[]) => (method === 'saveDraft'
+      ? new Promise((_, reject) => {
+        refuse = () => reject(new Error('QuotaExceededError'));
+        setTimeout(refuse, 500);
+      }) : real(method, ...args))) as never);
+    // A Send whose save is still on its way counts as well.
+    if (when === 'sent') await a.click('Send');
+    await b.click('Use here');
+    await past(3000);
+    expect(b.has('[data-start="unsaved"]')).toBe(true);
+    expect(b.text()).toContain('could not save');
+    await past(30_000);
+    expect(b.has(SIGNED_IN)).toBe(false);
+    expect(b.log).toEqual([]);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.log).not.toContain('close');
+    expect(a.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toContain('Kaydedilemeyen metin');
+    expect(a.text()).toContain('The draft could not be saved on this device.');
+    // Once the device takes it again, the other tab gets the whole text.
+    spy.mockRestore();
+    await b.click('Use here');
+    await past(1000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    expect((await b.client.call('listDrafts'))[0]?.body).toContain('Kaydedilemeyen metin');
   });
 
   it('a first tab that does not answer loses the lock after 3 s', async () => {

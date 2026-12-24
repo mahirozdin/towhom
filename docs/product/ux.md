@@ -161,7 +161,8 @@ offline; until the app knows, it shows "Opening ToWhom…", never the sign-in fo
 screen and the tries already used stay used. A cancelled or failed sign-in leaves the session as it was and shows its
 reason, dismissible. When the device's key storage fails, "Try again" and "Sign in instead" are offered. A second tab says
 "ToWhom is open in another tab" and offers "Use here"; the first tab keeps the text being written as a draft and shows the
-same screen. A public computer keeps nothing, so a reload ends at the sign-in form; the choice says that otherwise the user
+same screen. When that draft cannot be saved, the first tab stays open and in use, its composer says so, and the second
+tab asks the user to finish or copy the message there. A public computer keeps nothing, so a reload ends at the sign-in form; the choice says that otherwise the user
 stays signed in and that a copied browser profile is not protected. In code: `features/signin/StartScreen.tsx`; locked by
 `apps/client/tests/session-record.test.tsx` and `session-tabs.test.tsx`.
 
@@ -353,7 +354,8 @@ step 4, while the state is `auth_required`: one password field with the preset's
 gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
 submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that
 password too, the form is back. Without a recent sign-in the backend answers `step_up_required`: **Sign in again** saves the
-open composers and starts the normal sign-in without ending the session, so local work stays, and returns to the form.
+open composers and starts a sign-in that asks the identity provider to authenticate now (`prompt=login`) without ending the
+session, so local work stays, and returns to the form. When a composer cannot be saved it says so and stays on the page.
 `degraded` says that ToWhom keeps trying. Locked by `apps/client/tests/app-connection-state.test.tsx`.
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`

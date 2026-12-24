@@ -210,7 +210,7 @@ describe('onboarding journey — Gmail', () => {
       },
     });
     const renew = vi.fn(async () => { state = 'pending'; });
-    const reconnector = { renew, authorize: vi.fn(), signInAgain: vi.fn(), returning: () => false, forgetReturn: vi.fn() };
+    const reconnector = { renew, authorize: vi.fn(), signInAgain: vi.fn(async () => true), returning: () => false, forgetReturn: vi.fn() };
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);

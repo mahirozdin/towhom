@@ -623,6 +623,8 @@ export function Composer({
   // P12 review r2: the save whose turn came during a send; it runs if the message comes back instead of being queued.
   const providerHeld = useRef<(() => Promise<void>) | null>(null);
   const dirty = useRef(false);
+  /** The local save started last (a Save, a Send or an autosave), which may still fail. */
+  const lastSave = useRef<Promise<unknown>>(Promise.resolve());
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
   const [aiOpen, setAiOpen] = useState(false);
   const [undoBody, setUndoBody] = useState<string | null>(null);
@@ -786,26 +788,35 @@ export function Composer({
   };
   const save = (f: ComposerFields = current()) => {
     persistSignature();
-    return saveDraft(store, inputOf(f));
+    const saving = saveDraft(store, inputOf(f));
+    lastSave.current = saving;
+    return saving;
   };
   // P20.03: another tab takes the store over: what was typed becomes a plain local draft. An address still being typed
-  // is left out rather than losing the text with it.
+  // is left out rather than losing the text with it. It rejects when the text could not be saved, and the composer then
+  // says so: nobody may close it (P20 review r1).
   const openDrafts = useContext(OpenDraftsContext);
-  const saveOpen = useRef<() => Promise<void>>(async () => undefined);
+  const saveOpen = useRef<(lastFailed: boolean) => Promise<void>>(async () => undefined);
   useEffect(() => {
-    saveOpen.current = async () => {
-      if (!dirty.current || isSending(status)) return;
+    saveOpen.current = async (lastFailed) => {
+      if (!lastFailed && (!dirty.current || isSending(status))) return;
       const f = current();
       try {
-        await save(f);
+        await save(f).catch((e: unknown) => {
+          if (draftProblem(e) !== 'bad_address') throw e;
+          const whole = (list: string) => parseRecipients(list).filter(isAddress).join(', ');
+          return save({ ...f, to: whole(f.to), cc: whole(f.cc), bcc: whole(f.bcc ?? '') });
+        });
       } catch (e) {
-        if (draftProblem(e) !== 'bad_address') throw e;
-        const whole = (list: string) => parseRecipients(list).filter(isAddress).join(', ');
-        await save({ ...f, to: whole(f.to), cc: whole(f.cc), bcc: whole(f.bcc ?? '') });
+        fail(e);
+        throw e;
       }
     };
   });
-  useEffect(() => openDrafts.register(() => saveOpen.current()), [openDrafts]);
+  useEffect(() => openDrafts.register(async () => {
+    const failed = await lastSave.current.then(() => false, () => true);
+    await saveOpen.current(failed);
+  }), [openDrafts]);
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
       const r = richOf(fields, richTail, inline);
@@ -858,7 +869,9 @@ export function Composer({
         return; // an address still being typed: nothing to save yet
       }
       dirty.current = false;
-      saveDraft(store, input).then(() => {
+      const saving = saveDraft(store, input);
+      lastSave.current = saving;
+      saving.then(() => {
         const turn = ++providerNewest.current;
         const stopped = providerStopped.current;
         const run = async () => {

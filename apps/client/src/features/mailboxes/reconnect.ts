@@ -14,8 +14,11 @@ export interface Reconnector {
   renew(accountId: string, method: CredentialMethod, secret: string): Promise<void>;
   /** Opens the provider's sign-in page for an OAuth mailbox; false = it could not be opened. */
   authorize(accountId: string): Promise<boolean>;
-  /** Starts a product sign-in without ending this session; the form of `accountId` is open again afterwards. */
-  signInAgain(accountId: string): void;
+  /**
+   * Starts a product sign-in without ending this session; the form of `accountId` is open again afterwards. False = an
+   * open draft could not be saved, so the page was not left.
+   */
+  signInAgain(accountId: string): Promise<boolean>;
   /** Whether this page came back from such a sign-in for `accountId`. */
   returning(accountId: string): boolean;
   /** The way back was used or is no longer wanted. */

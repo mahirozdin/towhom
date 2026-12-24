@@ -11,7 +11,7 @@
 //   * Settings follows the state while it is open and says that ToWhom keeps trying a degraded mailbox;
 //   * a mailbox that signs in with OAuth gets the provider's page instead of a password field.
 import { act } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionState } from '../src/generated/api';
 import en from '../src/i18n/locales/en.json';
 import tr from '../src/i18n/locales/tr.json';
@@ -220,6 +220,30 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     await settle();
     expect(later.has('[data-reconnect]')).toBe(true);
     expect(later.has(FORM)).toBe(false);
+  });
+
+  it('"Sign in again" does not leave the page while the open draft cannot be saved', async () => {
+    const { s, tab } = await start();
+    await change(tab, s, 'auth_required');
+    await act(async () => tab.el.querySelector<HTMLElement>('[data-action="compose"]')?.click());
+    await tab.type('#composer-body', 'Kaydedilemeyen mektup');
+    await tab.click('Reconnect');
+    s.refuse = () => refusal(401, 'step_up_required');
+    await tab.type(FIELD, 'good-ffff');
+    await tab.submit(FORM);
+    await settle();
+    const real = tab.client.call.bind(tab.client) as (...x: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(tab.client, 'call').mockImplementation(((method: string, ...args: unknown[]) => (method === 'saveDraft'
+      ? Promise.reject(new Error('QuotaExceededError')) : real(method, ...args))) as never);
+    await tab.click('Sign in again');
+    await settle();
+    expect(tab.assigned).toEqual([]);
+    expect(tab.text()).toContain('could not be saved on this device, so the sign-in did not start');
+    expect(tab.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toContain('Kaydedilemeyen mektup');
+    spy.mockRestore();
+    await tab.click('Sign in again');
+    await settle();
+    expect(tab.assigned).toHaveLength(1);
   });
 
   it.each([
