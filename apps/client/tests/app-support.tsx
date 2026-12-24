@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach } from 'vitest';
 import { App } from '../src/app/App';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
-import { API_VERSION, type AttachmentPart, type FolderMeta, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
+import { API_VERSION, ApiError, type AttachmentPart, type FolderMeta, type MailActionRequest, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
 import type { PlatformAdapter } from '../src/platform/adapter';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { apiMinor } from '../src/session/handshake';
@@ -86,9 +86,16 @@ export interface Net {
   push?: Record<string, unknown>;
   /** Asked in order before the built-in answers. */
   routes?: Route[];
+  /** The mailboxes of `mailbox()` by account ID: a mail action is applied to the one it names. */
+  feeds?: Map<string, FakeBackend>;
 }
 
 const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+/** The answer of a fake mailbox, or its refusal as the server words it. */
+const answered = (run: Promise<unknown>): Promise<Response> => run.then(json, (e: unknown) => {
+  if (!(e instanceof ApiError)) throw e;
+  return new Response(JSON.stringify({ error: { code: e.code, message: e.message, retryable: e.retryable, request_id: 'req_fake' } }), { status: e.status });
+});
 const bare = (path: string) => path.split('?')[0] ?? path;
 
 function jsonBody(body: unknown): unknown {
@@ -139,6 +146,18 @@ export function backend(seen: Seen[], net: Net): typeof fetch {
       net.accounts = (net.accounts ?? []).filter((id) => id !== ACC);
       return json({ account_id: ACC });
     }
+    if (path === '/v1/actions' && method === 'POST') {
+      const action = request.body as MailActionRequest;
+      const feed = net.feeds?.get(action.account_id);
+      if (feed) return answered(feed.createAction({ idempotencyKey: headers.get('Idempotency-Key') ?? '', body: action }));
+    }
+    const operationId = /^\/v1\/operations\/([^/]+)$/.exec(path)?.[1];
+    if (operationId !== undefined && method === 'GET') {
+      for (const feed of net.feeds?.values() ?? []) {
+        const known = await feed.getOperation({ operationId }).catch(() => null);
+        if (known) return json(known);
+      }
+    }
     if (path === '/v1/smart-boxes' && method === 'GET') return json({ boxes: [] });
     if (path === '/v1/reminders' && method === 'GET') return json({ reminders: [] });
     if (path === '/v1/sends/scheduled' && method === 'GET') return json({ sends: [] });
@@ -160,6 +179,8 @@ export interface Mail {
   attachments?: AttachmentPart[];
   /** The backend never answers its snippet and attachments (a message over the size bound). */
   headersOnly?: boolean;
+  /** Already read at the provider (default: unread). */
+  seen?: boolean;
   classification?: MessageMeta['classification'];
 }
 
@@ -172,12 +193,16 @@ function envelopeOf(m: Mail, parts: string): MessageEnvelope {
   };
 }
 
-/** Puts one account's folders and messages behind the snapshot, changes and envelope endpoints. */
+/** Puts one account's folders and messages behind the snapshot, changes, envelope and mail action endpoints. */
 export function mailbox(net: Net, accountId: string, content: { folders: FolderMeta[]; mails: Mail[] }) {
   const feed = new FakeBackend(accountId);
+  (net.feeds ??= new Map()).set(accountId, feed);
   const mails = new Map<string, Mail>();
   const put = (m: Mail): MessageMeta => {
-    const meta = message(m.id, m.receivedAt, m.folders, m.classification ? { classification: m.classification } : {});
+    const meta = message(m.id, m.receivedAt, m.folders, {
+      flags: { seen: m.seen ?? false, flagged: false, answered: false, draft: false },
+      ...(m.classification ? { classification: m.classification } : {}),
+    });
     mails.set(m.id, m);
     feed.messages.set(m.id, meta);
     return meta;
@@ -200,6 +225,8 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
     { method: 'POST', path: `${base}/envelopes`, answer: envelopes },
   );
   return {
+    /** The mailbox at the provider: its messages, what was asked of it, and faults. */
+    feed,
     envelopes,
     /** New mail: the next run of the account reads it from the change feed (which carries no classification). */
     deliver(...arrived: Mail[]) {
@@ -278,6 +305,8 @@ export interface SignInOptions {
   app?: typeof App;
   /** Replaced parts of the surface. */
   adapter?: Partial<PlatformAdapter>;
+  /** Wraps the device's store (a fault, a late answer). */
+  store?(store: MailRuntimeStore): MailRuntimeStore;
 }
 
 /** Signs in through the browser round trip and returns the app mounted on the callback. */
@@ -297,7 +326,8 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
 
 /** Signs in on a fresh device and waits for the mail area. */
 export async function openApp(net: Net, o: SignInOptions = {}) {
-  const store = await storeDevice();
+  const device = await storeDevice();
+  const store = o.store ? o.store(device) : device;
   const seen: Seen[] = [];
   const c = connectivity();
   const b = await signedIn(store, seen, net, c, o);

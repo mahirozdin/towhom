@@ -194,8 +194,18 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-reminder-picker="snooze"] [data-preset]');
     expect((await sent(app, 'POST', /^\/v1\/reminders$/)).body).toMatchObject({ kind: 'snooze', message_id: TASK });
   } },
-  actions: { notWired: 'the mail area passes no actions: no archive, delete, move, star, read or undo', until: 'P21.02' },
-  onArchive: { notWired: 'the reader has no Archive button either', until: 'P21.02' },
+  actions: { async probe(app) {
+    await tap(app, `[data-select="${TASK}"]`);
+    await tap(app, '.mail-list .mail-actions [data-action="archive"]');
+    expect((await sent(app, 'POST', /^\/v1\/actions$/)).body).toEqual({ account_id: ACC, action: 'archive', message_ids: [TASK] });
+  } },
+  // the older screens hand the reader an Archive button of its own; in the workspace it is the action bar over the reader
+  onArchive: { async probe(app) {
+    await tap(app, row(TASK));
+    const before = app.seen.length;
+    await tap(app, '.workspace-reader .mail-actions [data-action="archive"]');
+    await sent(app, 'POST', /^\/v1\/actions$/, before);
+  } },
   health: { notWired: 'the runtimes\' health does not reach the mail area', until: 'P21.02' },
   search: { notWired: 'the mail area builds no search source', until: 'P21.03' },
   attachmentFiles: { notWired: 'Save and preview end in the unavailable fallback', until: 'P21.04' },

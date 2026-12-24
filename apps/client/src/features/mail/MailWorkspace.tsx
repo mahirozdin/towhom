@@ -6,10 +6,12 @@
 //   - reader / composer.
 // Width decides the layout (layout.ts): three panes with a collapsible sidebar, two adaptive panes, or a one-pane
 // navigation stack with Back buttons (no gesture needed). Everything here reads the local store; the only writes are
-// the reader's explicit Archive and the composer, as in the basic mail screen (I-07, I-08).
+// the explicit mail actions and the composer (I-07, I-08).
 // P11.06 (`actions`): optimistic archive / delete / move / star / read on the open message or a selection, shown at
 // once from an optimistic layer over the pager, committed through the outbox (mailActions.ts), with a result notice
 // (partial success) and Undo; the mark-read preference decides whether opening an unread message marks it read.
+// P21.02: wired in the shipped app. Nothing is marked read before the stored preference is known, and an opening marks
+// at most once: "Mark as unread" on the open message stays.
 // P11.07 (`search`): a search form over the list (UX-05); while a search is active the list shows local results first,
 // then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
 // P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
@@ -55,7 +57,7 @@ import type { ReplyContext, ReplyMode } from '../../composer/reply';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
-  type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
+  type ActionRequest, type BatchResult, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
   markReadPreference, optimisticFlags, runBatch, undoBatch,
 } from './mailActions';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
@@ -82,8 +84,6 @@ export interface MailWorkspaceProps {
   kick?(): void;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
   onVisible?(messageIds: readonly string[]): void;
-  /** Archives one message (the mail runtime's archive); without it the reader shows no Archive button. */
-  onArchive?(message: StoredMessage): Promise<void>;
   /** A new value reloads lists, counts and folders (the store changed underneath). */
   refreshKey?: number;
   /** Fixed width in px (tests, embedding); omitted = the window width, following resizes. */
@@ -140,8 +140,8 @@ export interface WorkspaceSearch {
 }
 
 export interface WorkspaceActions {
-  /** Called once actions were committed locally: the mail runtime then sends the outbox. */
-  onQueued?(): void;
+  /** Called once actions were committed locally, with their mailboxes: the mail runtimes then send the outbox. */
+  onQueued?(accountIds: readonly string[]): void;
   /** Delay of the "mark as read after a moment" preference (default MARK_READ_DELAY_MS). */
   markReadDelayMs?: number;
   /** How long a settled notice stays (default 10 s; 0 = until dismissed). */
@@ -174,6 +174,9 @@ const MarkRead = memo(MarkReadSetting);
 const Reader = memo(MessageReader);
 const ScreenerSwitch = memo(ScreenerSetting);
 
+/** The mailboxes a batch queued something for. */
+const queuedAccounts = (r: BatchResult) => [...new Set(r.queued.map((c) => c.accountId))];
+
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
 
@@ -189,7 +192,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -219,7 +222,12 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
   const [layer, setLayer] = useState<ReadonlyMap<string, Optimistic>>(new Map());
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<ActionNotice | null>(null);
-  const [markRead, setMarkRead] = useState<MarkReadPreference>(DEFAULT_MARK_READ);
+  // P21.02: null until the stored choice was read; nothing is marked read before that
+  const [markRead, setMarkRead] = useState<MarkReadPreference | null>(null);
+  /** One opening of a message by the user: the automatic mark-read belongs to it, not to the message. */
+  const [opening, setOpening] = useState(0);
+  /** The opening whose read state is decided: marked by itself once, or set by the user. */
+  const readDecided = useRef(-1);
   const tokens = useRef(0);
   const [query, setQuery] = useState<SearchQuery | null>(null);
   const [found, setFound] = useState<SearchView | null>(null);
@@ -293,7 +301,9 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
   useEffect(() => {
     if (!actions) return undefined;
     let live = true;
-    store.call('getSetting', MARK_READ_SETTING).then((v) => live && setMarkRead(markReadPreference(v)), () => undefined);
+    // a choice made here meanwhile wins; one that cannot be read never marks anything
+    const known = (v: MarkReadPreference) => live && setMarkRead((now) => now ?? v);
+    store.call('getSetting', MARK_READ_SETTING).then((v) => known(markReadPreference(v)), () => known('manual'));
     return () => {
       live = false;
     };
@@ -443,9 +453,14 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
       .finally(done);
   }, [actionViews, store, pager, open]);
   // the list rows are memoized (InboxRow.tsx): their callbacks change only when what they render changes
+  const inReader = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    inReader.current = panes.reader ? openId : undefined;
+  }, [panes.reader, openId]);
   const openMessage = useCallback((m: StoredMessage) => {
     paneTurn.current++;
     setOpen(m);
+    if (m.messageId !== inReader.current) setOpening((n) => n + 1);
     setComposing(false);
     go('reader');
   }, [go]);
@@ -472,17 +487,6 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
       {whyView === 'important' ? t('mail.why.open') : t('mail.why.openReview')}
     </button>
   ), [why, whyView, t]);
-  const archive = onArchive && open ? () => {
-    const m = open;
-    setOpen(null);
-    setWhy(null);
-    go('list');
-    void onArchive(m).then(() => {
-      setMetaKey((n) => n + 1);
-      return pager.refresh();
-    });
-  } : undefined;
-
   /**
    * One action on `targets`: the optimistic layer shows the result in the same event (rows leave, flags flip), then
    * the batch commits through the store; once the pager re-read the store's projection the layer entries go, and a
@@ -490,6 +494,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
    */
   const act = (request: ActionRequest, targets: readonly StoredMessage[], quiet = false) => {
     if (targets.length === 0) return;
+    if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening;
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
     const hide = leavesList(request, current.kind === 'folder' ? current : null, folders);
@@ -525,8 +530,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
         setNotice({ phase: 'saving', request, total: new Set(ids).size });
       });
     }
-    const settle = (after: () => void) => {
-      actions?.onQueued?.();
+    const settle = (accountIds: readonly string[], after: () => void) => {
+      if (accountIds.length > 0) actions?.onQueued?.(accountIds);
       setMetaKey((n) => n + 1);
       void pager.refresh().then(() => {
         setLayer((prev) => {
@@ -537,9 +542,16 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
         after();
       });
     };
-    void runBatch(store, request, targets).then((result) => settle(() => {
+    void runBatch(store, request, targets).then((result) => settle(queuedAccounts(result), () => {
       if (!quiet) setNotice((n) => (n?.phase === 'saving' && n.request === request ? { phase: 'done', result } : n));
-    }), () => settle(() => undefined));
+    }), () => settle([], () => undefined));
+  };
+  /** The open message is a copy: after an undo it takes the flags the store has now. */
+  const showUndone = (ids: readonly string[]) => {
+    if (openId === undefined || !ids.includes(openId)) return;
+    void store.call('getMessage', openId).then((m) => {
+      if (m) setOpen((o) => (o?.messageId === openId ? { ...o, flags: m.flags, pending: m.pending } : o));
+    }, () => undefined);
   };
   const undo = () => {
     if (notice?.phase !== 'done') return;
@@ -547,25 +559,30 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
     setNotice({ phase: 'undoing', result });
     void undoBatch(store, result).then((undone) => {
       const show = () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result, undo: undone } : n));
-      actions?.onQueued?.();
+      actions?.onQueued?.(queuedAccounts(result));
       setMetaKey((n) => n + 1);
+      showUndone(result.queued.flatMap((c) => c.messageIds));
       // the notice tells what the undo did, also when the list could not be read again
       return pager.refresh().then(show, show);
     });
   };
 
-  // Mark-read preference: opening an unread message marks it read at once, after a moment, or never.
-  const actRef = useRef(act);
+  // Mark-read preference: opening an unread message marks it read at once, after a moment, or never; at most once per
+  // opening, so a later "Mark as unread" stays (P21.02).
+  const markOpenRead = useRef<() => void>(() => undefined);
   useEffect(() => {
-    actRef.current = act;
+    markOpenRead.current = () => {
+      if (open) act({ kind: 'set_read', value: true }, [open], true);
+    };
   });
+  const openUnread = open !== null && !open.flags.seen;
   useEffect(() => {
-    if (!actions || open === null || open.flags.seen) return undefined;
+    if (!actions || !openUnread || markRead === null || readDecided.current === opening) return undefined;
     const delay = markReadDelay(markRead, actions.markReadDelayMs);
     if (delay === null) return undefined;
-    const h = setTimeout(() => actRef.current({ kind: 'set_read', value: true }, [open], true), delay);
+    const h = setTimeout(() => markOpenRead.current(), delay);
     return () => clearTimeout(h);
-  }, [actions, open, markRead]);
+  }, [actions, openUnread, opening, markRead]);
 
   // P12.03: the commands available right now; the palette lists these and the shortcuts run them
   const [searchFocus, setSearchFocus] = useState(0);
@@ -599,7 +616,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
         const list = targets();
         act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
       },
-    } : archive ? { 'mail.archive': archive } : {}),
+    } : {}),
     ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
     ...(state.items.length > 0 ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
@@ -651,7 +668,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
       {panes.sidebar ? (
         <aside className="workspace-pane workspace-sidebar" ref={treePane}>
           <Tree tree={tree} selected={current} onSelect={select} {...(library ? { onLibrary: library.open } : {})} />
-          {actions ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
+          {actions && markRead !== null ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
           {screener ? <ScreenerSwitch on={screenerOn} onChange={changeScreener} /> : null}
           {rem.panel}
         </aside>
@@ -758,7 +775,6 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
               onHeld={() => kick?.()}
               onQueued={() => {
                 kick?.();
-                actions?.onQueued?.();
                 if (reminders) rem.refresh();
               }} />
           ) : open ? (
@@ -771,7 +787,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
                 <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
               </div>
               <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
-                {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
+                {...(attachmentFiles ? { attachmentFiles } : {})} />
               {ai ? (
                 <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
                   const subject = open.envelope?.subject ?? '';

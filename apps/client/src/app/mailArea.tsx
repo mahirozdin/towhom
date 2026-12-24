@@ -10,8 +10,10 @@
 // production source in the same organization — mailbox Disconnect, notification preview consent and background push
 // on this device, AI consent and models, the member's own keys, agent access, the member's data and the plan; the
 // server check / switch and the sign-out after an account deletion come from the session (src/app/App.tsx).
+// P21.02: `actions` (archive, delete, move, star, read, undo): once queued, the mailbox's runtime sends them at once.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
+import type { WorkspaceActions } from '../features/mail/MailWorkspace';
 import { SignedInMail } from '../features/mail/SignedInMail';
 import { createDeveloperSource } from '../features/developer/developerSettings';
 import { createPlanSource } from '../features/plan/planPanel';
@@ -39,8 +41,8 @@ export interface MailAreaProps {
   store: MailStoreCaller;
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey: number;
-  /** P20.05: runs the mail runtimes now (a Send was queued). */
-  kick?(): void;
+  /** P20.05: runs the mail runtimes now (a Send was queued); P21.02: with an account ID, that mailbox's (a mail action). */
+  kick?(accountId?: string): void;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
   onVisible?(messageIds: readonly string[]): void;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
@@ -83,6 +85,7 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       senders: createSenderAliasSource(api, o),
     };
   }, [api, organizationId, canPush]);
+  const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
@@ -107,5 +110,5 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
-  return <SignedInMail store={store} refreshKey={refreshKey} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

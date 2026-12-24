@@ -51,6 +51,7 @@
 // one tab of the origin is active (src/platform/activeTab.ts); another one offers "Use here".
 // P20.05 (ADR-0032): a mailbox connected in onboarding, a change in Settings (a mailbox disconnected) and a queued Send
 // kick the runtimes, so the mailbox list and the send never wait for the 30 s tick.
+// P21.02: a queued mail action kicks the runtime of its mailbox, so archive, delete and the rest leave at once.
 // P20.13 (ADR-0033): `reconnector` replaces a refused mailbox password from the mail tree, Settings and onboarding. When
 // the backend asks for a recent sign-in, "Sign in again" saves the open composers and starts the normal sign-in without
 // ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
@@ -203,7 +204,8 @@ class RuntimeKick {
     this.current = runtimes;
   }
 
-  readonly kick = (): void => void this.current?.kick();
+  /** Every mailbox, or the one a mail action was queued for (P21.02). */
+  readonly kick = (accountId?: string): void => void this.current?.kick(accountId);
 
   /** P20.08: the messages on screen now. */
   readonly showing = (messageIds: readonly string[]): void => this.current?.showing(messageIds);
@@ -838,7 +840,7 @@ export function App({
       openExternal: (url) => surface.openExternalLink(url),
       redirectUri: surface.authRedirectUri(),
       pending,
-      onConnected: kickMail,
+      onConnected: () => kickMail(),
       defaultScope: defaultOfflineScope(surface.capabilities),
       notificationsAvailable: surface.capabilities.notifications,
       enableNotifications: async () => {

@@ -93,8 +93,11 @@ export interface MailRuntimes {
   readonly organizationId: string | null;
   /** Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped). */
   readonly closed: Promise<void>;
-  /** Runs every runtime now and, beside them, one account pass; settles with the pass. Never rejects. */
-  kick(): Promise<void>;
+  /**
+   * Runs every runtime now and, beside them, one account pass; settles with the pass. With an account that has a
+   * runtime (P21.02: a mail action was queued there), only that runtime and no pass. Never rejects.
+   */
+  kick(accountId?: string): Promise<void>;
   /** The messages on screen now (P20.08): each account's runtime fills their previews first. */
   showing(messageIds: readonly string[]): void;
   /**
@@ -309,8 +312,13 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   };
   const timer = timers.setInterval(onHint, interval);
   o.connectivity?.addEventListener('online', onHint);
-  const kick = async (): Promise<void> => {
+  const kick = async (accountId?: string): Promise<void> => {
     if (stopped) return;
+    const one = accountId === undefined ? undefined : runtimes.find((rt) => rt.health.accountId === accountId);
+    if (one) {
+      void one.kick();
+      return;
+    }
     for (const rt of runtimes) void rt.kick(); // user work never waits for the pass; a new account's runtime starts itself
     await run();
   };

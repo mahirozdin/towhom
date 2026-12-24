@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.16
+> Last updated: 2026-12-24 — P21.02, P20.16
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -320,6 +320,10 @@ On Gmail one mail is one row with several folders (P20.11): archive or a move ta
 its other label lists and in All Mail, and the move menu names only folders that would change something.
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
+Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most
+once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
+**In the shipped app (P21.02):** `mailArea.tsx` hands the workspace its `actions`; a queued action or undo starts the
+outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx`.
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
 
 **Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
