@@ -132,7 +132,7 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     expect(tab.text()).toContain('Enter the password first.');
     expect(s.puts()).toHaveLength(0);
 
-    for (const password of ['wrng-aaaa-bbbb-cccc', 'also-wrng-dddd-eeee']) {
+    for (const password of ['wrng-qxqx-bbbb-cccc', 'also-wrng-vwvw-eeee']) {
       await tab.type(FIELD, password);
       await tab.submit(FORM);
       await settle();
@@ -144,7 +144,7 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
       expect(tab.has(FORM), 'the form is back').toBe(true);
       expect(tab.el.querySelector<HTMLInputElement>(FIELD)?.value).toBe('');
     }
-    await tab.type(FIELD, 'good ffff gggg');
+    await tab.type(FIELD, 'good zjzj gggg');
     await tab.submit(FORM);
     await settle();
     await change(tab, s, 'connected');
@@ -155,16 +155,17 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     const puts = s.puts();
     expect(puts.map((c) => c.method)).toEqual(['PUT', 'PUT', 'PUT']);
     expect(puts.map((c) => JSON.parse(c.body) as unknown)).toEqual([
-      { auth_method: 'app_password', secret: 'wrng-aaaa-bbbb-cccc' },
-      { auth_method: 'app_password', secret: 'also-wrng-dddd-eeee' },
-      { auth_method: 'app_password', secret: 'goodffffgggg' },
+      { auth_method: 'app_password', secret: 'wrng-qxqx-bbbb-cccc' },
+      { auth_method: 'app_password', secret: 'also-wrng-vwvw-eeee' },
+      { auth_method: 'app_password', secret: 'goodzjzjgggg' },
     ]);
     expect(new Set(puts.map((c) => c.key)).size).toBe(3);
     expect(backend.calls.some((c) => c.method === 'DELETE')).toBe(false);
 
     const everything = [stored(), device.idb.text(), JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), tab.el.innerHTML].join('\n');
     expect(everything).toContain(ACC);
-    for (const part of ['aaaa', 'dddd', 'ffff']) expect(everything).not.toContain(part);
+    // No hex digits: the store's keyed search terms are random hex and would hold four given ones now and then.
+    for (const part of ['qxqx', 'vwvw', 'zjzj']) expect(everything).not.toContain(part);
 
     // Refused again much later: the notice, not an open form.
     await change(tab, s, 'auth_required');
