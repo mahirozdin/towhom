@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P20.16
+> Last updated: 2026-12-24 — P21.02, P20.16
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -224,7 +224,8 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   `setOfflineScope` (one transaction: the choice + purge of older copies, search text rewritten without the body; no
   outbox action), `enforceOfflineScopes` (the window moves: run by `MailRuntime` after each successful run);
   `putBody` does not keep a body outside the scope (returns false). The app shell states the surface default when it
-  opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.requestPersistentStorage()`.
+  opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.storageStatus()`, which only reads
+  it (P21.02); `requestPersistentStorage()` asks the browser to keep the storage.
 - **Sync health (P11.09, UX-13):** `MailRuntime` classifies a failed run (`classifySyncError`: no response → offline,
   5xx/429/retryable → server unavailable, 401/403 → signed out, else error), exposes `health` + `subscribe`, and
   records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed

@@ -193,6 +193,14 @@ describe('web PlatformAdapter services (P6.02)', () => {
     expect(f.persist).toHaveBeenCalledOnce();
     await expect(createWebAdapter({ navigator: {} }).requestPersistentStorage()).resolves.toEqual({ persisted: false });
   });
+
+  it('reads the storage status without asking for persistence (P21.02)', async () => {
+    const f = fullScope();
+    const web = createWebAdapter(f.scope);
+    await expect(web.storageStatus()).resolves.toEqual({ persisted: false, quota: 1000, usage: 10 });
+    expect(f.persist).not.toHaveBeenCalled();
+    await expect(createWebAdapter({ navigator: {} }).storageStatus()).resolves.toEqual({ persisted: false });
+  });
 });
 
 describe('platform registry (P6.02)', () => {

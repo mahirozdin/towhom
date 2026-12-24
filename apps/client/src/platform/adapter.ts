@@ -78,7 +78,10 @@ export interface PlatformAdapter {
   saveFile(suggestedName: string, data: Blob): Promise<SaveOutcome>;
   /** Files the user picked; empty when cancelled or unsupported. */
   openFiles(options?: OpenFileOptions): Promise<File[]>;
+  /** Asks the surface to keep the storage (the browser may ask the user). */
   requestPersistentStorage(): Promise<StorageStatus>;
+  /** Reads the same status and asks for nothing (P21.02). */
+  storageStatus(): Promise<StorageStatus>;
   /**
    * Opens a URL in the system browser (product sign-in, P6.06): never an embedded credential view. On the web the
    * browser itself is the system browser, so the page navigates there and returns on the redirect URI.

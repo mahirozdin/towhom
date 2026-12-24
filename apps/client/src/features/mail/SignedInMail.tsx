@@ -18,7 +18,7 @@ import type { WorkspaceReminders } from '../reminders/Reminders';
 import { Settings, type SettingsProps } from '../settings/Settings';
 import type { SenderChoices } from '../settings/senderAliases';
 import type { AttachmentLister } from './replyContext';
-import { MailWorkspace, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceScreener } from './MailWorkspace';
+import { MailWorkspace, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener } from './MailWorkspace';
 
 export interface SignedInMailProps {
   /** The session's open local store. */
@@ -35,6 +35,8 @@ export interface SignedInMailProps {
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: mail actions (archive, delete, move, star, read, undo); omitted = read-only views. */
   actions?: WorkspaceActions;
+  /** P21.02: the sync health line (mail runtimes, storage status); omitted = not shown. */
+  health?: WorkspaceHealth;
   /** Screener decisions (`createScreenerDecider`). */
   screener: WorkspaceScreener;
   /** Action view corrections (`createTaskCorrector`). */
@@ -54,7 +56,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, listAttachments, refreshKey, kick, onVisible, actions, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, listAttachments, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -80,6 +82,7 @@ export function SignedInMail({ store, bodySource, listAttachments, refreshKey, k
           {...(kick ? { kick } : {})}
           {...(onVisible ? { onVisible } : {})}
           {...(actions ? { actions } : {})}
+          {...(health ? { health } : {})}
         />
       ) : section === 'settings' && settings ? (
         <Settings store={store} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />

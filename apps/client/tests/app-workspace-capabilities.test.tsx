@@ -206,7 +206,17 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '.workspace-reader .mail-actions [data-action="archive"]');
     await sent(app, 'POST', /^\/v1\/actions$/, before);
   } },
-  health: { notWired: 'the runtimes\' health does not reach the mail area', until: 'P21.02' },
+  health: { async probe(app) {
+    await need(app, '.sync-health[data-level="ok"]');
+    app.net.online = false;
+    await act(async () => app.c.online());
+    await need(app, '.sync-health[data-level="offline"] [data-action="sync-retry"]:not(:disabled)');
+    app.net.online = true;
+    const before = app.seen.length;
+    await app.press('[data-action="sync-retry"]');
+    await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/changes`), before);
+    await need(app, '.sync-health[data-level="ok"]');
+  } },
   search: { notWired: 'the mail area builds no search source', until: 'P21.03' },
   attachmentFiles: { notWired: 'Save and preview end in the unavailable fallback', until: 'P21.04' },
   remoteContent: { notWired: 'MailWorkspace has no way to hand it to the reader', until: 'P21.04' },

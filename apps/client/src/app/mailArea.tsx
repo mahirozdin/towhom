@@ -13,7 +13,7 @@
 // P21.02: `actions` (archive, delete, move, star, read, undo): once queued, the mailbox's runtime sends them at once.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
-import type { WorkspaceActions } from '../features/mail/MailWorkspace';
+import type { WorkspaceActions, WorkspaceHealth } from '../features/mail/MailWorkspace';
 import { SignedInMail } from '../features/mail/SignedInMail';
 import { createDeveloperSource } from '../features/developer/developerSettings';
 import { createPlanSource } from '../features/plan/planPanel';
@@ -45,6 +45,8 @@ export interface MailAreaProps {
   kick?(accountId?: string): void;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
   onVisible?(messageIds: readonly string[]): void;
+  /** P21.02: the mail runtimes and the storage status of this surface, for the sync health line. */
+  health: WorkspaceHealth;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
   push?: {
     adapter: Pick<PlatformAdapter, 'capabilities'>;
@@ -71,7 +73,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const canPush = push ? pushAvailable(push.adapter, push.server, push.publicComputer) : false;
   const sources = useMemo(() => {
     const o = { organizationId };
@@ -110,5 +112,5 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
-  return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

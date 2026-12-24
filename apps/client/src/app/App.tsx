@@ -51,7 +51,8 @@
 // one tab of the origin is active (src/platform/activeTab.ts); another one offers "Use here".
 // P20.05 (ADR-0032): a mailbox connected in onboarding, a change in Settings (a mailbox disconnected) and a queued Send
 // kick the runtimes, so the mailbox list and the send never wait for the 30 s tick.
-// P21.02: a queued mail action kicks the runtime of its mailbox, so archive, delete and the rest leave at once.
+// P21.02: a queued mail action kicks the runtime of its mailbox, so archive, delete and the rest leave at once;
+// the sync health line reads the runtimes and the surface's storage status.
 // P20.13 (ADR-0033): `reconnector` replaces a refused mailbox password from the mail tree, Settings and onboarding. When
 // the backend asks for a recent sign-in, "Sign in again" saves the open composers and starts the normal sign-in without
 // ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
@@ -606,6 +607,9 @@ export function App({
   // P10.14: the session's open store and its organization, set once the runtimes opened it.
   const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
   const [mailRefresh, setMailRefresh] = useState(0);
+  // P21.02: the session's mail runtimes, for the sync health line.
+  const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
+  const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus() }), [mailRuntimes, surface]);
   const runner = useMemo(() => new RuntimeKick(), []);
   const kickMail = runner.kick;
   useEffect(() => {
@@ -637,6 +641,9 @@ export function App({
           wakeUps: surface,
           onChange: () => setMailRefresh((k) => k + 1),
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
+          onRuntimes: (all) => {
+            if (!ended) setMailRuntimes(all);
+          },
           onProfile: (organizationId) => {
             if (ended) return;
             setMailStore(organizationId === null ? null : { store: sessionStore as unknown as MailStoreCaller, organizationId });
@@ -654,6 +661,7 @@ export function App({
       ended = true;
       runner.use(null);
       setMailStore(null);
+      setMailRuntimes([]);
       hints?.removeEventListener('online', attempt);
       const end = sessionEnd.current;
       if (running) running.stop(end && wipesStore(end) ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
@@ -828,7 +836,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} health={mailHealth}
         {...(server ? { push: { adapter: surface, server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>

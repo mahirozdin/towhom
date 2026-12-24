@@ -81,6 +81,8 @@ export interface MailRuntimesOptions {
    * closed because the server named another organization.
    */
   onProfile?(organizationId: string | null): void;
+  /** P21.02: the runtimes of the session, whenever a mailbox got one or lost it (the sync health view). */
+  onRuntimes?(runtimes: readonly MailRuntime[]): void;
   /** The previous session's `closed` on the same store: this one opens the store only after it settled. */
   after?: Promise<unknown>;
 }
@@ -170,7 +172,8 @@ const OPEN_RETRY_MS = [250, 500, 1000, 2000];
 export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const timers = o.timers ?? globalThis;
   const interval = o.intervalMs ?? DEFAULT_INTERVAL_MS;
-  const runtimes: MailRuntime[] = [];
+  /** Replaced, never changed in place, so a view that holds it sees that a mailbox came or went (P21.02). */
+  let runtimes: readonly MailRuntime[] = [];
   /** Fills of runtimes that were stopped on the way: each may still write once. */
   const ending: Promise<void>[] = [];
   let organizationId: string | null = o.organizationId ?? null;
@@ -213,12 +216,18 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (!o.publicComputer) o.profiles?.remember(profile);
   };
 
+  const setRuntimes = (now: readonly MailRuntime[]): void => {
+    if (now.length === runtimes.length && now.every((rt, i) => rt === runtimes[i])) return;
+    runtimes = now;
+    if (!stopped) o.onRuntimes?.(runtimes);
+  };
+
   const stopRuntimes = (gone: readonly MailRuntime[]): void => {
     for (const rt of gone) {
       rt.stop();
       ending.push(rt.fillEnded());
-      runtimes.splice(runtimes.indexOf(rt), 1);
     }
+    setRuntimes(runtimes.filter((rt) => !gone.includes(rt)));
   };
 
   /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
@@ -226,6 +235,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     const accounts = await o.store.call('listAccounts');
     if (stopped) return;
     stopRuntimes(runtimes.filter((rt) => !accounts.some((a) => a.accountId === rt.health.accountId)));
+    const added: MailRuntime[] = [];
     for (const { accountId } of accounts) {
       if (runtimes.some((rt) => rt.health.accountId === accountId)) continue;
       const rt = new MailRuntime({
@@ -238,9 +248,10 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         ...(o.timers ? { timers: o.timers } : {}),
         ...(o.onChange ? { onChange: o.onChange } : {}),
       });
-      runtimes.push(rt);
-      void rt.start();
+      added.push(rt);
     }
+    setRuntimes([...runtimes, ...added]);
+    for (const rt of added) void rt.start();
     if (announced !== org) {
       announced = org;
       o.onProfile?.(org);
@@ -331,7 +342,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
 
   return {
     ready,
-    runtimes,
+    get runtimes() {
+      return runtimes;
+    },
     get organizationId() {
       return organizationId;
     },

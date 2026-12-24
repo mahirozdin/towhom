@@ -97,6 +97,13 @@ export function webCapabilities(scope: WebScope): PlatformCapabilities {
 export function createWebAdapter(scope: WebScope = globalThis as unknown as WebScope): PlatformAdapter {
   const capabilities = webCapabilities(scope);
   const nav = scope.navigator ?? {};
+  const storageSpace = async (): Promise<Omit<StorageStatus, 'persisted'>> => {
+    const est = await nav.storage?.estimate?.();
+    return {
+      ...(est?.quota !== undefined && { quota: est.quota }),
+      ...(est?.usage !== undefined && { usage: est.usage }),
+    };
+  };
   // The sign-in redirect lands on the callback path with the one-time code in the query: keep the URL for the
   // first listener, and take the code out of the address bar and history right away (P6 review r1).
   let authCallback: string | null = null;
@@ -218,12 +225,11 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       const storage = nav.storage;
       if (!capabilities.persistentStorage || !storage?.persist) return { persisted: false };
       const persisted = (await storage.persisted?.()) || (await storage.persist());
-      const est = await storage.estimate?.();
-      return {
-        persisted,
-        ...(est?.quota !== undefined && { quota: est.quota }),
-        ...(est?.usage !== undefined && { usage: est.usage }),
-      };
+      return { persisted, ...(await storageSpace()) };
+    },
+
+    async storageStatus(): Promise<StorageStatus> {
+      return { persisted: (await nav.storage?.persisted?.()) ?? false, ...(await storageSpace()) };
     },
 
     async admitBackend() {

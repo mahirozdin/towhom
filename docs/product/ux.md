@@ -381,7 +381,8 @@ that the server did not confirm it and whom to tell; disconnect and account dele
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
 ([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
-`health`. A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
+`health`, which the shipped app passes (P21.02: the session's mail runtimes, also of a mailbox added later, and the
+surface's storage status, which is only read; `apps/client/tests/app-health.test.tsx`). A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
 (the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
 mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
@@ -390,7 +391,7 @@ that nothing is lost. **Retry now** runs every mailbox's sync at once (a change 
 the next run). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
 sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
 reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
-(back in the queue with a new idempotency key) and **Dismiss**; **storage** (what offline mail uses, the quota the
+(back in the queue with a new idempotency key) and **Dismiss**, which the mail list follows; **storage** (what offline mail uses, the quota the
 surface reports and, unless storage is persistent, "This device may clear the offline copy … downloads again"); and
 **Offline mail** per mailbox (Last 7 / 30 / 90 days, Last year, All mail). Narrowing first says how many messages
 (and how much) leave this device and that nothing changes on the server or at the provider; Cancel keeps everything.

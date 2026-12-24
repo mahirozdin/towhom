@@ -31,7 +31,7 @@ export interface SyncHealthPanelProps {
   runtimes: readonly HealthRuntime[];
   /** Mailbox labels by account ID (default: the provider preset). */
   labels?: ReadonlyMap<string, string>;
-  /** The surface's storage status (PlatformAdapter.requestPersistentStorage); omitted = not reported. */
+  /** The surface's storage status (PlatformAdapter.storageStatus: it only reads); omitted = not reported. */
   storage?: () => Promise<StorageStatus>;
   /** A new value reloads (the store changed underneath). */
   refreshKey?: number;

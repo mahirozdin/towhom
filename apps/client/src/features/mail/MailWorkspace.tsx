@@ -100,7 +100,7 @@ export interface MailWorkspaceProps {
   /** Lists a message's attachments for a forward whose original is not known yet; omitted = the forward says so. */
   listAttachments?: AttachmentLister;
   /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
-  health?: Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey'>;
+  health?: WorkspaceHealth;
   /** P10.06: the Screener on (switch, Allow / Deny); omitted = no Screener controls. */
   screener?: WorkspaceScreener;
   /** P12.03: palette, shortcuts and row swipes (`device` from the PlatformAdapter); omitted = none of them. */
@@ -116,6 +116,8 @@ export interface MailWorkspaceProps {
   /** P10.11: the Library group's entries the host opens (Custom boxes); omitted = no Library group. */
   library?: WorkspaceLibrary;
 }
+
+export type WorkspaceHealth = Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
 
 export interface WorkspaceLibrary {
   entries: readonly LibraryEntry[];
@@ -289,6 +291,11 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     });
     return () => ctl.abort();
   }, [store, search, serverSearch, query, refreshKey, metaKey]);
+  // Try again and Dismiss of a refused change alter what the list shows, also without a connection (P21.02)
+  const healthChanged = useCallback(() => {
+    setMetaKey((n) => n + 1);
+    void pager.refresh();
+  }, [pager]);
   const loadMore = useCallback(() => void pager.loadMore(), [pager]);
 
   useEffect(() => {
@@ -736,7 +743,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
               <button type="button" data-action="compose" onClick={newMessage}>{t('mail.compose.new')}</button>
             ) : null}
           </header>
-          {health ? <SyncHealthPanel {...health} store={store} labels={labels} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
+          {health ? <SyncHealthPanel {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
           {search ? (
             <SearchForm accounts={accounts ?? []} labels={labels} folders={folders} active={searching}
               onSearch={(q) => {
