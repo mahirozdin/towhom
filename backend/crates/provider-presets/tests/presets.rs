@@ -224,17 +224,17 @@ fn endpoints_are_tls_only_never_port_25_and_never_rest_or_graph() {
 
 #[test]
 fn archive_map_limits_and_launch_status_per_preset() {
-    use ArchiveMap::{GmailInboxLabel, JmapRole, SpecialUse};
+    use ArchiveMap::{GmailAllMail, JmapRole, SpecialUse};
     let rows = [
         (
             PresetId::Gmail,
-            GmailInboxLabel,
+            GmailAllMail,
             Some(15),
             LimitSource::ProviderDocumented,
         ),
         (
             PresetId::GoogleWorkspace,
-            GmailInboxLabel,
+            GmailAllMail,
             Some(15),
             LimitSource::ProviderDocumented,
         ),
@@ -530,7 +530,7 @@ fn mailbox(name: &str, attrs: &[&str]) -> Mailbox {
 
 #[test]
 fn archive_target_follows_the_preset_map() {
-    let gmail_caps = ImapCapabilities::from_atoms(["IMAP4rev1", "X-GM-EXT-1", "UIDPLUS"]);
+    let gmail_caps = ImapCapabilities::from_atoms(["IMAP4rev1", "X-GM-EXT-1", "UIDPLUS", "MOVE"]);
     let plain = ImapCapabilities::from_atoms(["IMAP4rev1", "UIDPLUS", "MOVE"]);
     let boxes = vec![
         mailbox("INBOX", &[]),
@@ -541,7 +541,12 @@ fn archive_target_follows_the_preset_map() {
     let gmail = PresetId::Gmail.preset();
     assert_eq!(
         gmail.imap_archive_target(&gmail_caps, &boxes, None),
-        ArchiveTarget::RemoveInboxLabel
+        ArchiveTarget::AllMail(MailboxName::new("[Gmail]/All Mail"))
+    );
+    // `\All` hidden from IMAP: another folder is never taken instead.
+    assert_eq!(
+        gmail.imap_archive_target(&gmail_caps, &boxes[..3], None),
+        ArchiveTarget::Unavailable
     );
     // A preset expecting Gmail's labels on a server without them falls back to the special-use folder.
     assert_eq!(

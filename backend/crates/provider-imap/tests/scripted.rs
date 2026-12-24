@@ -518,6 +518,9 @@ async fn gmail_keys_carry_x_gm_msgid() {
     assert_eq!(caps.mailbox_model, MailboxModel::Labels);
     assert!(caps.native_thread_ids);
     assert_eq!(caps.archive, ArchiveSemantics::RemoveInboxLabel);
+    // `\All` hidden from IMAP: no archive (ADR-0031).
+    let hidden = s.domain_capabilities(Some(&boxes[..2]));
+    assert_eq!(hidden.archive, ArchiveSemantics::None);
     assert_eq!(caps.delta, DeltaSupport::Condstore);
     assert!(caps.atomic_move && caps.uidplus);
     assert_eq!(caps.attachment_size_limit, Some(35_651_584));

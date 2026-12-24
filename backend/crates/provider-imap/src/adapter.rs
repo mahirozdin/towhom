@@ -23,7 +23,8 @@
 //!   generation (a page the store did not commit) or a UIDVALIDITY change is `cursor_invalid`, and the sync
 //!   layer takes a controlled snapshot (the worker also takes one whenever it takes the account).
 //! * **Actions:** desired-state flags, move (`UID MOVE` or copy + safe delete), archive per [`archive_target`],
-//!   trash; label membership is `unsupported` here.
+//!   trash; label membership is `unsupported` here. On Gmail (ADR-0031) archive moves the message's INBOX copy
+//!   whatever copy the key names, and back to INBOX is a copy from `\All` (a move only from Trash and Spam).
 //! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, gives it a `Message-ID` of
 //!   its own (derived from the operation, P20.04: Gmail files no Sent copy of a mail that shares its draft's id;
 //!   every other byte stays), submits it over SMTP
@@ -394,6 +395,22 @@ fn sender_check_error(e: SmtpError) -> ProviderError {
         } => err(ProviderErrorKind::PermissionDenied),
         other => ProviderError::from(other),
     }
+}
+
+/// The Gmail id of the message `key` names in `folder`, read from the server when the key does not carry it.
+async fn gmail_id(
+    s: &mut ImapSession,
+    folder: &MailboxName,
+    key: &ImapKey,
+) -> Result<u64, ImapError> {
+    if let Some(id) = key.gm_msgid {
+        return Ok(id);
+    }
+    if s.examine(folder).await?.uidvalidity != key.uidvalidity {
+        return Err(ImapError::UidValidityMismatch);
+    }
+    let ids = s.fetch_gm_msgids(&[key.uid]).await?;
+    ids.get(&key.uid).copied().ok_or(ImapError::NoSuchMailbox)
 }
 
 fn remote(key: ImapKey, k: &Known, headers: ThreadHeaders) -> RemoteMessage {
@@ -1235,45 +1252,176 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     new_key: None,
                 })
             }
-            ProviderAction::Move { to } => moved(self.folder(to)?.name).await,
+            ProviderAction::Move { to } => {
+                let dest = self.folder(to)?.name;
+                // In Trash and Spam the message has no other copy: it leaves them.
+                let labelled =
+                    !matches!(folder.special, Some(SpecialUse::Trash | SpecialUse::Junk));
+                if dest.is_inbox() && !folder.name.is_inbox() && labelled {
+                    self.back_to_inbox(key, &folder.name, &dest).await
+                } else {
+                    moved(dest).await
+                }
+            }
             ProviderAction::Trash => {
                 let (_, trash) = self
                     .special(SpecialUse::Trash)
                     .ok_or(err(ProviderErrorKind::Unsupported))?;
                 moved(trash).await
             }
-            ProviderAction::Archive => {
-                let name = folder.name.clone();
-                let chosen = self.config.archive.clone();
-                let outcome = self
-                    .with_session(async |s| {
-                        let boxes = s.list_mailboxes().await?;
-                        let target = archive_target(s.capabilities(), &boxes, chosen.as_ref());
-                        if matches!(target, ArchiveTarget::Unavailable) {
-                            return Err(ImapError::Unsupported);
-                        }
-                        s.select(&name).await?;
-                        let moved = s.archive(key.uidvalidity, &[key.uid], &target).await?;
-                        Ok((target, moved))
-                    })
-                    .await?;
-                if !matches!(&outcome.0, ArchiveTarget::Folder(d) if *d == folder.name) {
-                    self.note_write(key, Write::Gone);
-                }
-                Ok(match outcome {
-                    (ArchiveTarget::Folder(dest), Some(m)) => self.moved_key(key, &dest, &m),
-                    (_, None) => CommandOutcome {
-                        applied: !matches!(&outcome.0, ArchiveTarget::Folder(d) if *d == folder.name),
-                        new_key: None,
-                    },
-                    _ => CommandOutcome {
-                        applied: true,
-                        new_key: None,
-                    },
-                })
-            }
+            ProviderAction::Archive => self.archive(key, &folder.name).await,
             ProviderAction::SetLabel { .. } => Err(err(ProviderErrorKind::Unsupported)),
         }
+    }
+
+    /// Where the last sync saw the copy of the message `id` in the folder `name`. It may have left since.
+    fn known_copy(&self, name: &MailboxName, id: u64) -> Option<(NonZeroU32, NonZeroU32)> {
+        let st = self.state();
+        let folder = st.folders.values().find(|f| &f.name == name)?;
+        let uid = folder
+            .known
+            .iter()
+            .rev()
+            .find(|(_, k)| k.gm_msgid == Some(id))
+            .map(|(uid, _)| *uid)?;
+        Some((folder.cursor?.uidvalidity, uid))
+    }
+
+    /// Archive in one turn on the connection, so it keeps its place before a waiting listing (P20.06). On Gmail
+    /// (ADR-0031) the INBOX copy moves, whatever copy `key` names, and a message without one is already archived. The
+    /// new key is given only when `key` is the copy that moved.
+    async fn archive(
+        &self,
+        key: ImapKey,
+        named: &MailboxName,
+    ) -> Result<CommandOutcome, ProviderError> {
+        let inbox = MailboxName::new("INBOX");
+        let inbox_id = self.folder_of_name(&inbox);
+        let chosen = self.config.archive.as_ref();
+        let (dest, moved) = self
+            .with_session(async |s| {
+                let boxes = s.list_mailboxes().await?;
+                let target = archive_target(s.capabilities(), &boxes, chosen);
+                let dest = match &target {
+                    ArchiveTarget::Unavailable => return Err(ImapError::Unsupported),
+                    ArchiveTarget::Folder(d) | ArchiveTarget::AllMail(d) => d.clone(),
+                };
+                if !s.capabilities().gmail() {
+                    s.select(named).await?;
+                    let moved = s.archive(key.uidvalidity, &[key.uid], &target).await?;
+                    return Ok((dest, moved.map(|m| (key, m))));
+                }
+                if dest.is_inbox() {
+                    return Ok((dest, None));
+                }
+                let folder = inbox_id.ok_or(ImapError::NoSuchMailbox)?;
+                let id = gmail_id(s, named, &key).await?;
+                let first = if named.is_inbox() {
+                    Some((key.uidvalidity, key.uid))
+                } else {
+                    self.known_copy(&inbox, id)
+                };
+                let uidvalidity = s.select(&inbox).await?.uidvalidity;
+                let copy = |uid| ImapKey {
+                    folder,
+                    uidvalidity,
+                    uid,
+                    gm_msgid: Some(id),
+                    ..key
+                };
+                let mut tried = None;
+                if let Some((_, uid)) = first.filter(|(e, _)| *e == uidvalidity) {
+                    if let Some(m) = s.archive(uidvalidity, &[uid], &target).await?
+                        && !m.mapping.is_empty()
+                    {
+                        return Ok((dest, Some((copy(uid), m))));
+                    }
+                    tried = Some(uid);
+                }
+                // `OK` without `COPYUID` is also the answer for a UID that is gone: INBOX itself is asked.
+                match s.find_gmail_message(id).await? {
+                    None => Ok((dest, None)),
+                    // Still there: never reported as done.
+                    Some(uid) if tried == Some(uid) => Err(ImapError::CommandRefused),
+                    Some(uid) => {
+                        let moved = s.archive(uidvalidity, &[uid], &target).await?;
+                        Ok((dest, moved.map(|m| (copy(uid), m))))
+                    }
+                }
+            })
+            .await?;
+        // A copy named in INBOX is not there any more, whether this call moved it or found it gone.
+        if named.is_inbox() && dest != *named {
+            self.note_write(key, Write::Gone);
+        }
+        let Some((copy, outcome)) = moved else {
+            return Ok(CommandOutcome {
+                applied: false,
+                new_key: None,
+            });
+        };
+        self.note_write(copy, Write::Gone);
+        let moved = self.moved_key(copy, &dest, &outcome);
+        Ok(CommandOutcome {
+            new_key: moved.new_key.filter(|_| copy.folder == key.folder),
+            ..moved
+        })
+    }
+
+    /// A message that is not in Trash or Spam goes back to INBOX: a move, but on Gmail (ADR-0031) a copy from
+    /// `\All`, so it keeps its All Mail copy and its other labels, and `key` stays valid. With `\All` hidden from
+    /// IMAP the copy `key` names is the source.
+    async fn back_to_inbox(
+        &self,
+        key: ImapKey,
+        named: &MailboxName,
+        inbox: &MailboxName,
+    ) -> Result<CommandOutcome, ProviderError> {
+        let source = self
+            .special(SpecialUse::All)
+            .map_or_else(|| named.clone(), |(_, name)| name);
+        let moved = self
+            .with_session(async |s| {
+                if !s.capabilities().gmail() {
+                    s.select(named).await?;
+                    let moved = s.move_messages(key.uidvalidity, &[key.uid], inbox).await?;
+                    return Ok(Some(moved));
+                }
+                let id = gmail_id(s, named, &key).await?;
+                let first = if source == *named {
+                    Some((key.uidvalidity, key.uid))
+                } else {
+                    self.known_copy(&source, id)
+                };
+                let epoch = s.select(&source).await?.uidvalidity;
+                let mut tried = None;
+                if let Some((_, uid)) = first.filter(|(e, _)| *e == epoch) {
+                    if !s.copy(epoch, &[uid], inbox).await?.mapping.is_empty() {
+                        return Ok(None);
+                    }
+                    tried = Some(uid);
+                }
+                // `OK` without `COPYUID` is also the answer for a UID that is gone.
+                let uid = s
+                    .find_gmail_message(id)
+                    .await?
+                    .ok_or(ImapError::NoSuchMailbox)?;
+                if tried != Some(uid) {
+                    s.copy(epoch, &[uid], inbox).await?;
+                }
+                Ok(None)
+            })
+            .await?;
+        Ok(match moved {
+            Some(outcome) => {
+                self.note_write(key, Write::Gone);
+                self.moved_key(key, inbox, &outcome)
+            }
+            None => CommandOutcome {
+                applied: true,
+                new_key: None,
+            },
+        })
     }
 
     fn moved_key(

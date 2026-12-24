@@ -545,12 +545,13 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
     if (notice?.phase !== 'done') return;
     const result = notice.result;
     setNotice({ phase: 'undoing', result });
-    void undoBatch(store, result).then(() => {
+    void undoBatch(store, result).then((undone) => {
+      const show = () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result, undo: undone } : n));
       actions?.onQueued?.();
       setMetaKey((n) => n + 1);
-      return pager.refresh();
-    }).then(() => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result } : n)),
-      () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'done', result } : n)));
+      // the notice tells what the undo did, also when the list could not be read again
+      return pager.refresh().then(show, show);
+    });
   };
 
   // Mark-read preference: opening an unread message marks it read at once, after a moment, or never.
@@ -786,7 +787,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
         </section>
       ) : null}
       {actions && notice ? (
-        <ActionNoticeBar notice={notice} onUndo={undo} onDismiss={() => setNotice(null)}
+        <ActionNoticeBar notice={notice} folders={folders} onUndo={undo} onDismiss={() => setNotice(null)}
           {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
       ) : null}
       {cmd.overlay}

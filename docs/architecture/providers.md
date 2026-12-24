@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.13
+> Last updated: 2026-12-24 — P20.09
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -122,7 +122,7 @@ Code (P8.02): [`backend/crates/provider-presets`](../../backend/crates/provider-
   Yahoo `imap.mail.yahoo.com` 993 / `smtp.mail.yahoo.com` 465; Fastmail JMAP session
   `https://api.fastmail.com/jmap/session`, then IMAP; Stalwart and Thundermail JMAP well-known per server; Other
   none), MVP auth (`Fixed`: Gmail/Workspace/iCloud/Yahoo app password, Microsoft OAuth only with the delegated
-  scopes, Fastmail API token or app password; `PerServer` otherwise), archive map (Gmail label removal,
+  scopes, Fastmail API token or app password; `PerServer` otherwise), archive map (Gmail's `\All` folder,
   `\Archive` special use, JMAP role), sent copy where known (Gmail saves, Stalwart does not; unknown → reconcile
   by Message-ID), launch status (Microsoft `Gated` on M05+M06, the others `PendingLiveSuite` on M06 → P8.12,
   Stalwart reference server, Other manual) and quirk codes for the client's localized guidance (I-14).
@@ -214,7 +214,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   greets with a plaintext `PREAUTH`. A failed handshake is final (`imap_tls_handshake`, never a plaintext retry).
 - **CAPABILITY:** read over TLS only (pre-TLS capabilities are discarded), re-read after login; IMAP4rev1 and
   IMAP4rev2 are accepted, anything else is `unsupported`. Mapping to the domain model: `X-GM-EXT-1` → label
-  model, native thread ids, archive = remove Inbox label; `QRESYNC`/`CONDSTORE` → delta; `IDLE` → push;
+  model, native thread ids, archive = out of INBOX into All Mail (only with `MOVE` and a visible `\All` folder, else none); `QRESYNC`/`CONDSTORE` → delta; `IDLE` → push;
   `MOVE`, `UIDPLUS`, `APPENDLIMIT`; auth methods from the pre-login set (`AUTH=XOAUTH2`/`OAUTHBEARER` →
   OAuth 2.0). Login is `LOGIN`, or `AUTHENTICATE PLAIN` (SASL-IR when offered) under `LOGINDISABLED`.
 - **Special-use LIST:** `LIST "" "*" RETURN (SPECIAL-USE)` when SPECIAL-USE and LIST-EXTENDED (or IMAP4rev2)
@@ -311,9 +311,17 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `[TRYCREATE]` → `not_found`. Permanent delete (`delete_permanently`, "delete forever" / empty Trash) uses the
   same `\Deleted` + `UID EXPUNGE` of exactly its UIDs; a plain delete is a move to Trash.
 - **Archive map** (`archive_target`): the folder chosen by the preset or the user (must exist and be
-  selectable; a missing choice is `Unavailable`, never silently replaced) > Gmail (`X-GM-EXT-1`): remove the
-  Inbox label (`UID STORE … -X-GM-LABELS (\Inbox)` from INBOX) > the `\Archive` special-use folder >
+  selectable; a missing choice is `Unavailable`, never silently replaced) > Gmail (`X-GM-EXT-1`): `UID MOVE` from INBOX to the
+  mailbox with special use `\All` (never by name, it is localized) > the `\Archive` special-use folder >
   unavailable.
+- **Gmail archive and back (P20.09, [ADR-0031](../adr/0031-gmail-one-message-one-row.md)):** a label store is answered
+  `OK` and changes nothing, so it is never sent; nor are `\Deleted` and `EXPUNGE`: without `MOVE` archive is
+  `unsupported`, also into a chosen folder, and without a visible `\All` unless a folder is chosen. Whatever copy the
+  key names, the INBOX copy moves: found in the last sync, else with `UID SEARCH X-GM-MSGID`. No copy there = already
+  archived (`applied: false`). An `OK` without `COPYUID` is checked with the same search; a message still in INBOX is a
+  failure. Move to INBOX is `UID COPY` from `\All` (the named copy when `\All` is hidden), but a move from Trash and
+  Spam. The outcome's new key is set only when the named copy moved. All in one turn on the connection
+  (`tests/gmail_actions.rs`).
 - **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`. **Drafts (P8.09):** `ImapSession::save_draft` appends to Drafts with `\Draft \Seen`, then for an edit selects Drafts and removes exactly the previous UID (`delete_permanently`: `UID EXPUNGE` with UIDPLUS, else `\Deleted` only); a changed UIDVALIDITY removes nothing (`ReplacedDraft::StaleEpoch`); a refused APPEND touches nothing.
 - **Search:** `ImapSession::search` on an examined or selected mailbox: a `SearchQuery` tree (text, from/to/cc,
   subject, body, since/before, seen, flagged, size, and/or/not; depth ≤ 8, ≤ 64 keys), every user value sent
@@ -323,7 +331,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   and indexes new mail asynchronously.
 - **Tests:** `tests/mutations.rs` (scripted: writable/epoch guard, desired-state flags, MOVE + `COPYUID`,
   copy + `UID EXPUNGE`, copy without UIDPLUS, failed copy marks nothing, oversized `COPYUID`, permanent delete,
-  archive map + Gmail label archive, search encoding/injection/UTF-8/limit, `X-GM-RAW` + `ESEARCH`) and
+  archive map + Gmail archive by `UID MOVE`, search encoding/injection/UTF-8/limit, `X-GM-RAW` + `ESEARCH`) and
   `stalwart_mutations_search` (flags, search incl. UTF-8 subject and a `" OR ALL` value, MOVE mapping = the
   destination's keys with flags kept, permanent delete leaves another client's `\Deleted` message, archive).
 

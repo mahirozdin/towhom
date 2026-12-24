@@ -15,8 +15,10 @@
 //!   them): a plain `EXPUNGE` would also remove messages someone else marked, so it is never sent.
 //! * The new UIDs come from `COPYUID` (both sets in server order); without it the caller re-identifies the
 //!   copies in the next delta (`mapping` is empty and [`MoveOutcome::dest_uidvalidity`] is `None`).
-//! * Archive ([`archive_target`]): a folder chosen by the preset or the user, else Gmail's "remove the Inbox
-//!   label", else the `\Archive` special-use folder; with none of them archive is unavailable.
+//! * Archive ([`archive_target`]): a folder chosen by the preset or the user, else on Gmail the `\All` folder,
+//!   else the `\Archive` special-use folder; with none of them archive is unavailable. On Gmail it is always a
+//!   `UID MOVE` out of INBOX (ADR-0031): a label store is answered `OK` and changes nothing there, and what
+//!   `\Deleted` + `EXPUNGE` does depends on an account setting, so without `MOVE` archive is unavailable.
 
 use std::num::NonZeroU32;
 
@@ -93,8 +95,8 @@ pub enum DeleteOutcome {
 /// Where archive puts a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArchiveTarget {
-    /// Gmail: remove the `\Inbox` label (`UID STORE … -X-GM-LABELS (\Inbox)`); the message stays in All Mail.
-    RemoveInboxLabel,
+    /// Gmail: `UID MOVE` from INBOX to this mailbox, the one with the `\All` special use (its name is localized).
+    AllMail(MailboxName),
     /// Move to this folder.
     Folder(MailboxName),
     /// No archive folder and no label model: the UI offers no archive for this account.
@@ -102,14 +104,18 @@ pub enum ArchiveTarget {
 }
 
 /// Chooses the archive behaviour: `chosen` (from the provider preset or the user's setting) when it is a
-/// selectable mailbox of the account; else Gmail's label removal; else the `\Archive` special-use folder;
+/// selectable mailbox of the account; else on Gmail the `\All` folder; else the `\Archive` special-use folder;
 /// else [`ArchiveTarget::Unavailable`]. A chosen folder that does not exist (renamed, deleted) is not
-/// silently replaced by another folder: the result is `Unavailable` until the setting is fixed.
+/// silently replaced by another folder: the result is `Unavailable` until the setting is fixed. Gmail without
+/// `MOVE`, or with `\All` hidden from IMAP and nothing chosen, has no archive.
 pub fn archive_target(
     caps: &ImapCapabilities,
     mailboxes: &[Mailbox],
     chosen: Option<&MailboxName>,
 ) -> ArchiveTarget {
+    if caps.gmail() && !caps.has("MOVE") {
+        return ArchiveTarget::Unavailable;
+    }
     if let Some(name) = chosen {
         return if mailboxes.iter().any(|m| m.selectable() && m.name() == name) {
             ArchiveTarget::Folder(name.clone())
@@ -117,15 +123,18 @@ pub fn archive_target(
             ArchiveTarget::Unavailable
         };
     }
+    let special = |wanted: SpecialUse| {
+        mailboxes
+            .iter()
+            .find(|m| m.selectable() && m.special_use() == Some(wanted))
+            .map(|m| m.name().clone())
+    };
     if caps.gmail() {
-        return ArchiveTarget::RemoveInboxLabel;
+        special(SpecialUse::All).map(ArchiveTarget::AllMail)
+    } else {
+        special(SpecialUse::Archive).map(ArchiveTarget::Folder)
     }
-    mailboxes
-        .iter()
-        .find(|m| m.selectable() && m.special_use() == Some(SpecialUse::Archive))
-        .map_or(ArchiveTarget::Unavailable, |m| {
-            ArchiveTarget::Folder(m.name().clone())
-        })
+    .unwrap_or(ArchiveTarget::Unavailable)
 }
 
 /// Expands `COPYUID` sets in order, bounded by `max` UIDs (the number of UIDs the command named).
@@ -372,9 +381,9 @@ impl ImapSession {
         self.remove(&set, uidplus).await
     }
 
-    /// Archives `uids` of the selected mailbox per `target` (from [`archive_target`]). Returns the move
-    /// outcome for a folder target, `None` for Gmail's label removal (the message keeps its UID in All Mail).
-    /// Archiving a message that is already in the archive folder is a no-op.
+    /// Archives `uids` of the selected mailbox per `target` (from [`archive_target`]) and returns the move
+    /// outcome. Archiving a message that is already in the archive folder is a no-op (`None`). On Gmail only
+    /// `UID MOVE` is used; without `MOVE` nothing is sent.
     pub async fn archive(
         &mut self,
         uidvalidity: NonZeroU32,
@@ -385,22 +394,16 @@ impl ImapSession {
         match target {
             ArchiveTarget::Unavailable => Err(ImapError::InvalidRequest),
             ArchiveTarget::Folder(dest) if *dest == source => Ok(None),
-            ArchiveTarget::Folder(dest) => {
-                self.move_messages(uidvalidity, uids, dest).await.map(Some)
+            ArchiveTarget::Folder(_) if self.caps.gmail() && !self.caps.has("MOVE") => {
+                Err(ImapError::Unsupported)
             }
-            ArchiveTarget::RemoveInboxLabel => {
-                if !self.caps.gmail() {
-                    return Err(ImapError::Unsupported);
-                }
-                // Gmail archive = remove the Inbox label, done from INBOX itself.
-                if !source.is_inbox() {
-                    return Err(ImapError::NotSelected);
-                }
-                let set = UidSet::from_uids(uids.iter().copied());
-                if !set.is_empty() {
-                    self.store(&set, "-X-GM-LABELS (\\Inbox)").await?;
-                }
-                Ok(None)
+            ArchiveTarget::AllMail(_) if !self.caps.gmail() || !self.caps.has("MOVE") => {
+                Err(ImapError::Unsupported)
+            }
+            // The copy that leaves is the one in INBOX.
+            ArchiveTarget::AllMail(_) if !source.is_inbox() => Err(ImapError::NotSelected),
+            ArchiveTarget::Folder(dest) | ArchiveTarget::AllMail(dest) => {
+                self.move_messages(uidvalidity, uids, dest).await.map(Some)
             }
         }
     }

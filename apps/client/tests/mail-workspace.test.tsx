@@ -11,9 +11,13 @@
 //   * a provider folder lists exactly the messages the provider has there (optimistic moves included);
 //   * the tree keeps virtual views and provider folders in separate, labelled sections, each item marked by kind,
 //     each mailbox under its own identity — even when a provider folder is called "Important";
+//   * the undo notice says "Undone" only when every message is back; else it names the folder they are in (P20.09,
+//     docs/development/live-mvp/p20-trust.md);
 //   * ≥ 1024 px three panes, 640–1023 px two panes, < 640 px one pane at a time with Back buttons.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { ActionNoticeBar } from '../src/features/mail/MailActions';
+import type { ActionRequest, UndoResult } from '../src/features/mail/mailActions';
 import { MailboxTree, buildMailboxTree, type MailboxSelection } from '../src/features/mail/MailboxTree';
 import { LAYOUT_BREAKPOINTS, paneLayout, visiblePanes } from '../src/features/mail/layout';
 import { I18nProvider } from '../src/i18n/I18nProvider';
@@ -185,6 +189,52 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).toContain('Sağlayıcı klasörü');
     expect(html).toContain('Oturum açılması gerekiyor');
     expect(html).toContain('aria-label="1 okunmamış"');
+  });
+});
+
+describe('undo notice (P20.09)', () => {
+  const box = (accountId: string, folderId: string, name: string, role: MailboxFolder['role']): MailboxFolder =>
+    ({ accountId, folderId, name, role, unread: 0, total: 0 });
+  const FOLDERS = [
+    box('acc-a', 'a-in', 'Inbox', 'inbox'), box('acc-a', 'a-tr', 'Trash', 'trash'), box('acc-a', 'a-all', 'All Mail', 'all'),
+    box('acc-a', 'a-user', 'Projects', null), box('acc-b', 'b-ar', 'Old mail', 'archive'), box('acc-b', 'b-all', 'Everything', 'all'),
+  ];
+  const text = (request: ActionRequest, undo: UndoResult, locale: Locale = 'en') => {
+    const html = renderToStaticMarkup(
+      <I18nProvider locale={locale}>
+        <ActionNoticeBar notice={{ phase: 'undone', result: { request, total: undo.undone + undo.notUndone, queued: [], failed: [] }, undo }}
+          folders={FOLDERS} onUndo={() => undefined} onDismiss={() => undefined} />
+      </I18nProvider>,
+    );
+    return /<p role="status"[^>]*>(.*?)<\/p>/.exec(html)?.[1];
+  };
+  const left = (count: number, accountId = 'acc-a') => ({ accountId, count });
+
+  it('says "Undone" only when every message is back', () => {
+    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 0, left: [] })).toBe('Undone');
+  });
+
+  it('names Trash when nothing could be undone', () => {
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 3, left: [left(3)] })).toBe('Could not be undone. 3 messages are in Trash.');
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, left: [left(1)] })).toBe('Could not be undone. 1 message is in Trash.');
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, left: [left(1)] }, 'tr')).toBe('Geri alınamadı. 1 ileti şu klasörde: Trash.');
+  });
+
+  it('counts a partial undo and names the folder of the rest', () => {
+    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 1, left: [left(1)] })).toBe('2 of 3 undone. 1 message is in Trash.');
+    expect(text({ kind: 'trash' }, { undone: 2, notUndone: 1, left: [left(1)] }, 'tr')).toBe('3 iletinin 2 tanesi geri alındı. 1 ileti şu klasörde: Trash.');
+  });
+
+  it('archive names Archive, else All Mail, per mailbox; a move names the chosen folder', () => {
+    expect(text({ kind: 'archive' }, { undone: 0, notUndone: 3, left: [left(2), left(1, 'acc-b')] }))
+      .toBe('Could not be undone. 2 messages are in All Mail. 1 message is in Old mail.');
+    expect(text({ kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' }, { undone: 0, notUndone: 1, left: [left(1)] }))
+      .toBe('Could not be undone. 1 message is in Projects.');
+  });
+
+  it('names no folder when none is known or the action moved nothing', () => {
+    expect(text({ kind: 'trash' }, { undone: 0, notUndone: 1, left: [left(1, 'acc-b')] })).toBe('Could not be undone.');
+    expect(text({ kind: 'set_read', value: true }, { undone: 0, notUndone: 1, left: [left(1)] })).toBe('Could not be undone.');
   });
 });
 

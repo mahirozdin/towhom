@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.13
+> Last updated: 2026-12-24 — P20.09
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -309,6 +309,8 @@ notice says what changed, with **Undo**: an action not yet sent is cancelled; on
 actions back to the previous state (read/star value, previous inbox folder). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
+"Undone" appears only when every message is back (P20.09); else "2 of 3 undone." or "Could not be undone.", followed by
+where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
@@ -418,7 +420,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 ### Mail actions and undo
 
-- Archive, delete, move, star and read are optimistic; undo cancels the pending action. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
+- Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
 - Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
 
 ### Compose

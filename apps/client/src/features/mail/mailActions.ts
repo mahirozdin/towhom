@@ -7,11 +7,12 @@
 //   - a batch is split per mailbox and into chunks of at most MAX_ACTION_MESSAGES messages (the request contract's
 //     limit); every chunk commits on its own, so a batch can partly succeed and the result says which part did not;
 //   - undo cancels an action still on the device; one already sent is restored by new desired-state actions
-//     (LocalStore.undoAction);
+//     (LocalStore.undoAction); the result counts only messages that really were cancelled or restored (P20.09);
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
 import type { MailActionKind } from '../../generated/api';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
+import type { MailboxFolder } from '../../store/mailboxes';
 import { MAX_ACTION_MESSAGES, type PriorState } from '../../store/outboxApply';
 
 /** What the user asked for (one desired state; never a toggle). */
@@ -130,14 +131,55 @@ async function commitChunk(store: MailStoreCaller, request: ActionRequest, accou
   }
 }
 
-/** Undoes every committed chunk of a batch, newest first; returns how many messages were restored or cancelled. */
-export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise<number> {
+/** What an undo did: messages cancelled or restored, and the ones still where the action put them. */
+export interface UndoResult {
+  undone: number;
+  notUndone: number;
+  /** The messages not undone, per mailbox. */
+  left: { accountId: string; count: number }[];
+}
+
+/**
+ * Undoes every committed chunk of a batch, newest first. Only what the store reports counts as undone: an action that
+ * was cancelled or dismissed, or the messages its compensating actions name. A message the sync has replaced since is
+ * not restored (ADR-0031), and a chunk whose undo fails does not hide the others.
+ */
+export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise<UndoResult> {
   let undone = 0;
+  const left = new Map<string, number>();
   for (const c of [...r.queued].reverse()) {
-    await store.call('undoAction', { actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior });
-    undone += c.messageIds.length;
+    let restored = 0;
+    try {
+      const { outcome, actions } = await store.call('undoAction',
+        { actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior });
+      restored = outcome === 'compensated' ? new Set(actions.flatMap((a) => a.messageIds)).size : c.messageIds.length;
+    } catch {
+      // nothing of this chunk was undone
+    }
+    undone += restored;
+    const rest = c.messageIds.length - restored;
+    if (rest > 0) left.set(c.accountId, (left.get(c.accountId) ?? 0) + rest);
   }
-  return undone;
+  return {
+    undone,
+    notUndone: [...left.values()].reduce((n, c) => n + c, 0),
+    left: [...left].map(([accountId, count]) => ({ accountId, count })),
+  };
+}
+
+/** The folder the action put the messages of a mailbox in (archive: Archive, else All Mail); none for a flag. */
+export function destinationFolder(r: ActionRequest, accountId: string, folders: readonly MailboxFolder[]): MailboxFolder | undefined {
+  const own = folders.filter((f) => f.accountId === accountId);
+  switch (r.kind) {
+    case 'trash':
+      return own.find((f) => f.role === 'trash');
+    case 'archive':
+      return own.find((f) => f.role === 'archive') ?? own.find((f) => f.role === 'all');
+    case 'move':
+      return own.find((f) => f.folderId === r.targetFolderId);
+    default:
+      return undefined;
+  }
 }
 
 /**

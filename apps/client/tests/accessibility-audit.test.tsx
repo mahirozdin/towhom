@@ -348,7 +348,7 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['action bar on a selection with its notice', () => (
     <>
       <ActionBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} selection={{ onClear: vi.fn() }} onAction={vi.fn()} />
-      <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />
+      <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} folders={FOLDERS} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />
     </>)],
   ['account deletion info', () => <AccountDeletionInfo />],
 ];

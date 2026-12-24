@@ -53,7 +53,7 @@ pub enum ImapError {
     PermissionDenied,
     /// The server is throttling (`[LIMIT]`, `[INUSE]`, `[UNAVAILABLE]`).
     Throttled,
-    /// The mailbox does not exist (`[NONEXISTENT]`).
+    /// The mailbox does not exist (`[NONEXISTENT]`), or the message an action names is in none it may use.
     NoSuchMailbox,
     /// A command got `NO` for another reason.
     CommandRefused,

@@ -98,6 +98,8 @@ pub enum SearchQuery {
     Not(Box<SearchQuery>),
     /// Gmail search syntax (`X-GM-RAW`, e.g. `has:attachment from:ana`); Gmail only.
     GmailRaw(String),
+    /// The message with this Gmail id (`X-GM-MSGID`); Gmail only.
+    GmailMessageId(u64),
 }
 
 /// One encoded token.
@@ -112,7 +114,7 @@ struct Encoder {
     toks: Vec<Tok>,
     keys: usize,
     non_ascii: bool,
-    gmail_raw: bool,
+    gmail_only: bool,
 }
 
 impl Encoder {
@@ -174,8 +176,12 @@ impl Encoder {
                 self.query(a, depth + 1)
             }
             SearchQuery::GmailRaw(v) => {
-                self.gmail_raw = true;
+                self.gmail_only = true;
                 self.text("X-GM-RAW", v)
+            }
+            SearchQuery::GmailMessageId(id) => {
+                self.gmail_only = true;
+                self.key(&format!("X-GM-MSGID {id}"))
             }
         }
     }
@@ -201,9 +207,15 @@ impl SearchResult {
 
 impl ImapSession {
     /// Runs `UID SEARCH` for `query` in the selected (examined or selected) mailbox and returns the newest
-    /// `limit` UIDs. A Gmail raw query on a server without `X-GM-EXT-1` is [`ImapError::Unsupported`].
+    /// `limit` UIDs. A Gmail query on a server without `X-GM-EXT-1` is [`ImapError::Unsupported`].
     pub async fn search(&mut self, query: &SearchQuery, limit: usize) -> Result<SearchResult> {
         self.search_below(query, limit, None).await
+    }
+
+    /// The UID of the Gmail message `id` (`X-GM-MSGID`) in the selected mailbox, `None` when it is not there.
+    pub async fn find_gmail_message(&mut self, id: u64) -> Result<Option<NonZeroU32>> {
+        let found = self.search(&SearchQuery::GmailMessageId(id), 1).await?;
+        Ok(found.uids.last().copied())
     }
 
     /// [`ImapSession::search`] restricted to UIDs strictly below `below` (all UIDs without one): the next page
@@ -220,10 +232,10 @@ impl ImapSession {
             toks: Vec::new(),
             keys: 0,
             non_ascii: false,
-            gmail_raw: false,
+            gmail_only: false,
         };
         enc.query(query, 0)?;
-        if enc.gmail_raw && !self.caps.gmail() {
+        if enc.gmail_only && !self.caps.gmail() {
             return Err(ImapError::Unsupported);
         }
         let mut args = vec![Arg::Raw("UID SEARCH")];
@@ -284,7 +296,7 @@ mod tests {
             toks: Vec::new(),
             keys: 0,
             non_ascii: false,
-            gmail_raw: false,
+            gmail_only: false,
         };
         enc.query(q, 0)?;
         Ok(enc

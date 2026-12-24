@@ -7,6 +7,8 @@
 //   * undo of an action already sent (in flight, accepted) or already reconciled cannot recall it: new desired-state
 //     actions restore exactly the state the user saw before (read/star value, previous inbox folder);
 //   * undo of a rolled-back action only dismisses it;
+//   * P20.09b (docs/development/live-mvp/p20-trust.md, ADR-0031): the undo result counts only messages that were
+//     cancelled or restored; the others are counted as not undone, per mailbox, and one failed chunk hides nothing;
 //   * a batch over several mailboxes becomes one action per mailbox and ≤ 100 messages per action;
 //   * a message removed by sync meanwhile fails alone: the rest of its chunk still commits (partial success);
 //   * a move only applies to the mailbox that owns the folder; the others are reported, not moved elsewhere;
@@ -81,7 +83,7 @@ describe('undo (P11.06)', () => {
     const msgs = [await get(store, 'a1'), await get(store, 'a3')];
     const r = await runBatch(caller, { kind: 'archive' }, msgs, ids);
     expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-ar', 'a-imp'], pending: true });
-    expect(await undoBatch(caller, r)).toBe(2);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, left: [] });
     expect(await store.listActions()).toEqual([]);
     expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-imp', 'a-in'], pending: false });
     expect(await state(store, 'a3')).toEqual({ seen: false, flagged: false, folders: ['a-in'], pending: false });
@@ -130,6 +132,44 @@ describe('undo (P11.06)', () => {
     await store.removeMessages(['a3']);
     const out = await store.undoAction({ actionId: first(r).actionId, accountId: 'acc-a', kind: 'archive', prior: first(r).prior }, NOW);
     expect(out.actions.map((a) => [a.targetFolderId, a.messageIds])).toEqual([['a-user', ['a4']]]);
+  });
+
+  it('does not count a message that the sync gave a new row in Trash (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a3')], ids);
+    await sendAll(store);
+    await store.removeMessages(['a3']);
+    await store.upsertMessages('acc-a', [message('a3-new', iso(1), ['a-tr'])]);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 0, notUndone: 1, left: [{ accountId: 'acc-a', count: 1 }] });
+    expect((await state(store, 'a3-new')).folders).toEqual(['a-tr']);
+    expect(await store.listActions()).toEqual([]);
+  });
+
+  it('counts the restored part of a batch: 3 messages, 1 of them gone (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a1'), await get(store, 'a2'), await get(store, 'a3')], ids);
+    await sendAll(store);
+    await store.removeMessages(['a2']);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 1, left: [{ accountId: 'acc-a', count: 1 }] });
+  });
+
+  it('a store error for one chunk does not hide the others (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a1'), await get(store, 'a3'), await get(store, 'b1')], ids);
+    const failing: MailStoreCaller = {
+      call: (method, ...args) => (method === 'undoAction' && (args[0] as { accountId: string }).accountId === 'acc-b'
+        ? Promise.reject(new Error('disk full')) : caller.call(method, ...args)),
+    };
+    expect(await undoBatch(failing, r)).toEqual({ undone: 2, notUndone: 1, left: [{ accountId: 'acc-b', count: 1 }] });
+    expect((await state(store, 'a1')).folders).toEqual(['a-imp', 'a-in']);
+  });
+
+  it('counts a rolled-back action that is dismissed as undone (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a1')], ids);
+    await store.claimNextActions(NOW);
+    await store.settleAction(first(r).actionId, { type: 'failed', code: 'failed' }, NOW);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 0, left: [] });
   });
 
   it('only dismisses a rolled-back action (its projection is already gone)', async () => {

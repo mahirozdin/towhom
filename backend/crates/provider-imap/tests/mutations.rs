@@ -7,8 +7,8 @@
 //! * `UID MOVE` with the `COPYUID` mapping (untagged, RFC 6851); without MOVE, `UID COPY` + `\Deleted` +
 //!   `UID EXPUNGE` of exactly the copied UIDs (UIDPLUS); without UIDPLUS the copies are only flagged
 //!   `\Deleted`. A plain (global) `EXPUNGE` is never sent; a failed copy marks nothing.
-//! * Archive map: chosen folder > Gmail label removal > `\Archive`; Gmail archive is
-//!   `-X-GM-LABELS (\Inbox)` from INBOX.
+//! * Archive map: chosen folder > Gmail's `\All` folder > `\Archive`; Gmail archive is `UID MOVE` from INBOX,
+//!   never a label store, `\Deleted` or `EXPUNGE`; without `MOVE` or a visible `\All` it is unavailable (ADR-0031).
 //! * Search: user values are IMAP strings (a quote or CRLF cannot change the command), `CHARSET UTF-8` for
 //!   non-ASCII, `SEARCH` and `ESEARCH` results, newest-`limit` truncation, Gmail `X-GM-RAW` only on Gmail.
 
@@ -288,16 +288,25 @@ const GMAIL: &str = "IMAP4rev1 X-GM-EXT-1 UIDPLUS MOVE SPECIAL-USE LIST-EXTENDED
 const LIST: &str = "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n\
 * LIST (\\Archive \\HasNoChildren) \"/\" \"Old\"\r\n\
 * LIST (\\HasNoChildren) \"/\" \"Projects\"\r\n\
-* LIST (\\Noselect) \"/\" \"Shared\"\r\n";
+* LIST (\\Noselect) \"/\" \"Shared\"\r\n\
+* LIST (\\All \\HasNoChildren) \"/\" \"[Gmail]/T&APw-m Postalar\"\r\n";
 
 #[tokio::test]
 async fn archive_map_and_gmail_archive() {
-    let s = script(GMAIL).reply("LIST", LIST, "OK LIST completed");
+    let s = script(GMAIL)
+        .reply("LIST", LIST, "OK LIST completed")
+        .reply(
+            "UID MOVE 4:5 ",
+            "* OK [COPYUID 12 4:5 40:41] ok\r\n",
+            "OK MOVE completed",
+        );
     let (srv, mut s) = open(s).await;
     let boxes = s.list_mailboxes().await.expect("list");
     let caps = s.capabilities().clone();
     let plain = provider_imap::ImapCapabilities::from_atoms(["IMAP4rev1"]);
+    let no_move = provider_imap::ImapCapabilities::from_atoms(["IMAP4rev1", "X-GM-EXT-1"]);
     let projects = MailboxName::new("Projects");
+    let all = ArchiveTarget::AllMail(MailboxName::new("[Gmail]/T&APw-m Postalar"));
     // Preset or user choice wins; a missing or non-selectable choice is not replaced silently.
     assert_eq!(
         archive_target(&caps, &boxes, Some(&projects)),
@@ -307,10 +316,18 @@ async fn archive_map_and_gmail_archive() {
         archive_target(&plain, &boxes, Some(&MailboxName::new("Shared"))),
         ArchiveTarget::Unavailable
     );
+    // Gmail: the `\All` folder by its special use; hidden from IMAP, or without `MOVE`, there is no archive.
+    assert_eq!(archive_target(&caps, &boxes, None), all);
     assert_eq!(
-        archive_target(&caps, &boxes, None),
-        ArchiveTarget::RemoveInboxLabel
+        archive_target(&caps, &boxes[..4], None),
+        ArchiveTarget::Unavailable
     );
+    for chosen in [None, Some(&projects)] {
+        assert_eq!(
+            archive_target(&no_move, &boxes, chosen),
+            ArchiveTarget::Unavailable
+        );
+    }
     assert_eq!(
         archive_target(&plain, &boxes, None),
         ArchiveTarget::Folder(MailboxName::new("Old"))
@@ -321,11 +338,13 @@ async fn archive_map_and_gmail_archive() {
     );
 
     s.select(&inbox()).await.expect("select");
-    assert_eq!(
-        s.archive(uv(), &[nz(4), nz(5)], &ArchiveTarget::RemoveInboxLabel)
-            .await,
-        Ok(None)
-    );
+    let moved = s
+        .archive(uv(), &[nz(4), nz(5)], &all)
+        .await
+        .expect("archive")
+        .expect("a move");
+    assert_eq!(moved.method, MoveMethod::Move);
+    assert_eq!(moved.mapping, [(nz(4), nz(40)), (nz(5), nz(41))]);
     assert_eq!(
         s.archive(uv(), &[nz(4)], &ArchiveTarget::Unavailable).await,
         Err(ImapError::InvalidRequest)
@@ -334,19 +353,32 @@ async fn archive_map_and_gmail_archive() {
         .await
         .expect("select");
     assert_eq!(
-        s.archive(uv(), &[nz(4)], &ArchiveTarget::RemoveInboxLabel)
-            .await,
+        s.archive(uv(), &[nz(4)], &all).await,
         Err(ImapError::NotSelected)
     );
     let cmds = sent(&srv);
-    assert!(
-        cmds.contains(&"UID STORE 4:5 -X-GM-LABELS (\\Inbox)".to_owned()),
-        "{cmds:?}"
-    );
+    let uid_commands: Vec<&String> = cmds.iter().filter(|l| l.starts_with("UID")).collect();
     assert_eq!(
-        cmds.iter().filter(|l| l.starts_with("UID STORE")).count(),
-        1
+        uid_commands,
+        ["UID MOVE 4:5 \"[Gmail]/T&APw-m Postalar\""],
+        "no label store, \\Deleted or EXPUNGE"
     );
+}
+
+#[tokio::test]
+async fn a_gmail_archive_without_move_sends_nothing() {
+    let (srv, mut s) = open(script("IMAP4rev1 X-GM-EXT-1 UIDPLUS")).await;
+    s.select(&inbox()).await.expect("select");
+    for target in [
+        ArchiveTarget::AllMail(MailboxName::new("[Gmail]/All Mail")),
+        ArchiveTarget::Folder(MailboxName::new("Projects")),
+    ] {
+        assert_eq!(
+            s.archive(uv(), &[nz(4)], &target).await,
+            Err(ImapError::Unsupported)
+        );
+    }
+    assert!(sent(&srv).iter().all(|l| !l.starts_with("UID")));
 }
 
 #[tokio::test]
