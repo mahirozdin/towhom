@@ -177,6 +177,24 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         delegate!(self, a => a.submit(draft, key))
     }
 
+    async fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        delegate!(self, a => a.outgoing_message_id(account, operation, draft_headers, draft_id))
+    }
+
+    async fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> provider_core::Result<()> {
+        delegate!(self, a => a.remove_draft(draft, message_id))
+    }
+
     async fn find_by_message_id(
         &self,
         account: &AccountRef,

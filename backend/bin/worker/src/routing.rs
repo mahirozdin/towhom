@@ -248,6 +248,35 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         self.settle(account, r)
     }
 
+    async fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        let r = self
+            .adapter(account)
+            .await?
+            .outgoing_message_id(account, operation, draft_headers, draft_id)
+            .await;
+        self.settle(account, r)
+    }
+
+    async fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> provider_core::Result<()> {
+        let account = draft.account();
+        let r = self
+            .adapter(account)
+            .await?
+            .remove_draft(draft, message_id)
+            .await;
+        self.settle(account, r)
+    }
+
     async fn find_by_message_id(
         &self,
         account: &AccountRef,

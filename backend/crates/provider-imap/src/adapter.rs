@@ -20,10 +20,13 @@
 //!   layer takes a controlled snapshot (the worker also takes one whenever it takes the account).
 //! * **Actions:** desired-state flags, move (`UID MOVE` or copy + safe delete), archive per [`archive_target`],
 //!   trash; label membership is `unsupported` here.
-//! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, submits it over SMTP
+//! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, gives it a `Message-ID` of
+//!   its own (derived from the operation, P20.04: Gmail files no Sent copy of a mail that shares its draft's id;
+//!   every other byte stays), submits it over SMTP
 //!   (587 STARTTLS / 465 TLS through the SSRF guard), appends the sender's copy to Sent exactly once when the
 //!   provider keeps none, and removes the draft only once a Sent copy is confirmed (appended, already there, or
-//!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy. A lost
+//!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy, until
+//!   the sync finds the Sent copy and the worker calls [`ProviderAdapter::remove_draft`]. A lost
 //!   final SMTP reply is `ambiguous_submission`.
 //!
 //! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
@@ -36,7 +39,7 @@ use std::time::Duration;
 
 use domain::capability::SentCopy;
 use domain::id::{FolderId, OperationId};
-use domain::mail::{MessageFlags, Timestamp};
+use domain::mail::{MessageFlags, Timestamp, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueId};
 use egress::{EgressGuard, Resolve};
 use provider_core::{
@@ -56,6 +59,7 @@ use crate::search::SearchQuery;
 use crate::session::{Credentials, ImapServer, ImapSession, OAuthBearer};
 use crate::smtp::{
     Envelope, OutgoingMessage, SmtpConfig, SmtpError, SmtpServer, SmtpSession, SmtpStage,
+    outgoing_message_id, with_message_id,
 };
 use crate::tls::TlsTrust;
 use crate::wire::Limits;
@@ -1113,7 +1117,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     async fn do_submit(
         &self,
         draft: &ProviderDraftRef,
-        _key: OperationId,
+        operation: OperationId,
     ) -> Result<SubmissionOutcome, ProviderError> {
         if !draft.is_consistent() {
             return Err(err(ProviderErrorKind::NotFound));
@@ -1149,6 +1153,14 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .await?;
         let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
         let envelope = draft_envelope(&raw)?;
+        // P20.04 (ADR-0031): the mail carries an id of its own, on the wire and in its Sent copy.
+        let head = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(raw.as_slice(), |i| &raw[..i + 4]);
+        let draft_id = mime::message_id(head).ok_or(err(ProviderErrorKind::Permanent))?;
+        let outgoing_id = outgoing_message_id(operation, head, &draft_id)?;
+        let raw = with_message_id(&raw, &outgoing_id)?;
         let message = OutgoingMessage::prepare(&raw).map_err(ProviderError::from)?;
         let mut smtp_session = SmtpSession::connect(
             &self.guard,
@@ -1192,6 +1204,40 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             })
             .await;
         Ok(SubmissionOutcome::Accepted)
+    }
+
+    /// P20.04: removes the draft of a send whose Sent copy the sync found. Only the mapped Drafts folder, only the
+    /// key's UIDVALIDITY, and only while the message at that UID carries the draft's own `message_id`.
+    async fn do_remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> Result<(), ProviderError> {
+        if !draft.is_consistent() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        let key = *self.imap_key(draft.key())?;
+        let Some((_, drafts)) = self
+            .special(SpecialUse::Drafts)
+            .filter(|(id, _)| *id == key.folder)
+        else {
+            return Ok(());
+        };
+        self.with_session(async |s| {
+            let found = s
+                .fetch_raw(&drafts, key.uidvalidity, key.uid, RawSection::Header)
+                .await?;
+            let own = found.and_then(|(_, head)| mime::message_id(&head));
+            if own.is_none_or(|id| normalize_message_id(&id) != normalize_message_id(message_id)) {
+                return Ok(());
+            }
+            let state = s.select(&drafts).await?;
+            if state.uidvalidity == key.uidvalidity {
+                s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// P12.21 (ADR-0027): submits a declared alias's one-time test message through the account's submission server
@@ -1334,6 +1380,26 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         key: OperationId,
     ) -> provider_core::Result<SubmissionOutcome> {
         self.do_submit(draft, key).await
+    }
+
+    async fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        self.check(account)?;
+        Ok(outgoing_message_id(operation, draft_headers, draft_id)?)
+    }
+
+    async fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> provider_core::Result<()> {
+        self.check(draft.account())?;
+        self.do_remove_draft(draft, message_id).await
     }
 
     async fn find_by_message_id(

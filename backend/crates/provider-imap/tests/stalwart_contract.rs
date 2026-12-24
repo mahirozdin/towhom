@@ -1416,11 +1416,7 @@ async fn stalwart_worker_adapter() {
     assert!(after.changes.iter().any(|c| matches!(c, RemoteChange::Upsert(m) if m.key == ProviderKey::Imap(in_trash) && m.flags.flagged)));
 
     // Drafts: save, replace (the old copy goes), find by Message-ID, submit.
-    let draft_id = stable_message_id(
-        "01900000-0000-7000-8000-0000000000d9".parse().unwrap(),
-        "towhom.test",
-    )
-    .unwrap();
+    let draft_id = "<p822-draft@towhom.test>".to_owned();
     let draft_raw = |body: &str| {
         format!(
             "From: Alice <{USER}>\r\nTo: Alice <{USER}>\r\nSubject: P8.22 draft\r\nMessage-ID: {draft_id}\r\n\
@@ -1451,6 +1447,9 @@ async fn stalwart_worker_adapter() {
             .is_empty()
     );
     let send_op: domain::id::OperationId = "01900000-0000-7000-8000-0000000000d9".parse().unwrap();
+    // P20.04: the mail and its Sent copy carry the operation's id at the sender's domain, not the draft's.
+    let outgoing_id = stable_message_id(send_op, USER.rsplit_once('@').unwrap().1).unwrap();
+    assert_ne!(outgoing_id, draft_id);
     assert_eq!(
         adapter
             .submit(&ProviderRef::new(acct, second.clone()), send_op)
@@ -1459,13 +1458,13 @@ async fn stalwart_worker_adapter() {
         SubmissionOutcome::Accepted
     );
     assert_eq!(
-        wait_for(&mut other, &inbox, &draft_id, 1).await.len(),
+        wait_for(&mut other, &inbox, &outgoing_id, 1).await.len(),
         1,
         "delivered"
     );
     assert_eq!(
         adapter
-            .find_by_message_id(&acct, sent, &draft_id)
+            .find_by_message_id(&acct, sent, &outgoing_id)
             .await
             .unwrap()
             .len(),
@@ -1480,6 +1479,38 @@ async fn stalwart_worker_adapter() {
             .is_empty(),
         "draft removed"
     );
+    assert!(
+        adapter
+            .find_by_message_id(&acct, sent, &draft_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the draft's id is nowhere in Sent"
+    );
+
+    // P20.04b: a draft removed after the fact: another id at that UID changes nothing, its own id removes it, and a
+    // second call finds it gone.
+    let late = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("late")), None)
+        .await
+        .expect("save draft");
+    let late = ProviderRef::new(acct, late);
+    for (id, left) in [
+        ("other@towhom.test", 1),
+        (draft_id.as_str(), 0),
+        (&draft_id, 0),
+    ] {
+        adapter.remove_draft(&late, id).await.expect("remove draft");
+        assert_eq!(
+            adapter
+                .find_by_message_id(&acct, drafts, &draft_id)
+                .await
+                .unwrap()
+                .len(),
+            left,
+            "{id}"
+        );
+    }
 
     // Search (Stalwart indexes asynchronously).
     let start = Instant::now();

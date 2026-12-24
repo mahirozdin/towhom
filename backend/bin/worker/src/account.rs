@@ -14,8 +14,8 @@ use domain::command::SendState;
 use domain::id::{FolderId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
-    AccountRef, FetchFields, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
-    RemoteChange, RemoteMessage,
+    AccountRef, FetchFields, ProviderAdapter, ProviderError, ProviderErrorKind, ProviderKey,
+    ProviderRef, RemoteChange, RemoteMessage,
 };
 use provider_sync::backfill::{Backfill, BackfillStatus};
 use provider_sync::pg::{PgSendStore, PgSyncStore, SyncLease};
@@ -45,6 +45,9 @@ use connection_manager::lease::{AccountLease, LeaseManager};
 pub const ACTION_JOB: &str = "mail.action";
 /// Change kind that tells the user's clients an operation changed (a paused or cancelled scheduled send).
 pub const OPERATION_UPDATED: &str = "operation.updated";
+
+/// How often the removal of a sent draft is tried (P20.04b); then the draft stays where it is.
+pub const DRAFT_REMOVE_ATTEMPTS: i32 = 5;
 
 /// Time source (Unix ms).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -108,6 +111,8 @@ pub struct CycleReport {
     pub submitted: Vec<SendRecord>,
     /// Accepted sends whose copy was found in Sent (`sent_reconciled`).
     pub confirmed: Vec<SendRecord>,
+    /// P20.04b: reconciled sends whose provider draft is settled (removed, already gone, or nothing to remove).
+    pub drafts_settled: u32,
     /// P12.04: the account's snoozes and follow-ups that fell due or were closed by their reply.
     pub reminders: service::reminders::ReminderPass,
     /// P10.12: the classification pass (new mail first), when the worker has a decision client.
@@ -430,6 +435,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         // New mail is classified first (then pushed); custom-box rescoring is the lowest-priority work of a cycle.
         report.classified = self.run_classification().await?;
         report.confirmed = self.reconcile_sent().await?;
+        report.drafts_settled = self.remove_sent_drafts().await?;
         report.actions = self.run_actions().await?;
         report.backfilled = self.run_backfill().await?;
         report.submitted = self.run_sends().await?;
@@ -689,7 +695,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             let record = match self.check_sent(op).await? {
                 // The check may heal: no submission without its evidence; retry it on the transient-retry path.
                 SentCheck::Retry(e) => self.engine().postpone(&account, op, now, e).await?,
-                SentCheck::Clear(..) | SentCheck::NoEvidence => {
+                SentCheck::Clear { .. } | SentCheck::NoEvidence => {
                     self.engine().submit_one(&account, op, now).await?
                 }
             };
@@ -699,8 +705,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// Right before each submission: the pre-submission Sent check that makes a later Sent copy evidence of this
-    /// submission (and of nothing else). The draft's own `Message-ID` comes from a transient header fetch of the
-    /// provider draft; the provider itself is then asked whether any live Sent folder already holds that
+    /// submission (and of nothing else). The draft's headers come from a transient fetch of the provider draft; the
+    /// adapter names the `Message-ID` this submission will carry ([`ProviderAdapter::outgoing_message_id`], the same on
+    /// every retry; P20.04); the provider itself is then asked whether any live Sent folder already holds that
     /// Message-ID ([`ProviderAdapter::find_by_message_id`], never the synced state, which may not know an older
     /// message yet). Only when every Sent folder answered "none" does the send record, behind the fence, the keyed
     /// hash (never the id, I-06), the database time taken before the check and the folders it covered; in every
@@ -737,24 +744,30 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             return Ok(SentCheck::NoEvidence);
         };
         let check = match provider_sync::key::parse_key(self.lease.account, &draft) {
-            Some(key) => self.sent_lacks_message_id(key, &folders).await?,
+            Some(key) => self.sent_lacks_message_id(op, key, &folders).await?,
             None => SentCheck::NoEvidence,
         };
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
         fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
-        let (hash, version, at, checked) = match &check {
-            SentCheck::Clear(hash, version) => (
-                Some(hash.clone()),
-                Some(*version),
+        let (hash, version, at, checked, draft_hash) = match &check {
+            SentCheck::Clear {
+                outgoing,
+                draft,
+                key_version,
+            } => (
+                Some(outgoing.clone()),
+                Some(*key_version),
                 Some(checked_at),
                 Some(folders),
+                Some(draft.clone()),
             ),
-            SentCheck::NoEvidence | SentCheck::Retry(_) => (None, None, None, None),
+            SentCheck::NoEvidence | SentCheck::Retry(_) => (None, None, None, None, None),
         };
         sqlx::query(
             "UPDATE operation_dedupe
                 SET message_id_hash = $3, message_id_key_version = $4,
-                    sent_checked_at = to_timestamp($5::float8 / 1000), sent_checked_folders = $6::text[]::uuid[]
+                    sent_checked_at = to_timestamp($5::float8 / 1000), sent_checked_folders = $6::text[]::uuid[],
+                    draft_message_id_hash = $7
               WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
                 AND send_state IN ('scheduled', 'pending_undo', 'retry_wait')",
         )
@@ -764,18 +777,21 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         .bind(version)
         .bind(at)
         .bind(checked)
+        .bind(draft_hash)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(check)
     }
 
-    /// [`SentCheck::Clear`] with the keyed hash of the provider draft `key`'s own `Message-ID` when the provider
-    /// confirms that none of `folders` (the live Sent folders, at least one) holds a message with that Message-ID;
+    /// [`SentCheck::Clear`] with the keyed hashes of the `Message-ID` the submission of `op` will carry and of the
+    /// provider draft `key`'s own one, when the provider confirms that none of `folders` (the live Sent folders, at
+    /// least one) holds a message with the former;
     /// [`SentCheck::Retry`] when the header fetch or a lookup failed in a way that may heal; else
     /// [`SentCheck::NoEvidence`].
     async fn sent_lacks_message_id(
         &self,
+        op: OperationId,
         key: ProviderKey,
         folders: &[String],
     ) -> Result<SentCheck, WorkerError> {
@@ -792,7 +808,18 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             Ok(p) => p,
             Err(e) => return Ok(SentCheck::failed(e)),
         };
-        let Some((id, hash)) = self.store.own_message_id(payload.raw()) else {
+        let Some((draft_id, draft)) = self.store.own_message_id(payload.raw()) else {
+            return Ok(SentCheck::NoEvidence);
+        };
+        let id = match self
+            .adapter
+            .outgoing_message_id(&account, op, payload.raw(), &draft_id)
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => return Ok(SentCheck::failed(e)),
+        };
+        let Some(outgoing) = self.store.message_id_hash(&id) else {
             return Ok(SentCheck::NoEvidence);
         };
         for folder in folders {
@@ -805,16 +832,17 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 Err(e) => return Ok(SentCheck::failed(e)),
             }
         }
-        Ok(SentCheck::Clear(
-            hash.digest.to_vec(),
-            hash.key_version as i32,
-        ))
+        Ok(SentCheck::Clear {
+            outgoing: outgoing.digest.to_vec(),
+            draft: draft.digest.to_vec(),
+            key_version: outgoing.key_version as i32,
+        })
     }
 
     /// Accepted sends — and `unknown_outcome` ones (the ambiguous submission was delivered after all) — whose copy the
     /// sync has stored in a Sent mailbox become `sent_reconciled`, and the user's clients get an `operation.updated`.
     /// The evidence is the send's pre-submission Sent check ([`Self::check_sent`]): the provider confirmed that no
-    /// Sent folder held the draft's `Message-ID` right before the submission. A live message holding that keyed hash
+    /// Sent folder held the submission's `Message-ID` right before it. A live message holding that keyed hash
     /// (threading keys, never the id itself, I-06) in one of the checked Sent folders, whose location there the sync
     /// stored after the check, therefore got there after the check: the moved draft itself on JMAP, the Sent copy on
     /// IMAP. Local discovery time alone is never the evidence (an older copy the sync finds late), a match outside the
@@ -857,6 +885,90 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(out)
     }
 
+    /// P20.04b (ADR-0031): removes the provider draft of the account's `sent_reconciled` sends — the Sent copy is
+    /// confirmed, so the draft is no longer the sender's only copy (the provider may file it after the submission
+    /// looked for it). Before the call the draft is read again: only a message whose own `Message-ID` still is the one
+    /// recorded before the submission is removed. Best effort and durable: each try is counted before the provider is
+    /// asked, at most [`DRAFT_REMOVE_ATTEMPTS`] in all, and `draft_removed_at` ends it, so a restart never goes through
+    /// old sends again. The send state and the `provider_drafts` row stay as they are. A provider failure ends the pass
+    /// (the next cycle goes on). Returns how many sends are settled.
+    pub async fn remove_sent_drafts(&self) -> Result<u32, WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        let open: Vec<(String, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT id::text, provider_ref, draft_message_id_hash FROM operation_dedupe
+              WHERE mailbox_account_id = $1::uuid AND action = 'send' AND send_state = 'sent_reconciled'
+                AND draft_removed_at IS NULL AND draft_remove_attempts < $2
+              ORDER BY id LIMIT $3",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(DRAFT_REMOVE_ATTEMPTS)
+        .bind(i64::from(self.config.send_limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let mut settled = 0;
+        for (op, draft, hash) in open {
+            self.keep_lease().await?;
+            let key = draft.and_then(|d| provider_sync::key::parse_key(self.lease.account, &d));
+            // A send recorded by an older version went out under its draft's own id: its draft is left alone.
+            if let (Some(key), Some(hash)) = (key, hash) {
+                self.mark_draft(&op, false).await?;
+                if self.remove_sent_draft(key, &hash).await?.is_err() {
+                    break;
+                }
+            }
+            self.mark_draft(&op, true).await?;
+            settled += 1;
+        }
+        Ok(settled)
+    }
+
+    /// Removes the provider draft `key` if its own `Message-ID` still has the keyed hash `hash`. The inner `Ok`: the
+    /// draft is gone, or the key names something else that is not ours to remove.
+    async fn remove_sent_draft(
+        &self,
+        key: ProviderKey,
+        hash: &[u8],
+    ) -> Result<Result<(), ProviderError>, WorkerError> {
+        let draft = ProviderRef::new(self.account(), key);
+        let fetched = self
+            .adapter
+            .fetch_message(&draft, FetchFields::Headers)
+            .await;
+        self.keep_lease().await?;
+        let payload = match fetched {
+            Ok(p) => p,
+            Err(e) if e.kind() == ProviderErrorKind::NotFound => return Ok(Ok(())),
+            Err(e) => return Ok(Err(e)),
+        };
+        match self.store.own_message_id(payload.raw()) {
+            Some((id, _)) if self.store.is_message_id(&id, hash) => {
+                Ok(self.adapter.remove_draft(&draft, &id).await)
+            }
+            _ => Ok(Ok(())),
+        }
+    }
+
+    /// Records, behind the lease fence, a try to remove the draft of the reconciled send `op`, or (`done`) its end.
+    async fn mark_draft(&self, op: &str, done: bool) -> Result<(), WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
+        sqlx::query(
+            "UPDATE operation_dedupe
+                SET draft_remove_attempts = draft_remove_attempts + CASE WHEN $3 THEN 0 ELSE 1 END,
+                    draft_removed_at = CASE WHEN $3 THEN now() END
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
+                AND send_state = 'sent_reconciled' AND draft_removed_at IS NULL",
+        )
+        .bind(op)
+        .bind(self.lease.account.to_string())
+        .bind(done)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// The credential was revoked: the account's scheduled sends are cancelled and the user is told.
     pub async fn revoked(&self) -> Result<Vec<SendRecord>, WorkerError> {
         revoke(
@@ -888,8 +1000,15 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
 /// What the pre-submission Sent check of one send concluded ([`AccountWorker::check_sent`]).
 enum SentCheck {
-    /// The provider confirmed that no Sent folder holds the draft's `Message-ID`: its keyed hash and key version.
-    Clear(Vec<u8>, i32),
+    /// The provider confirmed that no Sent folder holds the `Message-ID` the submission will carry.
+    Clear {
+        /// Keyed hash of that id.
+        outgoing: Vec<u8>,
+        /// Keyed hash of the draft's own id (the same one when the provider submits the draft object itself).
+        draft: Vec<u8>,
+        /// Key version of both.
+        key_version: i32,
+    },
     /// A definitive answer that gives no evidence (Sent already holds the id, no Sent folder, no usable id, a failure
     /// that will not heal): the submission takes its normal course and cannot be reconciled from Sent.
     NoEvidence,

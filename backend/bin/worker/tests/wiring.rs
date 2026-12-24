@@ -120,6 +120,20 @@ struct TestAdapter {
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    imap_ids: Arc<AtomicBool>,
+    removals: Removals,
+}
+
+/// The `remove_draft` calls that reached the provider, and the failures to answer the next ones with (P20.04).
+#[derive(Clone, Default)]
+struct Removals {
+    calls: Arc<Mutex<Vec<ProviderKey>>>,
+    failures: Arc<Mutex<Vec<ProviderErrorKind>>>,
+}
+
+/// The id a mail of `op` carries when [`Env::with_imap_ids`] is on (without angle brackets).
+fn outgoing_id(op: OperationId) -> String {
+    format!("out-{op}@example.test")
 }
 
 /// Runs once, when the next submission reaches the provider (before it is accepted).
@@ -205,6 +219,34 @@ impl ProviderAdapter for TestAdapter {
     ) -> impl Future<Output = provider_core::Result<Vec<ProviderKey>>> + Send {
         self.fake.find_by_message_id(a, f, id)
     }
+    async fn outgoing_message_id(
+        &self,
+        _: &AccountRef,
+        op: OperationId,
+        _: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        Ok(if self.imap_ids.load(Ordering::SeqCst) {
+            outgoing_id(op)
+        } else {
+            draft_id.to_owned()
+        })
+    }
+    async fn remove_draft(&self, d: &ProviderDraftRef, id: &str) -> provider_core::Result<()> {
+        if !self.imap_ids.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.removals.calls.lock().unwrap().push(d.key().clone());
+        if let Some(kind) = self.removals.failures.lock().unwrap().pop() {
+            return Err(ProviderError::new(kind));
+        }
+        assert!(
+            id.starts_with('m') && id.ends_with("@example.test"),
+            "the draft's own id, not the mail's: {id}"
+        );
+        self.fake.vanish(d.account(), d.key());
+        Ok(())
+    }
 }
 
 impl MailboxAdapter for TestAdapter {
@@ -251,6 +293,9 @@ struct Env {
     extra: Vec<RemoteFolder>,
     /// Mailboxes created at the provider after the adapters were made (another client), shared by all of them.
     created: Arc<Mutex<Vec<RemoteFolder>>>,
+    /// The submitted mail gets a `Message-ID` of its own and drafts are removed on request (IMAP/SMTP, P20.04).
+    imap_ids: Arc<AtomicBool>,
+    removals: Removals,
 }
 
 impl Env {
@@ -263,7 +308,14 @@ impl Env {
             on_fetch: Arc::new(Mutex::new(None)),
             extra: Vec::new(),
             created: Arc::new(Mutex::new(Vec::new())),
+            imap_ids: Arc::new(AtomicBool::new(false)),
+            removals: Removals::default(),
         }
+    }
+    /// The account submits like IMAP/SMTP: the mail carries [`outgoing_id`].
+    fn with_imap_ids(self) -> Self {
+        self.imap_ids.store(true, Ordering::SeqCst);
+        self
     }
     /// The account also has a Sent mailbox.
     fn with_sent(mut self) -> Self {
@@ -286,6 +338,8 @@ impl Env {
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
             on_fetch: self.on_fetch.clone(),
+            imap_ids: self.imap_ids.clone(),
+            removals: self.removals.clone(),
         }
     }
     fn folder(&self, p: &str) -> FolderId {
@@ -1597,9 +1651,14 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
 
 /// A message `n` in the Sent mailbox carrying `Message-ID: <m{id}@example.test>`.
 fn sent_copy(env: &Env, n: u32, id: u64) {
+    sent_copy_of(env, n, format!("m{id}@example.test"));
+}
+
+/// A message `n` in the Sent mailbox carrying the `Message-ID` `id`.
+fn sent_copy_of(env: &Env, n: u32, id: String) {
     let mut copy = env.msg(n);
     copy.locations = vec![env.folder("sent")];
-    copy.headers.message_id = Some(format!("m{id}@example.test"));
+    copy.headers.message_id = Some(id);
     env.fake.deliver(&account(), copy, b"x".to_vec());
 }
 
@@ -1930,6 +1989,245 @@ async fn an_older_sent_copy_whose_message_id_differs_only_in_case_never_confirms
         SendState::Accepted,
         "an older Sent copy is no evidence of this submission"
     );
+}
+
+// ---------------------------------------------------------------- the mail's own Message-ID (P20.04, ADR-0031)
+
+/// What the send record of `op` keeps of the removal of its draft: settled, tries.
+async fn removal(db: &PgPool, op: OperationId) -> (bool, i32) {
+    sqlx::query_as(
+        "SELECT draft_removed_at IS NOT NULL, draft_remove_attempts FROM operation_dedupe WHERE id = $1::uuid",
+    )
+    .bind(op.to_string())
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_sent_check_and_the_reconciliation_use_the_mails_own_message_id() {
+    // Sent already holds a message with the *draft's* id (Gmail shows a draft's id only there when an older client
+    // submitted it): it says nothing about this mail. The check is clear, the outcome after DATA is unknown, and only
+    // the copy with the mail's id confirms it. Nothing is submitted twice.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    sent_copy(&env, 61, 1);
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission)
+            .effect(provider_core::fake::Effect::After),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::UnknownOutcome);
+    let checked: bool = sqlx::query_scalar(
+        "SELECT message_id_hash IS NOT NULL AND sent_checked_at IS NOT NULL
+                AND draft_message_id_hash <> message_id_hash FROM operation_dedupe WHERE id = $1::uuid",
+    )
+    .bind(op.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(checked, "the check was clear and recorded the mail's id");
+
+    // The older message (synced now) and a later one with the draft's id confirm nothing; the draft stays.
+    sent_copy(&env, 62, 1);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.confirmed.is_empty());
+    assert_eq!(env.fake.draft_count(&a), 1);
+    assert!(env.removals.calls.lock().unwrap().is_empty());
+
+    sent_copy_of(&env, 63, outgoing_id(op));
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.confirmed.len(), 1);
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+    assert_eq!(env.fake.sent_count(&a), 1, "never submitted again");
+}
+
+#[tokio::test]
+async fn every_attempt_of_a_send_checks_and_records_the_same_message_id() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let a = account();
+    let op = immediate_send(&pool, &env, 2, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    let mut hashes: Vec<Vec<u8>> = Vec::new();
+    for (at, state) in [
+        (T0 + 11_000, SendState::RetryWait),
+        (T0 + 12_000, SendState::Accepted),
+    ] {
+        now.store(at, Ordering::SeqCst);
+        assert_eq!(w.run_sends().await.unwrap()[0].state, state);
+        hashes.push(
+            sqlx::query_scalar("SELECT message_id_hash FROM operation_dedupe WHERE id = $1::uuid")
+                .bind(op.to_string())
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(hashes[0], hashes[1]);
+    sent_copy_of(&env, 64, outgoing_id(op));
+    w.hint();
+    assert_eq!(w.cycle().await.unwrap().confirmed.len(), 1);
+}
+
+#[tokio::test]
+async fn the_draft_goes_once_when_the_sent_copy_appears_later_and_restarts_do_not_repeat_it() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let arrives = immediate_send(&pool, &env, 1, T0).await;
+    let never = immediate_send(&pool, &env, 2, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    assert_eq!(w.cycle().await.unwrap().submitted.len(), 2);
+    // No Sent copy yet: both drafts stay.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(env.fake.draft_count(&a), 2);
+
+    // The copy of the first mail arrives; the first removal fails, the next cycle removes the draft.
+    let key = store.send(&a, arrives).await.unwrap().unwrap().draft_key;
+    env.removals
+        .failures
+        .lock()
+        .unwrap()
+        .push(ProviderErrorKind::Transient);
+    sent_copy_of(&env, 65, outgoing_id(arrives));
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!((r.confirmed.len(), r.drafts_settled), (1, 0));
+    assert_eq!(env.fake.draft_count(&a), 2);
+    assert_eq!(removal(&db, arrives).await, (false, 1));
+    let state = || async { store.send(&a, arrives).await.unwrap().unwrap().state };
+    assert_eq!(state().await, SendState::SentReconciled);
+    assert_eq!(w.cycle().await.unwrap().drafts_settled, 1);
+    assert_eq!(env.fake.draft_count(&a), 1, "only the unconfirmed draft");
+    assert_eq!(removal(&db, arrives).await, (true, 2));
+    assert_eq!(*env.removals.calls.lock().unwrap(), [key.clone(), key]);
+
+    // Two restarts: no further removal; the send still answers and its draft row stays.
+    for (n, owner) in [(1, "worker-b"), (2, "worker-c")] {
+        let at = T0 + n * 700_000;
+        now.store(at, Ordering::SeqCst);
+        let lease = claim(&pool, owner, at).await;
+        let mut next = account_worker(
+            &pool,
+            owner,
+            lease,
+            &env,
+            CountingBodies::default(),
+            clock(&now),
+        );
+        next.start().await.unwrap();
+        next.hint();
+        assert_eq!(next.cycle().await.unwrap().drafts_settled, 0);
+    }
+    assert_eq!(env.removals.calls.lock().unwrap().len(), 2);
+    assert_eq!(state().await, SendState::SentReconciled);
+    assert_eq!(
+        store.send(&a, never).await.unwrap().unwrap().state,
+        SendState::Accepted
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM provider_drafts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+}
+
+#[tokio::test]
+async fn a_draft_removal_is_tried_five_times_and_spares_what_is_not_the_draft() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let mut ops = Vec::new();
+    for n in 1..=4 {
+        ops.push(immediate_send(&pool, &env, n, T0).await);
+    }
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    assert_eq!(w.cycle().await.unwrap().submitted.len(), 4);
+    let key = |op: OperationId| {
+        let store = &store;
+        async move { store.send(&a, op).await.unwrap().unwrap().draft_key }
+    };
+    // 1 keeps failing; 2 was deleted by the user; another message has the key of 3; 4 was sent by an older version
+    // (no recorded draft id).
+    env.fake.vanish(&a, &key(ops[1]).await);
+    let mut other = env.msg(70);
+    other.key = key(ops[2]).await;
+    other.locations = vec![env.folder("drafts")];
+    env.fake.deliver(
+        &a,
+        other,
+        b"Message-ID: <another@example.test>\r\n\r\n".to_vec(),
+    );
+    db.execute(AssertSqlSafe(format!(
+        "UPDATE operation_dedupe SET draft_message_id_hash = NULL WHERE id = '{}'",
+        ops[3]
+    )))
+    .await
+    .unwrap();
+    *env.removals.failures.lock().unwrap() = vec![ProviderErrorKind::Transient; 9];
+    for (n, op) in ops.iter().enumerate() {
+        sent_copy_of(&env, 71 + n as u32, outgoing_id(*op));
+    }
+    w.hint();
+    assert_eq!(w.cycle().await.unwrap().confirmed.len(), 4);
+    for _ in 0..8 {
+        w.cycle().await.unwrap();
+    }
+    assert_eq!(
+        *env.removals.calls.lock().unwrap(),
+        vec![key(ops[0]).await; 5]
+    );
+    assert_eq!(removal(&db, ops[0]).await, (false, 5));
+    for op in &ops[1..] {
+        assert!(removal(&db, *op).await.0, "settled without a removal");
+    }
+    for op in &ops {
+        assert_eq!(
+            store.send(&a, *op).await.unwrap().unwrap().state,
+            SendState::SentReconciled
+        );
+    }
+    // Drafts 1, 3 (now another message) and 4 are still there.
+    assert_eq!(env.fake.draft_count(&a), 3);
 }
 
 // ---------------------------------------------------------------- API provider port (P8 review r1)

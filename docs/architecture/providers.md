@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-16 — P8.30
+> Last updated: 2026-12-24 — P20.04
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -21,6 +21,8 @@ trait ProviderAdapter {
     async fn search(&self, account: AccountRef, query: ProviderQuery) -> Result<SearchPage>;
     async fn apply(&self, command: ProviderCommand) -> Result<CommandOutcome>;
     async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
+    async fn outgoing_message_id(&self, account: AccountRef, key: OperationId, draft_headers: &[u8], draft_id: &str) -> Result<String>;
+    async fn remove_draft(&self, draft: ProviderDraftRef, message_id: &str) -> Result<()>;
     async fn find_by_message_id(&self, account: AccountRef, folder: FolderId, message_id: &str) -> Result<Vec<ProviderKey>>;
 }
 ```
@@ -30,7 +32,10 @@ Code (P5.12): [`backend/crates/provider-core/src/lib.rs`](../../backend/crates/p
 `AccountRef` (organization + account): another organization's account, an unknown account or a key of another account is
 `not_found`. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
 commands are desired state (`applied: false` on replay) and an IMAP move returns the new key; `submit` is deduplicated by
-operation key (same key, other draft → `conflict`). `find_by_message_id` (P8 review r3) reads the provider, never synced
+operation key (same key, other draft → `conflict`). `outgoing_message_id` (P20.04, [ADR-0031](../adr/0031-gmail-one-message-one-row.md))
+names the `Message-ID` that `submit` puts on the wire, the same on every retry: the draft's own one by default (JMAP submits
+the draft object), a derived one for IMAP/SMTP. `remove_draft` removes a sent draft once its Sent copy is confirmed; the
+default does nothing (JMAP moved the draft). `find_by_message_id` (P8 review r3) reads the provider, never synced
 state: the keys a folder holds now whose own `Message-ID` equals the given one (all of them; IMAP via the read-only
 `ImapSession::find_by_message_id` below, JMAP via `Email/query` `inMailbox` + `header`). The worker's pre-submission Sent
 check uses it ([sync](sync.md#sync-worker-wiring-p814)). Payloads and search text are redacted in `Debug` (I-06).
@@ -191,7 +196,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - `CAPABILITY`, `LIST` with special-use, `SELECT`, UID / UIDVALIDITY, CONDSTORE/QRESYNC when available, `UID FETCH`, flags, expunge handling with tombstones. Sequence numbers are never persistent IDs. ID key `(account, mailbox, uidvalidity, uid)`; Gmail additionally keyed by `X-GM-MSGID`. A UIDVALIDITY change triggers a scoped re-map of that folder and a review of pending optimistic actions. RFC Message-ID is not assumed unique.
 - IDLE on INBOX (and a bounded set of folders) per connection; reconnect with backoff; polling scheduler for the rest. Latency is provider-dependent and is shown honestly. Legacy IMAP4rev1 servers are tested.
 - `MOVE`/`UIDPLUS` when present; otherwise copy + safe delete only with correct UID mapping; never a global `EXPUNGE`. Archive-folder mapping is chosen per preset or by the user.
-- SMTP: SMTPUTF8/8BITMIME/SIZE capabilities; stable Message-ID; envelope vs header separation (BCC). No final reply after `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never blind-retry. Append to Sent exactly once when the provider does not do it automatically.
+- SMTP: SMTPUTF8/8BITMIME/SIZE capabilities; the mail's Message-ID differs from its draft's and is stable per send; envelope vs header separation (BCC). No final reply after `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never blind-retry. Append to Sent exactly once when the provider does not do it automatically.
 - Drafts are persisted with IMAP `APPEND` to the Drafts folder so scheduled send can work while devices are off ([sending, scheduled send, snooze](sync.md)).
 - Search fallback via IMAP `SEARCH` / Gmail `X-GM-RAW` where available.
 - SSRF and egress control on every user-supplied host ([threat model](../security/threat-model.md)).
@@ -318,7 +323,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   malformed fields and a missing or repeated `Message-ID`; it drops every `Bcc`/`Resent-Bcc` field (blind
   recipients are only in the `Envelope`, which validates and de-duplicates addresses, ≤ 1,000).
   `stable_message_id(operation, domain)` = `<operation-uuid@domain>`: every rebuild and retry of one send
-  carries the same id.
+  carries the same id. The adapter puts it on the submitted mail instead of the draft's own id (P20.04): Gmail files
+  no Sent copy of a mail that shares its draft's id. `domain` is the `From` domain, else (an internationalized one)
+  the domain of the draft's id, else `towhom.invalid`. Only that one field changes; a draft without exactly one
+  readable id, or with the outgoing id itself, is refused before SMTP.
 - **Extensions:** `SIZE` is checked before `MAIL` (`SIZE=` sent when advertised), an 8-bit body needs
   `8BITMIME` (`BODY=8BITMIME`), UTF-8 headers or addresses need `SMTPUTF8`; a missing one is `unsupported`
   before anything is sent (no down-conversion).
@@ -354,11 +362,14 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   instance synced the folder's epoch, else read with `UID FETCH (UID X-GM-MSGID)` — so a hit's key equals the
   stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`);
   label membership is `unsupported`.
-  Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
+  Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, gives the mail its own
+  `Message-ID` (also on the appended copy and in the Sent lookup), submits over SMTP, then
   (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft only once a Sent copy
   is confirmed: appended or already there, or for `ProviderSaves` found by Message-ID in the mapped Sent from its
   pre-submission `UIDNEXT`. No mapped Sent, a refused append or an unseen provider copy keeps the draft as the only
-  sender-side copy (P8.27). Tests: `stalwart_worker_adapter`,
+  sender-side copy (P8.27). If the provider files its copy later, the worker calls `remove_draft`
+  ([sync](sync.md#sync-worker-wiring-p814)): only in the mapped Drafts, only in the key's UIDVALIDITY, only while the
+  message at that UID has the draft's `Message-ID`, and then only `UID EXPUNGE` of that UID (P20.04). Tests: `stalwart_worker_adapter`,
   [`submit_sent_copy.rs`](../../backend/crates/provider-imap/tests/submit_sent_copy.rs).
 
 <sub>Blueprint §7.5</sub>

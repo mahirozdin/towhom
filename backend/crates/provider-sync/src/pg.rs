@@ -187,6 +187,14 @@ fn decode(bytes: &[u8]) -> Option<Checkpoint> {
     Some(Checkpoint { generation, stage })
 }
 
+/// Threading headers holding only an own `Message-ID`.
+fn id_only(id: &str) -> provider_core::ThreadHeaders {
+    provider_core::ThreadHeaders {
+        message_id: Some(id.to_owned()),
+        ..Default::default()
+    }
+}
+
 /// The stored state of one live message row.
 struct StoredRow {
     id: Uuid,
@@ -221,8 +229,21 @@ impl PgSyncStore {
         let parsed = mime::parse(header_block, &mime::Limits::default()).ok()?;
         let headers = crate::threading::thread_headers(&parsed.headers);
         let id = headers.message_id.clone()?;
-        let hash = ThreadKeys::derive(&self.keys, &headers).own?;
+        let hash = self.message_id_hash(&id)?;
         Some((id, hash))
+    }
+
+    /// The keyed hash of a `Message-ID` (with or without angle brackets), as [`Self::own_message_id`] makes it.
+    pub fn message_id_hash(&self, id: &str) -> Option<storage::field::KeyedHash> {
+        ThreadKeys::derive(&self.keys, &id_only(id)).own
+    }
+
+    /// Whether `digest` is the keyed hash of the `Message-ID` `id` under any key version this store holds.
+    pub fn is_message_id(&self, id: &str, digest: &[u8]) -> bool {
+        ThreadKeys::derive(&self.keys, &id_only(id))
+            .lookup
+            .iter()
+            .any(|d| d.as_slice() == digest)
     }
 
     /// Replaces the clock (Unix ms) used for the lease fence and `last_ok_at` (tests).

@@ -33,8 +33,9 @@ paths:
   - Change provider folders, labels or flags from classification, boxes, Screener or snooze (`snoozed_until` is virtual).
   - Merge threads across accounts or silently overwrite a draft body (draft conflicts keep both and ask).
 - **Traps:**
-  - No final reply after SMTP `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never
-    blind-retry; append to Sent exactly once only when the provider does not.
+  - No final reply after SMTP `DATA` = `ambiguous_submission`: reconcile against Sent by the outgoing Message-ID
+    (IMAP/SMTP: per operation, never the draft's; Gmail files no copy of a shared ID), never blind-retry; append to
+    Sent exactly once only when the provider does not; the draft goes only after a confirmed Sent copy.
   - UIDVALIDITY change → scoped re-map of that folder + review of pending optimistic actions;
     `cannotCalculateChanges` → controlled snapshot; old client → `reset_required`.
   - IDLE, EventSource and push are hints: duplicate, out-of-order and lost events are normal; stale cursor →

@@ -9,6 +9,10 @@
 //! * `ClientAppends`, Sent mapped, the `APPEND` accepted: the draft is removed (`UID EXPUNGE` of exactly its UID).
 //! * `ProviderSaves`: the draft is removed only when Sent holds a message with the submission's `Message-ID`,
 //!   looked up from Sent's `UIDNEXT` taken before the submission.
+//!
+//! P20.04 (ADR-0031): the mail goes out under a `Message-ID` of its own, `<operation@from-domain>` — on the wire, in
+//! the appended Sent copy and in the Sent lookup — and nothing else of the draft changes; `remove_draft` removes only
+//! the draft itself.
 
 mod support;
 
@@ -25,6 +29,8 @@ use support::{Script, ServerTls, loopback_guard, start, test_cert};
 
 const HOST: &str = "mail.example.test";
 const MESSAGE_ID: &str = "<p827-draft@towhom.test>";
+/// The id the submission carries: the operation at the `From` domain.
+const OUTGOING_ID: &str = "<01900000-0000-7000-8000-0000000000d1@example.test>";
 
 fn account() -> AccountRef {
     let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
@@ -58,8 +64,12 @@ fn draft_raw() -> String {
 /// What the scripted IMAP server lists: `Drafts` always carries `\Drafts`; `Sent Items` carries `\Sent` only
 /// when `sent_marked`.
 fn imap_script(sent_marked: bool) -> Script {
+    imap_script_of(sent_marked, &draft_raw())
+}
+
+/// [`imap_script`] whose draft (UID 5) is `raw`.
+fn imap_script_of(sent_marked: bool, raw: &str) -> Script {
     let sent_attr = if sent_marked { "\\Sent " } else { "" };
-    let raw = draft_raw();
     let mailbox = "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* 1 EXISTS\r\n\
                    * OK [UIDVALIDITY 7] UIDs valid\r\n* OK [UIDNEXT 10] Predicted next UID\r\n";
     Script::new(ServerTls::Implicit, "IMAP4rev1 UIDPLUS SPECIAL-USE")
@@ -98,59 +108,118 @@ fn imap_script(sent_marked: bool) -> Script {
         .reply("UID EXPUNGE", "", "OK EXPUNGE completed")
 }
 
+/// The scripted servers with an adapter over them, and the key of the draft (`Drafts`, UIDVALIDITY 7, UID 5).
+struct Setup {
+    imap: support::Server,
+    smtp: support::smtp::SmtpServerHandle,
+    adapter: ImapAdapter<support::Loopback, TestLogin>,
+    folders: Vec<FolderId>,
+}
+
+impl Setup {
+    async fn new(script: Script, smtp: SmtpScript, sent_copy: SentCopy) -> Self {
+        let cert = test_cert(&[HOST]);
+        let imap = start(script, &cert).await;
+        let smtp = start_smtp(smtp, &cert).await;
+        let mut config = AdapterConfig::new(
+            ImapServer {
+                host: HOST.into(),
+                port: imap.port,
+                security: Security::ImplicitTls,
+            },
+            Some(SmtpServer {
+                host: HOST.into(),
+                port: smtp.port,
+                security: Security::ImplicitTls,
+            }),
+        );
+        config.trust = cert.trust();
+        config.sent_copy = sent_copy;
+        let acct = account();
+        let adapter = ImapAdapter::new(acct, Arc::new(loopback_guard()), config, TestLogin);
+        let listed = adapter.list_folders(&acct).await.expect("list folders");
+        let names: Vec<String> = listed
+            .iter()
+            .map(|(id, ..)| id.as_str().to_owned())
+            .collect();
+        assert_eq!(names, ["INBOX", "Drafts", "Sent Items"]);
+        let folders: Vec<FolderId> = (0..names.len())
+            .map(|i| {
+                format!("01900000-0000-7000-8000-0000000010{i:02x}")
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        adapter.use_folder_map(
+            names
+                .iter()
+                .map(String::as_str)
+                .zip(folders.iter().copied()),
+        );
+        Self {
+            imap,
+            smtp,
+            adapter,
+            folders,
+        }
+    }
+
+    /// UID 5 of folder `folder` (index in `INBOX`, `Drafts`, `Sent Items`) in epoch `uidvalidity`.
+    fn key(&self, folder: usize, uidvalidity: u32) -> ProviderRef {
+        ProviderRef::new(
+            account(),
+            provider_core::ProviderKey::Imap(domain::provider::ImapKey {
+                account: account().account(),
+                folder: self.folders[folder],
+                uidvalidity: uidvalidity.try_into().unwrap(),
+                uid: 5.try_into().unwrap(),
+                gm_msgid: None,
+            }),
+        )
+    }
+
+    async fn submit(&self) -> Result<SubmissionOutcome, provider_core::ProviderError> {
+        self.adapter.submit(&self.key(1, 7), op()).await
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.imap.commands().into_iter().map(|(_, l)| l).collect()
+    }
+}
+
+fn smtp_script() -> SmtpScript {
+    SmtpScript::new(ServerTls::Implicit, &["AUTH PLAIN LOGIN", "8BITMIME"])
+}
+
 /// Runs one submission of the draft (`Drafts`, UIDVALIDITY 7, UID 5) and returns every IMAP command line.
 async fn submit(script: Script, sent_copy: SentCopy) -> Vec<String> {
-    let cert = test_cert(&[HOST]);
-    let imap = start(script, &cert).await;
-    let smtp = start_smtp(
-        SmtpScript::new(ServerTls::Implicit, &["AUTH PLAIN LOGIN", "8BITMIME"]),
-        &cert,
-    )
-    .await;
-    let mut config = AdapterConfig::new(
-        ImapServer {
-            host: HOST.into(),
-            port: imap.port,
-            security: Security::ImplicitTls,
-        },
-        Some(SmtpServer {
-            host: HOST.into(),
-            port: smtp.port,
-            security: Security::ImplicitTls,
-        }),
+    let t = Setup::new(script, smtp_script(), sent_copy).await;
+    assert_eq!(
+        t.submit().await.expect("submit"),
+        SubmissionOutcome::Accepted
     );
-    config.trust = cert.trust();
-    config.sent_copy = sent_copy;
-    let acct = account();
-    let adapter = ImapAdapter::new(acct, Arc::new(loopback_guard()), config, TestLogin);
-    let listed = adapter.list_folders(&acct).await.expect("list folders");
-    let names: Vec<String> = listed
-        .iter()
-        .map(|(id, ..)| id.as_str().to_owned())
-        .collect();
-    assert_eq!(names, ["INBOX", "Drafts", "Sent Items"]);
-    let ids: Vec<FolderId> = (0..names.len())
-        .map(|i| {
-            format!("01900000-0000-7000-8000-0000000010{i:02x}")
-                .parse()
-                .unwrap()
-        })
-        .collect();
-    adapter.use_folder_map(names.iter().map(String::as_str).zip(ids.iter().copied()));
-    let draft = provider_core::ProviderKey::Imap(domain::provider::ImapKey {
-        account: acct.account(),
-        folder: ids[1],
-        uidvalidity: 7.try_into().unwrap(),
-        uid: 5.try_into().unwrap(),
-        gm_msgid: None,
-    });
-    let outcome = adapter
-        .submit(&ProviderRef::new(acct, draft), op())
-        .await
-        .expect("submit");
-    assert_eq!(outcome, SubmissionOutcome::Accepted);
-    assert_eq!(smtp.payloads().len(), 1, "submitted once over SMTP");
-    imap.commands().into_iter().map(|(_, l)| l).collect()
+    assert_eq!(t.smtp.payloads().len(), 1, "submitted once over SMTP");
+    t.commands()
+}
+
+/// The one submitted message.
+fn wire(t: &Setup) -> String {
+    let payloads = t.smtp.payloads();
+    assert_eq!(payloads.len(), 1);
+    String::from_utf8(payloads[0].clone()).unwrap()
+}
+
+/// Sent (from `UIDNEXT` 10 on) holds one message with `id`.
+fn sent_holds(script: Script, id: &str) -> Script {
+    let header = format!("Message-ID: {id}\r\n\r\n");
+    script.reply(
+        "UID FETCH 10:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+        &format!(
+            "* 2 FETCH (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})\r\n",
+            header.len()
+        ),
+        "OK UID FETCH completed",
+    )
 }
 
 fn appended(cmds: &[String]) -> bool {
@@ -223,19 +292,225 @@ async fn provider_saves_without_a_mapped_sent_folder_keeps_the_draft() {
 
 #[tokio::test]
 async fn provider_saves_with_a_found_sent_copy_removes_the_draft() {
-    let header = format!("Message-ID: {MESSAGE_ID}\r\n\r\n");
-    let script = imap_script(true).reply(
-        "UID FETCH 10:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
-        &format!(
-            "* 2 FETCH (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})\r\n",
-            header.len()
-        ),
-        "OK UID FETCH completed",
-    );
+    let script = sent_holds(imap_script(true), OUTGOING_ID);
     let cmds = submit(script, SentCopy::ProviderSaves).await;
     assert!(!appended(&cmds), "{cmds:?}");
     assert!(
         cmds.iter().any(|l| l.ends_with("UID EXPUNGE 5")),
         "{cmds:?}"
     );
+}
+
+#[tokio::test]
+async fn the_mail_carries_its_own_message_id_and_nothing_else_changes() {
+    let t = Setup::new(imap_script(true), smtp_script(), SentCopy::ProviderSaves).await;
+    t.submit().await.expect("submit");
+    assert_ne!(OUTGOING_ID, MESSAGE_ID);
+    assert_eq!(wire(&t), draft_raw().replace(MESSAGE_ID, OUTGOING_ID));
+}
+
+#[tokio::test]
+async fn a_sent_message_with_only_the_drafts_id_keeps_the_draft() {
+    let cmds = submit(
+        sent_holds(imap_script(true), MESSAGE_ID),
+        SentCopy::ProviderSaves,
+    )
+    .await;
+    assert!(
+        !draft_removed(&cmds),
+        "not the mail that was sent: {cmds:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_appended_sent_copy_carries_the_mails_message_id() {
+    let t = Setup::new(imap_script(true), smtp_script(), SentCopy::ClientAppends).await;
+    t.submit().await.expect("submit");
+    let copies = t.imap.literals();
+    assert_eq!(copies.len(), 1, "one Sent copy");
+    assert_eq!(
+        String::from_utf8(copies[0].clone()).unwrap(),
+        draft_raw().replace(MESSAGE_ID, OUTGOING_ID)
+    );
+}
+
+#[tokio::test]
+async fn a_reply_keeps_its_threading_headers_and_its_bcc_stays_off_the_wire() {
+    let draft = format!(
+        "From: Alice <alice@example.test>\r\nTo: Bob <bob@example.test>\r\nBcc: carol@example.test\r\n\
+         Subject: =?UTF-8?B?xLDFn8OnaSDDvGNyZXRpIMSxxJ/DvMWfw7bDpw==?=\r\n\
+         In-Reply-To: <parent@other.test>\r\n\
+         References: <root@other.test>\r\n <mid@other.test>\r\n\t<parent@other.test>\r\n\
+         message-id:\r\n {MESSAGE_ID}\r\nDate: Wed, 16 Dec 2026 10:00:00 +0000\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nMessage-ID: {MESSAGE_ID} in the body stays.\r\n"
+    );
+    let sent = draft.replace(
+        &format!("message-id:\r\n {MESSAGE_ID}\r\n"),
+        &format!("Message-ID: {OUTGOING_ID}\r\n"),
+    );
+    let t = Setup::new(
+        imap_script_of(true, &draft),
+        smtp_script(),
+        SentCopy::ClientAppends,
+    )
+    .await;
+    t.submit().await.expect("submit");
+    assert_eq!(wire(&t), sent.replace("Bcc: carol@example.test\r\n", ""));
+    assert!(
+        t.smtp
+            .lines()
+            .iter()
+            .any(|l| l.contains("carol@example.test")),
+        "the blind recipient is in the envelope"
+    );
+    assert_eq!(
+        String::from_utf8(t.imap.literals()[0].clone()).unwrap(),
+        sent,
+        "the Sent copy keeps Bcc"
+    );
+}
+
+#[tokio::test]
+async fn an_internationalized_from_domain_gets_an_ascii_message_id() {
+    // The draft composer puts the sender's domain into the draft's own id, so that one is not ASCII either.
+    for (draft_id, outgoing_domain) in [
+        ("<d1@örnek.test>", "towhom.invalid"),
+        ("<d1@mail.example.test>", "mail.example.test"),
+    ] {
+        let draft = draft_raw()
+            .replace("alice@example.test", "ayşe@örnek.test")
+            .replace(MESSAGE_ID, draft_id);
+        let t = Setup::new(
+            imap_script_of(true, &draft),
+            SmtpScript::new(
+                ServerTls::Implicit,
+                &["AUTH PLAIN LOGIN", "8BITMIME", "SMTPUTF8"],
+            ),
+            SentCopy::ProviderSaves,
+        )
+        .await;
+        t.submit().await.expect("submit");
+        let expected = format!("<{}@{outgoing_domain}>", op());
+        assert_eq!(wire(&t), draft.replace(draft_id, &expected));
+    }
+}
+
+#[tokio::test]
+async fn a_draft_without_one_usable_id_or_with_the_mails_id_is_refused_before_smtp() {
+    let line = format!("Message-ID: {MESSAGE_ID}\r\n");
+    for draft in [
+        draft_raw().replace(&line, ""),
+        draft_raw().replace(&line, "Message-ID: \r\n"),
+        draft_raw().replace(
+            &line,
+            &format!("{line}Message-ID: <second@towhom.test>\r\n"),
+        ),
+        // One id for both: Gmail would keep no Sent copy, so nothing is sent.
+        draft_raw().replace(MESSAGE_ID, OUTGOING_ID),
+        draft_raw().replace(MESSAGE_ID, &OUTGOING_ID.replace("example", "EXAMPLE")),
+    ] {
+        let t = Setup::new(
+            imap_script_of(true, &draft),
+            smtp_script(),
+            SentCopy::ProviderSaves,
+        )
+        .await;
+        let e = t.submit().await.expect_err("refused");
+        assert_eq!(e.kind(), provider_core::ProviderErrorKind::Permanent);
+        assert!(t.smtp.commands().is_empty(), "nothing reached SMTP");
+        assert!(!draft_removed(&t.commands()));
+    }
+}
+
+#[tokio::test]
+async fn the_announced_message_id_is_the_submitted_one_on_every_attempt() {
+    // Attempt 1 is refused before the message is sent, attempt 2 goes out: the id asked for before each attempt (from
+    // a header fetch) is the one on the wire.
+    let raw = draft_raw();
+    let head = &raw[..raw.find("\r\n\r\n").unwrap() + 4];
+    let draft_id = MESSAGE_ID.trim_matches(['<', '>']);
+    let refusing = Setup::new(
+        imap_script(true),
+        smtp_script().reply("MAIL", "451 4.3.0 try again later"),
+        SentCopy::ProviderSaves,
+    )
+    .await;
+    let accepting = Setup::new(imap_script(true), smtp_script(), SentCopy::ProviderSaves).await;
+    for t in [&refusing, &accepting] {
+        let id = t
+            .adapter
+            .outgoing_message_id(&account(), op(), head.as_bytes(), draft_id)
+            .await
+            .unwrap();
+        assert_eq!(id, OUTGOING_ID);
+    }
+    let e = refusing.submit().await.expect_err("451");
+    assert_eq!(e.kind(), provider_core::ProviderErrorKind::Transient);
+    assert!(refusing.smtp.payloads().is_empty());
+    accepting.submit().await.expect("submit");
+    assert!(wire(&accepting).contains(&format!("\r\nMessage-ID: {OUTGOING_ID}\r\n")));
+}
+
+/// The header fetch of UID 5 answers `raw`'s header block (`None`: the UID is gone).
+fn uid5_header(raw: Option<&str>) -> Script {
+    let untagged = raw.map_or(String::new(), |raw| {
+        let head = &raw[..raw.find("\r\n\r\n").unwrap() + 4];
+        format!(
+            "* 1 FETCH (UID 5 FLAGS (\\Draft \\Seen) BODY[HEADER] {{{}}}\r\n{head})\r\n",
+            head.len()
+        )
+    });
+    imap_script(true).reply(
+        "UID FETCH 5 (UID FLAGS BODY.PEEK[HEADER])",
+        &untagged,
+        "OK UID FETCH completed",
+    )
+}
+
+#[tokio::test]
+async fn remove_draft_expunges_exactly_the_draft() {
+    let raw = draft_raw();
+    let t = Setup::new(
+        uid5_header(Some(&raw)),
+        smtp_script(),
+        SentCopy::ProviderSaves,
+    )
+    .await;
+    t.adapter
+        .remove_draft(&t.key(1, 7), MESSAGE_ID.trim_matches(['<', '>']))
+        .await
+        .expect("removed");
+    let cmds = t.commands();
+    let writes: Vec<&str> = cmds
+        .iter()
+        .filter(|l| l.contains("STORE") || l.contains("EXPUNGE"))
+        .map(|l| l.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(
+        writes,
+        ["UID STORE 5 +FLAGS.SILENT (\\Deleted)", "UID EXPUNGE 5"]
+    );
+}
+
+#[tokio::test]
+async fn remove_draft_touches_nothing_that_is_not_the_draft() {
+    let raw = draft_raw();
+    let other = raw.replace(MESSAGE_ID, "<another@towhom.test>");
+    let without = raw.replace(&format!("Message-ID: {MESSAGE_ID}\r\n"), "");
+    // (what UID 5 holds, folder index, UIDVALIDITY of the key)
+    for (header, folder, epoch, case) in [
+        (Some(other.as_str()), 1, 7, "another message at that UID"),
+        (Some(without.as_str()), 1, 7, "a message without an id"),
+        (None, 1, 7, "already gone"),
+        (Some(raw.as_str()), 1, 6, "another UIDVALIDITY"),
+        (Some(raw.as_str()), 0, 7, "not the Drafts folder"),
+        (Some(raw.as_str()), 2, 7, "the Sent folder"),
+    ] {
+        let t = Setup::new(uid5_header(header), smtp_script(), SentCopy::ProviderSaves).await;
+        t.adapter
+            .remove_draft(&t.key(folder, epoch), MESSAGE_ID.trim_matches(['<', '>']))
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert!(!draft_removed(&t.commands()), "{case}: {:?}", t.commands());
+    }
 }

@@ -168,15 +168,23 @@ impl Script {
 /// One received command: `(over_tls, line)`; literals are appended to the line as `<literal n>`.
 pub type Log = Arc<Mutex<Vec<(bool, String)>>>;
 
+/// Every literal received (an `APPEND`ed message), in order.
+pub type Literals = Arc<Mutex<Vec<Vec<u8>>>>;
+
 pub struct Server {
     pub port: u16,
     pub log: Log,
+    pub literals: Literals,
     pub accepted: Arc<AtomicUsize>,
 }
 
 impl Server {
     pub fn commands(&self) -> Vec<(bool, String)> {
         self.log.lock().unwrap().clone()
+    }
+
+    pub fn literals(&self) -> Vec<Vec<u8>> {
+        self.literals.lock().unwrap().clone()
     }
 
     pub fn accepted(&self) -> usize {
@@ -189,9 +197,10 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let log: Log = Arc::default();
+    let literals: Literals = Arc::default();
     let accepted = Arc::new(AtomicUsize::new(0));
     let acceptor = cert.acceptor();
-    let (l2, a2) = (log.clone(), accepted.clone());
+    let (l2, a2, literals2) = (log.clone(), accepted.clone(), literals.clone());
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
@@ -199,28 +208,30 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
             };
             let conn = a2.fetch_add(1, Ordering::SeqCst);
             let (script, log, acceptor) = (script.clone(), l2.clone(), acceptor.clone());
+            let lits = literals2.clone();
             tokio::spawn(async move {
                 match script.tls {
                     ServerTls::Implicit => {
                         if let Ok(tls) = acceptor.accept(tcp).await {
                             let mut s = BufReader::new(tls);
                             let _ = greet(&mut s, &script).await;
-                            let _ = serve(&mut s, &script, &log, true, conn).await;
+                            let _ = serve(&mut s, &script, (&log, &lits), true, conn).await;
                         }
                     }
                     ServerTls::Plaintext => {
                         let mut s = BufReader::new(tcp);
                         let _ = greet(&mut s, &script).await;
-                        let _ = serve(&mut s, &script, &log, false, conn).await;
+                        let _ = serve(&mut s, &script, (&log, &lits), false, conn).await;
                     }
                     ServerTls::StartTls { .. } => {
                         let mut s = BufReader::new(tcp);
                         let _ = greet(&mut s, &script).await;
-                        if let Ok(Phase::Upgrade) = serve(&mut s, &script, &log, false, conn).await
+                        if let Ok(Phase::Upgrade) =
+                            serve(&mut s, &script, (&log, &lits), false, conn).await
                             && let Ok(tls) = acceptor.accept(s.into_inner()).await
                         {
                             let mut s = BufReader::new(tls);
-                            let _ = serve(&mut s, &script, &log, true, conn).await;
+                            let _ = serve(&mut s, &script, (&log, &lits), true, conn).await;
                         }
                     }
                 }
@@ -230,6 +241,7 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
     Server {
         port,
         log,
+        literals,
         accepted,
     }
 }
@@ -295,7 +307,7 @@ async fn read_command<S: AsyncRead + AsyncWrite + Unpin>(
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut BufReader<S>,
     script: &Script,
-    log: &Log,
+    (log, lits): (&Log, &Literals),
     tls: bool,
     conn: usize,
 ) -> io::Result<Phase> {
@@ -423,7 +435,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 .filter(|(p, _, _)| upper.starts_with(p.as_str()))
                 .max_by_key(|(p, _, _)| p.len())
         }) {
-            let _ = &literals;
+            lits.lock().unwrap().extend(literals);
             format!("{untagged}{tag} {tagged}\r\n")
         } else {
             format!("{tag} BAD unknown command\r\n")

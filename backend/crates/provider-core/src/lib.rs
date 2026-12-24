@@ -6,7 +6,7 @@
 //!
 //! * [`ProviderAdapter`] — the one canonical contract every adapter implements (`provider-imap`,
 //!   `provider-jmap`, the [`fake`] provider): `capabilities`, `bootstrap`, `changes`, `fetch_message`,
-//!   `search`, `apply`, `save_draft` (P8.09), `submit`.
+//!   `search`, `apply`, `save_draft` (P8.09), `submit`, `outgoing_message_id` and `remove_draft` (P20.04).
 //! * [`ProviderError`] — a typed error: one [`ProviderErrorKind`] of the §7.1 taxonomy (with its one
 //!   recovery policy) plus the provider's `Retry-After`. It never carries mail content, provider
 //!   messages or credentials.
@@ -536,6 +536,35 @@ pub trait ProviderAdapter {
         draft: &ProviderDraftRef,
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send;
+
+    /// The `Message-ID` the submission of a draft under `operation` puts on the wire (P20.04, ADR-0031), before
+    /// anything is sent: `draft_headers` is the draft's header block, `draft_id` its own `Message-ID` without angle
+    /// brackets. The same draft and operation always give the same id, so the pre-submission Sent check and every
+    /// retry look for the id [`Self::submit`] uses. The default is the draft's own id: the provider submits the draft
+    /// object itself (JMAP). IMAP/SMTP submits a message with an id of its own.
+    fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> impl Future<Output = Result<String>> + Send {
+        let _ = (account, operation, draft_headers);
+        std::future::ready(Ok(draft_id.to_owned()))
+    }
+
+    /// Removes the provider draft of a send whose copy is confirmed in Sent (P20.04, ADR-0031): exactly the message
+    /// `draft` names, only inside the account's Drafts and only while its own `Message-ID` still is `message_id`. A
+    /// draft that is already gone, or a key that now names something else, is `Ok` and changes nothing. The default
+    /// does nothing: submitting moved the draft object out of Drafts (JMAP).
+    fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (draft, message_id);
+        std::future::ready(Ok(()))
+    }
 
     /// Keys of the messages `folder` holds now whose own `Message-ID` header equals `message_id` (the header's
     /// canonical id — comments and folding whitespace dropped, the parse `mime::message_id` does — compared as

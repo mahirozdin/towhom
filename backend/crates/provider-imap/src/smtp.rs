@@ -27,6 +27,7 @@ use std::fmt;
 use std::time::Duration;
 
 use domain::id::OperationId;
+use domain::mail::normalize_message_id;
 use egress::{EgressError, EgressGuard, Resolve};
 use provider_core::{ProviderError, ProviderErrorKind};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -505,6 +506,100 @@ impl fmt::Debug for OutgoingMessage {
 /// Longest line of a message in octets, without CRLF (RFC 5322 §2.1.1).
 pub const MAX_LINE: usize = 998;
 
+/// The header fields of `raw` (each with its folded lines and CRLF) and the rest: the empty line and the body.
+fn header_fields(raw: &[u8]) -> SmtpResult<(Vec<&[u8]>, &[u8])> {
+    // Header section: up to the first empty line (or the whole message when there is no body).
+    if raw.starts_with(b"\r\n") {
+        return Err(SmtpError::MissingMessageId);
+    }
+    let (head, body) = match raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(i) => (&raw[..i + 2], &raw[i + 2..]),
+        None => (raw, &raw[raw.len()..]),
+    };
+    let mut fields: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < head.len() {
+        let end = head[i..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .map_or(head.len(), |p| i + p + 2);
+        let is_continuation = matches!(head[i], b' ' | b'\t');
+        if is_continuation {
+            if i == 0 {
+                return Err(SmtpError::InvalidMessage);
+            }
+        } else if i > start {
+            fields.push(&head[start..i]);
+            start = i;
+        }
+        i = end;
+    }
+    if start < head.len() {
+        fields.push(&head[start..]);
+    }
+    Ok((fields, body))
+}
+
+/// The message a draft is submitted (and kept in Sent) as (P20.04, ADR-0031): `raw` with its one `Message-ID` field
+/// replaced by `message_id` (with angle brackets); every other byte stays. A draft without exactly one readable
+/// `Message-ID` is refused as before, and so is `message_id` being the draft's own id: Gmail files no Sent copy of a
+/// message whose id its draft already has, and removing that draft would remove the sender's only copy.
+pub(crate) fn with_message_id(raw: &[u8], message_id: &str) -> SmtpResult<Vec<u8>> {
+    let (fields, body) = header_fields(raw)?;
+    let is_id = |f: &[u8]| {
+        f.iter()
+            .position(|b| *b == b':')
+            .is_some_and(|c| f[..c].eq_ignore_ascii_case(b"message-id"))
+    };
+    let mut own = fields.iter().filter(|f| is_id(f));
+    let (Some(field), None) = (own.next(), own.next()) else {
+        return Err(SmtpError::MissingMessageId);
+    };
+    let own_id =
+        mime::message_id(&[*field, b"\r\n"].concat()).ok_or(SmtpError::MissingMessageId)?;
+    if normalize_message_id(&own_id) == normalize_message_id(message_id) {
+        return Err(SmtpError::MissingMessageId);
+    }
+    let mut out = Vec::with_capacity(raw.len() + message_id.len());
+    for f in fields {
+        if is_id(f) {
+            out.extend_from_slice(b"Message-ID: ");
+            out.extend_from_slice(message_id.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        } else {
+            out.extend_from_slice(f);
+        }
+    }
+    out.extend_from_slice(body);
+    Ok(out)
+}
+
+/// The `Message-ID` (with angle brackets) the submission of a draft under `operation` carries (P20.04): derived, so
+/// the Sent check before it and every retry compute the same one and nothing has to be stored. Its domain is the
+/// `From` domain, else (an internationalized one, a missing address) the domain of the draft's own `draft_id`, else
+/// `towhom.invalid`.
+pub(crate) fn outgoing_message_id(
+    operation: OperationId,
+    draft_headers: &[u8],
+    draft_id: &str,
+) -> SmtpResult<String> {
+    // Only the header section, so a header fetch and the whole message give the same answer.
+    let head = match draft_headers.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(i) => &draft_headers[..i + 4],
+        None => draft_headers,
+    };
+    let from = mime::parse(head, &mime::Limits::default())
+        .ok()
+        .and_then(|m| m.headers.from.into_iter().find_map(|f| f.address));
+    let domain = |addr: &str| addr.rsplit_once('@').map(|(_, d)| d.to_owned());
+    from.as_deref()
+        .and_then(domain)
+        .and_then(|d| stable_message_id(operation, &d).ok())
+        .or_else(|| domain(draft_id).and_then(|d| stable_message_id(operation, &d).ok()))
+        .map_or_else(|| stable_message_id(operation, "towhom.invalid"), Ok)
+}
+
 impl OutgoingMessage {
     /// Checks and prepares an RFC 5322 message built by the composer. Refuses (never repairs) a bare CR or
     /// LF, a NUL, a line over 998 octets, a malformed header field and a missing or repeated `Message-ID`.
@@ -527,37 +622,7 @@ impl OutgoingMessage {
                 }
             }
         }
-        // Header section: up to the first empty line (or the whole message when there is no body).
-        let (head, body) = if raw.starts_with(b"\r\n") {
-            return Err(SmtpError::MissingMessageId);
-        } else {
-            match raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                Some(i) => (&raw[..i + 2], &raw[i + 2..]),
-                None => (raw, &raw[raw.len()..]),
-            }
-        };
-        let mut fields: Vec<&[u8]> = Vec::new();
-        let mut start = 0;
-        let mut i = 0;
-        while i < head.len() {
-            let end = head[i..]
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .map_or(head.len(), |p| i + p + 2);
-            let is_continuation = matches!(head[i], b' ' | b'\t');
-            if is_continuation {
-                if i == 0 {
-                    return Err(SmtpError::InvalidMessage);
-                }
-            } else if i > start {
-                fields.push(&head[start..i]);
-                start = i;
-            }
-            i = end;
-        }
-        if start < head.len() {
-            fields.push(&head[start..]);
-        }
+        let (fields, body) = header_fields(raw)?;
         let mut kept = Vec::with_capacity(raw.len());
         let mut message_id: Option<String> = None;
         let mut utf8_headers = false;

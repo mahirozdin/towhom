@@ -29,6 +29,8 @@ const R3_UP: &str = include_str!("fixtures/send_reconcile_r3.up.sql");
 
 const V15: i64 = 20_261_209_000_015;
 const V16: i64 = 20_261_209_000_016;
+/// The version before `20261224020000_sent_draft_removal`.
+const V_BEFORE_DRAFT_REMOVAL: i64 = 20_261_224_010_000;
 const SEND: &str = "01900000-0000-7000-8000-0000000f1201";
 
 /// The real migrations before 15, then `up` / `down` as migration 15.
@@ -293,6 +295,33 @@ async fn send_sent_check_migration_sees_every_tenant_as_a_non_superuser_migratio
         "the r2 hash is cleared in every tenant"
     );
     assert!(forced().await, "forced RLS is back on after the up");
+
+    // P20.04: sends reconciled before 20261224020000 are marked settled in every tenant, others are not.
+    let settled = || async {
+        sqlx::query_as::<_, (bool, i32)>(
+            "SELECT draft_removed_at IS NOT NULL, draft_remove_attempts FROM operation_dedupe WHERE id = $1::uuid",
+        )
+        .bind(SEND)
+        .fetch_one(&admin)
+        .await
+        .expect("send row")
+    };
+    assert_eq!(settled().await, (false, 0), "an accepted send");
+    for (state, expected) in [("sent_reconciled", true), ("unknown_outcome", false)] {
+        storage::MIGRATOR
+            .undo(&mig, V_BEFORE_DRAFT_REMOVAL)
+            .await
+            .expect("undo as the migration role");
+        admin
+            .execute(AssertSqlSafe(format!(
+                "UPDATE operation_dedupe SET send_state = '{state}' WHERE id = '{SEND}'"
+            )))
+            .await
+            .expect("state");
+        storage::migrate(&mig).await.expect("up again");
+        assert_eq!(settled().await, (expected, 0), "{state}");
+        assert!(forced().await, "forced RLS is back on");
+    }
 
     // Undo as the same role: the check time of every tenant's send becomes its submitted_at.
     admin
