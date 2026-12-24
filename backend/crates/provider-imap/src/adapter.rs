@@ -142,7 +142,7 @@ pub(crate) struct Folder {
     pub(crate) cursor: Option<FolderCursor>,
     pub(crate) known: KnownCopies,
     /// The last snapshot could not read this folder (P20.12), so the store may lack what `known` holds: the next run
-    /// that reads it reports every message.
+    /// that reads it reports every message, or asks for a snapshot when this instance never read the folder.
     pub(crate) behind: bool,
     /// Copies in `known` that this adapter took away after the folder was read. They count as there no more when the
     /// folder then refuses to open (P20.12).
@@ -1250,14 +1250,20 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 })
                 .collect();
             let cursor = folder.cursor;
+            // The store kept its rows and locations here when the snapshot could not read the folder, and this instance
+            // never read it: only a snapshot takes back those that left meanwhile.
+            let unknown = folder.behind && cursor.is_none();
             let outcome = self
                 .with_session(async |s| {
+                    if unknown {
+                        return Ok(opened(s.examine(&target.mailbox).await)?.map(|_| None));
+                    }
                     let delta = s.delta(&target, cursor.as_ref(), &known, DeltaStrategy::Auto);
-                    opened(delta.await)
+                    Ok(opened(delta.await)?.map(Some))
                 })
                 .await;
             let mut delta = match outcome {
-                Ok(Ok(DeltaOutcome::Delta(d))) => d,
+                Ok(Ok(Some(DeltaOutcome::Delta(d)))) => d,
                 Ok(Err(e)) => {
                     if !self.refused(&mut refused, (id, &folder), gmail, e).await? {
                         self.state().synced = false;
@@ -1269,8 +1275,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     old.insert(id, folder);
                     continue;
                 }
-                // UIDVALIDITY changed or the folder is gone: a controlled snapshot (and a new enumeration).
-                Ok(Ok(DeltaOutcome::UidValidityChanged { .. })) => {
+                // Readable again (see above), UIDVALIDITY changed or the folder is gone: a controlled snapshot (and a new
+                // enumeration).
+                Ok(Ok(None | Some(DeltaOutcome::UidValidityChanged { .. }))) => {
                     self.state().synced = false;
                     return Err(invalid());
                 }

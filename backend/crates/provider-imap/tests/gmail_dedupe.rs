@@ -481,11 +481,36 @@ async fn a_draft_is_not_reported_under_another_key_while_drafts_refuses() {
     let messages = e.snapshot().await;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].key, e.key_in(GM, ALL));
-    let changes = e.delta().await;
-    assert_eq!(
-        changes.last().map(|c| upsert(c).key.clone()),
-        Some(e.key_in(8, DRAFTS))
-    );
+    // The run that can read Drafts again takes a whole snapshot (P20 review r1).
+    let cursor = e.cursor.take().expect("cursor");
+    let again = e.adapter.changes(&e.account, cursor).await.unwrap_err();
+    assert_eq!(again.kind(), ProviderErrorKind::CursorInvalid);
+    let drafts = e.key_in(8, DRAFTS);
+    assert!(e.snapshot().await.iter().any(|m| m.key == drafts));
+}
+
+#[tokio::test]
+async fn a_copy_that_left_a_folder_unread_since_the_start_leaves_the_store_too() {
+    // P20 review r1: the store still says INBOX, another client archived the message and this process starts new. Its
+    // first snapshot cannot read INBOX, so the store keeps that location; nobody here knows it, so no delta can take it
+    // back. The run that reads INBOX again asks for a whole snapshot, whose page says that nothing is in INBOX.
+    let mut e = Env::new(with(GM, &[LABEL])).await;
+    e.refuse_once(INBOX);
+    let page = e.adapter.bootstrap(&e.account, None).await.unwrap();
+    assert_eq!(page.unreadable, ids(&[INBOX]));
+    // Still refused: that run goes on without it.
+    e.cursor = page.delta_cursor;
+    e.refuse_once(INBOX);
+    assert!(e.delta().await.is_empty());
+    let cursor = e.cursor.take().expect("cursor");
+    let again = e.adapter.changes(&e.account, cursor).await.unwrap_err();
+    assert_eq!(again.kind(), ProviderErrorKind::CursorInvalid);
+    let page = e.adapter.bootstrap(&e.account, None).await.unwrap();
+    assert!(page.unreadable.is_empty());
+    assert_eq!(page.messages[0].locations, ids(&[ALL, LABEL]));
+    // From here on the deltas follow INBOX as usual.
+    e.cursor = page.delta_cursor;
+    assert!(e.delta().await.is_empty());
 }
 
 #[tokio::test]

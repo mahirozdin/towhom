@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.12
+> Last updated: 2026-12-25 — P20 review r1
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -406,7 +406,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot).
   **A folder that refuses to open (P20.12)** is not empty: the adapter asks `LIST` once per run, and a folder that is still
   listed is named in the page's `unreadable`. A delta skips it with its cursor unchanged. A snapshot keeps what was known
-  of it, and the next run reports every message of it and what is gone since. The other folders go on and the connection
+  of it, and the next run reports every message of it and what is gone since; when this instance never read the folder,
+  that run is `cursor_invalid` instead, because only a snapshot takes back what the store kept of it. The other folders go on and the connection
   stays; when no folder opens, the run fails. On Gmail a remembered copy that the user's
   own action took away, or that All Mail or Trash contradicts, is dropped, and a draft is not reported while Drafts refuses, because its key is not known. A `LIST` without INBOX is
   `transient`, and a mailbox missing from one of two lists in a row keeps its special use (JMAP: its role). Fetches use

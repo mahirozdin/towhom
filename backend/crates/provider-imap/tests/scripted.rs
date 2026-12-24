@@ -1070,10 +1070,15 @@ async fn a_listed_folder_that_refuses_to_open_is_unreadable_on_every_page() {
         assert_eq!(unreadable, vec![vec![work()]; 2], "{no}");
         assert_eq!(srv.accepted(), 1, "the connection stays: {no}");
 
-        // The next run reads the whole folder.
+        // The store may hold rows of the folder that this adapter never saw, so the next run asks for a whole
+        // snapshot (P20 review r1).
+        let e = adapter.changes(&owner(), cursor).await.unwrap_err();
+        assert_eq!(e.kind(), ProviderErrorKind::CursorInvalid, "{no}");
+        let (messages, unreadable, cursor) = snapshot(&adapter).await;
+        assert_eq!(messages.len(), 4, "{no}");
+        assert!(unreadable.iter().all(Vec::is_empty));
         let page = adapter.changes(&owner(), cursor).await.expect("delta");
-        assert_eq!(page.unreadable, []);
-        assert_eq!(page.changes.len(), 2, "{no}");
+        assert_eq!(page.changes, []);
         // It then follows the folder as usual.
         live.lock().unwrap().gone = vec![1];
         let page = adapter.changes(&owner(), page.cursor).await.expect("delta");
