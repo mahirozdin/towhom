@@ -3,7 +3,8 @@
 // P20.08 acceptance, screen part (ADR-0032): the list tells which rows are on screen, the open message first, so their
 // previews are fetched before the others. While a preview is pending the screen shows nothing in its place, neither "no
 // preview" nor "no attachments"; when it arrives, the message that is already open shows its attachments. A forward
-// started before the preview asks the backend for the attachments, and says so when they cannot be had (P20 review r1).
+// started before the preview asks the backend for the attachments, and says so when they cannot be had (P20 review r1);
+// what the user opened while it waited stays (P20 review r2).
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -121,6 +122,50 @@ it('an attachment list that never answers does not hold the forward back', async
   const opening = loadReplyContext(fixture(1).store, bodySource, msg(1), 'forward', () => new Promise(() => undefined));
   await vi.advanceTimersByTimeAsync(10_000);
   expect((await opening).original).toMatchObject({ attachments: [], attachmentsUnknown: true });
+});
+
+it.each([
+  ['a new message', '[data-action="compose"]'],
+  ['another message', '.inbox-row[data-message-id="m1"]'],
+])('a forward still waiting for the attachment list does not replace %s opened meanwhile', async (_name, next) => {
+  let answer: (list: readonly []) => void = () => undefined;
+  const f = fixture(2);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const steps = (run: () => void) => act(async () => {
+    run();
+    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 5));
+  });
+  const click = (selector: string) => steps(() => host.querySelector<HTMLElement>(selector)?.click());
+  await steps(() => root.render(
+    <I18nProvider locale="en">
+      <MailWorkspace store={f.store} bodySource={bodySource} width={1280}
+        listAttachments={() => new Promise((resolve) => { answer = resolve; })} />
+    </I18nProvider>,
+  ));
+  await click('.inbox-row[data-message-id="m2"]');
+  await click('[data-action="forward"]');
+  expect(host.querySelector('#composer-body')).toBeNull();
+  await click(next);
+  const text = host.querySelector<HTMLTextAreaElement>('#composer-body');
+  if (text) {
+    await steps(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(text, 'Yeni yazılan metin');
+      text.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  await steps(() => answer([]));
+  if (text) {
+    expect(host.querySelector('#composer-body')).toBe(text);
+    expect(text.value).toBe('Yeni yazılan metin');
+  } else {
+    expect(host.querySelector('#composer-body')).toBeNull();
+    expect(host.querySelector('.reader')?.textContent).toContain('Konu 1');
+  }
+  expect(host.querySelector<HTMLInputElement>('#composer-subject')?.value ?? '').toBe('');
+  await act(async () => root.unmount());
+  host.remove();
 });
 
 let device: Device | null = null;

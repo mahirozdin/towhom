@@ -201,9 +201,13 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
   const [compose, setCompose] = useState<{ key: number; accountId?: string; initial?: Partial<ComposerFields>; reply?: ReplyContext }>({ key: 0 });
-  // P12.01: Reply / Reply all / Forward of the open message.
+  // P12.01: Reply / Reply all / Forward of the open message. It opens once its original is loaded, unless the user went
+  // on to something else meanwhile: a late answer never replaces what is being written (P20 review r2).
+  const paneTurn = useRef(0);
   const answer = (message: StoredMessage, mode: ReplyMode) => {
+    const turn = ++paneTurn.current;
     void loadReplyContext(store, bodySource, message, mode, listAttachments).then((reply) => {
+      if (paneTurn.current !== turn) return;
       setCompose((c) => ({ key: c.key + 1, accountId: message.accountId, reply }));
       setComposing(true);
     });
@@ -376,6 +380,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
 
   const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
   const select = useCallback((s: MailboxSelection) => {
+    paneTurn.current++;
     setSelection(s);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
     setTaskNotice(null);
@@ -439,6 +444,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
   }, [actionViews, store, pager, open]);
   // the list rows are memoized (InboxRow.tsx): their callbacks change only when what they render changes
   const openMessage = useCallback((m: StoredMessage) => {
+    paneTurn.current++;
     setOpen(m);
     setComposing(false);
     go('reader');
@@ -566,6 +572,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
     if (searchFocus > 0) document.getElementById('mail-search-text')?.focus();
   }, [searchFocus]);
   const newMessage = () => {
+    paneTurn.current++;
     setCompose((c) => ({ key: c.key + 1 }));
     setComposing(true);
     go('reader');
@@ -767,6 +774,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
               {ai ? (
                 <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
                   const subject = open.envelope?.subject ?? '';
+                  paneTurn.current++;
                   setCompose((c) => ({ key: c.key + 1, accountId: open.accountId, initial: { subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`, body } }));
                   setComposing(true);
                 }} />
