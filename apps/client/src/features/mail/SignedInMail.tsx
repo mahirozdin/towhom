@@ -75,7 +75,7 @@ export function SignedInMail({ store, bodySource, refreshKey, kick, onVisible, s
           {...(onVisible ? { onVisible } : {})}
         />
       ) : section === 'settings' && settings ? (
-        <Settings store={store} {...settings} />
+        <Settings store={store} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />
       ) : (
         <SmartBoxes source={smartBoxes} store={store} />
       )}

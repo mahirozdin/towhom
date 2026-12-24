@@ -404,6 +404,60 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/credential:
+    put:
+      operationId: renewAccountCredential
+      summary: Replace the refused password of a mailbox account that needs a new sign-in (step-up).
+      description: >-
+        P20.13 (ADR-0033). High-risk and first-party only: needs a manage grant on the account and a recent
+        authentication (step-up; otherwise 401 step_up_required, audited denied). For an account whose
+        connection_state is auth_required because the provider refused its password or app password: the new one
+        replaces the old in the encrypted vault and the account becomes `pending`, so the connection manager signs in
+        again. Account ID, mail, corrections, grants and scheduled sends stay. The answer says that the credential
+        was stored, not that the provider accepted it: the next connection state says that. Any other state is 409
+        conflict; so is an account that signs in with OAuth (use authorizeAccountOAuth). A method the preset does
+        not offer is 400. The secret is write-only: never returned, logged or echoed. The same Idempotency-Key
+        replays the first answer and stores nothing (the secret is not part of the compared payload), so a corrected
+        password needs a new key. A read-only grantee is 403; an ungranted or foreign account is not_found.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenewAccountCredentialRequest'
+      responses:
+        '200':
+          description: The credential is stored (or the first answer is replayed).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountCredentialStored'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/sender-addresses:
     get:
       operationId: listSenderAddresses
@@ -2073,7 +2127,8 @@ paths:
         ungranted, foreign or unknown not_found). The redirect_uri must be one of ToWhom's registered client
         redirect URIs; the provider callback returns there with account_id, the client's state and result or
         error. No OAuth credential yet is a connect; a credential whose refresh state is revoked is a reconnect
-        of the same mailbox; a usable credential is 409 conflict. The backend keeps a single-use 10-minute pending
+        of the same mailbox, and so is any credential of an account in auth_required (the mail server refused it,
+        ADR-0033); a usable credential is otherwise 409 conflict. The backend keeps a single-use 10-minute pending
         authorization (PKCE S256, state, nonce) and answers the URL the client opens in the system browser. A
         preset without OAuth is 400; 503 when the provider is not configured on this instance. Nothing is changed
         before the callback, so a retry (Idempotency-Key required like every mutation) starts a fresh
@@ -6210,6 +6265,29 @@ components:
             the encrypted vault, never returned, logged or echoed.
         servers:
           $ref: '#/components/schemas/AccountServers'
+    RenewAccountCredentialRequest:
+      type: object
+      required: [auth_method, secret]
+      properties:
+        auth_method:
+          $ref: '#/components/schemas/CredentialMethod'
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: >-
+            The new password or app password. Write-only: stored only in the encrypted vault, never returned, logged
+            or echoed.
+    AccountCredentialStored:
+      type: object
+      description: The new credential is stored; the provider has not been asked yet.
+      required: [account_id, connection_state]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        connection_state:
+          $ref: '#/components/schemas/ConnectionState'
     DiscoverAccountRequest:
       type: object
       required: [email]

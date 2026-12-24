@@ -11,6 +11,7 @@
 // above), Smart (one box per taxonomy category, shown once categories are decided: owner decision KR41, ADR-0025),
 // Library (Custom boxes, when the host wires it) and System (each mailbox's provider folders). Focus and Smart counts
 // come from one store read (`boxCounts`).
+// P20.13: a mailbox whose provider refused the sign-in offers "Reconnect" under its name (features/mailboxes).
 import { useId } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -19,6 +20,7 @@ import {
   type BoxCounts, type InboxCounts, type InboxView, type MailboxAccount, SMART_CATEGORIES, type SmartCategory, categoryView,
 } from '../../store/importance';
 import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
+import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 
 export type MailboxSelection =
   | { kind: 'view'; view: InboxView }
@@ -33,6 +35,7 @@ export interface TreeView {
 export interface TreeMailbox {
   accountId: string;
   label: string;
+  providerPreset: string;
   connectionState: ConnectionState;
   folders: MailboxFolder[];
 }
@@ -87,6 +90,7 @@ export function buildMailboxTree(
     mailboxes: accounts.map((a) => ({
       accountId: a.accountId,
       label: labels.get(a.accountId) ?? a.providerPreset,
+      providerPreset: a.providerPreset,
       connectionState: a.connectionState,
       folders: sortFolders(folders.filter((f) => f.accountId === a.accountId)),
     })),
@@ -200,6 +204,7 @@ export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTree
               <span className="tree-state">{t(`mail.tree.state.${m.connectionState}` as MessageKey)}</span>
             )}
           </h3>
+          <ReconnectMailbox accountId={m.accountId} providerPreset={m.providerPreset} state={m.connectionState} />
           <ul className="tree-items">
             {m.folders.map((f) => {
               const current = sameSelection(selected, { kind: 'folder', accountId: f.accountId, folderId: f.folderId });

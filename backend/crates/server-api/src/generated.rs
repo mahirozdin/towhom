@@ -927,6 +927,24 @@ pub struct ConnectAccountRequest {
     pub servers: Option<AccountServers>,
 }
 
+/// `RenewAccountCredentialRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenewAccountCredentialRequest {
+    /// `auth_method`
+    pub auth_method: CredentialMethod,
+    /// The new password or app password. Write-only: stored only in the encrypted vault, never returned, logged or echoed.
+    pub secret: String,
+}
+
+/// The new credential is stored; the provider has not been asked yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountCredentialStored {
+    /// `account_id`
+    pub account_id: String,
+    /// `connection_state`
+    pub connection_state: ConnectionState,
+}
+
 /// `DiscoverAccountRequest` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscoverAccountRequest {
@@ -5270,6 +5288,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "renewAccountCredential",
+        method: "PUT",
+        path: "/v1/accounts/{account_id}/credential",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "listSenderAddresses",
         method: "GET",
         path: "/v1/accounts/{account_id}/sender-addresses",
@@ -6273,6 +6298,39 @@ pub fn disconnect_account_request(
 pub fn disconnect_account_decode(
     response: &Response<'_>,
 ) -> Result<AccountDisconnected, ClientError> {
+    decode(response)
+}
+
+/// Replace the refused password of a mailbox account that needs a new sign-in (step-up). `PUT /v1/accounts/{account_id}/credential` · scope `accounts:manage`.
+pub fn renew_account_credential_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &RenewAccountCredentialRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/accounts/{}/credential", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`renew_account_credential_request`].
+pub fn renew_account_credential_decode(
+    response: &Response<'_>,
+) -> Result<AccountCredentialStored, ClientError> {
     decode(response)
 }
 

@@ -15,6 +15,7 @@
 // P16.22 (ADR-0028): after a successful sync the envelopes (sender, subject, snippet, attachment metadata) of the
 // messages the store holds without one are filled (src/sync/envelopes.ts): headers first, then previews, the rows the
 // list says are on screen (`showing`) before the others (P20.08).
+// P20.13 (ADR-0033): while the mailbox is `auth_required` the lane asks for nothing; it goes on once the state changed.
 // P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
 // a 503 there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
 // that changed something. User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
@@ -25,6 +26,7 @@ import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
 import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type DraftApi, type DraftQueueCaller } from './drafts';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
+import type { MailboxAccount } from '../store/importance';
 import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
@@ -33,6 +35,7 @@ export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCal
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
+  call(method: 'listAccounts'): Promise<MailboxAccount[]>;
 };
 
 /** What the sync health view reads from a runtime (UX-13). */
@@ -137,6 +140,8 @@ export class MailRuntime {
   private fillAbort: AbortController | null = null;
   /** The backend throttled the fill, or could not reach the provider: not before then (ms). */
   private fillNotBefore = 0;
+  /** The mailbox waits for a new password: the backend cannot read it, so no envelope is asked for (P20.13). */
+  private signInNeeded = false;
   private visible: readonly string[] = [];
   private sendTimer: ReturnType<typeof setTimeout> | undefined;
   private timer: unknown = null;
@@ -300,13 +305,14 @@ export class MailRuntime {
       this.fillAgain = true;
       return;
     }
-    if (this.now().getTime() < this.fillNotBefore) return;
     const abort = new AbortController();
     this.fillAbort = abort;
     this.filling = (async () => {
       try {
         do {
           this.fillAgain = false;
+          await this.checkSignIn();
+          if (this.signInNeeded || this.now().getTime() < this.fillNotBefore) break;
           await filler.fill({ signal: abort.signal, onStored: () => this.opts.onChange?.(), visible: () => this.visible });
         } while (this.fillAgain && !abort.signal.aborted);
       } catch (e) {
@@ -318,6 +324,14 @@ export class MailRuntime {
         this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
       }
     })();
+  }
+
+  /** Reads whether the mailbox waits for a new password; once it does not any more, an earlier pause ends too. */
+  private async checkSignIn(): Promise<void> {
+    const accounts = await this.opts.store.call('listAccounts');
+    const needed = accounts.some((a) => a.accountId === this.opts.accountId && a.connectionState === 'auth_required');
+    if (this.signInNeeded && !needed) this.fillNotBefore = 0;
+    this.signInNeeded = needed;
   }
 
   private now(): Date {

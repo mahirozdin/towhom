@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.08
+> Last updated: 2026-12-24 — P20.13
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -484,6 +484,10 @@ P8.03, [`backend/crates/connection-manager`](../../backend/crates/connection-man
   ([connection leases](data-model.md#connection-leases)); an expired lease is taken over with a higher epoch and
   the old holder's renew, fence and cursor write are refused. The worker's heartbeat renews it during long calls
   ([sync worker wiring](sync.md#sync-worker-wiring-p814)).
+- **Refused credential (P20.13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):** `ImapAdapter` and
+  `JmapClient` remember a refused sign-in and never present that credential again; the owner drops the adapter. An SMTP
+  refusal is marked as the submission server's (`ErrorSource::Submission`) and is no refused mailbox sign-in. The worker
+  then stops the account ([connection state](sync.md#sync-worker-wiring-p814)).
 - **Limits:** every connection holds a `limits::Permit`. Per account: the preset bound (`account_cap`: IMAP
   connections; JMAP concurrent requests, else the session's `maxConcurrentRequests`, else 1). Per provider: the
   worker's configured bound (deployment configuration, no published value).

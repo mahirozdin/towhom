@@ -57,6 +57,10 @@ pub enum WorkerError {
     LeaseLost,
     /// The provider failed.
     Provider(domain::error::ProviderErrorKind),
+    /// The credential or the account row could not be read (vault, database, keys): nothing was tried at the provider.
+    Vault,
+    /// The credential is gone or its OAuth grant was withdrawn.
+    Revoked,
     /// The database failed or returned something unreadable.
     Database,
     /// Field keys could not be derived, or a sealed value did not open.
@@ -70,6 +74,8 @@ impl fmt::Display for WorkerError {
         match self {
             Self::LeaseLost => f.write_str("account lease lost"),
             Self::Provider(k) => write!(f, "provider error {}", k.as_str()),
+            Self::Vault => f.write_str("credential unavailable"),
+            Self::Revoked => f.write_str("credential revoked"),
             Self::Database => f.write_str("database error"),
             Self::Keys => f.write_str("field keys unavailable"),
             Self::Invalid => f.write_str("invalid argument"),
@@ -78,6 +84,31 @@ impl fmt::Display for WorkerError {
 }
 
 impl std::error::Error for WorkerError {}
+
+impl WorkerError {
+    /// The account cannot sign in until its credential is renewed (P20.13, ADR-0033): nothing may try again.
+    pub fn sign_in_refused(self) -> bool {
+        matches!(
+            self,
+            Self::Revoked | Self::Provider(domain::error::ProviderErrorKind::Unauthorized)
+        )
+    }
+
+    /// The provider, or the way to its credential, is down; it may heal by itself.
+    pub fn outage(self) -> bool {
+        !self.sign_in_refused() && matches!(self, Self::Provider(_) | Self::Vault)
+    }
+}
+
+impl From<provider_core::ProviderError> for WorkerError {
+    fn from(e: provider_core::ProviderError) -> Self {
+        match e.source() {
+            provider_core::ErrorSource::Vault if e.sign_in_refused() => Self::Revoked,
+            provider_core::ErrorSource::Vault => Self::Vault,
+            _ => Self::Provider(e.kind()),
+        }
+    }
+}
 
 impl From<sqlx::Error> for WorkerError {
     fn from(_: sqlx::Error) -> Self {
@@ -99,7 +130,7 @@ impl From<provider_sync::StoreError> for WorkerError {
 impl From<provider_sync::SyncError> for WorkerError {
     fn from(e: provider_sync::SyncError) -> Self {
         match e {
-            provider_sync::SyncError::Provider(p) => Self::Provider(p.kind()),
+            provider_sync::SyncError::Provider(p) => p.into(),
             provider_sync::SyncError::Store(s) => s.into(),
             provider_sync::SyncError::Contract => {
                 Self::Provider(domain::error::ProviderErrorKind::Permanent)
@@ -111,7 +142,7 @@ impl From<provider_sync::SyncError> for WorkerError {
 impl From<provider_sync::send::SendError> for WorkerError {
     fn from(e: provider_sync::send::SendError) -> Self {
         match e {
-            provider_sync::send::SendError::Provider(p) => Self::Provider(p.kind()),
+            provider_sync::send::SendError::Provider(p) => p.into(),
             provider_sync::send::SendError::Fenced => Self::LeaseLost,
             _ => Self::Database,
         }

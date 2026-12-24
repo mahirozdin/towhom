@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P20.06
+> Last updated: 2026-12-24 — P20.13
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -67,7 +67,8 @@ the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a p
 or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
 outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
 found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
-state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
+state (mail that arrives before the first sync ended reads as arriving, not as signing in; a refused password is
+replaced here, P20.13) and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
 the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
 (entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
@@ -171,7 +172,8 @@ handshake, not remembered) and a verified different server offers "Switch and si
 each server keeps its own local data, ADR-0002). **Mailboxes:** every local mailbox with its connection state;
 Disconnect is confirmed first, then `DELETE /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key) and,
 once the backend no longer holds the mailbox (also `not_found` on a repeat), its copy on this device is purged;
-step-up, missing permission and other errors keep it and say why. **Offline mail:** the per-mailbox scope list
+step-up, missing permission and other errors keep it and say why. A mailbox whose provider refused the sign-in offers
+**Reconnect** (P20.13, below). **Offline mail:** the per-mailbox scope list
 (`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
 only with the member's `notification_previews` opt-in (default off), read and written only through a
 `NotificationPreviewSource` (production: `createNotificationPreviewSource` over `/v1/me/notification-previews`,
@@ -343,6 +345,15 @@ searchable by words of the name or address; a contact shows their messages newes
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
 store; the attachment bytes come with the backend stream (P8.15); a refused stream makes preview and save say the file is
 not available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+
+**Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
+`features/mailboxes/ReconnectMailbox.tsx`, under the mailbox in the mail tree, in Settings → Mailboxes and in onboarding
+step 4, while the state is `auth_required`: one password field with the preset's app-password help (a Microsoft mailbox
+gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
+submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that
+password too, the form is back. Without a recent sign-in the backend answers `step_up_required`: **Sign in again** saves the
+open composers and starts the normal sign-in without ending the session, so local work stays, and returns to the form.
+`degraded` says that ToWhom keeps trying. Locked by `apps/client/tests/app-connection-state.test.tsx`.
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
 ([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets

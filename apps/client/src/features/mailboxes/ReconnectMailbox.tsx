@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Reconnect" beside the state of a mailbox in `auth_required` (P20.13, ADR-0033): one password field with the
+// preset's app-password help, or the provider's page for an OAuth mailbox. The field is emptied before the request
+// leaves. The mailbox then is connecting, so the form goes; when the provider refuses that password too, the form is
+// back. Without a recent sign-in the backend asks for one: "Sign in again" ends no session, so nothing local is lost.
+import { type FormEvent, useContext, useId, useState } from 'react';
+import type { ConnectionState } from '../../generated/api';
+import { useT } from '../../i18n/I18nProvider';
+import type { MessageKey } from '../../i18n';
+import { normalizeAppPassword } from '../onboarding/gmailFlow';
+import { type PresetKey, presetOption } from '../onboarding/presets';
+import { ReconnectContext, type ReconnectProblem, reconnectProblem } from './reconnect';
+
+export interface ReconnectMailboxProps {
+  accountId: string;
+  providerPreset: string;
+  state: ConnectionState;
+  /** The new password was stored. */
+  onRenewed?(): void;
+}
+
+export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }: ReconnectMailboxProps) {
+  const t = useT();
+  const id = useId();
+  const reconnector = useContext(ReconnectContext);
+  const [open, setOpen] = useState(() => reconnector?.returning(accountId) ?? false);
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [invalid, setInvalid] = useState<MessageKey | null>(null);
+  const [problem, setProblem] = useState<ReconnectProblem | 'not_opened' | null>(null);
+  // The provider took a password: a refusal some other day starts with the notice again.
+  if (state === 'connected' && open) setOpen(false);
+  if (!reconnector || state !== 'auth_required') return null;
+
+  const preset = presetOption(providerPreset as PresetKey);
+  const oauth = preset.method === 'oauth2';
+  const fail = (e: unknown) => setProblem(reconnectProblem(e));
+  const start = () => {
+    setInvalid(null);
+    setProblem(null);
+    setBusy(true);
+  };
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault();
+    let password = preset.method === 'app_password' ? secret.replace(/\s+/g, '') : secret.trim();
+    if (!password) return setInvalid('onboarding.password.error.secret');
+    if (preset.guide === 'gmail') {
+      const r = normalizeAppPassword(password);
+      if (!r.ok) return setInvalid(`onboarding.gmail.error.${r.error}`);
+      password = r.value;
+    }
+    setSecret('');
+    start();
+    reconnector.renew(accountId, preset.method, password).then(() => {
+      reconnector.forgetReturn();
+      onRenewed?.();
+    }, fail).finally(() => setBusy(false));
+  };
+  const authorize = () => {
+    start();
+    reconnector.authorize(accountId).then((opened) => setProblem(opened ? null : 'not_opened'), fail).finally(() => setBusy(false));
+  };
+
+  if (!open) {
+    return (
+      <div className="mailbox-reconnect" data-reconnect="offer">
+        <button type="button" data-action="mailbox-reconnect" onClick={() => setOpen(true)}>{t('mail.reconnect.action')}</button>
+      </div>
+    );
+  }
+  return (
+    <div className="mailbox-reconnect" data-reconnect="open" role="group" aria-label={t('mail.reconnect.action')}>
+      <p>{t(oauth ? 'mail.reconnect.introOauth' : 'mail.reconnect.intro')}</p>
+      {oauth ? (
+        <button type="button" disabled={busy} onClick={authorize}>{t('onboarding.microsoft.signIn')}</button>
+      ) : (
+        <form onSubmit={submit}>
+          {preset.method === 'app_password' ? (
+            <p>{t(preset.guide === 'gmail' ? 'onboarding.gmail.createPassword.body' : `onboarding.password.${preset.key as 'icloud'}.steps`)}</p>
+          ) : null}
+          {preset.passwordPage ? (
+            <p><a href={preset.passwordPage} target="_blank" rel="noopener noreferrer">{t('onboarding.password.open')}</a></p>
+          ) : null}
+          <label htmlFor={`${id}-secret`}>{t(preset.method === 'app_password' ? 'onboarding.password.appLabel' : 'onboarding.password.label')}</label>
+          <input id={`${id}-secret`} type="password" autoComplete="off" spellCheck={false} value={secret}
+            aria-invalid={invalid !== null} onChange={(e) => setSecret(e.target.value)} />
+          <button type="submit" disabled={busy}>{t(busy ? 'mail.reconnect.saving' : 'mail.reconnect.submit')}</button>
+        </form>
+      )}
+      {invalid ? <p role="alert">{t(invalid)}</p> : null}
+      {problem ? (
+        <p role="alert">
+          {t(problem === 'not_opened' ? 'onboarding.connect.problem.not_opened' : `mail.reconnect.problem.${problem}`)}
+        </p>
+      ) : null}
+      {problem === 'step_up' ? (
+        <button type="button" data-action="sign-in-again" onClick={() => reconnector.signInAgain(accountId)}>{t('mail.reconnect.signInAgain')}</button>
+      ) : null}
+      <button type="button" onClick={() => {
+        setSecret('');
+        setInvalid(null);
+        setProblem(null);
+        setOpen(false);
+        reconnector.forgetReturn();
+      }}>{t('mail.reconnect.cancel')}</button>
+    </div>
+  );
+}

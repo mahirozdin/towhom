@@ -19,6 +19,7 @@
 //!   relay port, an `https` session URL, IMAP + submission for IMAP, JMAP only for JMAP). They are stored
 //!   field-encrypted with the account (`servers_enc`) for the worker's connector and are part of the compared
 //!   payload. A Stalwart / Thundermail account without servers uses the address domain's JMAP well-known URL.
+//!   Until then the account is `auth_required`, which no worker claims; with the credential it becomes `pending`.
 //! * **OAuth start** — an `oauth2` account starts `auth_required` with no credential and `next =
 //!   oauth_authorization`; the authorization flow itself is P8.05.
 //! * **Identity** — the login address is stored only field-encrypted (`email_enc`) with a tenant-scoped keyed hash
@@ -27,6 +28,12 @@
 //! * **Idempotency** — the key (per membership) and the SHA-256 digest of the payload without the secret are kept
 //!   in `operation_dedupe` of the new account: the same key + payload replays the first result without storing the
 //!   credential again; another payload is `409`.
+//!
+//! `PUT /v1/accounts/{id}/credential` ([`Service::renew_credential`], P20.13, ADR-0033) replaces a refused password in the
+//! same account. The gate is that of the disconnect. Only an `auth_required` account that does not sign in with OAuth
+//! qualifies (`409`), with a method its preset offers (`400`). The vault row is replaced first; only then do the state
+//! (`auth_required` → `pending`, announced by [`set_connection_state`]), the idempotency record (without the secret) and the
+//! audit event commit together, so a failing vault changes nothing.
 //!
 //! `DELETE /v1/accounts/{id}` ([`Service::disconnect_account`]) is high-risk: a live `manage` grant (a read-only
 //! grantee `403`, anyone else `404`), then a **recent authentication** (step-up, `401 step_up_required`; the refusal
@@ -50,6 +57,7 @@ use provider_presets::{AuthPolicy, PresetId, Protocol};
 pub use provider_presets::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
 use sha2::{Digest, Sha256};
 use storage::audit::{self, AuditEvent, AuditOutcome};
+use storage::changes::{self, NewChange, SafePayload};
 use storage::field::{FieldContext, FieldKeyring, HashPurpose, normalize};
 /// Credential bytes held in a zeroizing buffer, never printed (re-exported for the façades, which have no storage
 /// dependency of their own).
@@ -72,6 +80,66 @@ pub const MAX_SECRET_LEN: usize = 4096;
 pub const DEFAULT_STEP_UP_MAX_AGE_S: i64 = 300;
 /// Prefix of the idempotency record of a connect (kept apart from action keys on the same account).
 const DEDUPE_PREFIX: &str = "account.connect";
+/// Prefix of the idempotency record of a credential renewal (P20.13).
+const RENEW_PREFIX: &str = "account.credential";
+
+/// Change kind of a changed account (its connection state); the payload is the code alone.
+pub const ACCOUNT_UPDATED: &str = "account.updated";
+
+/// Moves `account` from one of the states `from` to `to` in the caller's tenant transaction and announces it (P20.13,
+/// ADR-0033): one `account.updated` change and one `account.sync_state_changed` webhook event, both with the code only.
+/// `false`, and nothing written, when the account is in another state, already in `to`, disabled or gone. Every change of
+/// `connection_state` after the connect goes through here.
+pub async fn set_connection_state(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    from: &[&str],
+    to: &'static str,
+) -> Result<bool, ServiceError> {
+    let from: Vec<String> = from.iter().map(|s| (*s).to_owned()).collect();
+    let moved: Option<(i64, String)> = sqlx::query_as(
+        "UPDATE mailbox_accounts SET connection_state = $3
+          WHERE id = $1::uuid AND organization_id = $2::uuid AND connection_state = ANY ($4)
+            AND connection_state <> $3 AND disabled_at IS NULL
+      RETURNING revision, uuidv7()::text",
+    )
+    .bind(account.to_string())
+    .bind(organization.to_string())
+    .bind(to)
+    .bind(&from)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((revision, event)) = moved else {
+        return Ok(false);
+    };
+    changes::append(
+        conn,
+        &NewChange {
+            organization,
+            account,
+            event_id: event
+                .parse()
+                .map_err(|_| ServiceError::Internal("unreadable_id"))?,
+            kind: ACCOUNT_UPDATED,
+            entity_id: account.uuid(),
+            entity_revision: revision,
+            payload: SafePayload::new().with("connection_state", to),
+        },
+    )
+    .await
+    .map_err(|_| ServiceError::Internal("change_feed"))?;
+    crate::webhooks::emit_data(
+        conn,
+        organization,
+        Some(account),
+        None,
+        "account.sync_state_changed",
+        &storage::webhook_outbox::WebhookData::new().code("state", to),
+    )
+    .await?;
+    Ok(true)
+}
 
 /// A future of the vault adapter.
 pub type VaultFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, VaultError>> + Send + 'a>>;
@@ -195,6 +263,15 @@ impl CredentialMethod {
             Self::OAuth2 => "oauth2",
         }
     }
+
+    /// How the vault files a credential sent with a request; `None` for OAuth, whose tokens come from the callback.
+    fn vault(self) -> Option<AuthMethod> {
+        match self {
+            Self::Password => Some(AuthMethod::Password),
+            Self::AppPassword => Some(AuthMethod::AppPassword),
+            Self::OAuth2 => None,
+        }
+    }
 }
 
 /// The field-encryption context of the stored servers (`mailbox_accounts.servers_enc`; the worker decrypts with
@@ -295,35 +372,14 @@ impl Plan {
             Some("delegated") => "delegated",
             Some(_) => return Err(bad("kind must be personal, shared or delegated")),
         };
-        let allowed = match row.auth {
-            AuthPolicy::Fixed(m) => {
-                if proto == Protocol::Jmap && m.api_token {
-                    return Err(bad(
-                        "this preset signs in to JMAP with an API token; connect it over IMAP",
-                    ));
-                }
-                match r.method {
-                    CredentialMethod::Password => m.password,
-                    CredentialMethod::AppPassword => m.app_password,
-                    CredentialMethod::OAuth2 => m.oauth2 && row.oauth.is_some(),
-                }
-            }
-            AuthPolicy::PerServer => !matches!(r.method, CredentialMethod::OAuth2),
-        };
-        if !allowed {
-            return Err(bad("auth_method is not offered by the preset"));
-        }
+        check_method(preset, proto, r.method)?;
         match (r.method, &r.secret) {
             (CredentialMethod::OAuth2, Some(_)) => {
                 return Err(bad("oauth2 takes no secret"));
             }
             (CredentialMethod::OAuth2, None) => {}
             (_, None) => return Err(bad("secret is required for this auth_method")),
-            (_, Some(s)) => {
-                if s.expose().is_empty() || s.expose().len() > MAX_SECRET_LEN {
-                    return Err(bad("secret must be 1-4096 bytes"));
-                }
-            }
+            (_, Some(s)) => check_secret(s)?,
         }
         let servers = match &r.servers {
             None if row.requires_servers() => {
@@ -385,12 +441,46 @@ impl Plan {
     }
 
     fn vault_method(&self) -> Option<AuthMethod> {
-        match self.method {
-            CredentialMethod::Password => Some(AuthMethod::Password),
-            CredentialMethod::AppPassword => Some(AuthMethod::AppPassword),
-            CredentialMethod::OAuth2 => None,
-        }
+        self.method.vault()
     }
+}
+
+const METHOD: &str = "auth_method is not offered by the preset";
+
+/// Whether `preset` signs in with `method` over `protocol`; `400` when it does not.
+fn check_method(
+    preset: PresetId,
+    protocol: Protocol,
+    method: CredentialMethod,
+) -> Result<(), ServiceError> {
+    let row = preset.preset();
+    let allowed = match row.auth {
+        AuthPolicy::Fixed(m) => {
+            if protocol == Protocol::Jmap && m.api_token {
+                return Err(ServiceError::BadRequest(
+                    "this preset signs in to JMAP with an API token; connect it over IMAP",
+                ));
+            }
+            match method {
+                CredentialMethod::Password => m.password,
+                CredentialMethod::AppPassword => m.app_password,
+                CredentialMethod::OAuth2 => m.oauth2 && row.oauth.is_some(),
+            }
+        }
+        AuthPolicy::PerServer => !matches!(method, CredentialMethod::OAuth2),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(ServiceError::BadRequest(METHOD))
+    }
+}
+
+fn check_secret(secret: &SecretBytes) -> Result<(), ServiceError> {
+    if secret.expose().is_empty() || secret.expose().len() > MAX_SECRET_LEN {
+        return Err(ServiceError::BadRequest("secret must be 1-4096 bytes"));
+    }
+    Ok(())
 }
 
 /// A plain login address: one `@`, non-empty local part and a dotted domain, no whitespace or control characters.
@@ -421,11 +511,57 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn dedupe_key(membership: MembershipId, key: &str) -> String {
+fn dedupe_key(prefix: &str, membership: MembershipId, key: &str) -> String {
     format!(
-        "{DEDUPE_PREFIX}:{membership}:{}",
+        "{prefix}:{membership}:{}",
         hex(&Sha256::digest(key.as_bytes()))
     )
+}
+
+/// Records that `key` (its record and payload digest) was applied to `account`.
+async fn insert_dedupe(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    (key, digest): (&str, &[u8; 32]),
+    result: &'static str,
+) -> Result<(), ServiceError> {
+    sqlx::query(
+        "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest,
+                                       state, result_code)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'applied', $6)",
+    )
+    .bind(new_id()?.to_string())
+    .bind(organization.to_string())
+    .bind(account.to_string())
+    .bind(key)
+    .bind(digest.to_vec())
+    .bind(result)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Audits `recorded` (action, outcome) of `user` on `account`.
+async fn record(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    user: UserId,
+    recorded: (&'static str, AuditOutcome),
+    account: MailboxAccountId,
+    request_id: Option<&str>,
+) -> Result<(), ServiceError> {
+    let mut event = AuditEvent::new(
+        organization,
+        crate::agents::audit_actor(user),
+        recorded.0,
+        recorded.1,
+        now_ms(),
+    );
+    event.target = Some(("mailbox_account", account.uuid()));
+    event.request_id = request_id;
+    audit::record(conn, &event).await.map_err(audit_err)?;
+    Ok(())
 }
 
 fn audit_err(_: audit::AuditError) -> ServiceError {
@@ -509,7 +645,7 @@ impl Service {
         let organization = auth.context.organization;
         let membership = auth.context.membership;
         let keys = config.keyring(organization)?;
-        let dedupe = dedupe_key(membership, key);
+        let dedupe = dedupe_key(DEDUPE_PREFIX, membership, key);
         let digest = plan.digest();
 
         // One connect per (membership, key) at a time: a concurrent duplicate waits and then replays.
@@ -561,10 +697,10 @@ impl Service {
             .map(|text| keys.encrypt(&FieldContext::new(SERVERS_FIELD, id), text.as_bytes()))
             .transpose()
             .map_err(|_| ServiceError::Internal("field_encrypt"))?;
-        let state = match plan.method {
-            CredentialMethod::OAuth2 => "auth_required",
-            _ => "pending",
-        };
+        // P20.13: nothing may sign in before the vault holds the credential. A worker that claimed the account in between
+        // would find none and stop it; the account becomes `pending` below.
+        let mut state = "auth_required";
+        let mut revision = 1;
         sqlx::query(
             "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol,
                                            external_identity_hash, identity_key_version, email_enc,
@@ -598,17 +734,13 @@ impl Service {
         .bind(membership.to_string())
         .execute(&mut *auth.tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest,
-                                           state, result_code)
-             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'applied', 'account_connected')",
+        insert_dedupe(
+            &mut auth.tx,
+            organization,
+            account,
+            (&dedupe, &digest),
+            "account_connected",
         )
-        .bind(new_id()?.to_string())
-        .bind(organization.to_string())
-        .bind(id.to_string())
-        .bind(&dedupe)
-        .bind(digest.to_vec())
-        .execute(&mut *auth.tx)
         .await?;
         let mut event = AuditEvent::new(
             organization,
@@ -649,6 +781,15 @@ impl Service {
             let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
             event.outcome = AuditOutcome::Succeeded;
             event.at_ms = now_ms();
+            state = "pending";
+            revision = sqlx::query_scalar(
+                "UPDATE mailbox_accounts SET connection_state = $2 WHERE id = $1::uuid RETURNING revision",
+            )
+            .bind(id.to_string())
+            .bind(state)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
             audit::record(&mut tx, &event).await.map_err(audit_err)?;
             tx.commit().await?;
         }
@@ -659,21 +800,124 @@ impl Service {
                 protocol: plan.protocol.to_owned(),
                 provider_preset: plan.preset.key().to_owned(),
                 connection_state: state.to_owned(),
-                revision: 1,
+                revision,
             },
             next: plan.next(),
         })
     }
 
-    /// `DELETE /v1/accounts/{account_id}`: step-up, then the §9.2 disconnect cascade.
-    pub async fn disconnect_account(
+    /// `PUT /v1/accounts/{account_id}/credential` (P20.13, ADR-0033): replaces the refused password of an `auth_required`
+    /// account and hands the account back to the connection manager (`pending`). See the module docs.
+    pub async fn renew_credential(
         &self,
         caller: &Caller,
         key: &str,
         account: MailboxAccountId,
+        method: CredentialMethod,
+        secret: &SecretBytes,
         request_id: Option<&str>,
-    ) -> Result<Disconnected, ServiceError> {
+    ) -> Result<(), ServiceError> {
+        const ACTION: &str = "mailbox.credential";
         crate::actions::validate_key(key)?;
+        let mut auth = self
+            .begin_high_risk(caller, account, ACTION, request_id)
+            .await?;
+        check_secret(secret)?;
+        let config = self.accounts_config()?;
+        let organization = auth.context.organization;
+        let dedupe = dedupe_key(RENEW_PREFIX, auth.context.membership, key);
+        // Without the secret: a repeat of the key replays, whatever password it carries.
+        let digest: [u8; 32] = Sha256::new()
+            .chain_update(account.uuid().as_bytes())
+            .chain_update(method.as_str())
+            .finalize()
+            .into();
+
+        // One renewal of the account at a time, up to the commit. Not `FOR UPDATE`: the vault row's foreign key takes a
+        // key-share lock on this row from the vault's own connection.
+        let (preset, protocol, state): (String, String, String) = sqlx::query_as(
+            "SELECT provider_preset, protocol, connection_state FROM mailbox_accounts
+              WHERE id = $1::uuid FOR NO KEY UPDATE",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?
+        .ok_or(ServiceError::NotFound)?;
+        if replayed(&mut auth, &dedupe, &digest).await?.is_some() {
+            return Ok(());
+        }
+        let preset = PresetId::from_key(&preset).ok_or(ServiceError::Internal("unknown_preset"))?;
+        if preset.preset().oauth.is_some() {
+            return Err(ServiceError::SignsInWithOAuth);
+        }
+        if state != "auth_required" {
+            return Err(ServiceError::CredentialNotRefused);
+        }
+        let protocol = match protocol.as_str() {
+            "jmap" => Protocol::Jmap,
+            _ => Protocol::Imap,
+        };
+        check_method(preset, protocol, method)?;
+        let vault_method = method.vault().ok_or(ServiceError::BadRequest(METHOD))?;
+
+        if config
+            .vault
+            .store(organization, account, vault_method, secret)
+            .await
+            .is_err()
+        {
+            auth.tx.rollback().await?;
+            let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
+            record(
+                &mut tx,
+                organization,
+                caller.user,
+                (ACTION, AuditOutcome::Failed),
+                account,
+                request_id,
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(ServiceError::Internal("vault"));
+        }
+        set_connection_state(
+            &mut auth.tx,
+            organization,
+            account,
+            &["auth_required"],
+            "pending",
+        )
+        .await?;
+        insert_dedupe(
+            &mut auth.tx,
+            organization,
+            account,
+            (&dedupe, &digest),
+            "credential_stored",
+        )
+        .await?;
+        record(
+            &mut auth.tx,
+            organization,
+            caller.user,
+            (ACTION, AuditOutcome::Succeeded),
+            account,
+            request_id,
+        )
+        .await?;
+        auth.tx.commit().await?;
+        Ok(())
+    }
+
+    /// The gate of a high-risk change of `account`: a live `manage` grant (a read-only grantee `403`, anyone else `404`),
+    /// then a recent authentication (`401 step_up_required`, audited as a denied `action`), then the quota.
+    async fn begin_high_risk(
+        &self,
+        caller: &Caller,
+        account: MailboxAccountId,
+        action: &'static str,
+        request_id: Option<&str>,
+    ) -> Result<Authorized, ServiceError> {
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
         let membership = auth.context.membership;
         if !has_grant(&mut auth.tx, account, membership, MODIFY_SCOPES).await? {
@@ -686,27 +930,41 @@ impl Service {
             );
         }
         let config = self.accounts_config()?;
-        let organization = auth.context.organization;
         let fresh = caller
             .authenticated_at_s
             .is_some_and(|at| now_ms() / 1000 - at <= config.step_up_max_age_s);
         if !fresh {
-            let mut event = AuditEvent::new(
+            let organization = auth.context.organization;
+            record(
+                &mut auth.tx,
                 organization,
-                crate::agents::audit_actor(caller.user),
-                "mailbox.disconnect",
-                AuditOutcome::Denied,
-                now_ms(),
-            );
-            event.target = Some(("mailbox_account", account.uuid()));
-            event.request_id = request_id;
-            audit::record(&mut auth.tx, &event)
-                .await
-                .map_err(audit_err)?;
+                caller.user,
+                (action, AuditOutcome::Denied),
+                account,
+                request_id,
+            )
+            .await?;
             auth.tx.commit().await?;
             return Err(ServiceError::StepUpRequired);
         }
         self.charge(&auth, Some(account))?;
+        Ok(auth)
+    }
+
+    /// `DELETE /v1/accounts/{account_id}`: step-up, then the §9.2 disconnect cascade.
+    pub async fn disconnect_account(
+        &self,
+        caller: &Caller,
+        key: &str,
+        account: MailboxAccountId,
+        request_id: Option<&str>,
+    ) -> Result<Disconnected, ServiceError> {
+        crate::actions::validate_key(key)?;
+        let auth = self
+            .begin_high_risk(caller, account, "mailbox.disconnect", request_id)
+            .await?;
+        let config = self.accounts_config()?;
+        let organization = auth.context.organization;
         // Close the authorization transaction before the cascade: the vault runs on its own connection.
         auth.tx.rollback().await?;
 
@@ -797,16 +1055,7 @@ impl Service {
             .bind(&a)
             .execute(&mut *tx)
             .await?;
-        let mut event = AuditEvent::new(
-            organization,
-            crate::agents::audit_actor(user),
-            recorded.0,
-            recorded.1,
-            now_ms(),
-        );
-        event.target = Some(("mailbox_account", account.uuid()));
-        event.request_id = request_id;
-        audit::record(&mut tx, &event).await.map_err(audit_err)?;
+        record(&mut tx, organization, user, recorded, account, request_id).await?;
         tx.commit().await?;
         Ok(Some(Disconnected {
             account,

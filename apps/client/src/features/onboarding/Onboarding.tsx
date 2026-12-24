@@ -4,7 +4,7 @@
 //   3. connect a mailbox (ConnectMailbox.tsx);
 //   4. first usable inbox: the inbox opens at once — the newest page never waits for history; the server's history
 //      coverage is shown while it grows; the offline scope and notifications are asked here, in context, and both can
-//      be skipped;
+//      be skipped; a refused password is replaced here too (P20.13);
 //   5. Important and All Inbox, the first category explanation, VIP senders, and that mail awaiting classification is
 //      always shown as such, never hidden;
 //   6. optional AI: BYOK (Settings) or the plan's AI trial, with the data-transfer consent as an explicit choice.
@@ -14,7 +14,8 @@ import type { Backfill, ConnectionState } from '../../generated/api';
 import { useT } from '../../i18n/I18nProvider';
 import { OFFLINE_SCOPES, type OfflineScope } from '../../store/offlineScope';
 import { type ConnectMailboxProps, type ConnectedMailbox, ConnectMailbox } from './ConnectMailbox';
-import { aiTrialDays, chooseHistory, connectionState, coveragePercent } from './mailboxConnect';
+import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
+import { aiTrialDays, chooseHistory, coveragePercent, firstInboxState } from './mailboxConnect';
 
 export const ONBOARDING_STEPS = 6;
 
@@ -35,7 +36,8 @@ export interface FirstInboxProps {
 
 export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notificationsAvailable, enableNotifications, pollMs = 3000, onContinue }: FirstInboxProps) {
   const t = useT();
-  const [state, setState] = useState<ConnectionState | null>(null);
+  const [state, setState] = useState<ConnectionState | 'arriving' | null>(null);
+  const [renewals, setRenewals] = useState(0);
   const [backfill, setBackfill] = useState<Backfill | null>(null);
   const [scope, setScope] = useState<OfflineScope>(defaultScope);
   const [scopeSaved, setScopeSaved] = useState<'idle' | 'saved' | 'failed'>('idle');
@@ -44,7 +46,7 @@ export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notific
   useEffect(() => {
     const ctrl = new AbortController();
     const load = () => {
-      connectionState(api, mailbox.accountId, ctrl.signal).then((s) => !ctrl.signal.aborted && setState(s), () => {});
+      firstInboxState(api, mailbox.accountId, ctrl.signal).then((s) => !ctrl.signal.aborted && setState(s), () => {});
       api.getBackfill({ accountId: mailbox.accountId, signal: ctrl.signal }).then((b) => !ctrl.signal.aborted && setBackfill(b), () => {});
     };
     load();
@@ -53,7 +55,7 @@ export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notific
       ctrl.abort();
       clearInterval(timer);
     };
-  }, [api, mailbox.accountId, pollMs]);
+  }, [api, mailbox.accountId, pollMs, renewals]); // a renewal drops an answer still on its way
 
   const pct = backfill ? coveragePercent(backfill) : null;
   return (
@@ -71,6 +73,11 @@ export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notific
           <p data-coverage="none">{t('onboarding.first.coverageNone')}</p>
         )}
       </div>
+      <ReconnectMailbox accountId={mailbox.accountId} providerPreset={mailbox.preset}
+        state={state === null || state === 'arriving' ? 'pending' : state} onRenewed={() => {
+          setState('pending');
+          setRenewals((n) => n + 1);
+        }} />
 
       <fieldset className="onboarding-scope">
         <legend>{t('onboarding.first.scopeTitle')}</legend>

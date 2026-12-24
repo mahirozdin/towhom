@@ -85,7 +85,7 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
         );
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         ImapAdapter::wait_for_change(self, max).await
     }
 
@@ -120,7 +120,7 @@ impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
         );
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         JmapAdapter::wait_for_change(self, max).await
     }
 
@@ -298,7 +298,7 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapt
         }
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         delegate!(self, a => MailboxAdapter::wait_for_change(a.as_ref(), max))
     }
 }

@@ -686,6 +686,27 @@ async fn mailbox_oauth_connect_and_reconnect_end_to_end() {
     .await;
     assert_eq!((r.status, r.error_code().as_str()), (409, "conflict"));
 
+    // P20.13d (ADR-0033): the mail server refuses the usable grant, so the account needs a new sign-in: a reconnect.
+    f.exec(&format!(
+        "UPDATE mailbox_accounts SET connection_state = 'auth_required' WHERE id = '{account}'"
+    ))
+    .await;
+    let (_, purpose) = start(&app, &account).await;
+    assert_eq!(purpose, "reconnect");
+    for state in ["connected", "degraded"] {
+        f.exec(&format!(
+            "UPDATE mailbox_accounts SET connection_state = '{state}' WHERE id = '{account}'"
+        ))
+        .await;
+        let r = send(
+            &app,
+            authorize_req(&account, CLIENT_REDIRECT, None),
+            Some(&me),
+        )
+        .await;
+        assert_eq!((r.status, r.error_code().as_str()), (409, "conflict"));
+    }
+
     // ── reconnect after the grant died (refresh_status = revoked) ──
     f.exec(&format!(
         "UPDATE provider_secrets SET refresh_status = 'revoked' WHERE mailbox_account_id = '{account}';
@@ -718,6 +739,15 @@ async fn mailbox_oauth_connect_and_reconnect_end_to_end() {
     );
     assert_eq!(audits(&f, "succeeded", &account).await, 2);
     assert_eq!(state_events(&f, &account).await.len(), 2);
+    // P20.13: the user's clients hear of both moves to pending too.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM change_log WHERE kind = 'account.updated' AND entity_id = '{account}'
+                AND safe_payload = '{{\"connection_state\": \"pending\"}}'"
+        ))
+        .await,
+        2
+    );
 
     // ── an instance without mailbox OAuth configured: 503, nothing started ──
     let bare = router(f.service.clone(), InstanceConfig::default());

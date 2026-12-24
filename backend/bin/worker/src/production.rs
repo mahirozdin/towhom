@@ -30,7 +30,7 @@ use connection_manager::oauth::{
 };
 use domain::id::{MailboxAccountId, OrganizationId};
 use egress::{EgressGuard, Resolve};
-use provider_core::{AccountRef, ProviderError, ProviderErrorKind};
+use provider_core::{AccountRef, ErrorSource, ProviderError, ProviderErrorKind};
 use provider_imap::{
     AdapterConfig, Credentials, ImapAdapter, ImapServer, Login, LoginSource, OAuthBearer,
     SmtpServer,
@@ -249,13 +249,18 @@ impl ServerDirectory for PresetServers {
     }
 }
 
+/// A failure of ToWhom's own store (vault, account row, keys): it says nothing about the provider (P20.13).
+fn own_failure(kind: ProviderErrorKind) -> ConnectError {
+    ConnectError::Unavailable(ProviderError::new(kind).from_source(ErrorSource::Vault))
+}
+
 /// Why a credential could not be produced.
 fn credential_error(e: &CredentialError) -> ConnectError {
     match e {
         CredentialError::Vault(VaultError::NotFound | VaultError::UnknownAccount) => {
             ConnectError::Revoked
         }
-        _ => ConnectError::Unavailable(ProviderError::new(ProviderErrorKind::Transient)),
+        _ => own_failure(ProviderErrorKind::Transient),
     }
 }
 
@@ -307,9 +312,8 @@ impl<K: KeyEncryptionKey + Clone + 'static, O: OAuthTokens> ProductionLogin<K, O
             .map_err(|e| credential_error(&e))?;
         match credential.method {
             AuthMethod::Password | AuthMethod::AppPassword => {
-                let text = std::str::from_utf8(credential.secret.expose()).map_err(|_| {
-                    ConnectError::Unavailable(ProviderError::new(ProviderErrorKind::Permanent))
-                })?;
+                let text = std::str::from_utf8(credential.secret.expose())
+                    .map_err(|_| own_failure(ProviderErrorKind::Permanent))?;
                 Ok(Secret::Password(zeroize::Zeroizing::new(text.to_owned())))
             }
             AuthMethod::OAuth2 => self
@@ -333,8 +337,7 @@ impl<K: KeyEncryptionKey + Clone + 'static, O: OAuthTokens> LoginSource for Prod
                 self.address.clone(),
                 t.as_str(),
             ))),
-            Err(ConnectError::Revoked) => Err(ProviderError::new(ProviderErrorKind::Unauthorized)),
-            Err(ConnectError::Unavailable(e)) => Err(e),
+            Err(e) => Err(e.into()),
         }
     }
 }
@@ -470,7 +473,7 @@ where
 
     /// The account's preset, protocol, login address and stored servers (validated for the protocol).
     async fn account_record(&self, account: &AccountRef) -> Result<AccountRecord, ConnectError> {
-        let unavailable = |k| ConnectError::Unavailable(ProviderError::new(k));
+        let unavailable = own_failure;
         let mut tx = tenant_tx(&self.pool, account.organization())
             .await
             .map_err(|_| unavailable(ProviderErrorKind::Transient))?;
@@ -671,8 +674,18 @@ mod tests {
         );
         assert!(matches!(
             credential_error(&CredentialError::Timeout),
-            ConnectError::Unavailable(e) if e.kind() == ProviderErrorKind::Transient
+            ConnectError::Unavailable(e)
+                if e.kind() == ProviderErrorKind::Transient && e.source() == ErrorSource::Vault
         ));
+        // P20.13: the token endpoint is the provider's; the vault is not. A withdrawn grant is no refused password.
+        assert!(matches!(
+            access_error(&AccessError::Transient),
+            ConnectError::Unavailable(e) if e.source() == ErrorSource::Mailbox
+        ));
+        assert_eq!(
+            crate::WorkerError::from(ProviderError::from(ConnectError::Revoked)),
+            crate::WorkerError::Revoked
+        );
         assert!(matches!(
             access_error(&AccessError::ClientRejected),
             ConnectError::Unavailable(e) if e.kind() == ProviderErrorKind::Permanent

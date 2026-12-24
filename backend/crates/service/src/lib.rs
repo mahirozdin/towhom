@@ -124,6 +124,10 @@ pub enum ServiceError {
     SessionRevoked,
     /// The mailbox address is already connected for this protocol in the organization (409).
     AlreadyConnected,
+    /// The account signs in with OAuth: its credential is renewed by an authorization (409 `conflict`, P20.13).
+    SignsInWithOAuth,
+    /// The account's credential was not refused; only a refused one can be replaced (409 `conflict`, P20.13).
+    CredentialNotRefused,
     /// A backend dependency this call needs is not configured or not reachable (503).
     Unavailable,
     /// The message or attachment is over the stream size limit (413).
@@ -176,7 +180,9 @@ impl ServiceError {
             Self::Internal(_) => ApiErrorCode::Internal,
             Self::StepUpRequired => ApiErrorCode::StepUpRequired,
             Self::SessionRevoked => ApiErrorCode::SessionRevoked,
-            Self::AlreadyConnected => ApiErrorCode::Conflict,
+            Self::AlreadyConnected | Self::SignsInWithOAuth | Self::CredentialNotRefused => {
+                ApiErrorCode::Conflict
+            }
             Self::Unavailable => ApiErrorCode::ProviderUnavailable,
             Self::TooLarge => ApiErrorCode::TooLarge,
             Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
@@ -215,6 +221,12 @@ impl ServiceError {
             Self::StepUpRequired => "Recent authentication required; re-authenticate and retry",
             Self::SessionRevoked => "This session was signed out",
             Self::AlreadyConnected => "This mailbox is already connected",
+            Self::SignsInWithOAuth => {
+                "This account signs in with OAuth; use POST /v1/accounts/{account_id}/oauth/authorize"
+            }
+            Self::CredentialNotRefused => {
+                "The account does not need a new sign-in; only a refused credential can be replaced"
+            }
             Self::Unavailable => "Service unavailable; try again later",
             Self::TooLarge => "The message or attachment is too large to stream",
             Self::DraftConflict => {

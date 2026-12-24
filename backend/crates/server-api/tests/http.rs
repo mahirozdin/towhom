@@ -601,6 +601,17 @@ fn request_for(
             None,
             org,
         ),
+        // P20.13: the account is connected, so its owner gets 409 (tests/account_credential.rs renews one).
+        "renewAccountCredential" => wire::renew_account_credential_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::RenewAccountCredentialRequest {
+                auth_method: wire::CredentialMethod::AppPassword,
+                secret: APP_SECRET.to_owned(),
+            },
+        ),
         // P8.13: this fixture has no mail OAuth provider (tests/mailbox_oauth.rs has one): the owner gets 503.
         "authorizeAccountOAuth" => wire::authorize_account_o_auth_request(
             account,
@@ -1529,6 +1540,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable")
             );
+        } else if spec.id == "renewAccountCredential" {
+            // Authorized, then refused: the account's credential was not refused.
+            assert_eq!((r.status, r.error_code().as_str()), (409, "conflict"));
         } else if spec.id == "requestApproval" {
             // Authorized and granted, then refused: approvals are requested by agents (a human sends directly).
             assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));

@@ -466,10 +466,10 @@ fn batch_is_split_per_mailbox_with_partial_success() {
         calls: Mutex::new(Vec::new()),
     };
     let report = run(run_batch(&limited, &commands, 2));
-    let deferred = ItemOutcome::Deferred {
-        cause: ProviderErrorKind::RateLimited,
-        retry_after: Some(Duration::from_secs(30)),
-    };
+    let deferred = ItemOutcome::Deferred(
+        ProviderError::new(ProviderErrorKind::RateLimited)
+            .with_retry_after(Duration::from_secs(30)),
+    );
     assert_eq!(
         report.outcomes,
         vec![

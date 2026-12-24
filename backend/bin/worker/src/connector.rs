@@ -16,7 +16,9 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use provider_core::{AccountRef, Progress, ProviderAdapter, ProviderError};
+use provider_core::{
+    AccountRef, ErrorSource, Progress, ProviderAdapter, ProviderError, ProviderErrorKind,
+};
 use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 
 /// One account's provider connection, as the worker drives it.
@@ -38,8 +40,12 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     /// Waits at most `max` for a provider change notice (IDLE / EventSource). `true`: a notice came; `false`: the
     /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it. Never drop
     /// a running wait to do something else: an IMAP connection would be left inside its IDLE. Keep it and run the other
-    /// calls beside it (they use another connection).
-    fn wait_for_change(&self, max: Duration) -> impl Future<Output = bool> + Send;
+    /// calls beside it (they use another connection). `Err` only when the provider refused the mailbox sign-in
+    /// ([`ProviderError::sign_in_refused`]), at once (P20.13).
+    fn wait_for_change(
+        &self,
+        max: Duration,
+    ) -> impl Future<Output = Result<bool, ProviderError>> + Send;
 
     /// Ticks whenever the provider answered one of this adapter's commands (P20.07a): the sign of life of a call that
     /// takes minutes, such as the first listing of a large mailbox. An adapter that cannot count gives a counter that
@@ -75,6 +81,17 @@ impl fmt::Display for ConnectError {
 }
 
 impl std::error::Error for ConnectError {}
+
+impl From<ConnectError> for ProviderError {
+    fn from(e: ConnectError) -> Self {
+        match e {
+            ConnectError::Revoked => {
+                ProviderError::new(ProviderErrorKind::Unauthorized).from_source(ErrorSource::Vault)
+            }
+            ConnectError::Unavailable(p) => p,
+        }
+    }
+}
 
 /// Opens leased accounts at their provider.
 pub trait Connector: Send + Sync + 'static {

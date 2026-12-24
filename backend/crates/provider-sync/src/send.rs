@@ -197,6 +197,8 @@ pub struct SendChange {
     pub due_at: Option<Timestamp>,
     /// Counts one submission attempt.
     pub count_attempt: bool,
+    /// Takes the attempt the claim counted back: nothing was tried (P20.13).
+    pub refund_attempt: bool,
     /// New result code (`None` keeps the old one).
     pub result_code: Option<&'static str>,
 }
@@ -210,8 +212,14 @@ impl SendChange {
             due_by: None,
             due_at: None,
             count_attempt: false,
+            refund_attempt: false,
             result_code: None,
         }
+    }
+
+    /// The change of the attempt count.
+    pub(crate) fn attempts(&self) -> i32 {
+        i32::from(self.count_attempt) - i32::from(self.refund_attempt)
     }
 }
 
@@ -319,7 +327,8 @@ pub enum SendError {
     TooLate,
     /// The draft is not at the provider yet: a scheduled send waits until it is (`waiting_for_sync`).
     WaitingForSync,
-    /// The provider refused or failed (draft save).
+    /// The provider refused or failed (draft save), or refused the mailbox sign-in of a submission
+    /// ([`ProviderError::sign_in_refused`]).
     Provider(ProviderError),
     /// The store could not be reached.
     Unavailable,
@@ -621,6 +630,10 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
     /// Claims the send if it is due and submits it once. A scheduled send — at its time or on a retry — first
     /// checks its provider draft ([`Self::check_scheduled_draft`]). A send that is not due, already claimed or
     /// finished is returned unchanged (nothing is submitted).
+    ///
+    /// A refused mailbox sign-in is [`SendError::Provider`], not a result of the send: it keeps its due time, no attempt
+    /// is charged and it waits for a new credential (P20.13). A refusal by the submission server alone is a failed
+    /// attempt like any other.
     pub async fn submit_one(
         &self,
         account: &AccountRef,
@@ -657,6 +670,15 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         let result = self.adapter.submit(&draft, operation).await;
         let outcome = match result {
             Ok(_) => SendChange::new(&[SendState::Submitting], SendState::Accepted),
+            Err(e) if e.sign_in_refused() => {
+                let waiting = SendChange {
+                    refund_attempt: true,
+                    result_code: Some(e.kind().as_str()),
+                    ..SendChange::new(&[SendState::Submitting], SendState::RetryWait)
+                };
+                self.store.transition(account, operation, &waiting).await?;
+                return Err(SendError::Provider(e));
+            }
             Err(e) => self.failure(&claimed, e, now),
         };
         match self.store.transition(account, operation, &outcome).await? {
@@ -721,7 +743,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
 
     /// A due scheduled send (`scheduled`, or `retry_wait` after a postponement or a failure before anything was
     /// sent): fetch its provider copy transiently (headers only, never stored). Gone → the draft was changed
-    /// externally → paused. Any other fetch failure lets the submission run its normal course.
+    /// externally → paused. A refused mailbox sign-in is reported; any other fetch failure lets the submission run its
+    /// normal course.
     async fn check_scheduled_draft(
         &self,
         account: &AccountRef,
@@ -745,6 +768,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                         .ok_or(SendError::NotFound)?,
                 }))
             }
+            Err(e) if e.sign_in_refused() => Err(SendError::Provider(e)),
             _ => Ok(None),
         }
     }
@@ -822,8 +846,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
 }
 
 /// Whether a provider failure before anything was submitted may heal, so the send waits and retries
-/// (`retry_wait`, bounded attempts): a refusal at login (wait for re-authentication), a transient failure or a
-/// rate limit. Used for a submission that failed before `DATA` and for a failed pre-submission check.
+/// (`retry_wait`, bounded attempts): a refusal by the submission server's login, a transient failure or a rate
+/// limit. Used for a submission that failed before `DATA` and for a failed pre-submission check.
 pub fn retryable_before_submission(e: &ProviderError) -> bool {
     e.kind() == ProviderErrorKind::Unauthorized
         || matches!(
@@ -952,9 +976,7 @@ impl MemorySendStore {
         if let Some(d) = change.due_at {
             s.due_at = d;
         }
-        if change.count_attempt {
-            s.attempts += 1;
-        }
+        s.attempts = s.attempts.saturating_add_signed(change.attempts());
         if let Some(code) = change.result_code {
             s.result_code = Some(code.to_owned());
         }

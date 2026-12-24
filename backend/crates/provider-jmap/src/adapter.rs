@@ -316,8 +316,9 @@ impl<R: Resolve> JmapAdapter<R> {
     }
 
     /// Waits at most `max` for an EventSource `StateChange`. `false` on timeout, without EventSource (after
-    /// waiting `max`) and on a failure (the stream is dropped and opened again next time).
-    pub async fn wait_for_change(&self, max: Duration) -> bool {
+    /// waiting `max`) and on a failure (the stream is dropped and opened again next time). `Err` only for a refused
+    /// sign-in, at once: waiting does not heal it.
+    pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         let deadline = tokio::time::Instant::now() + max;
         let mut guard = self.events.lock().await;
         if guard.is_none() {
@@ -327,31 +328,33 @@ impl<R: Resolve> JmapAdapter<R> {
                 .await
             {
                 Ok(es) => *guard = Some(es),
+                Err(JmapError::Unauthorized) => return Err(JmapError::Unauthorized.into()),
                 Err(_) => {
                     drop(guard);
                     tokio::time::sleep_until(deadline).await;
-                    return false;
+                    return Ok(false);
                 }
             }
         }
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
-                return false;
+                return Ok(false);
             }
             let Some(es) = guard.as_mut() else {
-                return false;
+                return Ok(false);
             };
             match tokio::time::timeout(left, es.next(left)).await {
-                Ok(Ok(PushEvent::StateChange(_))) => return true,
+                Ok(Ok(PushEvent::StateChange(_))) => return Ok(true),
                 Ok(Ok(PushEvent::Ping)) => continue,
                 // The wait ran out with the stream still open.
-                Err(_) | Ok(Err(JmapError::Timeout)) => return false,
+                Err(_) | Ok(Err(JmapError::Timeout)) => return Ok(false),
+                Ok(Err(JmapError::Unauthorized)) => return Err(JmapError::Unauthorized.into()),
                 Ok(Err(_)) => {
                     *guard = None;
                     drop(guard);
                     tokio::time::sleep_until(deadline).await;
-                    return false;
+                    return Ok(false);
                 }
             }
         }

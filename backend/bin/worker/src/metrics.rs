@@ -70,6 +70,8 @@ fn error_code(e: WorkerError) -> String {
     match e {
         WorkerError::LeaseLost => "lease_lost".to_owned(),
         WorkerError::Provider(kind) => format!("provider_{}", kind.as_str()),
+        WorkerError::Vault => "vault".to_owned(),
+        WorkerError::Revoked => "revoked".to_owned(),
         WorkerError::Database => "database".to_owned(),
         WorkerError::Keys => "keys".to_owned(),
         WorkerError::Invalid => "invalid".to_owned(),
@@ -185,6 +187,7 @@ impl WorkerMetrics {
                 );
                 return;
             }
+            Ended::SignInRefused => &WorkerError::Provider(ProviderErrorKind::Unauthorized),
             Ended::Shutdown | Ended::LeaseLost | Ended::Revoked => return,
         };
         r.add(

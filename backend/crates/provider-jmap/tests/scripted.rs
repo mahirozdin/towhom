@@ -686,6 +686,13 @@ async fn request_limits_errors_and_deadlines() {
         client.query_emails(&q("other")).await.unwrap_err(),
         JmapError::Unauthorized
     );
+    // P20.13: a refused credential is not presented again by this client.
+    let refused = server.requests().len();
+    assert_eq!(
+        client.query_emails(&q("503")).await.unwrap_err(),
+        JmapError::Unauthorized
+    );
+    assert_eq!(server.requests().len(), refused);
 
     // Refused before sending: over maxSizeRequest, over maxCallsInRequest.
     let n = server.requests().len();

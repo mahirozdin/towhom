@@ -246,6 +246,8 @@ pub struct ImapAdapter<R, L> {
     progress: Progress,
     /// What the Message-ID lookups read so far; survives a lost connection.
     scans: MessageIdScans,
+    /// The server refused the sign-in: no connection of this adapter presents the credential again (P20.13).
+    refused: Mutex<bool>,
 }
 
 impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
@@ -426,6 +428,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             state: StdMutex::new(State::default()),
             progress: Progress::default(),
             scans: MessageIdScans::default(),
+            refused: Mutex::new(false),
         }
     }
 
@@ -453,8 +456,12 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
     }
 
-    /// Opens and authenticates a new connection.
+    /// Opens and authenticates a new connection. A refused sign-in is final for this adapter: its command and IDLE
+    /// connections present a refused credential once between them (ADR-0033).
     async fn open(&self) -> Result<ImapSession, ProviderError> {
+        if *self.refused.lock().await {
+            return Err(err(ProviderErrorKind::Unauthorized));
+        }
         let mut s = ImapSession::connect(
             &self.guard,
             &self.config.imap,
@@ -464,10 +471,19 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         .await?;
         s.progress = self.progress.clone();
         s.scans = self.scans.clone();
-        match self.login.login().await? {
-            Login::Password(c) => s.login(&c).await?,
-            Login::XOAuth2(b) => s.login_xoauth2(&b).await?,
+        let mut refused = self.refused.lock().await;
+        if *refused {
+            return Err(err(ProviderErrorKind::Unauthorized));
         }
+        let signed_in = match self.login.login().await? {
+            Login::Password(c) => s.login(&c).await,
+            Login::XOAuth2(b) => s.login_xoauth2(&b).await,
+        };
+        *refused = signed_in
+            .as_ref()
+            .is_err_and(|e| e.kind() == ProviderErrorKind::Unauthorized);
+        signed_in?;
+        drop(refused);
         Ok(s)
     }
 
@@ -572,41 +588,43 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     }
 
     /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). `false` on timeout, on a
-    /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped).
-    pub async fn wait_for_change(&self, max: Duration) -> bool {
+    /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped). `Err`
+    /// only for a refused sign-in, at once: waiting does not heal it.
+    pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         let mut guard = self.idle.lock().await;
         if guard.is_none() {
             let opened = async {
-                let mut s = self.open().await.ok()?;
-                s.examine(&MailboxName::new(b"INBOX".to_vec())).await.ok()?;
-                Some(s)
+                let mut s = self.open().await?;
+                s.examine(&MailboxName::new(b"INBOX".to_vec())).await?;
+                Ok::<_, ProviderError>(s)
             }
             .await;
             match opened {
-                Some(s) => *guard = Some(s),
-                None => {
+                Ok(s) => *guard = Some(s),
+                Err(e) if e.sign_in_refused() => return Err(e),
+                Err(_) => {
                     drop(guard);
                     tokio::time::sleep(max).await;
-                    return false;
+                    return Ok(false);
                 }
             }
         }
         let Some(s) = guard.as_mut() else {
-            return false;
+            return Ok(false);
         };
         if !s.supports_idle() {
             drop(guard);
             tokio::time::sleep(max).await;
-            return false;
+            return Ok(false);
         }
         match s.idle(max).await {
-            Ok(crate::idle::IdleEvent::Changed) => true,
-            Ok(crate::idle::IdleEvent::Timeout) => false,
+            Ok(crate::idle::IdleEvent::Changed) => Ok(true),
+            Ok(crate::idle::IdleEvent::Timeout) => Ok(false),
             Err(_) => {
                 *guard = None;
                 drop(guard);
                 tokio::time::sleep(max).await;
-                false
+                Ok(false)
             }
         }
     }

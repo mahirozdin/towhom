@@ -422,7 +422,7 @@ impl PgSendStore {
         .bind(send_state_code(change.to))
         .bind(op_state(change.to))
         .bind(change.due_at.map(|t| t.0 as f64))
-        .bind(i32::from(change.count_attempt))
+        .bind(change.attempts())
         .bind(change.result_code)
         .bind(&from)
         .bind(change.due_by.map(|t| t.0 as f64))

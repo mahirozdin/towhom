@@ -1626,7 +1626,7 @@ async fn stalwart_worker_adapter() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let (_, raw) = dated_message(5, 5);
     other.append(&inbox, &[], &raw).await.unwrap();
-    assert!(wait.await.unwrap(), "IDLE notice");
+    assert_eq!(wait.await.unwrap(), Ok(true), "IDLE notice");
 
     // P12.21 (ADR-0027): the one-time test submission of a From alias. The account's own address is accepted and
     // delivered once to the To address (nothing else is kept: no Sent copy, no draft); an address the account may

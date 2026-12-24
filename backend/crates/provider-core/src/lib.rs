@@ -62,6 +62,20 @@ impl Progress {
 pub struct ProviderError {
     kind: ProviderErrorKind,
     retry_after: Option<Duration>,
+    source: ErrorSource,
+}
+
+/// Where a failure came from (P20.13): only a refusal of the mailbox's own sign-in stops the account (ADR-0033).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ErrorSource {
+    /// The mailbox server (IMAP or JMAP).
+    #[default]
+    Mailbox,
+    /// The submission server alone: reading mail may still work.
+    Submission,
+    /// ToWhom's own store: the vault, the account row or a key. `unauthorized` from here means that the credential is
+    /// gone or its grant was withdrawn; nothing was tried at the provider.
+    Vault,
 }
 
 impl ProviderError {
@@ -70,7 +84,24 @@ impl ProviderError {
         Self {
             kind,
             retry_after: None,
+            source: ErrorSource::Mailbox,
         }
+    }
+
+    /// The same error, reported by `source`.
+    pub fn from_source(self, source: ErrorSource) -> Self {
+        Self { source, ..self }
+    }
+
+    /// Where the failure came from.
+    pub fn source(&self) -> ErrorSource {
+        self.source
+    }
+
+    /// The account cannot sign in to its mailbox until its credential is renewed: the server refused it, or it is
+    /// gone. A refusal by the submission server alone is not one.
+    pub fn sign_in_refused(&self) -> bool {
+        self.kind == ProviderErrorKind::Unauthorized && self.source != ErrorSource::Submission
     }
 
     /// Attaches the provider's `Retry-After`.

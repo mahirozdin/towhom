@@ -328,6 +328,15 @@ export class LocalStore {
     });
   }
 
+  /**
+   * P20.13: the backend stored a new password for the mailbox, so it is connecting. The revision stays, so whatever the
+   * server says next applies.
+   */
+  accountRenewed(accountId: string): Promise<void> {
+    return this.serial(() => run(this.db,
+      `UPDATE accounts SET connection_state = 'pending' WHERE account_id = ? AND connection_state = 'auth_required'`, [accountId]));
+  }
+
   upsertFolders(accountId: string, folders: FolderMeta[]): Promise<void> {
     return this.serial(async () => {
       const sealed = await this.sealFolders(folders);

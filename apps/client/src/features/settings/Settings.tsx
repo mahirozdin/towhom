@@ -4,6 +4,7 @@
 //     one — switching signs out here and signs in there; each server keeps its own local data (ADR-0002, E03);
 //   - mailboxes: every connected mailbox with its state and Disconnect, confirmed first; the backend runs the §9.2
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
+//     a mailbox whose provider refused the sign-in offers "Reconnect" (P20.13, features/mailboxes);
 //   - sender addresses (P12.21, SenderAliases.tsx): per mailbox the From addresses — a JMAP mailbox's provider
 //     identities, an IMAP/SMTP mailbox's aliases, added and verified once by a test message (shown with a
 //     SenderAliasSource);
@@ -35,6 +36,7 @@ import type { MailboxScope } from '../../store/offlineScope';
 import type { AiSource } from '../ai/aiPanel';
 import { DeveloperSettings } from '../developer/DeveloperSettings';
 import type { DeveloperSource } from '../developer/developerSettings';
+import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { PlanPanel } from '../plan/PlanPanel';
 import type { PlanSource } from '../plan/planPanel';
@@ -91,6 +93,8 @@ export interface SettingsProps {
   /** The account deletion was requested: every session is revoked, so the app signs out. */
   onAccountDeleted?(result: AccountDeletion): void;
   now?: () => Date;
+  /** P20.13: bumped when a sync changed the store, so a mailbox's state is the current one while Settings is open. */
+  refreshKey?: number;
   /** Called after Settings changed the local store (a mailbox removed, a scope saved). */
   onChanged?(): void;
 }
@@ -106,7 +110,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 export function Settings(props: SettingsProps) {
   const t = useT();
-  const { store, labels, onChanged } = props;
+  const { store, labels, onChanged, refreshKey } = props;
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [scopes, setScopes] = useState<MailboxScope[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -123,7 +127,7 @@ export function Settings(props: SettingsProps) {
     return () => {
       live = false;
     };
-  }, [store, reload]);
+  }, [store, reload, refreshKey]);
 
   const changed = useCallback(() => {
     setReload((n) => n + 1);
@@ -337,6 +341,7 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
             <li key={a.accountId} data-account-id={a.accountId} data-state={a.connectionState}>
               <span dir="auto">{label(a.accountId)}</span>{' '}
               <span className="mailbox-state">{t(STATE_KEYS[a.connectionState])}</span>
+              <ReconnectMailbox accountId={a.accountId} providerPreset={a.providerPreset} state={a.connectionState} />
               {disconnect && step === undefined ? (
                 <button type="button" data-action="mailbox-disconnect" onClick={() => setStep(a.accountId, { step: 'confirm' })}>
                   {t('settings.mailboxes.disconnect')}

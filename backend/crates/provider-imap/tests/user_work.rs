@@ -11,6 +11,8 @@
 //! * While the folder listing fails, the stored special uses stand in for it.
 //! * A wait for a notice that is kept while user work runs leaves its connection usable: no second login, and a later
 //!   notice still arrives.
+//! * P20.13 (ADR-0033): a refused password is presented once by one adapter, whatever connection asks next, and the wait
+//!   for a notice reports the refusal instead of sleeping.
 
 mod support;
 
@@ -329,9 +331,10 @@ async fn a_wait_kept_during_user_work_leaves_its_connection_usable() {
         act(&adapter, 4, ProviderAction::SetFlagged(true)).await;
     };
     let (notice, ()) = tokio::join!(adapter.wait_for_change(Duration::from_millis(200)), user);
-    assert!(!notice);
-    assert!(
+    assert_eq!(notice, Ok(false));
+    assert_eq!(
         adapter.wait_for_change(Duration::from_secs(20)).await,
+        Ok(true),
         "the later notice arrives"
     );
     let cmds = commands(&srv);
@@ -339,4 +342,38 @@ async fn a_wait_kept_during_user_work_leaves_its_connection_usable() {
     // One connection for the commands, one for the IDLE; both IDLEs ended with DONE.
     assert_eq!((srv.accepted(), count("LOGIN")), (2, 2));
     assert_eq!((count("IDLE"), count("DONE")), (2, 2));
+}
+
+#[tokio::test]
+async fn a_refused_password_is_presented_once_per_adapter() {
+    let cert = test_cert(&[HOST]);
+    let mut script = script(vec![4]);
+    script.password = "another password".into();
+    let srv = start(script, &cert).await;
+    let mut config = AdapterConfig::new(
+        ImapServer {
+            host: HOST.into(),
+            port: srv.port,
+            security: Security::ImplicitTls,
+        },
+        None,
+    );
+    config.trust = cert.trust();
+    let adapter = ImapAdapter::new(account(), Arc::new(loopback_guard()), config, TestLogin);
+    let wait = tokio::time::timeout(
+        Duration::from_secs(20),
+        adapter.wait_for_change(Duration::from_secs(3_600)),
+    );
+    let account = account();
+    let (listed, waited) = tokio::join!(adapter.list_folders(&account), wait);
+    let refused = listed.unwrap_err();
+    assert_eq!(refused.kind(), ProviderErrorKind::Unauthorized);
+    assert!(refused.sign_in_refused());
+    assert!(waited.expect("no sleep").unwrap_err().sign_in_refused());
+    assert!(adapter.list_folders(&account).await.is_err());
+    let logins = commands(&srv)
+        .iter()
+        .filter(|c| c.starts_with("LOGIN"))
+        .count();
+    assert_eq!(logins, 1);
 }

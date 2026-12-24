@@ -404,10 +404,10 @@ impl MailboxAdapter for Watched {
         self.inner.use_stored_folders(map, roles);
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         if self.poll {
             tokio::time::sleep(max).await;
-            return false;
+            return Ok(false);
         }
         self.inner.wait_for_change(max).await
     }

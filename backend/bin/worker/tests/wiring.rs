@@ -20,6 +20,9 @@
 //!   content, I-06) and completes;
 //! * a call longer than the lease keeps the account (heartbeat); a hung one loses it, also when no other worker
 //!   exists; a running submission is never cut; a sink that wants no bodies costs no fetch (P20.07);
+//! * the worker writes the connection state (P20.13, ADR-0033): `connected` after a sync that succeeded, `auth_required`
+//!   after one refused mailbox sign-in, which also ends every attempt and costs the waiting work nothing, `degraded`
+//!   after three provider failures in a row; the API process signs in neither for such an account;
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -129,6 +132,39 @@ struct TestAdapter {
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
     list_down: Arc<AtomicBool>,
+    password: Password,
+}
+
+/// Whether the provider refuses the account's password, and how often it was presented since (P20.13). The adapter
+/// has no memory of its own here: every refused call counts as a sign-in.
+#[derive(Clone, Default)]
+struct Password {
+    refused: Arc<AtomicBool>,
+    logins: Arc<AtomicU64>,
+    /// The refusal comes from the token store: the OAuth grant was withdrawn.
+    withdrawn: Arc<AtomicBool>,
+}
+
+impl Password {
+    fn refuse(&self, refuse: bool) {
+        self.logins.store(0, Ordering::SeqCst);
+        self.refused.store(refuse, Ordering::SeqCst);
+    }
+    fn check(&self) -> Result<(), ProviderError> {
+        if !self.refused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.logins.fetch_add(1, Ordering::SeqCst);
+        let source = if self.withdrawn.load(Ordering::SeqCst) {
+            provider_core::ErrorSource::Vault
+        } else {
+            provider_core::ErrorSource::Mailbox
+        };
+        Err(ProviderError::new(ProviderErrorKind::Unauthorized).from_source(source))
+    }
+    fn logins(&self) -> u64 {
+        self.logins.load(Ordering::SeqCst)
+    }
 }
 
 /// What reached the provider: snapshots started (`bootstrap(None)`), messages fetched, commands answered (P20.07),
@@ -185,10 +221,12 @@ impl ProviderAdapter for TestAdapter {
         }
         let hook = self.on_bootstrap.lock().unwrap().take();
         let (fake, a) = (self.fake.clone(), *a);
+        let password = self.password.clone();
         async move {
             if let Some(hook) = hook {
                 hook().await;
             }
+            password.check()?;
             fake.bootstrap(&a, p).await
         }
     }
@@ -198,7 +236,11 @@ impl ProviderAdapter for TestAdapter {
         c: OpaqueCursor,
     ) -> impl Future<Output = provider_core::Result<ChangePage>> + Send {
         self.calls.note("changes");
-        self.fake.changes(a, c)
+        let (refused, page) = (self.password.check(), self.fake.changes(a, c));
+        async move {
+            refused?;
+            page.await
+        }
     }
     fn fetch_message(
         &self,
@@ -209,10 +251,12 @@ impl ProviderAdapter for TestAdapter {
         let hook = self.on_fetch.lock().unwrap().take();
         let fake = self.fake.clone();
         let m = m.clone();
+        let password = self.password.clone();
         async move {
             if let Some(hook) = hook {
                 hook().await;
             }
+            password.check()?;
             fake.fetch_message(&m, f).await
         }
     }
@@ -220,7 +264,11 @@ impl ProviderAdapter for TestAdapter {
         &self,
         m: &[ProviderRef],
     ) -> impl Future<Output = provider_core::Result<Vec<Option<MessagePayload>>>> + Send {
-        self.fake.fetch_headers(m)
+        let (refused, headers) = (self.password.check(), self.fake.fetch_headers(m));
+        async move {
+            refused?;
+            headers.await
+        }
     }
     fn search(
         &self,
@@ -234,7 +282,12 @@ impl ProviderAdapter for TestAdapter {
         c: &ProviderCommand,
     ) -> impl Future<Output = provider_core::Result<CommandOutcome>> + Send {
         self.calls.note("apply");
-        self.fake.apply(c)
+        let refused = self.password.check();
+        let applied = refused.is_ok().then(|| self.fake.apply(c));
+        async move {
+            refused?;
+            applied.expect("not refused").await
+        }
     }
     fn save_draft(
         &self,
@@ -253,10 +306,12 @@ impl ProviderAdapter for TestAdapter {
         let hook = self.on_submit.lock().unwrap().take();
         let fake = self.fake.clone();
         let d = d.clone();
+        let password = self.password.clone();
         async move {
             if let Some(hook) = hook {
                 hook().await;
             }
+            password.check()?;
             fake.submit(&d, k).await
         }
     }
@@ -304,6 +359,7 @@ impl MailboxAdapter for TestAdapter {
         if self.list_down.load(Ordering::SeqCst) {
             return Err(ProviderError::new(ProviderErrorKind::Transient));
         }
+        self.password.check()?;
         let created = self.created.lock().unwrap().clone();
         Ok(self.folders.iter().cloned().chain(created).collect())
     }
@@ -335,11 +391,12 @@ impl MailboxAdapter for TestAdapter {
         self.use_folder_map(map);
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         self.calls.waits.fetch_add(1, Ordering::SeqCst);
-        tokio::time::timeout(max, self.notice.notified())
+        self.password.check()?;
+        Ok(tokio::time::timeout(max, self.notice.notified())
             .await
-            .is_ok()
+            .is_ok())
     }
 
     fn progress(&self) -> Progress {
@@ -365,6 +422,9 @@ struct Env {
     /// The submitted mail gets a `Message-ID` of its own and drafts are removed on request (IMAP/SMTP, P20.04).
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
+    password: Password,
+    /// The connector answers with this error while it is set.
+    connect_fails: Arc<Mutex<Option<ConnectError>>>,
 }
 
 impl Env {
@@ -382,6 +442,8 @@ impl Env {
             imap_ids: Arc::new(AtomicBool::new(false)),
             removals: Removals::default(),
             list_down: Arc::new(AtomicBool::new(false)),
+            password: Password::default(),
+            connect_fails: Arc::default(),
         }
     }
     /// The account submits like IMAP/SMTP: the mail carries [`outgoing_id`].
@@ -415,6 +477,7 @@ impl Env {
             imap_ids: self.imap_ids.clone(),
             removals: self.removals.clone(),
             list_down: self.list_down.clone(),
+            password: self.password.clone(),
         }
     }
     fn folder(&self, p: &str) -> FolderId {
@@ -448,6 +511,9 @@ struct TestConnector {
 impl Connector for TestConnector {
     type Adapter = TestAdapter;
     async fn connect(&self, _: &AccountRef) -> Result<TestAdapter, ConnectError> {
+        if let Some(e) = *self.env.connect_fails.lock().unwrap() {
+            return Err(e);
+        }
         if self.revoked.load(Ordering::SeqCst) {
             Err(ConnectError::Revoked)
         } else {
@@ -1046,6 +1112,9 @@ async fn vanished_scheduled_draft_pauses_and_notifies_and_revocation_cancels() {
     .await
     .unwrap();
     assert_eq!(owner, None, "lease released");
+    // P20.13: without a credential nobody claims the account again until the user reconnects it.
+    assert_eq!(state(&db).await, "auth_required");
+    assert!(process.claim().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -3499,4 +3568,550 @@ async fn a_lease_lost_during_one_long_listing_stops_both_sides() {
     assert_eq!(report.unwrap_err(), WorkerError::LeaseLost);
     assert_eq!(env.calls.take(), ["list", "changes", "bootstrap", "submit"]);
     assert_eq!(env.fake.sent_count(&account()), 1);
+}
+
+// ---------------------------------------------------------------- P20.13: connection state
+
+async fn state(db: &PgPool) -> String {
+    sqlx::query_scalar("SELECT connection_state FROM mailbox_accounts WHERE id = $1::uuid")
+        .bind(ACCT_A)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn set_state(db: &PgPool, to: &str) {
+    sqlx::query("UPDATE mailbox_accounts SET connection_state = $2 WHERE id = $1::uuid")
+        .bind(ACCT_A)
+        .bind(to)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// The announced states: the `account.updated` changes, whose payload is the code and nothing else.
+async fn announced(db: &PgPool) -> Vec<String> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT entity_id::text, safe_payload::text, entity_revision FROM change_log
+          WHERE kind = 'account.updated' ORDER BY seq",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    let mut last = 1;
+    rows.into_iter()
+        .map(|(entity, payload, revision)| {
+            assert_eq!(entity, ACCT_A);
+            assert!(revision > last, "the client applies only a newer revision");
+            last = revision;
+            payload
+                .strip_prefix("{\"connection_state\": \"")
+                .and_then(|p| p.strip_suffix("\"}"))
+                .unwrap_or_else(|| panic!("only the code: {payload}"))
+                .to_owned()
+        })
+        .collect()
+}
+
+/// An organization with a webhook endpoint, so that webhook events are written.
+async fn webhook_endpoint(db: &PgPool) {
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO webhook_endpoints (id, organization_id, membership_id, url_enc, secret_ref, filters, enabled)
+         VALUES ('01900000-0000-7000-8000-0000000000e1', '{ORG_A}', '{MEMBER_A}',
+                 decode('01' || repeat('ab', 48), 'hex'), 'derived:v1', '{{}}', true)"
+    )))
+    .await
+    .expect("endpoint");
+}
+
+async fn webhooks(db: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT data::text FROM webhook_events WHERE event_type = 'account.sync_state_changed' ORDER BY sequence",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+/// Claims the account for `process` and drives it to its end (nobody shuts it down).
+async fn drive_once(process: &Process<CountingBodies>) -> Ended {
+    let lease = process.claim().await.unwrap().pop().expect("claimable");
+    let (_stop, stopped) = watch::channel(false);
+    tokio::time::timeout(Duration::from_secs(20), process.drive(lease, stopped))
+        .await
+        .expect("the task ends")
+}
+
+/// A process whose failed account is tried again at once.
+fn impatient(pool: &PgPool, env: &Env, now: &Arc<AtomicI64>) -> Arc<Process<CountingBodies>> {
+    process_with(
+        pool,
+        "worker-a",
+        env,
+        now,
+        CountingBodies::default(),
+        Duration::from_millis(1),
+    )
+}
+
+async fn give_back(pool: &PgPool, w: AccountWorker<TestAdapter, CountingBodies>) {
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), "worker-a").unwrap();
+    leases.release(w.lease()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_successful_sync_says_connected_once_and_user_work_alone_says_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    set_state(&db, "pending").await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    // Waits for a notice until the end of the poll interval: no further delta by itself.
+    let config = WorkerConfig {
+        poll: Duration::from_secs(3_600),
+        heartbeat: Duration::from_millis(5),
+        account: quick(),
+        ..WorkerConfig::default()
+    };
+    let connector = TestConnector {
+        env: env.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let a = Arc::new(
+        Worker::new(
+            pool.clone(),
+            "worker-a",
+            connector,
+            CountingBodies::default(),
+            roots(),
+            config,
+            clock(&now),
+        )
+        .unwrap(),
+    );
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the first sync says connected", || async {
+        state(&db).await == "connected"
+    })
+    .await;
+    assert_eq!(announced(&db).await, ["connected"]);
+    assert_eq!(webhooks(&db).await, ["{\"state\": \"connected\"}"]);
+
+    // Only user work: a send that falls due during the wait proves nothing about the sync.
+    set_state(&db, "pending").await;
+    immediate_send(&pool, &env, 1, T0 - 11_000).await;
+    eventually("the due send leaves", || async {
+        env.fake.sent_count(&account()) == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(&db).await, "pending");
+    set_state(&db, "connected").await;
+
+    // Further syncs of a connected account change nothing.
+    for _ in 0..3 {
+        let waits = env.calls.waits.load(Ordering::SeqCst);
+        env.notice.notify_one();
+        eventually("another cycle ran", || async {
+            env.calls.waits.load(Ordering::SeqCst) > waits
+        })
+        .await;
+    }
+    assert_eq!(announced(&db).await, ["connected"]);
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+}
+
+#[tokio::test]
+async fn a_refused_password_costs_one_login_and_no_attempt_of_the_waiting_work() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let w = synced(&pool, &env, &now, 2).await;
+    let m = message_id(&db, 1).await;
+    let job = record_action(&pool, uuid(0xa610), "set_read", &[m], Some(true), T0).await;
+    let newer = record_action(&pool, uuid(0xa611), "set_flagged", &[m], Some(true), T0).await;
+    let due = [
+        immediate_send(&pool, &env, 1, T0).await,
+        immediate_send(&pool, &env, 2, T0).await,
+    ];
+    let later = scheduled_send(&pool, &env, 3, T0 + 3_600_000).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+
+    env.password.refuse(true);
+    give_back(&pool, w).await;
+    let a = impatient(&pool, &env, &now);
+    assert_eq!(drive_once(&a).await, Ended::SignInRefused);
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(state(&db).await, "auth_required");
+    assert_eq!(announced(&db).await, ["auth_required"]);
+    assert_eq!(webhooks(&db).await, ["{\"state\": \"auth_required\"}"]);
+    assert_eq!(lease_row(&db).await.0, None, "the lease is released");
+    assert!(a.claim().await.unwrap().is_empty(), "nobody tries again");
+
+    // The waiting work is as it was, the scheduled send too; the new password lets it go on.
+    for op in due {
+        assert_eq!(send_row(&db, op).await, ("pending_undo".to_owned(), 0));
+    }
+    assert_eq!(
+        send_row(&db, later.operation).await,
+        ("scheduled".to_owned(), 0)
+    );
+    for job in [job, newer] {
+        assert_eq!(job_attempts(&db, job).await, ("ready".to_owned(), 0));
+    }
+    env.password.refuse(false);
+    set_state(&db, "pending").await;
+    let lease = claim(&pool, "worker-a", T0 + 11_000).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-a",
+        lease,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    w.start().await.unwrap();
+    let report = w.cycle().await.unwrap();
+    assert_eq!(
+        report.actions,
+        [ActionResult::Applied, ActionResult::Applied]
+    );
+    assert_eq!(env.fake.sent_count(&account()), 2);
+}
+
+async fn job_attempts(db: &PgPool, id: Uuid) -> (String, i32) {
+    sqlx::query_as("SELECT status, attempts FROM jobs WHERE id = $1::uuid")
+        .bind(id.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Whatever meets the refusal first (an action, the Sent check, the submission, the wait for a notice) reports it.
+#[tokio::test]
+async fn user_work_and_the_wait_report_a_refused_password_at_once() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let refused = WorkerError::Provider(ProviderErrorKind::Unauthorized);
+    let mut w = synced(&pool, &env, &now, 2).await;
+    let m = message_id(&db, 1).await;
+    let act = uuid(0xa620);
+    let job = record_action(&pool, act, "set_read", &[m], Some(true), T0).await;
+    let send = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+
+    env.password.refuse(true);
+    assert_eq!(w.cycle().await.unwrap_err(), refused, "the action");
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(job_attempts(&db, job).await, ("ready".to_owned(), 0));
+    assert_eq!(op_state(&db, act).await.0, "pending");
+    env.password.refuse(false);
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+
+    env.password.refuse(true);
+    assert_eq!(w.run_sends().await.unwrap_err(), refused, "the Sent check");
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(send_row(&db, send).await, ("pending_undo".to_owned(), 0));
+
+    // The password is withdrawn between the check and the submission.
+    env.password.refuse(false);
+    let password = env.password.clone();
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { password.refuse(true) })
+    }));
+    assert_eq!(w.run_sends().await.unwrap_err(), refused, "the submission");
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(send_row(&db, send).await, ("retry_wait".to_owned(), 0));
+    assert_eq!(env.fake.sent_count(&account()), 0);
+
+    env.password.refuse(true);
+    let waited = w
+        .wait(
+            Duration::from_secs(3_600),
+            std::future::pending(),
+            &mut CycleReport::default(),
+        )
+        .await;
+    assert_eq!(waited.unwrap_err(), refused, "the wait for a notice");
+    assert_eq!(env.password.logins(), 1);
+
+    // Nothing was charged, so the send leaves at once with the new password.
+    env.password.refuse(false);
+    assert_eq!(w.run_sends().await.unwrap().len(), 1);
+    assert_eq!(send_row(&db, send).await, ("accepted".to_owned(), 1));
+}
+
+/// A refusal that user work meets during the pause after another failure ends the account too.
+#[tokio::test]
+async fn a_password_refused_during_the_pause_stops_the_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let w = synced(&pool, &env, &now, 1).await;
+    give_back(&pool, w).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    env.list_down.store(true, Ordering::SeqCst);
+    let a = process_with(
+        &pool,
+        "worker-a",
+        &env,
+        &now,
+        CountingBodies::default(),
+        Duration::from_secs(3_600),
+    );
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (_stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the listing failed", || async {
+        env.calls.log.lock().unwrap().contains(&"list")
+    })
+    .await;
+    env.password.refuse(true);
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let ended = tokio::time::timeout(Duration::from_secs(20), driven).await;
+    assert_eq!(ended.expect("ends").unwrap(), Ended::SignInRefused);
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(state(&db).await, "auth_required");
+}
+
+#[tokio::test]
+async fn a_refusal_by_the_submission_server_alone_leaves_the_account_as_it_is() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 1).await;
+    let send = immediate_send(&pool, &env, 1, T0).await;
+    env.fake.script(
+        &account(),
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::Unauthorized).from_submission(),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    w.hint();
+    w.cycle().await.expect("the sync goes on");
+    assert_eq!(send_row(&db, send).await, ("retry_wait".to_owned(), 1));
+    assert_eq!(state(&db).await, "connected");
+    assert!(announced(&db).await.is_empty());
+}
+
+#[tokio::test]
+async fn three_provider_failures_in_a_row_say_degraded_and_a_success_says_connected() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
+    let a = impatient(&pool, &env, &now);
+    let failed = |kind| Ended::Failed(WorkerError::Provider(kind));
+    let throttled = ProviderError::new(ProviderErrorKind::RateLimited);
+
+    env.list_down.store(true, Ordering::SeqCst);
+    assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::Transient));
+    // Throttled while connecting (JMAP opens its session there).
+    *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(throttled));
+    assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::RateLimited));
+    assert_eq!(state(&db).await, "connected", "two failures say nothing");
+    *env.connect_fails.lock().unwrap() = None;
+    assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::Transient));
+    assert_eq!(state(&db).await, "degraded");
+    drive_once(&a).await;
+    assert_eq!(
+        announced(&db).await,
+        ["degraded"],
+        "said once, still retried"
+    );
+
+    // The provider answers again; the count starts from zero afterwards.
+    env.list_down.store(false, Ordering::SeqCst);
+    let lease = a.claim().await.unwrap().pop().expect("still claimed");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the sync says connected", || async {
+        state(&db).await == "connected"
+    })
+    .await;
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+    env.list_down.store(true, Ordering::SeqCst);
+    drive_once(&a).await;
+    drive_once(&a).await;
+    assert_eq!(announced(&db).await, ["degraded", "connected"]);
+}
+
+#[tokio::test]
+async fn a_vault_failure_says_nothing_and_a_refusal_while_connecting_stops_the_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
+    let a = impatient(&pool, &env, &now);
+    let vault = ProviderError::new(ProviderErrorKind::Transient)
+        .from_source(provider_core::ErrorSource::Vault);
+    *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(vault));
+    for _ in 0..5 {
+        assert_eq!(drive_once(&a).await, Ended::Failed(WorkerError::Vault));
+    }
+    assert_eq!(state(&db).await, "connected");
+    assert!(announced(&db).await.is_empty());
+
+    // JMAP signs in while connecting.
+    let refused = ProviderError::new(ProviderErrorKind::Unauthorized);
+    *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(refused));
+    assert_eq!(drive_once(&a).await, Ended::SignInRefused);
+    assert_eq!(announced(&db).await, ["auth_required"]);
+    assert!(a.claim().await.unwrap().is_empty());
+}
+
+/// An OAuth grant withdrawn in mid-life is found by the next sign-in, not by the connector: the scheduled sends are
+/// cancelled all the same.
+#[tokio::test]
+async fn a_grant_withdrawn_in_mid_life_cancels_the_scheduled_sends() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
+    let send = scheduled_send(&pool, &env, 1, T0 + 3_600_000).await;
+    env.password.withdrawn.store(true, Ordering::SeqCst);
+    env.password.refuse(true);
+    let a = impatient(&pool, &env, &now);
+    assert_eq!(drive_once(&a).await, Ended::Revoked);
+    assert_eq!(send_row(&db, send.operation).await.0, "cancelled");
+    assert_eq!(announced(&db).await, ["auth_required"]);
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_the_lease_writes_no_state() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let (db_h, password) = (db.clone(), env.password.clone());
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            db_h.execute("UPDATE connection_leases SET lease_epoch = lease_epoch + 1")
+                .await
+                .unwrap();
+            password.refuse(true);
+        })
+    }));
+    let a = impatient(&pool, &env, &now);
+    assert_eq!(drive_once(&a).await, Ended::LeaseLost);
+    assert_eq!(state(&db).await, "connected");
+    assert!(announced(&db).await.is_empty());
+}
+
+/// Three envelope reads at a time through the API process's provider port; how many succeeded.
+async fn envelopes(port: &worker::routing::ConnectedAccounts<CountingConnector>) -> usize {
+    let refs = [ProviderRef::new(account(), key(1))];
+    let (a, b, c) = tokio::join!(
+        port.fetch_headers(&refs),
+        port.fetch_headers(&refs),
+        port.fetch_headers(&refs),
+    );
+    [a, b, c]
+        .into_iter()
+        .filter(|r| match r {
+            Ok(_) => true,
+            Err(e) => {
+                assert_eq!(e.kind(), ProviderErrorKind::Unauthorized);
+                false
+            }
+        })
+        .count()
+}
+
+/// P20.13a: the API process does not present a refused password either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_never_repeats_a_refused_sign_in() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    synced(&pool, &env, &now, 1).await;
+    let connects = Arc::new(AtomicU64::new(0));
+    let connector = || CountingConnector {
+        env: env.clone(),
+        connects: connects.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let count = || connects.swap(0, Ordering::SeqCst);
+    let port = worker::routing::ConnectedAccounts::new(connector(), pool.clone());
+
+    set_state(&db, "auth_required").await;
+    assert_eq!(envelopes(&port).await, 0);
+    assert_eq!(count(), 0, "no network call at all");
+
+    // The worker has not noticed yet: this process meets the refusal first.
+    set_state(&db, "connected").await;
+    env.password.refuse(true);
+    assert_eq!(envelopes(&port).await + envelopes(&port).await, 0);
+    assert_eq!((count(), env.password.logins()), (1, 1));
+
+    // Renewed: the state moved, so the new password is tried at once.
+    env.password.refuse(false);
+    set_state(&db, "auth_required").await;
+    set_state(&db, "pending").await;
+    assert_eq!(envelopes(&port).await, 3);
+    assert_eq!(count(), 1);
+
+    // An account that was open during the renewal is opened again with the new credential.
+    set_state(&db, "auth_required").await;
+    set_state(&db, "pending").await;
+    assert_eq!(envelopes(&port).await, 3);
+    assert_eq!(count(), 1);
+
+    // Withdrawn while the account is open.
+    env.password.refuse(true);
+    assert_eq!(envelopes(&port).await, 0);
+    assert_eq!(envelopes(&port).await, 0);
+    assert_eq!(count(), 0);
+
+    // Without a change of state the pause ends by itself.
+    let port = worker::routing::ConnectedAccounts::new(connector(), pool)
+        .with_refusal_pause(Duration::ZERO);
+    let refs = [ProviderRef::new(account(), key(1))];
+    assert!(port.fetch_headers(&refs).await.is_err());
+    env.password.refuse(false);
+    assert!(port.fetch_headers(&refs).await.is_ok());
 }

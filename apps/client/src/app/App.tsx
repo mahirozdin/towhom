@@ -51,6 +51,9 @@
 // one tab of the origin is active (src/platform/activeTab.ts); another one offers "Use here".
 // P20.05 (ADR-0032): a mailbox connected in onboarding, a change in Settings (a mailbox disconnected) and a queued Send
 // kick the runtimes, so the mailbox list and the send never wait for the 30 s tick.
+// P20.13 (ADR-0033): `reconnector` replaces a refused mailbox password from the mail tree, Settings and onboarding. When
+// the backend asks for a recent sign-in, "Sign in again" saves the open composers and starts the normal sign-in without
+// ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -63,7 +66,7 @@ import { createApprovalsSource } from '../features/approvals/approvalQueue';
 import {
   AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
 } from '../features/security/deviceSecurity';
-import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
+import { type MailboxCallback, parseMailboxCallback, startMailboxSignIn } from '../features/onboarding/mailboxConnect';
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
 import { PageReloadRequired, connectToServer, keepBackend } from '../session/connect';
@@ -87,6 +90,7 @@ import { SignOutQuestion } from '../features/signin/SignOutQuestion';
 import { StartScreen, type StartStep } from '../features/signin/StartScreen';
 import { AppLockGate } from '../features/security/DeviceSecurity';
 import { OpenDrafts, OpenDraftsContext } from '../composer/openDrafts';
+import { ReconnectContext, createReconnector } from '../features/mailboxes/reconnect';
 import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
@@ -808,12 +812,37 @@ export function App({
       },
     };
   }, [server, api, surface, pending, locale, publicComputer, kickMail]);
+  const organizationId = mailStore?.organizationId;
+  const reconnector = useMemo(() => {
+    if (!signedIn || !api) return null;
+    const { returnTo, ...reconnect } = createReconnector({
+      api,
+      organizationId,
+      pending,
+      authorize: async (accountId) => surface.openExternalLink(await startMailboxSignIn(api, accountId, surface.authRedirectUri(), pending)),
+      onRenewed: async (accountId) => {
+        await mailStore?.store.call('accountRenewed', accountId).catch(() => undefined);
+        setMailRefresh((k) => k + 1);
+        kickMail();
+      },
+    });
+    return {
+      ...reconnect,
+      signInAgain: (accountId: string) => void openDrafts.saveAll().then(async () => {
+        // A public computer keeps its store in memory: leaving the page loses unsent work, so ask first.
+        if (publicComputer && !(await confirmWipe())) return;
+        returnTo(accountId);
+        startSignIn(signedIn.server, { publicComputer });
+      }),
+    };
+  }, [signedIn, api, organizationId, mailStore, pending, surface, openDrafts, publicComputer, confirmWipe, startSignIn, kickMail]);
   const unlocked = useCallback(() => setStartLocked(false), []);
   const waiting = startStep !== 'ready' && !signedIn;
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         <OpenDraftsContext value={openDrafts}>
+        <ReconnectContext value={reconnector}>
         {waiting ? (
           <StartScreen step={startStep} onRetry={() => actions.current.retry()} onSignIn={() => setStep('ready')}
             onUseHere={() => actions.current.useHere()} />
@@ -855,6 +884,7 @@ export function App({
         )}
         </>
         )}
+        </ReconnectContext>
         </OpenDraftsContext>
       </I18nProvider>
     </main>

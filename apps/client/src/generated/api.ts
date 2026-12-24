@@ -332,6 +332,18 @@ export interface ConnectAccountRequest {
   servers?: AccountServers;
 }
 
+export interface RenewAccountCredentialRequest {
+  auth_method: CredentialMethod;
+  /** The new password or app password. Write-only: stored only in the encrypted vault, never returned, logged or echoed. */
+  secret: string;
+}
+
+/** The new credential is stored; the provider has not been asked yet. */
+export interface AccountCredentialStored {
+  account_id: string;
+  connection_state: ConnectionState;
+}
+
 export interface DiscoverAccountRequest {
   /** The login address whose domain is looked up; never stored or logged. */
   email: string;
@@ -2183,6 +2195,22 @@ export interface DisconnectAccountOptions {
   signal?: AbortSignal;
 }
 
+/** Options of renewAccountCredential. */
+export interface RenewAccountCredentialOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: RenewAccountCredentialRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listSenderAddresses. */
 export interface ListSenderAddressesOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -3698,6 +3726,8 @@ export interface ApiClient {
   discoverAccountSettings(options: DiscoverAccountSettingsOptions): Promise<AccountDiscovery>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
   disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
+  /** Replace the refused password of a mailbox account that needs a new sign-in (step-up). `PUT /v1/accounts/{account_id}/credential` · scope `accounts:manage`. */
+  renewAccountCredential(options: RenewAccountCredentialOptions): Promise<AccountCredentialStored>;
   /** The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`. */
   listSenderAddresses(options: ListSenderAddressesOptions): Promise<SenderAddressList>;
   /** Declare a From alias of an IMAP/SMTP account (unverified until checked once). `POST /v1/accounts/{account_id}/sender-addresses` · scope `accounts:manage`. */
@@ -3979,6 +4009,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AccountDisconnected>(options, 'DELETE', `/v1/accounts/${encodeURIComponent(opts.accountId)}`, headers, true, opts.signal, undefined);
+    },
+    renewAccountCredential(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountCredentialStored>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/credential`, headers, true, opts.signal, opts.body);
     },
     listSenderAddresses(opts) {
       const headers: Record<string, string> = {

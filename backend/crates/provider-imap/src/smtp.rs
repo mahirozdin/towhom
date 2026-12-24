@@ -238,7 +238,7 @@ impl From<EgressError> for SmtpError {
 
 impl From<SmtpError> for ProviderError {
     fn from(e: SmtpError) -> Self {
-        ProviderError::new(e.kind())
+        ProviderError::new(e.kind()).from_source(provider_core::ErrorSource::Submission)
     }
 }
 

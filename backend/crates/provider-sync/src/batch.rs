@@ -11,10 +11,8 @@
 //! * an item-level failure (`not_found`, `conflict`, `unsupported`, …) fails that item only;
 //! * commands are desired state, so a deferred item is safe to send again later.
 
-use std::time::Duration;
-
 use domain::error::ProviderErrorKind;
-use provider_core::{AccountRef, ProviderAdapter, ProviderCommand};
+use provider_core::{AccountRef, ProviderAdapter, ProviderCommand, ProviderError};
 
 /// One per-account chunk: input indices, in input order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,13 +58,9 @@ pub enum ItemOutcome {
     AlreadyInState,
     /// This item failed (no automatic retry).
     Failed(ProviderErrorKind),
-    /// Not attempted: the account failed earlier in the batch; send again after `retry_after`.
-    Deferred {
-        /// The account-level failure.
-        cause: ProviderErrorKind,
-        /// The provider's `Retry-After`, when it gave one.
-        retry_after: Option<Duration>,
-    },
+    /// Not attempted: the account failed earlier in the batch with this account-level error; send again after its
+    /// `Retry-After`, or, when the sign-in was refused ([`ProviderError::sign_in_refused`]), with a new credential.
+    Deferred(ProviderError),
 }
 
 /// The batch result, one outcome per input item (same order).
@@ -122,10 +116,7 @@ where
                 Ok(o) if o.applied => ItemOutcome::Applied,
                 Ok(_) => ItemOutcome::AlreadyInState,
                 Err(e) if account_level(e.kind()) => {
-                    let deferred = ItemOutcome::Deferred {
-                        cause: e.kind(),
-                        retry_after: e.retry_after(),
-                    };
+                    let deferred = ItemOutcome::Deferred(e);
                     stopped.push((chunk.account, deferred));
                     deferred
                 }

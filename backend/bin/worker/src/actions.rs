@@ -8,7 +8,9 @@
 //! order, partial success):
 //!
 //! * every item applied or already in state → operation `applied` (`GET /v1/operations` answers `reconciled`);
-//! * an account-level failure (`rate_limited`, `transient`, `unauthorized`) defers the rest → the job retries with
+//! * a refused mailbox sign-in is no result of the action: it is reported up and ends the account's task, and the job
+//!   goes back unrun and uncharged (P20.13);
+//! * another account-level failure (`rate_limited`, `transient`) defers the rest → the job retries with
 //!   the provider's `Retry-After`; the operation stays `pending`. Replaying is safe: actions are desired state. When
 //!   the job has no attempt left it is dead-lettered and the operation becomes `failed` with that code. The dead
 //!   letter and the operation are separate writes, so every claim also settles ([`settle_dead`]) the `pending`
@@ -78,7 +80,8 @@ fn parse_uuid(s: &str) -> Result<Uuid, WorkerError> {
     s.parse().map_err(|_| WorkerError::Database)
 }
 
-/// Runs the `mail.action` operation `operation` of the lease's account through `adapter`.
+/// Runs the `mail.action` operation `operation` of the lease's account through `adapter`. `Err` with
+/// [`WorkerError::sign_in_refused`]: the operation stays `pending` and waits for a new credential.
 pub async fn run_action<A: ProviderAdapter + Sync>(
     pool: &PgPool,
     owner: &str,
@@ -145,13 +148,18 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         }
     }
     let report = run_batch(adapter, &commands, max_per_chunk).await;
-    if let Some((cause, retry)) = report.outcomes.iter().find_map(|o| match o {
-        ItemOutcome::Deferred { cause, retry_after } => Some((*cause, *retry_after)),
+    if let Some(e) = report.outcomes.iter().find_map(|o| match o {
+        ItemOutcome::Deferred(e) => Some(*e),
         _ => None,
     }) {
+        if e.sign_in_refused() {
+            return Err(e.into());
+        }
         return Ok(ActionResult::Deferred {
-            code: cause.as_str(),
-            retry_after_ms: retry.map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64),
+            code: e.kind().as_str(),
+            retry_after_ms: e
+                .retry_after()
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64),
         });
     }
     let failed = report

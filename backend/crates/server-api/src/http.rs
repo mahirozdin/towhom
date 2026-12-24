@@ -2781,6 +2781,14 @@ async fn list_accounts(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn credential_method(m: wire::CredentialMethod) -> CredentialMethod {
+    match m {
+        wire::CredentialMethod::Password => CredentialMethod::Password,
+        wire::CredentialMethod::AppPassword => CredentialMethod::AppPassword,
+        wire::CredentialMethod::Oauth2 => CredentialMethod::OAuth2,
+    }
+}
+
 async fn connect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -2796,11 +2804,7 @@ async fn connect_account(
             protocol: body.protocol.as_str().to_owned(),
             kind: body.kind.map(|k| k.as_str().to_owned()),
             email: body.email,
-            method: match body.auth_method {
-                wire::CredentialMethod::Password => CredentialMethod::Password,
-                wire::CredentialMethod::AppPassword => CredentialMethod::AppPassword,
-                wire::CredentialMethod::Oauth2 => CredentialMethod::OAuth2,
-            },
+            method: credential_method(body.auth_method),
             // Moved, not copied: the only copy of the credential is the zeroizing buffer.
             secret: body.secret.map(|s| SecretBytes::new(s.into_bytes())),
             servers: body.servers.map(account_servers).transpose()?,
@@ -2915,6 +2919,40 @@ async fn discover_account_settings(
                     jmap: None,
                 })),
             },
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/accounts/{account_id}/credential` (P20.13).
+async fn renew_account_credential(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::RenewAccountCredentialRequest>, JsonRejection>,
+) -> Reply<Json<wire::AccountCredentialStored>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        // Moved, not copied: the only copy of the credential is the zeroizing buffer.
+        let secret = SecretBytes::new(body.secret.into_bytes());
+        state
+            .service
+            .renew_credential(
+                &c,
+                &key,
+                account,
+                credential_method(body.auth_method),
+                &secret,
+                Some(&rid.0),
+            )
+            .await?;
+        Ok::<_, ServiceError>(wire::AccountCredentialStored {
+            account_id: account.to_string(),
+            connection_state: wire::ConnectionState::Pending,
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
@@ -4843,6 +4881,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts", get(list_accounts).post(connect_account))
         .route("/v1/accounts/discovery", post(discover_account_settings))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
+        .route(
+            "/v1/accounts/{account_id}/credential",
+            put(renew_account_credential),
+        )
         .route(
             "/v1/accounts/{account_id}/sender-addresses",
             get(list_sender_addresses).post(add_sender_alias),

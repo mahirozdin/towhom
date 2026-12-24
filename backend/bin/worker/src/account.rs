@@ -367,13 +367,13 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let account = self.account();
         let recovered = self.engine().recover(&account).await?;
         if let Err(e) = self.sync_folders().await {
-            if let WorkerError::Provider(kind) = e
-                && kind != ProviderErrorKind::Unauthorized
-            {
+            if e.outage() {
                 self.sync_down.store(true, Ordering::SeqCst);
                 // Of any other failure of that work the listing error is the one to report.
-                if self.user_work_on_stored_folders().await == Err(WorkerError::LeaseLost) {
-                    return Err(WorkerError::LeaseLost);
+                if let Err(end) = self.user_work_on_stored_folders().await
+                    && ends_account(end)
+                {
+                    return Err(end);
                 }
             }
             return Err(e);
@@ -397,11 +397,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// Mailbox enumeration → folder map → adapter.
     pub async fn sync_folders(&self) -> Result<(), WorkerError> {
         let account = self.account();
-        let remote = self
-            .adapter
-            .list_folders(&account)
-            .await
-            .map_err(|e| WorkerError::Provider(e.kind()))?;
+        let remote = self.adapter.list_folders(&account).await?;
         let (map, _) = self.store.sync_folders(&account, &remote).await?;
         self.adapter.use_folder_map(&map);
         self.mapped.store(true, Ordering::SeqCst);
@@ -457,7 +453,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         }
         match self.run_user_work(generation, report).await {
             // The sync is failing already and its error is the one to report; this work is tried again.
-            Err(e) if e != WorkerError::LeaseLost && self.sync_down.load(Ordering::SeqCst) => {
+            Err(e) if !ends_account(e) && self.sync_down.load(Ordering::SeqCst) => {
                 self.hold(now);
                 Ok(())
             }
@@ -485,7 +481,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Runs `background` to its end and, every [`AccountConfig::user_work_every`], the user's due work beside it on the
     /// same adapter (its connection serves one command group at a time). Both stay polled; `background` is dropped only
-    /// when the account cannot go on (`Err`: the lease is lost or the database failed), user work never.
+    /// when the account cannot go on (`Err`: the lease is lost, the sign-in was refused or the database failed), user work
+    /// never.
     async fn alongside<T>(
         &self,
         generation: Option<u64>,
@@ -614,7 +611,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 if let Err(e) = r {
                     // Release the gate so the next hint runs again.
                     while self.gate.finished() {}
-                    if matches!(e, WorkerError::Provider(_)) {
+                    if e.outage() {
                         self.sync_down.store(true, Ordering::SeqCst);
                     }
                     return Err(e);
@@ -730,8 +727,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .await?;
         let mut out = Vec::with_capacity(jobs.len());
         let mut deferred = false;
+        let mut refused = None;
         for job in jobs {
-            if deferred {
+            if deferred || refused.is_some() {
                 // An older action of this account waits for its retry: newer ones go back unrun, in order.
                 crate::jobs::return_job(&self.pool, &job).await?;
                 continue;
@@ -759,7 +757,16 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     generation,
                 },
             )
-            .await?;
+            .await;
+            let result = match result {
+                // P20.13: no failure of this action. It waits, uncharged, for a new credential.
+                Err(e) if e.sign_in_refused() => {
+                    crate::jobs::return_job(&self.pool, &job).await?;
+                    refused = Some(e);
+                    continue;
+                }
+                r => r?,
+            };
             let result = match result {
                 ActionResult::Deferred { code, .. }
                     if self.outage(code == ProviderErrorKind::Transient.as_str()) =>
@@ -809,7 +816,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             self.vitals.tick();
             out.push(result);
         }
-        Ok(out)
+        refused.map_or(Ok(out), Err)
     }
 
     async fn fail(&self, job: &LeasedJob, failure: Failure) -> Result<FailOutcome, WorkerError> {
@@ -862,6 +869,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         );
         let before = backfill.state().fetched;
         let mut failed = false;
+        let mut refused = None;
         for _ in 0..self.config.backfill_steps {
             if backfill.state().status != BackfillStatus::Running {
                 break;
@@ -872,6 +880,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     return Err(WorkerError::LeaseLost);
                 }
                 failed = true;
+                refused = Some(WorkerError::from(e)).filter(|e| e.sign_in_refused());
                 break;
             }
             self.vitals.tick();
@@ -894,12 +903,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 yield_job(&self.pool, &job, Some(&sealed), due).await?;
             }
         }
-        Ok(fetched)
+        refused.map_or(Ok(fetched), Err)
     }
 
     /// Submits the account's due sends (undo window over, scheduled time reached, retry due), oldest first; the
     /// lease is kept before each submission. A scheduled send whose draft turned out to be gone is paused
-    /// (`provider_draft`) and the user is told.
+    /// (`provider_draft`) and the user is told. A refused mailbox sign-in ends the pass (`Err`); the sends wait uncharged.
     pub async fn run_sends(&self) -> Result<Vec<SendRecord>, WorkerError> {
         let account = self.account();
         let now = Timestamp(self.now());
@@ -912,6 +921,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         for op in due {
             self.keep_lease().await?;
             let record = match self.check_sent(op).await? {
+                SentCheck::Retry(e) if e.sign_in_refused() => return Err(e.into()),
                 SentCheck::Retry(e) if self.outage(e.kind() == ProviderErrorKind::Transient) => {
                     self.hold(now.0);
                     break;
@@ -1141,8 +1151,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             // A send recorded by an older version went out under its draft's own id: its draft is left alone.
             if let (Some(key), Some(hash)) = (key, hash) {
                 self.mark_draft(&op, false).await?;
-                if self.remove_sent_draft(key, &hash).await?.is_err() {
-                    break;
+                match self.remove_sent_draft(key, &hash).await? {
+                    Ok(()) => {}
+                    Err(e) if e.sign_in_refused() => return Err(e.into()),
+                    Err(_) => break,
                 }
             }
             self.mark_draft(&op, true).await?;
@@ -1220,7 +1232,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Waits for a provider notice, the poll interval (`max`) or `stop`, then hints a run; `Ok(true)`: a notice came.
     /// The user's due work runs meanwhile (P20.06) without ending the wait or asking for a delta, and is finished before
-    /// this returns.
+    /// this returns. `Err` with a refused sign-in also when the notice connection met it (P20.13).
     pub async fn wait(
         &self,
         max: Duration,
@@ -1230,36 +1242,42 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let notice = async {
             tokio::select! {
                 biased;
-                () = stop => false,
+                () = stop => Ok(false),
                 notice = self.adapter.wait_for_change(max) => notice,
             }
         };
         let notice = self.alongside(None, report, notice).await?;
         self.gate.hint();
-        Ok(notice)
+        Ok(notice?)
     }
 
-    /// The pause after the account failed with `error`, `max` long or until `stop`: the user's due work goes on
-    /// (P20.06), unless the login was refused or no folder is known. Ends early only when the lease is lost.
-    pub async fn pause(&self, max: Duration, stop: impl Future<Output = ()>, error: WorkerError) {
+    /// The pause after the account failed, `max` long or until `stop`: the user's due work goes on (P20.06), unless no
+    /// folder is known. Ends early (`Err`) only when the lease is lost or that work met a refused sign-in.
+    pub async fn pause(
+        &self,
+        max: Duration,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), WorkerError> {
         let rest = async {
             tokio::select! {
                 () = stop => {}
                 () = tokio::time::sleep(max) => {}
             }
         };
-        if error == WorkerError::Provider(ProviderErrorKind::Unauthorized)
-            || !self.mapped.load(Ordering::SeqCst)
-        {
+        if !self.mapped.load(Ordering::SeqCst) {
             rest.await;
-            return;
+            return Ok(());
         }
         // Whatever failed: user work that fails now waits for its next look and does not end the pause.
         self.sync_down.store(true, Ordering::SeqCst);
-        let _ = self
-            .alongside(None, &mut CycleReport::default(), rest)
-            .await;
+        self.alongside(None, &mut CycleReport::default(), rest)
+            .await
     }
+}
+
+/// The account's task ends with this error, whatever else is going on.
+fn ends_account(e: WorkerError) -> bool {
+    e == WorkerError::LeaseLost || e.sign_in_refused()
 }
 
 /// What the pre-submission Sent check of one send concluded ([`AccountWorker::check_sent`]).

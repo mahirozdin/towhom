@@ -59,6 +59,11 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P20.13: a live `manage` grant and a recent authentication are checked by the service, as for a disconnect.
+    Declared {
+        id: "renewAccountCredential",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P12.21: the From picker reads an account's sender addresses with a draft grant (service::aliases authorizes
     // MailboxRead, then the grant); declaring, verifying and removing an alias need a manage grant (MailboxModify).
     Declared {

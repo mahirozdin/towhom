@@ -1,6 +1,6 @@
 # Webhook Events
 
-> Last updated: 2026-12-17 — P14.13
+> Last updated: 2026-12-24 — P20.13
 > Source: blueprint §13.4 · Owner of: webhook event types, event payload envelope, delivery guarantees, signatures, endpoint SSRF protection and retries
 
 Related: [REST API](rest.md) (`/v1/webhooks`, `/v1/events`) · [MCP server](mcp.md) (`mail.events.list`, `mail.webhooks.create`) · [automation](../architecture/automation.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -73,7 +73,7 @@ Webhooks are available on every plan, free, with plan-based rate limits ([REST A
   - sync store (`provider-sync` `PgSyncStore`): `message.received` `{message_id, thread_id, revision}` for mail that arrived through the provider's delta, plus `thread.reply_received` when the conversation already held live mail — the initial snapshot (and a re-snapshot) is existing mail and is not announced as received, so connecting an account never replays its history; `message.updated` `{message_id, revision}` (flags, folders, thread move, thread merge); `message.deleted` `{message_id}`; `thread.updated` `{thread_id, revision}` whenever a conversation gains, loses or swaps a message;
   - send store (`PgSendStore`): `message.sent` `{operation_id, draft_id}` on provider acceptance (submission confirmed, not delivery) and when a send with an unknown outcome is found in Sent; `message.submission_failed` `{operation_id, draft_id, error_code}` on `permanent` or `unknown_outcome` (code = the result code, else the state); retries, pauses and cancels send nothing;
   - classification commit and override (`decision-engine` `announce_priority`): `message.classified` `{message_id, revision, important}` to the deciding member's endpoints only; a `pending` row sends nothing (categories are not sent yet);
-  - mailbox OAuth (re)connect moving an account from `auth_required`/`degraded` to `pending`: `account.sync_state_changed` `{state}` — the only place the backend changes `connection_state` today;
+  - every change of an account's `connection_state` after the connect (`service::accounts::set_connection_state`, P20.13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)): `account.sync_state_changed` `{state}` beside the feed's `account.updated` change. The worker writes `connected`, `degraded` and `auth_required` ([connection state](../architecture/sync.md#sync-worker-wiring-p814)); a mailbox OAuth (re)connect and a renewed password write `pending`;
   - smart boxes: `box.updated` `{box_id, revision}` to the owner's endpoints on create, confirm/edit, delete and a rescoring run that committed scores;
   - `grant.revoked` (revoke, to the grant's member), `approval.requested`, `approval.decided` (P14.05).
   - `automation.*` stay unemitted: automations are draft-only in the MVP and post-MVP auto-send does not exist.

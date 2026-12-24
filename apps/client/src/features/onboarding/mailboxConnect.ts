@@ -219,6 +219,13 @@ export async function connectionState(api: OnboardingApi, accountId: string, sig
   return snap.account.connection_state;
 }
 
+/** What step 4 says about the mailbox: its state, or `arriving` when mail is there before the first sync ended (P20.13). */
+export async function firstInboxState(api: OnboardingApi, accountId: string, signal?: AbortSignal): Promise<ConnectionState | 'arriving'> {
+  const snap = await api.getAccountSnapshot({ accountId, limit: 1, ...(signal ? { signal } : {}) });
+  const state = snap.account.connection_state;
+  return state === 'pending' && snap.messages.length > 0 ? 'arriving' : state;
+}
+
 /** History coverage, 0–100 (null when there is no backfill to report). */
 export function coveragePercent(b: Backfill): number | null {
   if (b.status === 'none' || b.status === 'cancelled') return null;

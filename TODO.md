@@ -655,7 +655,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] ⛓P20.06,P20.09 **P20.10 — A moved message keeps its identity.** Undo works after a sync; snooze and corrections stay. [Spec](docs/development/live-mvp/p20-trust.md#p2010--a-moved-message-keeps-its-identity). Kritik yol.
 - [ ] ⛓P20.10 **P20.11 — One Gmail message is one row.** Parts a, b: copies are grouped; search and projection follow. [Spec](docs/development/live-mvp/p20-trust.md#p2011--one-gmail-message-is-one-row). Kritik yol.
 - [ ] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** Parts a, b: one `NO` or one short folder list deletes nothing. [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder). Kritik yol.
-- [ ] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
+- [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.

@@ -40,7 +40,7 @@ use domain::mail::{MessageFlags, Timestamp, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueCursor, ProviderKey};
 
 use crate::{
-    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, ErrorSource, FetchFields, MessagePayload,
     ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
     ProviderQuery, ProviderRef, RemoteChange, RemoteMessage, Result, SearchPage, SenderIdentity,
     SnapshotPage, SubmissionOutcome, ThreadHeaders,
@@ -98,6 +98,14 @@ impl ScriptedFailure {
         Self {
             error: ProviderError::new(kind),
             effect: Effect::Before,
+        }
+    }
+
+    /// The submission server reports it, not the mailbox server.
+    pub fn from_submission(self) -> Self {
+        Self {
+            error: self.error.from_source(ErrorSource::Submission),
+            ..self
         }
     }
 

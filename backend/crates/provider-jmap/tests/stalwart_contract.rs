@@ -880,7 +880,7 @@ async fn stalwart_worker_adapter() {
     let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
     tokio::time::sleep(Duration::from_secs(2)).await;
     import(5, 5).await;
-    assert!(wait.await.unwrap(), "EventSource notice");
+    assert_eq!(wait.await.unwrap(), Ok(true), "EventSource notice");
 
     // P12.21 (ADR-0027): the sender identities offered for the From picker, read live: the account's own address
     // is among them; another account of the organization is unknown to this adapter.
