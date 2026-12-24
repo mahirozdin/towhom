@@ -4,7 +4,7 @@
 // tab holds a Web Lock for its life and is the only one that reads the session record, refreshes and opens the store; a
 // second tab says so and offers "Use here"; the first then saves the open composer, closes the store and lets go; one
 // that does not answer within 3 s loses the lock; one that cannot save what is being written keeps the session, and the
-// asking tab says so (P20 review r1); a mailbox-connect redirect never takes over; without Web Locks the
+// asking tab says so, also when the save is only slow (P20 review r1, r2); a mailbox-connect redirect never takes over; without Web Locks the
 // app runs as a single window.
 import { act } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -143,6 +143,49 @@ describe('one active tab (P20.03b)', () => {
     await past(1000);
     expect(b.has(SIGNED_IN)).toBe(true);
     expect((await b.client.call('listDrafts'))[0]?.body).toContain('Kaydedilemeyen metin');
+  });
+
+  it.each(['fails', 'succeeds'])('a save slower than the other tab waits never costs the text (it %s in the end)', async (end) => {
+    const a = await open();
+    const b = await open();
+    await a.click('New message');
+    await a.type('#composer-body', 'Ağır ağır kaydedilen metin');
+    const real = a.client.call.bind(a.client) as (...x: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(a.client, 'call').mockImplementation(((method: string, ...args: unknown[]) => (method === 'saveDraft'
+      ? new Promise((resolve, reject) => {
+        setTimeout(() => (end === 'fails' ? reject(new Error('QuotaExceededError')) : resolve(real(method, ...args))), 15_000);
+      }) : real(method, ...args))) as never);
+    await b.click('Use here');
+    await past(12_000);
+    // Not saved yet: the first tab keeps the lock and its composer, and the other one stops waiting.
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toContain('Ağır ağır kaydedilen metin');
+    expect(b.has('[data-start="unsaved"]')).toBe(true);
+    await past(30_000);
+    // Nobody waits any more when the save settles: the first tab goes on.
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.log).not.toContain('close');
+    expect(a.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toContain('Ağır ağır kaydedilen metin');
+    expect(b.log).toEqual([]);
+    spy.mockRestore();
+    await b.click('Use here');
+    await past(1000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    expect((await b.client.call('listDrafts'))[0]?.body).toContain('Ağır ağır kaydedilen metin');
+  });
+
+  it('a first tab that saved the text but cannot close its store loses the lock after 10 s', async () => {
+    const a = await open();
+    const b = await open();
+    await a.click('New message');
+    await a.type('#composer-body', 'Kaydedilen metin');
+    vi.spyOn(a.client, 'close').mockImplementation(() => new Promise(() => undefined));
+    await b.click('Use here');
+    await past(8000);
+    expect(b.has('[data-start="starting"]')).toBe(true);
+    await past(4000);
+    expect(b.has('[data-start]')).toBe(false);
+    expect(a.has(ELSEWHERE)).toBe(true);
   });
 
   it('a first tab that does not answer loses the lock after 3 s', async () => {

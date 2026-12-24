@@ -472,16 +472,11 @@ export function App({
       await records?.settled();
     };
     const tab = surface.activeTab?.({
-      onTakeOver: async () => {
+      onTakeOver: async (closing) => {
+        // The text is only in this page, or the other tab stopped waiting for a slow save: this one goes on.
+        if (!(await openDrafts.saveAll()) || !closing()) return false;
         active = false;
         await redeeming;
-        if (!(await openDrafts.saveAll())) {
-          // The text is only in this page: it goes on, and the other tab says why.
-          active = true;
-          if (callback !== null) redeem(callback);
-          callback = null;
-          return false;
-        }
         const left = leave();
         setStep('elsewhere');
         await left;

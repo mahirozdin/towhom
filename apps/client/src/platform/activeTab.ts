@@ -3,7 +3,8 @@
 // admits one connection, so only the tab holding this exclusive Web Lock reads the session record and opens the store.
 // It holds the lock for the life of the page. Another tab may ask for it over a BroadcastChannel; the active one then
 // stops (its owner saves and closes the store) and lets go, or says that it cannot stop now (what is being written could
-// not be saved) and keeps the lock. One that does not answer loses the lock (`steal`).
+// not be saved) and keeps the lock. One that does not answer loses the lock (`steal`), and so does one that hangs after
+// it said that everything is saved (`closing`); while it is still saving, the lock is never taken from it (P20 review r2).
 // Messages carry no token and no mail: a random tab ID and, for a mailbox-connect redirect, its URL.
 
 /** The slice of the Web Locks API used here. */
@@ -19,11 +20,12 @@ export interface ChannelLike {
 
 export interface ActiveTabHandlers {
   /**
-   * Another tab takes over: stop using the session and the store; the lock is released once this settles. False = this
-   * tab cannot stop without losing work: it goes on and keeps the lock.
+   * Another tab takes over: save, call `closing` once nothing can be lost any more, then stop using the session and the
+   * store; the lock is released once this settles. `closing` answers false when nobody waits any more (saving took too
+   * long): then go on. Resolves to false = this tab goes on and keeps the lock.
    */
-  onTakeOver(): Promise<boolean>;
-  /** The lock was taken from this tab (it did not answer in time): stop at once. */
+  onTakeOver(closing: () => boolean): Promise<boolean>;
+  /** The lock was taken from this tab (it did not answer or did not close in time): stop at once. */
   onLost(): void;
   /** Another tab hands over what it received (`deliver`). */
   onDeliver(payload: unknown): void;
@@ -34,15 +36,15 @@ export const ACTIVE_TAB_NAME = 'towhom-active-tab';
 export const LOCK_GRACE_MS = 500;
 /** How long the active tab has to answer a takeover before the lock is taken from it [PROPOSED]. */
 export const ANSWER_MS = 3000;
-/** How long it has, once it answered, to save and close [PROPOSED]. */
+/** How long it has, once it answered, to save, and then again to close [PROPOSED]. */
 export const CLOSE_MS = 10_000;
 /** How long `deliver` waits for the active tab's receipt. */
 const RECEIPT_MS = 1000;
 
-/** `held`: this tab is the active one now; `kept`: the other tab could not stop; `stopped`: this tab went away. */
+/** `held`: this tab is the active one now; `kept`: the other tab could not save (in time); `stopped`: this tab went away. */
 export type TakeOver = 'held' | 'kept' | 'stopped';
 
-type Message = { t: 'take' | 'taking' | 'kept' | 'delivered'; id: string } | { t: 'deliver'; id: string; payload: unknown };
+type Message = { t: 'take' | 'taking' | 'closing' | 'kept' | 'withdrawn' | 'delivered'; id: string } | { t: 'deliver'; id: string; payload: unknown };
 
 function isMessage(v: unknown): v is Message {
   const m = v as Partial<Message> | null;
@@ -54,11 +56,14 @@ export class ActiveTab {
   private readonly channel: ChannelLike | null;
   private active = false;
   private stopped = false;
-  /** The tabs waiting for this one to stop; empty = nobody asked. */
+  /** The tabs waiting for this one to stop. */
   private readonly takers = new Set<string>();
+  /** How far this tab is in stopping for them: not asked, saving (it may still go on), or saved and closing. */
+  private leaving: 'no' | 'saving' | 'closing' = 'no';
   private release: () => void = () => undefined;
   private waiting: AbortController | null = null;
   private answered: () => void = () => undefined;
+  private saved: () => void = () => undefined;
   private refused: () => void = () => undefined;
   private received: () => void = () => undefined;
 
@@ -77,16 +82,26 @@ export class ActiveTab {
 
   private onMessage(m: Message): void {
     if (m.t === 'taking' && m.id === this.id) this.answered();
+    else if (m.t === 'closing' && m.id === this.id) this.saved();
     else if (m.t === 'kept' && m.id === this.id) this.refused();
+    else if (m.t === 'withdrawn') this.takers.delete(m.id);
     else if (m.t === 'delivered' && m.id === this.id) this.received();
     else if (m.t === 'take' && this.active) {
       this.post({ t: 'taking', id: m.id });
-      const asked = this.takers.size > 0;
       this.takers.add(m.id);
-      if (asked) return;
-      void this.handlers.onTakeOver().catch(() => true).then((left) => {
+      if (this.leaving === 'closing') this.post({ t: 'closing', id: m.id });
+      if (this.leaving !== 'no') return;
+      this.leaving = 'saving';
+      const closing = (): boolean => {
+        if (this.takers.size === 0) return false;
+        this.leaving = 'closing';
+        for (const id of this.takers) this.post({ t: 'closing', id });
+        return true;
+      };
+      void this.handlers.onTakeOver(closing).catch(() => this.leaving === 'closing').then((left) => {
         const takers = [...this.takers];
         this.takers.clear();
+        this.leaving = 'no';
         if (left) this.letGo();
         else for (const id of takers) this.post({ t: 'kept', id });
       });
@@ -170,11 +185,22 @@ export class ActiveTab {
     return this.within(LOCK_GRACE_MS);
   }
 
-  /** "Use here": asks the active tab to stop; takes the lock when it does not answer, never when it says it cannot. */
+  /**
+   * "Use here": asks the active tab to stop. Takes the lock when that tab does not answer, or does not close after it
+   * saved; never when it says that it cannot stop, or has not said within CLOSE_MS that its text is saved.
+   */
   async takeOver(): Promise<TakeOver> {
     let kept = false;
+    let saving = false;
     const held = await this.within(ANSWER_MS, (extend) => {
-      this.answered = () => extend(CLOSE_MS);
+      this.answered = () => {
+        saving = true;
+        extend(CLOSE_MS);
+      };
+      this.saved = () => {
+        saving = false;
+        extend(CLOSE_MS);
+      };
       this.refused = () => {
         kept = true;
         this.waiting?.abort();
@@ -182,10 +208,15 @@ export class ActiveTab {
       this.post({ t: 'take', id: this.id });
     });
     this.answered = () => undefined;
+    this.saved = () => undefined;
     this.refused = () => undefined;
     if (held) return 'held';
     if (this.stopped) return 'stopped';
     if (kept) return 'kept';
+    if (saving) {
+      this.post({ t: 'withdrawn', id: this.id });
+      return 'kept';
+    }
     return (await this.request({ steal: true })) ? 'held' : 'stopped';
   }
 
