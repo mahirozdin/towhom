@@ -254,19 +254,15 @@ describe('send review', () => {
 });
 
 describe('what changes after Send (P20.14)', () => {
-  /** The composer over a store whose first draft save waits for `go`. */
-  const slowFirstSave = async (props: Partial<ComposerProps> = {}) => {
+  /** The composer over a store whose draft saves wait for `go`, then run in the order they were asked for. */
+  const slowSaves = async (props: Partial<ComposerProps> = {}) => {
     const store = await openStore();
     const base = caller(store);
     let go = (): void => undefined;
-    let held: Promise<void> | null = new Promise<void>((res) => { go = res; });
+    const held = new Promise<void>((res) => { go = res; });
     const slow = {
       call: async (m: string, ...a: unknown[]) => {
-        if (m === 'saveDraft' && held) {
-          const wait = held;
-          held = null;
-          await wait;
-        }
+        if (m === 'saveDraft') await held;
         return (base.call as (...x: unknown[]) => Promise<unknown>)(m, ...a);
       },
     } as unknown as MailStoreCaller;
@@ -275,6 +271,8 @@ describe('what changes after Send (P20.14)', () => {
     const finishSave = async () => {
       await act(async () => go());
       await settle();
+      // On a loaded machine the store may still be at work when the DOM is already quiet.
+      for (let i = 0; i < 100 && ui.step() === 'saving'; i++) await settle();
     };
     /** Another tab asks for the store: the open composers are saved, and this one stays (the other gave up). */
     const takeoverSave = async () => {
@@ -286,12 +284,28 @@ describe('what changes after Send (P20.14)', () => {
       if (!ui.el.querySelector<HTMLInputElement>(sel)?.readOnly) await ui.type(sel, value);
     };
     const external = () => [...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent);
-    return { ...ui, store, finishSave, takeoverSave, typeIfOpen, external };
+    /** Picks a file to attach; the returned function ends its reading. */
+    const pickFile = async () => {
+      let read = (): void => undefined;
+      const file = { name: 'rapor.pdf', type: 'application/pdf', size: 3, arrayBuffer: () => new Promise((res) => {
+        read = () => res(new Uint8Array([1, 2, 3]).buffer);
+      }) };
+      await act(async () => {
+        const input = ui.el.querySelector<HTMLInputElement>('#composer-attach');
+        Object.defineProperty(input, 'files', { value: [file], configurable: true });
+        input?.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      return async () => {
+        await act(async () => read());
+        await settle();
+      };
+    };
+    return { ...ui, store, finishSave, takeoverSave, typeIfOpen, external, pickFile };
   };
 
   it.each(['#composer-to', '#composer-cc', '#composer-bcc'])(
     'a recipient typed in %s while Send saves is never sent to without being in the review', async (sel) => {
-      const ui = await slowFirstSave();
+      const ui = await slowSaves();
       await ui.click('[data-action="show-bcc"]');
       await ui.type('#composer-to', 'bora@client.example');
       await ui.send();
@@ -310,7 +324,7 @@ describe('what changes after Send (P20.14)', () => {
     });
 
   it('the fields are read-only while Send saves and open again when that save fails', async () => {
-    const ui = await slowFirstSave();
+    const ui = await slowSaves();
     const to = () => ui.el.querySelector<HTMLInputElement>('#composer-to');
     await ui.type('#composer-to', 'bora@client.example, yarim');
     await ui.send();
@@ -323,7 +337,7 @@ describe('what changes after Send (P20.14)', () => {
   });
 
   it('a plain Save leaves the fields writable', async () => {
-    const ui = await slowFirstSave();
+    const ui = await slowSaves();
     await ui.type('#composer-to', 'bora@client.example');
     await ui.click('.composer-actions button[type="button"]');
     expect(ui.step()).toBe('saving');
@@ -333,20 +347,11 @@ describe('what changes after Send (P20.14)', () => {
   });
 
   it('a file that is read while Send saves stops that send: the next Send reviews and sends all of it', async () => {
-    const ui = await slowFirstSave();
+    const ui = await slowSaves();
     await ui.type('#composer-to', 'bora@client.example');
-    let read = (): void => undefined;
-    const file = { name: 'rapor.pdf', type: 'application/pdf', size: 3, arrayBuffer: () => new Promise((res) => {
-      read = () => res(new Uint8Array([1, 2, 3]).buffer);
-    }) };
-    await act(async () => {
-      const input = ui.el.querySelector<HTMLInputElement>('#composer-attach');
-      Object.defineProperty(input, 'files', { value: [file], configurable: true });
-      input?.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const read = await ui.pickFile();
     await ui.send();
-    await act(async () => read());
-    await settle();
+    await read();
     await ui.typeIfOpen('#composer-to', 'bora@client.example,eklenen@other.example');
     await ui.finishSave();
     expect(ui.step()).toBe('editing');
@@ -357,6 +362,24 @@ describe('what changes after Send (P20.14)', () => {
     const d = await ui.store.getDraft(D1);
     expect(d).toMatchObject({ status: 'pending_send', to: ['bora@client.example', 'eklenen@other.example'] });
     expect(d?.attachments).toMatchObject([{ name: 'rapor.pdf' }]);
+    await ui.unmount();
+  });
+
+  it('a second Send while the first still saves: only the second counts, and its review lists the added recipient', async () => {
+    const ui = await slowSaves();
+    await ui.type('#composer-to', 'ali@acme.com.tr');
+    const read = await ui.pickFile();
+    await ui.send();
+    await read();
+    expect(ui.step()).toBe('editing');
+    await ui.type('#composer-to', 'ali@acme.com.tr,eklenen@other.example');
+    await ui.send();
+    await ui.finishSave();
+    expect(ui.step()).toBe('review');
+    expect(ui.external()).toEqual(['eklenen@other.example']);
+    expect((await ui.store.getDraft(D1))?.status).toBe('draft');
+    await ui.click('[data-action="confirm-send"]');
+    expect(await ui.store.getDraft(D1)).toMatchObject({ status: 'pending_send', to: ['ali@acme.com.tr', 'eklenen@other.example'] });
     await ui.unmount();
   });
 });

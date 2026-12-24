@@ -863,11 +863,11 @@ export function Composer({
       return { state: sizeState(bytes, messageLimitBytes), bytes, limit: messageLimitBytes };
     })()
     : null;
-  /** The change Send was pressed at: what its save holds and its review lists. */
-  const sentChange = useRef(0);
+  /** The last press of Send and the change it was pressed at: what its save holds and its review lists. */
+  const lastSend = useRef({ change: 0 });
   /** Stops a send whose draft changed after Send was pressed: nothing is queued, the user sends again. */
   const stoppedByChange = () => {
-    if (changes.current === sentChange.current) return false;
+    if (changes.current === lastSend.current.change) return false;
     setStatus({ step: 'editing' });
     return true;
   };
@@ -1111,10 +1111,12 @@ export function Composer({
           setStatus({ step: 'error', problem: 'bad_attachment' });
           return;
         }
-        sentChange.current = changes.current;
+        // A change can reopen the composer while this save runs. Once Send is pressed again, only that send counts.
+        const send = { change: changes.current };
+        lastSend.current = send;
         setStatus({ step: 'saving', send: true });
         save(f).then(() => {
-          if (stoppedByChange()) return;
+          if (lastSend.current !== send || stoppedByChange()) return;
           const review = sendReview({
             to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
           }, {
@@ -1122,7 +1124,9 @@ export function Composer({
           });
           if (review) setStatus({ step: 'review', review });
           else hold();
-        }, fail);
+        }, (e: unknown) => {
+          if (lastSend.current === send) fail(e);
+        });
       }}
       onConfirmSend={hold}
       onBackToEdit={() => setStatus({ step: 'editing' })}

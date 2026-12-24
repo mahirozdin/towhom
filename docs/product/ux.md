@@ -226,8 +226,8 @@ an **organization mailbox** (own address not at a public mail service) lists rec
 visible list of ≥ 10 recipients across ≥ 3 outside domains suggests Bcc. The review is confirmed with Send or left
 with "Back to editing" (nothing queued). What is sent is the draft as it was when Send was pressed: the fields are
 read-only from then on, and a change that still arrives (a file that was being read, an AI text applied or undone) stops
-the send and returns to editing, so nobody gets the message who was not in the review (P20.14; locked by
-`apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
+the send and returns to editing; if Send is pressed again while the first one still saves, only the later one counts. So
+nobody gets the message who was not in the review (P20.14; locked by `apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
 (store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
 device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
 stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
