@@ -2212,10 +2212,8 @@ async fn a_draft_removal_is_tried_five_times_and_spares_what_is_not_the_draft() 
     for _ in 0..8 {
         w.cycle().await.unwrap();
     }
-    assert_eq!(
-        *env.removals.calls.lock().unwrap(),
-        vec![key(ops[0]).await; 5]
-    );
+    let failing = key(ops[0]).await;
+    assert_eq!(*env.removals.calls.lock().unwrap(), vec![failing; 5]);
     assert_eq!(removal(&db, ops[0]).await, (false, 5));
     for op in &ops[1..] {
         assert!(removal(&db, *op).await.0, "settled without a removal");
