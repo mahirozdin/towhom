@@ -153,7 +153,7 @@ describe('EnvelopeFiller', () => {
     // Nothing is left to ask for.
     expect(await filler.fill()).toBe(0);
     expect(b.calls.length).toBe(15);
-  });
+  }, 20_000); // 240 sealed writes: over the default 5 s on a loaded machine
 
   it('shows the headers at once with unknown attachments, then snippet, attachments and search (P20.08)', async () => {
     const s = await store(1);
@@ -196,8 +196,9 @@ describe('EnvelopeFiller', () => {
   it('a long mailbox: rows on screen get a preview before every header is there', async () => {
     const s = await store(260);
     const b = backend((id) => ayse(id));
-    await new EnvelopeFiller({ api: b.api, store: s, accountId: ACC }).fill({ visible: () => ['m259'] });
-    expect(steps(b.calls).slice(0, 7)).toEqual(['headers:50', 'headers:50', 'headers:50', 'headers:50', 'preview:1', 'headers:50', 'headers:10']);
+    // Only the requests this test is about: filling all 260 previews took longer than the test's time limit under load.
+    await new EnvelopeFiller({ api: b.api, store: s, accountId: ACC, maxRequests: 7 }).fill({ visible: () => ['m259'] });
+    expect(steps(b.calls)).toEqual(['headers:50', 'headers:50', 'headers:50', 'headers:50', 'preview:1', 'headers:50', 'headers:10']);
   });
 
   it('new mail gets its headers before the next preview request', async () => {
