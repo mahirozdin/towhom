@@ -387,7 +387,8 @@ such a draft opens read-only from the provider's Drafts folder.
 **Why.** After Send the composer stays open at "Queued", the undo button disappears with it, and a send that the provider
 refused is never reported: the user believes the mail went out.
 
-**Split:** **P21.06a** the outcome is stored and followed · **P21.06b** the notice and list in the mail area.
+**Split:** **P21.06a** the outcome is stored and followed · **P21.06b** the notice and list in the mail area · **P21.06c** the
+size limit of the mailbox is known before Send.
 
 **Scope**
 
@@ -425,6 +426,13 @@ refused is never reported: the user believes the mail went out.
 - **b.** Failed and unknown sends stay listed until the user acts, also after a reload. "Dismiss" asks first, because it
   discards the text.
 
+- **c.** `Composer.messageLimitBytes` is never set by the app (`C/features/mail/Composer.tsx:510`), so the size warning never
+  appears; the server accepts more than the mailbox does (`S/draft_parts.rs`), and a provider's refusal of a too large draft
+  comes back as a retryable failure and is tried forever (`S/drafts.rs`, provider error mapping). Give the composer the limit
+  of the chosen account (the preset's documented message limit, 25 MB for Gmail; the server's announced SMTP `SIZE` when it is
+  smaller) through data the account summary or an existing endpoint already carries, contract first if a field is missing. The
+  encoded size counts (base64 adds about a third). A size refusal by the provider is permanent with its own code.
+
 **First red tests**
 
 - `T/app-send-outcome.test.tsx`
@@ -443,6 +451,10 @@ refused is never reported: the user believes the mail went out.
   10. Sign out with one failed send → the app asks first; Cancel keeps it.
   11. The `OutgoingBar` by keyboard: Undo is reachable, the countdown is not announced each second, and after the composer
       closed the focus is in the mail list, not on `<body>`.
+  12. (c) A Gmail account and files over the limit → the size is shown, Send is disabled with the reason, zero requests;
+      switching From to an account with a larger limit enables it. Exactly at the limit is allowed.
+- (c) `backend/crates/service/tests/` with the fake provider: a draft refused for its size → a permanent error with a size
+  code, not `503`; the worker and the client do not retry it.
 - `T/drafts-dispatch.test.ts` (existing): the lost-answer and pinned-revision tests stay green unchanged. "sends it … then
   drops the local copy" now expects the copy to go once the operation is `accepted`, because the requirement changed; record
   that in the task row.

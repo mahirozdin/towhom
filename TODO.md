@@ -690,7 +690,7 @@ Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wirin
 - [ ] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** Parts a, b, c: a server-only hit opens; Spam and Trash are left out by default. [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens). Kritik yol.
 - [ ] ⛓P21.01 **P21.04 — Attachments and remote images.** Save and preview work; images load only on a click, through the backend. [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images). Kritik yol.
 - [ ] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** Parts a, b, c: save on leaving, Drafts view, delete with the provider copy. [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost). Kritik yol.
-- [ ] ⛓P21.02,P21.05 **P21.06 — Send outcome.** Parts a, b: the outcome is stored and shown in the shell; a failed send keeps its text. [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome). Kritik yol.
+- [ ] ⛓P21.02,P21.05 **P21.06 — Send outcome.** Parts a, b, c: the outcome is stored and shown in the shell; a failed send keeps its text; size limit known before Send. [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome). Kritik yol.
 - [ ] ⛓P21.05 **P21.07 — The right sender.** Parts a, b: From is visible and switchable; a sender name per account. [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender). Kritik yol.
 - [ ] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** Parts a, b: sealed HTML cache; stable scroll position. [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place). Kritik yol.
 - [ ] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** Parts a, b: live channel client; local notification while the app is open. [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced). Kritik yol.
@@ -768,6 +768,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] **P23.01 — Live test kit in the repository.** Parts a, b, c: one command starts and removes a live stack; scripts touch only tagged test mail. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2301--live-test-kit-in-the-repository).
 - [ ] ⛓P23.01 **P23.02 — The acceptance checklist and its run on web and desktop.** 32 steps, each with a recorded result; needs the ignored `.env.live`. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
+- [ ] ⛓P23.03 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.

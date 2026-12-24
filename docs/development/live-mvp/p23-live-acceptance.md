@@ -1,7 +1,7 @@
 # P23 — Live acceptance: task specifications
 
 > Last updated: 2026-12-24 — P20.00
-> Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.03, and the numbered live acceptance checklist
+> Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
 text and without reading a wrong status? The answer comes from one checklist, run on the web client and the desktop app.
@@ -14,8 +14,9 @@ This file adds how they are enforced and does not repeat them.
 | [P23.01](#p2301--live-test-kit-in-the-repository) | One command starts and removes a live stack; scripts can touch only our own test mail | Too large for one change | P23.01a, P23.01b, P23.01c |
 | [P23.02](#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop) | 32 steps, each with a recorded result | Too large for one change | P23.02a, P23.02b |
 | [P23.03](#p2303--fix-findings-update-docs-and-the-record) | No open blocker or major finding; docs match the product | One change per finding, then one closing change | per finding, then P23.03z |
+| [P23.04](#p2304--the-owners-trial-address) | The owner opens the app from their own devices, behind a passphrase | Medium | trial stack, API setting |
 
-Order: P23.01a → P23.01b → P23.01c → P23.02a → P23.02b → P23.03. The first two need nothing from P20–P22.
+Order: P23.01a → P23.01b → P23.01c → P23.02a → P23.02b → P23.03 → P23.04. The first two need nothing from P20–P22.
 
 **Words used here.** *Live account*: a real Gmail account (about 1,600 messages). *Peer*: the second mailbox whose owner
 agreed to receive and send test mail. *Local server*: the Stalwart test server of the self-host e2e, with synthetic users.
@@ -456,3 +457,51 @@ plus its extra gate in K1. L17 touches none.
 **Docs to update.** Per finding: [doc-protocol.md](../doc-protocol.md). Closing change: `docs/quality/live-acceptance.md` ·
 `docs/product/ux.md` and `docs/architecture/{client,sync,providers}.md` where they differ from the app · `README.md` status ·
 `TODO.md` status summary and phase P23 · `RUNLOG.md` phase row.
+
+---
+
+### P23.04 — The owner's trial address
+
+**Why.** The owner decided on 2026-12-24 to try the finished app on this machine, from their own devices, before a permanent
+installation. The live test kit cannot serve that: it listens on loopback only, and its test identity provider signs in every
+visitor without a password, which would open the mailbox to anyone who can reach the address.
+
+**Scope**
+
+- `infra/compose/trial/`: the production compose with its own project name and data volumes, kept until `down --purge`, and a
+  sign-in that asks for a passphrase. The trial identity provider is a separate small service derived from
+  `infra/compose/e2e/idp.mjs`: it checks a passphrase given as a secret file (scrypt hash, constant-time comparison, at most
+  5 attempts per 15 minutes, then a wait), and never signs anyone in without it. It is not part of the product images.
+- New users closed: `TOWHOM_SIGNIN_NEW_USERS=open|closed` in the API (default `open` = today's behaviour; the trial sets
+  `closed`). With `closed`, an unknown identity on a claimed server gets `access_denied` and no user, organization or code row
+  is created; the first sign-in with the bootstrap code still works. New setting: write the ADR first (next free number).
+- Address: TLS ends at Tailscale Serve, which proxies to a loopback port; no container publishes on another interface and
+  Funnel is never used. The proxy must pass `WS /v1/live`, the sign-in callback and attachment uploads.
+- One command up, one down, one status. `down --purge` removes volumes, secrets and images. The guide says plainly that this
+  machine is a development machine: other processes of the same user can read the trial's secrets, there is no backup, and it
+  is not a permanent installation.
+
+**First red tests**
+
+- `backend/crates/server-api/tests/sign_in.rs`: `closed` + unknown identity on a claimed server → `access_denied`, row counts
+  of `users`, `organizations`, `auth_codes` unchanged; a known identity signs in; the first claim with the code works; a wrong
+  value of the variable stops the process with exit 2.
+- `infra/scripts/test_trial.py`: wrong passphrase → no code; the 6th attempt within the window → refused even when right; an
+  empty or missing secret file → the service does not start; the composed configuration publishes only `127.0.0.1` ports.
+
+**Acceptance**
+
+- From a second device on the private network the page opens with a valid certificate, asks for the passphrase, and the
+  mailbox works, live updates included. From outside that network the address does not answer.
+- After a reboot of the containers the session and the mailbox are still there.
+- The owner connects the mailbox themselves, with a new app password typed only into the app.
+
+**Out of scope.** Google sign-in, backup, monitoring, updates, a separate machine: the permanent installation round.
+
+**Depends on.** P23.03.
+
+**Critical path rules.** [credentials.md](../../../.claude/rules/credentials.md) for the API setting; security review of the
+passphrase service and of the published ports.
+
+**Docs to update.** `docs/self-hosting/deployment.md` (the new setting, a "Trial on one machine" section) ·
+`docs/security/threat-model.md` · `infra/compose/config.schema.json` + `check-config.py` tests.
