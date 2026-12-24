@@ -930,6 +930,59 @@ refused login, not more; enter the new password → the same account goes on, sc
 
 ---
 
+### P20.15 — A missing `auth_time` never counts as a recent authentication
+
+**Why.** Whoever sits at an unlocked browser with an open session at the identity provider can sign in with one click and is treated as freshly authenticated, although nobody typed a password.
+**Scope.** `backend/crates/auth/src/oidc.rs` (`authenticated_at: auth_time.unwrap_or(iat)`): "Sign in again" (`FreshSignIn`) refuses an ID token without `auth_time`, like step-up does. An ordinary sign-in without it succeeds, but its
+session records "unknown" (0) instead of `iat`, so it never passes step-up: replacing a mailbox password, disconnecting a mailbox, requesting account deletion. The column stays `NOT NULL`, no migration. `list_sessions` returns the creation time for "unknown", so the device
+list never shows 1970. The app says why the action is refused; the self-hosting guide names the requirement on the provider.
+**First red tests.** `backend/crates/auth/tests/oidc.rs`: no `auth_time` + fresh sign-in → `AuthenticationNotFresh` (today accepted; the assertion changes because the requirement does); ordinary sign-in without it → `authenticated_at == 0`.
+`backend/crates/server-api/tests/sign_in.rs`: provider without `auth_time` → sign-in `200`, then `DELETE /v1/accounts/{id}` → `401 step_up_required`; `prompt=login` → `access_denied`, the old session still valid.
+**Acceptance.** With a provider that sends `auth_time` nothing changes. Without it: sign-in works, the three actions are refused with a readable reason. **Depends on.** P20.13b. **Critical path rules.** credentials, contracts (text only).
+**Docs to update.** `docs/self-hosting/deployment.md`, `docs/security/threat-model.md`, `docs/api/rest.md`.
+
+### P20.17 — A late retry still learns that the user ended the session
+
+**Why.** A device that lost a refresh answer, stayed offline for more than five minutes and was signed out remotely meanwhile gets `unauthorized` instead of `session_revoked`, and keeps the mail that the user wanted gone.
+**Scope.** New migration (never edit the shipped one): `towhom_auth_rotate_refresh` without the 300 s condition in the `revoked` branch only. Key match, "newest rotation" and "no child was rotated" stay; the branch writes and issues nothing. The live
+retry window stays 300 s: the security review of 2026-12-24 rejected 24 h, so ADR-0029's [PROPOSED] item becomes "rejected, 300 s stays". Contract sentence, `docs/api/rest.md` and doc comments follow; regenerate.
+**First red test.** `backend/crates/auth/tests/sessions.rs`, `a_session_the_user_ended_answers_revoked`: the right key at window + 1 s and much later → `SessionRevoked` (today `RefreshReused`); another key stays `RefreshReused`.
+**Acceptance.** No token is issued in the new branch; reuse detection of a live session is unchanged. **Depends on.** P20.02. **Critical path rules.** credentials, tenancy, contracts.
+
+### P20.18 — A wipe is finished, and an unreadable app lock stays locked
+
+**Why.** When a wipe fails or the page closes during it, nobody tries again, while the screen says the data was removed. A lock record that cannot be read counts as "no lock".
+**Scope.** (a) `apps/client/src/store/knownProfiles.ts`: a wipe mark on an entry, written **before** the session record is removed (`App.tsx`, `endSession`), only for endings that wipe (`wipesStore`), never for `expired`, `lockout` or `replaced`. At start, once the tab
+holds the lock and before a store opens, marked profiles are wiped; success forgets the entry, failure keeps the mark. A marked profile is wiped before it is opened again. This also covers a session that ends before the mail runtimes module loaded (today no wipe at all).
+"Removed" is said only when it is true; otherwise a text that points to "Remove data from this device" (EN + TR). (b) `features/security/deviceSecurity.ts`: `off`, `on` and `unreadable` are different; unreadable on a restored session shows the lock screen with sign-out
+only (data kept), and Settings can replace a corrupt record. It protects against accidents, not against someone who can delete the record; the text must not promise more.
+**First red tests.** `apps/client/tests/app-mail-runtimes.test.tsx`: `deleteDb` rejects once → no "was removed" text, profile still recorded; start again → file deleted, nothing recorded; the session ends before the module resolves → wiped; `401 unauthorized` → never marked, never
+wiped. `apps/client/tests/session-record.test.tsx`: lock on, record overwritten with `{not json`, reload → lock screen, no mail row in the DOM.
+**Depends on.** P20.02, P20.03, P20.16 (same code). **Critical path rules.** credentials. **Docs to update.** `docs/architecture/client.md`, `docs/product/ux.md`, threat model.
+
+### P20.19 — Refused and failed credential renewals are audited
+
+**Why.** ADR-0033 says every outcome is audited; `403`, `409`, `400` and a failure after the vault write leave no row.
+**Scope.** `backend/crates/service/src/accounts.rs`: missing scope → `denied` (disconnect too); wrong state, wrong method, bad secret, OAuth account → `failed`; an error after the vault write → `failed` in a new transaction, the original error is returned. A replay writes
+nothing. `404` and agent tokens are not recorded against the account, because a row would confirm that it exists: say so in ADR-0033. Rows stay bounded by the existing charge; the `403` path charges first.
+**First red tests.** `backend/crates/server-api/tests/account_credential.rs`: `409`, reader's `403`, step-up, success → `failed, denied, denied, succeeded`. `backend/crates/service/tests/accounts.rs`: a trigger refuses the `change_log` insert → error, state `auth_required`, one more
+`failed`; without the trigger the same key succeeds.
+**Acceptance.** No secret and no foreign tenant's account in a row. **Depends on.** P20.13b. **Critical path rules.** credentials, tenancy.
+
+### P20.20 — A missing Sent copy is appended again after acceptance
+
+**Why.** On servers where ToWhom files the Sent copy itself (iCloud, Yahoo, Outlook, Fastmail over IMAP, "Other"; not Gmail), one lost connection after SMTP acceptance leaves the mail out of Sent for good and its draft among the drafts.
+**Scope.** Migration: `operation_dedupe.sent_copy_attempts`. `ProviderAdapter::file_sent_copy(draft, operation)`, default no-op, forwarded by every wrapper and the fake; IMAP rebuilds the same bytes with the submitted Message-ID and appends only when the ID is not there. A worker pass
+after `reconcile_sent` for `accepted` sends with a recorded Sent check, a few minutes old, at most 5 attempts [TARGET], counted before the call. Never for `unknown_outcome`; only when the recorded hashes match the draft's ID and the rebuilt ID; draft gone → settled.
+**First red tests.** `backend/bin/worker/tests/wiring.rs`: the first filing fails → after the next cycles 1 submission, 1 Sent copy, `sent_reconciled`, draft gone; a restart adds no copy; an `unknown_outcome` send gets none. `backend/crates/provider-imap/tests/submit_sent_copy.rs`:
+`APPEND` refused once, then `file_sent_copy` → 1 SMTP payload, one Sent copy with the submitted ID.
+**Depends on.** P20.04, P20.11 (same adapter). Before P21.05c, which adds deleting drafts, and before the first non-Gmail account. **Critical path rules.** sync-send, tenancy.
+
+**Review items without a task** (verified 2026-12-24; one line each belongs in `docs/security/threat-model.md`, written with P20.18): the session record is bound to the TLS origin, not to an installation ID; a takeover during a refresh recovers with the stored key for 300 s; the
+Message-ID shows when Send was pressed; each API process may try a refused password once per 5 minutes; the vault commits before the account row, and a retry heals a failure in between; a changed JMAP account ID is not compared.
+
+---
+
 ## Phase gate
 
 P20 is done when every part above is merged with its red-then-green tests, K2 and `verify:smoke` pass, and the review has no open blocker or major finding.
@@ -940,7 +993,7 @@ P23.02, not this phase; until then say "tested against a scripted server", not "
 
 | # | Point | Decided by |
 |---|---|---|
-| 1 | Refresh retry window 300 s or 24 h | security review of P20.02a; 300 s until then |
+| 1 | Refresh retry window 300 s or 24 h | decided 2026-12-24: the security review rejected 24 h; 300 s stays (P20.17) |
 | 2 | One undo delay through `undo_window_seconds` | [PROPOSED], built as proposed in P20.06c; owner may still change it |
 | 3 | A normal new sign-in may return an old authentication time from the identity provider (only the unused step-up flow asks for `max_age=0`); then "Sign in again" would not satisfy P20.13b | closed in P20 review r1: "Sign in again" asks with `prompt=login&max_age=0` and an older time is refused; still to be tried with the trial's provider |
 | 4 | Web Locks on `capacitor://` | unknown; P20.03b continues without a lock |

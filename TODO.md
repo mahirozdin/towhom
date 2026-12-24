@@ -657,8 +657,12 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** Parts a, b: one `NO` or one short folder list deletes nothing. [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder). Kritik yol.
 - [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
 - [ ] **P20.14 — Bilinen sorun: a takeover save changes who a reviewed send goes to.** `apps/client/src/features/mail/Composer.tsx:825`: a recipient added while Send's first save runs is not in the review list, yet goes out if the send is confirmed after "Use here" saved. Kaynak: P20 faz review. Kritik yol.
-- [ ] **P20.15 — A missing `auth_time` is not a fresh sign-in.** Sign in again must refuse an ID token with a current `iat` but no `auth_time` (`backend/crates/auth/src/oidc.rs:403`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.15 — A missing `auth_time` never counts as a recent authentication.** Sign in again refuses it; an ordinary session without it never passes step-up. [Spec](docs/development/live-mvp/p20-trust.md#p2015--a-missing-auth_time-never-counts-as-a-recent-authentication). Kritik yol.
 - [ ] **P20.16 — A withdrawn takeover keeps the first tab open.** A save that ends just before `withdrawn` arrives must not leave both tabs without the mail (`apps/client/src/platform/activeTab.ts:96`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.17 — A late retry still learns that the user ended the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2017--a-late-retry-still-learns-that-the-user-ended-the-session). Kritik yol.
+- [ ] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked). Kritik yol.
+- [ ] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited). Kritik yol.
+- [ ] ⛓P20.11 **P20.20 — A missing Sent copy is appended again after acceptance.** Not Gmail; before P21.05c. [Spec](docs/development/live-mvp/p20-trust.md#p2020--a-missing-sent-copy-is-appended-again-after-acceptance). Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
