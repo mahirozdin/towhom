@@ -262,6 +262,7 @@ describe('OIDC sign-in in the system browser', () => {
     expect(stored.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get('code_challenge')).toBe(await pkceChallenge(stored.verifier));
     expect(url.searchParams.has('client_secret')).toBe(false);
+    expect(url.searchParams.has('prompt')).toBe(false); // an ordinary sign-in may use the provider's open session
   });
 
   it('forwards a fresh server\'s setup code to the authorize URL only, never storing it (P16.10)', async () => {

@@ -677,6 +677,32 @@ fn forged_signatures_and_algorithms_are_refused() {
 }
 
 #[test]
+fn a_fresh_sign_in_refuses_an_old_authentication() {
+    let key = Key::ed();
+    let set = jwks(&[(&key, "k1")]);
+    let run = |auth_time: Option<i64>| {
+        let s = start(LoginPurpose::FreshSignIn);
+        assert_eq!(query_param(&s.url, "prompt").as_deref(), Some("login"));
+        assert_eq!(query_param(&s.url, "max_age").as_deref(), Some("0"));
+        let mut c = claims(&s.nonce);
+        match auth_time {
+            Some(t) => c["auth_time"] = json!(t),
+            None => {
+                c.as_object_mut().unwrap().remove("auth_time");
+            }
+        }
+        complete(s).verify_id_token(&token(&key, "k1", &c), &set, NOW + 10)
+    };
+    assert_eq!(run(Some(NOW + 3)).expect("fresh").authenticated_at, NOW + 3);
+    assert_eq!(
+        run(Some(NOW - 3600)).unwrap_err(),
+        OidcError::AuthenticationNotFresh
+    );
+    // A provider that names no authentication time: as in an ordinary sign-in.
+    assert!(run(None).is_ok());
+}
+
+#[test]
 fn step_up_must_be_fresh_and_the_same_identity() {
     let key = Key::ed();
     let set = jwks(&[(&key, "k1")]);

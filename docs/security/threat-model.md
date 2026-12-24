@@ -189,7 +189,8 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   redeems and rotates ([REST → product sign-in](../api/rest.md#product-sign-in)). Pending logins are held in the
   API process (sticky routing with several replicas).
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
-  sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
+  sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject. Over HTTP
+  the user signs in again instead: `GET /v1/auth/authorize?prompt=login` asks for the same and refuses an older `auth_time`.
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
   revoked session's tokens fail at once. Another user's session is never visible (404). Only the holder of the
   session's newest refresh token learns that the user ended it (`401 session_revoked`, P20.02); an older or stolen

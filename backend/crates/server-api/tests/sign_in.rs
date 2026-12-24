@@ -356,6 +356,7 @@ fn authorize(redirect: &str, challenge: &str, method: &str) -> wire::Request {
         "web",
         None,
         None,
+        None,
     )
 }
 
@@ -897,6 +898,7 @@ async fn bad_requests_and_refused_logins_create_nothing() {
                 "web",
                 None,
                 None,
+                None,
             ),
             "implicit flow",
         ),
@@ -909,6 +911,7 @@ async fn bad_requests_and_refused_logins_create_nothing() {
                 CLIENT_STATE,
                 "d",
                 "amiga",
+                None,
                 None,
                 None,
             ),
@@ -1137,6 +1140,7 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
                 "web",
                 code,
                 None,
+                None,
             );
             let r = send(&app, req, None).await;
             assert_eq!(r.status, 302, "{}", String::from_utf8_lossy(&r.body));
@@ -1186,6 +1190,7 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
             "web",
             Some(long),
             None,
+            None,
         ),
         None,
     )
@@ -1215,5 +1220,80 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
     assert_eq!(
         f.count("SELECT count(*) FROM users").await,
         users_before + 2
+    );
+}
+
+/// P20 review r1: "Sign in again" for a step-up (`prompt=login`) asks the identity provider to authenticate the user now
+/// and refuses an old authentication, which would leave the new session as unfit for the action as the old one. An
+/// ordinary sign-in still accepts the provider's open session.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_asks_for_a_fresh_authentication() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let idp = MockIdp::start().await;
+    let service = f
+        .service
+        .clone()
+        .with_sign_in(idp.config(true), Arc::new(idp.transport()));
+    let app = router(service, InstanceConfig::default());
+    let begin = |prompt: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let req = wire::authorize_sign_in_request(
+                "code",
+                CLIENT_REDIRECT,
+                &challenge(),
+                "S256",
+                CLIENT_STATE,
+                "device-1",
+                "web",
+                None,
+                prompt,
+                None,
+            );
+            send(&app, req, None).await
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    let old = ("auth_time", serde_json::json!(now - 3_600));
+
+    for (n, prompt, claims, signed_in) in [
+        (1, None, vec![old.clone()], true),
+        (2, Some("login"), vec![old], false),
+        (3, Some("login"), vec![], true),
+    ] {
+        let users = f.count("SELECT count(*) FROM users").await;
+        let r = begin(prompt).await;
+        assert_eq!(r.status, 302, "{}", String::from_utf8_lossy(&r.body));
+        let idp_url = r.location.expect("Location");
+        let q = query(&idp_url);
+        let asked = (
+            q.get("prompt").map(String::as_str),
+            q.get("max_age").map(String::as_str),
+        );
+        assert_eq!(asked, (prompt, prompt.map(|_| "0")), "case {n}");
+        let code = format!("idp-code-{n}");
+        let who = format!("user-{n}");
+        idp.approve(&idp_url, &code, idp.id_token(&q["nonce"], &who, &claims));
+        let cb = callback(&app, &idp_url, Some(&code), Some(&idp.issuer), None).await;
+        let back = query(&cb.location.expect("Location"));
+        assert_eq!(back.contains_key("code"), signed_in, "case {n}: {back:?}");
+        assert_eq!(back["state"], CLIENT_STATE);
+        if !signed_in {
+            assert_eq!(back["error"], "access_denied");
+        }
+        assert_eq!(
+            f.count("SELECT count(*) FROM users").await,
+            users + i64::from(signed_in),
+            "case {n}"
+        );
+    }
+
+    let bad = begin(Some("none")).await;
+    assert_eq!(
+        (bad.status, bad.error_code().as_str()),
+        (400, "bad_request")
     );
 }

@@ -140,6 +140,8 @@ pub struct AuthorizeRequest {
     /// The one-time admin bootstrap code of a fresh, unclaimed instance (P16.10, owner decision KR42); ignored once
     /// the instance is claimed. `Debug` shows only whether it is present.
     pub bootstrap_code: Option<BootstrapCode>,
+    /// `login`: ask the identity provider to authenticate the user now (P20 review r1); no other value is accepted.
+    pub prompt: Option<String>,
 }
 
 /// A presented admin bootstrap code (zeroized on drop, redacted in `Debug`).
@@ -307,8 +309,13 @@ impl Service {
             }
             Some(BootstrapCode(c)) => Some(c.clone()),
         };
+        let purpose = match request.prompt.as_deref() {
+            None => LoginPurpose::SignIn,
+            Some("login") => LoginPurpose::FreshSignIn,
+            Some(_) => return Err(ServiceError::BadRequest("prompt must be login")),
+        };
         let now = now_s();
-        let (url, login) = oidc::begin(&state.config.provider, LoginPurpose::SignIn, now)
+        let (url, login) = oidc::begin(&state.config.provider, purpose, now)
             .map_err(|_| ServiceError::Internal("randomness"))?;
         let key = login.state().hash();
         let mut pending = state
@@ -374,8 +381,10 @@ impl Service {
         let Ok(jwks) = state.transport.jwks().await else {
             return Ok(refused("server_error"));
         };
-        let Ok(identity) = exchange.verify_id_token(&id_token, &jwks, now_s()) else {
-            return Ok(refused("server_error"));
+        let identity = match exchange.verify_id_token(&id_token, &jwks, now_s()) {
+            Ok(identity) => identity,
+            Err(OidcError::AuthenticationNotFresh) => return Ok(refused("access_denied")),
+            Err(_) => return Ok(refused("server_error")),
         };
         let ids = SignInIds {
             code: new_id()?,

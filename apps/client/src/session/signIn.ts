@@ -107,13 +107,18 @@ export interface SignInDeps {
    * authorization endpoint only; never stored. The backend ignores it once the instance is claimed.
    */
   bootstrapCode?: string;
+  /**
+   * The user signs in again for an action that needs a recent authentication: the identity provider must ask now, not
+   * answer from its open session with an old authentication time (P20 review r1).
+   */
+  again?: boolean;
   now?: () => number;
 }
 
 /** The authorization URL on the verified backend. */
 export function authorizationUrl(
   server: ServerIdentity,
-  p: { redirectUri: string; challenge: string; state: string; device: Device; bootstrapCode?: string | undefined },
+  p: { redirectUri: string; challenge: string; state: string; device: Device; bootstrapCode?: string | undefined; again?: boolean | undefined },
 ): string {
   const bootstrapCode = p.bootstrapCode?.trim();
   // Built by the generated contract client (operation authorizeSignIn, a browser navigation; P6.11).
@@ -126,6 +131,7 @@ export function authorizationUrl(
     deviceId: p.device.id,
     platform: p.device.platform,
     ...(bootstrapCode ? { bootstrapCode } : {}),
+    ...(p.again ? { prompt: 'login' } : {}),
   });
 }
 
@@ -142,7 +148,7 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
     createdAt: (deps.now ?? Date.now)(),
   };
   deps.pending.setItem(PENDING_KEY, JSON.stringify(pending));
-  const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device, bootstrapCode: deps.bootstrapCode });
+  const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device, bootstrapCode: deps.bootstrapCode, again: deps.again });
   await deps.openSystemBrowser(url);
   return url;
 }

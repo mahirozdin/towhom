@@ -3116,6 +3116,7 @@ struct AuthorizeQuery {
     device_id: Option<String>,
     platform: Option<String>,
     bootstrap_code: Option<String>,
+    prompt: Option<String>,
 }
 
 /// A `302 Found` to `location`.
@@ -3142,6 +3143,7 @@ async fn authorize(
             device_id: q.device_id.unwrap_or_default(),
             platform: q.platform.unwrap_or_default(),
             bootstrap_code: q.bootstrap_code.map(service::signin::BootstrapCode::new),
+            prompt: q.prompt,
         })?;
         redirect(&url)
     };

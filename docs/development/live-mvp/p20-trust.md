@@ -942,7 +942,7 @@ P23.02, not this phase; until then say "tested against a scripted server", not "
 |---|---|---|
 | 1 | Refresh retry window 300 s or 24 h | security review of P20.02a; 300 s until then |
 | 2 | One undo delay through `undo_window_seconds` | [PROPOSED], built as proposed in P20.06c; owner may still change it |
-| 3 | A normal new sign-in may return an old authentication time from the identity provider (only the unused step-up flow asks for `max_age=0`); then "Sign in again" would not satisfy P20.13b | test with the provider used in the trial, in P20.13c |
+| 3 | A normal new sign-in may return an old authentication time from the identity provider (only the unused step-up flow asks for `max_age=0`); then "Sign in again" would not satisfy P20.13b | closed in P20 review r1: "Sign in again" asks with `prompt=login&max_age=0` and an older time is refused; still to be tried with the trial's provider |
 | 4 | Web Locks on `capacitor://` | unknown; P20.03b continues without a lock |
 | 5 | Trashing a Gmail message that is only in All Mail; archive with a user label | not tested live; P23.02 |
 | 6 | Thresholds: `degraded` after 3 failures, 5 min watchdog, 500 per command, 2 s wake-up | [TARGET] / [PROPOSED]; measure in the task |

@@ -160,6 +160,10 @@ impl OidcProvider {
 pub enum LoginPurpose {
     /// A sign-in (any identity of this provider).
     SignIn,
+    /// A sign-in the user started again for a high-risk action: the provider is asked to authenticate now
+    /// (`prompt=login`, `max_age=0`) and an `auth_time` from before it is refused. A provider that names no `auth_time`
+    /// is taken as in [`Self::SignIn`]. Any identity; what it may do is decided by the new session's user.
+    FreshSignIn,
     /// A recent-authentication step-up for an existing session: the provider is asked to authenticate again
     /// (`prompt=login`, `max_age=0`) and the result must be this exact identity.
     StepUp {
@@ -222,7 +226,7 @@ pub fn begin(
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", pkce::METHOD),
     ];
-    if matches!(purpose, LoginPurpose::StepUp { .. }) {
+    if purpose != LoginPurpose::SignIn {
         params.push(("prompt", "login"));
         params.push(("max_age", "0"));
     }
@@ -393,11 +397,16 @@ impl CodeExchange {
             _ => return Err(OidcError::Subject),
         };
         let auth_time = num_claim("auth_time");
+        // Whether the authentication happened after this login started (max_age=0).
+        let fresh =
+            auth_time.map(|t| t >= self.started_at - CLOCK_LEEWAY_S && t <= now + CLOCK_LEEWAY_S);
+        if self.purpose == LoginPurpose::FreshSignIn && fresh == Some(false) {
+            return Err(OidcError::AuthenticationNotFresh);
+        }
         if let LoginPurpose::StepUp { subject: expected } = &self.purpose {
-            // The re-authentication happened after this step-up started (max_age=0), by the same identity.
-            match auth_time {
-                Some(t) if t >= self.started_at - CLOCK_LEEWAY_S && t <= now + CLOCK_LEEWAY_S => {}
-                _ => return Err(OidcError::AuthenticationNotFresh),
+            // By the same identity.
+            if fresh != Some(true) {
+                return Err(OidcError::AuthenticationNotFresh);
             }
             if !ct_eq(expected.as_bytes(), subject.as_bytes()) {
                 return Err(OidcError::IdentityMismatch);

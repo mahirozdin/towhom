@@ -7679,6 +7679,7 @@ pub fn authorize_sign_in_request(
     device_id: &str,
     platform: &str,
     bootstrap_code: Option<&str>,
+    prompt: Option<&str>,
     request_id: Option<&str>,
 ) -> Request {
     let mut hdrs: Vec<(&'static str, String)> = Vec::new();
@@ -7696,6 +7697,9 @@ pub fn authorize_sign_in_request(
     ];
     if let Some(v) = bootstrap_code {
         q.push(("bootstrap_code", v.to_string()));
+    }
+    if let Some(v) = prompt {
+        q.push(("prompt", v.to_string()));
     }
     Request {
         method: "GET",

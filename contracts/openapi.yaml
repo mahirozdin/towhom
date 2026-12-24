@@ -2234,6 +2234,7 @@ paths:
         - $ref: '#/components/parameters/DeviceId'
         - $ref: '#/components/parameters/Platform'
         - $ref: '#/components/parameters/BootstrapCode'
+        - $ref: '#/components/parameters/Prompt'
       responses:
         '302':
           description: To the identity provider's authorization endpoint.
@@ -5335,6 +5336,18 @@ components:
       schema:
         type: string
         maxLength: 128
+    Prompt:
+      name: prompt
+      in: query
+      required: false
+      description: >-
+        P20.13. `login` when the user signs in again for an action that needs a recent authentication
+        (`step_up_required`): the identity provider is asked to authenticate the user now (`prompt=login`,
+        `max_age=0`) instead of reusing its open session. An answer that names an older authentication ends at the
+        client's redirect URI with error=access_denied and creates nothing. Any other value is refused with 400.
+      schema:
+        type: string
+        maxLength: 16
     AuthCode:
       name: code
       in: query

@@ -681,7 +681,7 @@ export function App({
     setPublicComputer(false);
   }, [surface, endSession]);
   const accountDeleted = useCallback(() => dropSession('account_deleted'), [dropSession]);
-  const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string }) => {
+  const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string; again?: boolean }) => {
     if (!pending) return;
     setSignInError(null);
     const shared = opts?.publicComputer ?? false;
@@ -694,6 +694,7 @@ export function App({
         ? publicDeviceIdentity(surface.devicePlatform())
         : deviceIdentity(webStorage('localStorage'), surface.devicePlatform()),
       ...(opts?.bootstrapCode ? { bootstrapCode: opts.bootstrapCode } : {}),
+      ...(opts?.again ? { again: true } : {}),
     });
   }, [pending, surface]);
   const endHere = useCallback((end: 'user' | 'lockout') => {
@@ -832,7 +833,7 @@ export function App({
         // A public computer keeps its store in memory: leaving the page loses unsent work, so ask first.
         if (publicComputer && !(await confirmWipe())) return;
         returnTo(accountId);
-        startSignIn(signedIn.server, { publicComputer });
+        startSignIn(signedIn.server, { publicComputer, again: true });
       }),
     };
   }, [signedIn, api, organizationId, mailStore, pending, surface, openDrafts, publicComputer, confirmWipe, startSignIn, kickMail]);

@@ -193,7 +193,10 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     await settle();
     expect(tab.has('[data-session="signed-in"]')).toBe(true);
     expect(backend.calls.some((c) => c.method === 'DELETE')).toBe(false);
-    const state = new URL(tab.assigned[0] ?? '').searchParams.get('state') ?? '';
+    const authorize = new URL(tab.assigned[0] ?? '').searchParams;
+    // The provider must authenticate now: its open session could answer with an old time, and the backend ask again.
+    expect(authorize.get('prompt')).toBe('login');
+    const state = authorize.get('state') ?? '';
     await tab.unmount();
     expect(tab.log).not.toContain('wipe');
     expect(JSON.stringify({ ...sessionStorage })).not.toContain('ffff');
