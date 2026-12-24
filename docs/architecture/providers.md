@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.10
+> Last updated: 2026-12-24 — P20.11
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -320,8 +320,21 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   key names, the INBOX copy moves: found in the last sync, else with `UID SEARCH X-GM-MSGID`. No copy there = already
   archived (`applied: false`). An `OK` without `COPYUID` is checked with the same search; a message still in INBOX is a
   failure. Move to INBOX is `UID COPY` from `\All` (the named copy when `\All` is hidden), but a move from Trash and
-  Spam. The outcome's new key is set only when the named copy moved. All in one turn on the connection
+  Spam. Archive names a new key only when the named copy moved. All in one turn on the connection
   (`tests/gmail_actions.rs`).
+- **One Gmail message is one message (P20.11, ADR-0031, [`gmail.rs`](../../backend/crates/provider-imap/src/gmail.rs)):** with
+  `X-GM-EXT-1` the adapter groups an account's folder copies by `X-GM-MSGID`. `locations` = every folder that holds one; the
+  key names the canonical copy: Drafts, else `\All`, else Trash or Spam, else INBOX, Sent, other labels by folder id. A
+  copy that leaves a folder is an update; a changed canonical copy is the old key vanished, then the message under the new
+  one; it is gone when no folder holds it. Threading headers are read once per message. One run reads the labels first, then
+  `\All`, then Drafts, Trash and Spam, and reports after the last folder, so mail that arrives meanwhile gets no label key. `\All`
+  that cannot be opened fails the snapshot as `transient`. Other servers: unchanged.
+- **Gmail actions from that key (P20.11):** the copy an action needs is found in the last sync, else by `UID SEARCH
+  X-GM-MSGID`. Trash and Spam: `UID MOVE` of the INBOX copy, else of the `\All` one (Gmail removes the others). A label: `UID
+  MOVE` from INBOX, else `UID COPY` from `\All`; other labels stay. Without `MOVE` these are `unsupported`. The new key
+  is the canonical one afterwards and is given only when it changed: the Trash copy, or after a return from Trash the
+  `\All` copy, looked up because its UID is new. Not measured live: trashing a message that is only in `\All`, and moving
+  one with a user label (P23.02). Tests: `tests/gmail_dedupe.rs`.
 - **Undo before the next sync (P20.09):** the worker stores a move's new key ([P20.10](sync.md#moved-messages-keep-their-row-p2010)), but not
   when another row holds it: then the stored key is still the one from before the move, so the adapter remembers its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
   the folder the key names is `applied: false` only when `UID SEARCH UID` finds the message there; else `not_found` (no
@@ -396,7 +409,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   the top; unknown folder or malformed token → `cursor_invalid`), so no match is dropped behind a "last" page
   (P8.30, `tests/search_paging.rs`). On Gmail every hit carries `X-GM-MSGID` — from the sync state when this
   instance synced the folder's epoch, else read with `UID FETCH (UID X-GM-MSGID)` — so a hit's key equals the
-  stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`);
+  stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`).
+  Gmail searches `\All`, Drafts, Trash and Spam, never each label, and returns a message once under its canonical key;
+  a folder filter is an `X-GM-LABELS` condition in `\All` (P20.11; the condition is not yet tested against live Gmail). A
+  draft's hit in `\All` gets its Drafts key. With `\All` hidden the folders are searched in canonical order;
   label membership is `unsupported`.
   Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, gives the mail its own
   `Message-ID` (also on the appended copy and in the Sent lookup), submits over SMTP, then

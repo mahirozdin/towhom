@@ -5,7 +5,8 @@
 //! * Archive moves the message's INBOX copy to the `\All` folder, found by special use (its name is localized), whatever
 //!   copy the action names. A message that is not in INBOX is already archived. Without a visible `\All` or without
 //!   `MOVE` archive is unsupported. No label store, `\Deleted` or `EXPUNGE` is ever sent for it.
-//! * Back to INBOX is a copy from `\All` (the All Mail copy stays); from Trash and Spam it is a move.
+//! * Back to INBOX is a copy from `\All` (the All Mail copy stays); from Trash and Spam it is a move, and the message's
+//!   new key is its All Mail copy, looked up again (P20.11: one message is one row under that key).
 //! * A UID the server no longer has moves nothing although the answer is `OK`: the message is looked up again by its
 //!   Gmail id before anything is called done.
 //! * Undo before the next sync still names the key from before the action: the adapter follows the message to where it
@@ -316,17 +317,19 @@ async fn back_to_inbox_is_a_copy_from_all_mail() {
 async fn back_to_inbox_from_trash_or_spam_is_a_move() {
     for folder in [TRASH, SPAM] {
         let (_, _, epoch) = FOLDERS.iter().find(|(f, _, _)| *f == folder).unwrap();
-        let s =
-            script(GMAIL, None).reply("UID MOVE 5 ", "* OK [COPYUID 11 5 9] ok\r\n", "OK Success");
+        let s = script(GMAIL, None)
+            .reply("UID MOVE 5 ", "* OK [COPYUID 11 5 9] ok\r\n", "OK Success")
+            .reply(&search(), "* SEARCH 41\r\n", "OK Success");
         let (srv, a) = adapter(s, None).await;
+        // The message's key is its All Mail copy (P20.11), which has a new UID now.
         assert_eq!(
             act(&a, copy(folder, 5), back()).await,
-            applied(Some(copy("INBOX", 9))),
+            applied(Some(copy(ALL, 41))),
             "{epoch}"
         );
         assert_eq!(
             commands(&srv),
-            [select(folder), "UID MOVE 5 \"INBOX\"".to_owned()]
+            [select(folder), "UID MOVE 5 \"INBOX\"".to_owned(), search()]
         );
     }
 }
@@ -439,7 +442,7 @@ async fn the_synced_state_names_the_inbox_copy_without_a_search() {
         .reply("UID MOVE 4 ", "* OK [COPYUID 12 4 4] ok\r\n", "OK Success");
     let (srv, a) = adapter(s, None).await;
     let page = a.bootstrap(&account(), None).await.expect("snapshot");
-    assert_eq!(page.messages.len(), 5, "one copy per folder");
+    assert_eq!(page.messages.len(), 1, "one message with a copy per folder");
     let before = commands(&srv).len();
     assert_eq!(
         act(&a, copy(ALL, 4), ProviderAction::Archive).await,
@@ -495,20 +498,22 @@ fn unchanged() -> Result<CommandOutcome, ProviderErrorKind> {
 
 #[tokio::test]
 async fn undo_before_the_next_sync_moves_the_message_back() {
-    // Deleted: the stored key still says INBOX, the message is in Trash.
+    // Deleted: the stored key still says INBOX, the message is in Trash. Back in INBOX its key is the All Mail copy.
     let s = script(GMAIL, None)
         .reply("UID MOVE 4 ", "* OK [COPYUID 13 4 5] ok\r\n", "OK Success")
         .reply("UID MOVE 5 ", "* OK [COPYUID 11 5 9] ok\r\n", "OK Success")
         .reply("UID MOVE 9 ", "* OK [COPYUID 13 9 6] ok\r\n", "OK Success")
-        .reply("UID MOVE 6 ", "* OK [COPYUID 11 6 10] ok\r\n", "OK Success");
+        .reply("UID MOVE 6 ", "* OK [COPYUID 11 6 10] ok\r\n", "OK Success")
+        // Asked in INBOX and in All Mail alike.
+        .reply(&search(), "* SEARCH 9\r\n", "OK Success");
     let (srv, a) = adapter(s, None).await;
     let key = || copy("INBOX", 4);
     for (action, new_key) in [
         (ProviderAction::Trash, copy(TRASH, 5)),
-        (back(), copy("INBOX", 9)),
+        (back(), copy(ALL, 9)),
         // Once more, still with the first key.
         (ProviderAction::Trash, copy(TRASH, 6)),
-        (back(), copy("INBOX", 10)),
+        (back(), copy(ALL, 9)),
     ] {
         assert_eq!(act(&a, key(), action).await, applied(Some(new_key)));
     }
@@ -519,10 +524,13 @@ async fn undo_before_the_next_sync_moves_the_message_back() {
             format!("UID MOVE 4 \"{TRASH}\""),
             select(TRASH),
             "UID MOVE 5 \"INBOX\"".to_owned(),
+            search(),
             select("INBOX"),
+            search(),
             format!("UID MOVE 9 \"{TRASH}\""),
             select(TRASH),
             "UID MOVE 6 \"INBOX\"".to_owned(),
+            search(),
         ]
     );
 

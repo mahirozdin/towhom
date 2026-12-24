@@ -1042,8 +1042,13 @@ impl PgSyncStore {
     /// one `message.updated` change and webhook event. The next delta then finds the row under the new key and none
     /// under the old one.
     ///
-    /// A row is left as it is when the old key has no live row, the new key already belongs to a live row (Gmail's
-    /// All Mail copy) or its folder is not a live one: the next delta tells the truth then.
+    /// On Gmail (P20.11) the row is in several folders. `to` is the one the user moved the message to, when there is one:
+    /// the message is there and in the folder of its key. It is out of INBOX unless that is `to`, and in Trash or Spam it
+    /// is nowhere else. An archive or a move to a label usually keeps the key (`old` = `new`): only the folders change
+    /// then, so the client's base follows with the operation and not a sync later.
+    ///
+    /// A row is left as it is when the old key has no live row, the new key already belongs to a live row or its folder
+    /// is not a live one: the next delta tells the truth then.
     ///
     /// `generation` is the snapshot generation being written, which the store does not know before that snapshot's
     /// first page (`None`: no engine runs, the stored one holds). The rows get it, or the sweep would drop them: the
@@ -1052,12 +1057,31 @@ impl PgSyncStore {
         &self,
         conn: &mut PgConnection,
         moved: &[(ProviderKey, ProviderKey)],
+        to: Option<FolderId>,
         generation: Option<u64>,
     ) -> Result<(), StoreError> {
         if moved.is_empty() {
             return Ok(());
         }
         let live = self.live_folders(conn).await?;
+        let (mut inbox, mut alone) = (BTreeSet::new(), BTreeSet::new());
+        let roles: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id::text, role FROM folders
+              WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND role IN ('inbox', 'trash', 'junk')",
+        )
+        .bind(self.lease.account.to_string())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        for (id, role) in roles {
+            let ids = if role == FolderRole::Inbox.code() {
+                &mut inbox
+            } else {
+                &mut alone
+            };
+            ids.insert(parse_uuid(&id)?);
+        }
+        let to = to.map(|f| f.uuid()).filter(|f| live.contains(f));
         let generation = match generation {
             Some(g) => i64::try_from(g).map_err(|_| StoreError::Unavailable)?,
             None => sqlx::query_scalar(
@@ -1071,17 +1095,24 @@ impl PgSyncStore {
             .unwrap_or(0),
         };
         for (old, new) in moved {
-            let (ProviderKey::Imap(from), ProviderKey::Imap(to)) = (old, new) else {
+            let (ProviderKey::Imap(from), ProviderKey::Imap(at)) = (old, new) else {
                 continue;
             };
-            let target = to.folder.uuid();
-            if to.account != self.lease.account || !live.contains(&target) {
+            let target = at.folder.uuid();
+            if at.account != self.lease.account || !live.contains(&target) {
                 continue;
             }
             let Some(row) = self.stored_row(conn, &key_text(old)).await? else {
                 continue;
             };
-            if self.stored_row(conn, &key_text(new)).await?.is_some() {
+            let gmail = at.gm_msgid.is_some();
+            if old == new {
+                // The adapter did not learn the new key of a copy that did leave: the next delta does.
+                let left = |f: &Uuid| alone.contains(f) || inbox.contains(f);
+                if !gmail || left(&target) || to.is_some_and(|f| alone.contains(&f)) {
+                    continue;
+                }
+            } else if self.stored_row(conn, &key_text(new)).await?.is_some() {
                 continue;
             }
             let folders: Vec<Uuid> = row
@@ -1089,10 +1120,15 @@ impl PgSyncStore {
                 .iter()
                 .copied()
                 .filter(|f| *f != from.folder.uuid())
+                .filter(|f| !(gmail && (inbox.contains(f) || alone.contains(&target))))
                 .chain([target])
+                .chain(to)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
+            if old == new && folders == row.folders {
+                continue;
+            }
             let r = sqlx::query(
                 "UPDATE messages SET provider_key = $2, sync_generation = greatest(sync_generation, $3)
                   WHERE id = $1::uuid

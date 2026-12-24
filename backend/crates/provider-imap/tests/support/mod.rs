@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+pub mod gmail;
 pub mod smtp;
 
 use std::io;
@@ -136,6 +137,8 @@ pub struct Script {
     pub idle: Vec<IdleMode>,
     /// Answers `EXAMINE`, `UID SEARCH UID` and `UID FETCH` from this folder (before `replies`).
     pub folder: Option<ScriptFolder>,
+    /// Answers every mailbox command from this Gmail account (before `replies`).
+    pub gmail: Option<Arc<Mutex<gmail::GmailBox>>>,
     /// A slow link: a pause after every this many response lines.
     pub pace: Option<(usize, Duration)>,
 }
@@ -350,6 +353,7 @@ impl Script {
             later_replies: Vec::new(),
             idle: vec![IdleMode::Silent],
             folder: None,
+            gmail: None,
             pace: None,
         }
     }
@@ -534,6 +538,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     conn: usize,
 ) -> io::Result<Phase> {
     let mut authed = script.greeting.starts_with("* PREAUTH");
+    let mut selected = None;
     while let Some((line, literals)) = read_command(s).await? {
         log.lock().unwrap().push((tls, line.clone()));
         let (tag, rest) = line.split_once(' ').unwrap_or((&line, ""));
@@ -655,6 +660,12 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 .is_some_and(|f| f.live.lock().unwrap().hang_up)
         {
             return Ok(Phase::Closed);
+        } else if let Some(answer) = script
+            .gmail
+            .as_ref()
+            .and_then(|g| g.lock().unwrap().answer(&mut selected, rest, &literals))
+        {
+            answer.replace("<tag>", tag)
         } else if let Some(untagged) = script.folder.as_ref().and_then(|f| f.answer(&upper)) {
             format!("{untagged}{tag} OK done\r\n")
         } else if let Some((_, untagged, tagged)) = (if conn > 0 {

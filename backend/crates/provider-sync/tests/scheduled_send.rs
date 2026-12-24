@@ -26,6 +26,7 @@ use domain::id::{
     DraftId, FolderId, MailboxAccountId, MembershipId, OperationId, OrganizationId, Uuid,
 };
 use domain::mail::Timestamp;
+use domain::provider::{ImapKey, ProviderKey};
 use provider_core::DraftMessage;
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{AccountRef, ProviderError};
@@ -270,6 +271,50 @@ async fn cancel_is_an_atomic_claim_before_submission() {
         SendState::Accepted
     );
     assert_eq!(p.sent_count(&a), 1);
+}
+
+/// P20.11: the key a Gmail draft was saved under has no Gmail id, the key the sync reports as gone has it.
+#[tokio::test]
+async fn a_vanished_gmail_draft_pauses_its_scheduled_send() {
+    let p = provider();
+    let store = MemorySendStore::new();
+    let e = SendEngine::new(&p, &store, CONFIG);
+    let a = account();
+    let mut drafts = Vec::new();
+    for n in 1..=2 {
+        let d = e
+            .create_draft(&a, draft_id(n), member(), &raw("taslak"))
+            .await
+            .unwrap();
+        let request = request(n, n, 1, &format!("g{n}"), n as u8);
+        e.schedule_send(&a, &request, Timestamp(AT), Timestamp(T0))
+            .await
+            .unwrap();
+        drafts.push(d.key);
+    }
+    let ProviderKey::Imap(saved) = drafts[0] else {
+        panic!("an IMAP draft")
+    };
+    assert_eq!(saved.gm_msgid, None);
+    let seen = ProviderKey::Imap(ImapKey {
+        gm_msgid: Some(1_278_455_344_230_334_865),
+        ..saved
+    });
+    // The same UID of another epoch is another message.
+    let other = ProviderKey::Imap(ImapKey {
+        uidvalidity: saved.uidvalidity.saturating_add(1),
+        ..saved
+    });
+    assert!(
+        e.pause_changed_drafts(&a, &[other])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let paused = e.pause_changed_drafts(&a, &[seen]).await.unwrap();
+    assert_eq!(paused.len(), 1);
+    assert_eq!(paused[0].operation, op(1));
+    assert_eq!(paused[0].result_code.as_deref(), Some("draft_changed"));
 }
 
 #[tokio::test]

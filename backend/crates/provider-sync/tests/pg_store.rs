@@ -776,3 +776,76 @@ async fn a_page_commit_reads_rows_in_proportion_to_the_page_not_the_mailbox() {
         );
     }
 }
+
+/// P20.11: an account synced before the grouping has one row per Gmail folder copy. The next snapshot names each message
+/// once, and its sweep leaves one live row, the one of the All Mail copy, with every folder.
+#[tokio::test]
+async fn one_snapshot_turns_the_rows_of_gmail_copies_into_one() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let epoch = claim(&pool, "worker-1", T0).await[0].1;
+    let s = store(&pool, "worker-1", epoch, T0 + 1_000);
+    let listed = [
+        ("INBOX", Some(FolderRole::Inbox)),
+        ("All", Some(FolderRole::All)),
+        ("Starred", Some(FolderRole::Flagged)),
+        ("\u{130}\u{15f}", None),
+    ]
+    .map(|(id, role)| remote_folder(id, id, role, Some(7)));
+    let (map, _) = s.sync_folders(&account(), &listed).await.expect("folders");
+    let folders: Vec<FolderId> = listed
+        .iter()
+        .map(|f| map.get(f.provider_id.as_str()).expect("folder"))
+        .collect();
+    let copy = |folder: FolderId, uid: u32| RemoteMessage {
+        key: ProviderKey::Imap(ImapKey {
+            account: acct(ACCT_A),
+            folder,
+            uidvalidity: NonZeroU32::new(7).expect("uv"),
+            uid: NonZeroU32::new(uid).expect("uid"),
+            gm_msgid: Some(1_278_455_344_230_334_865),
+        }),
+        ..msg(1, &[folder])
+    };
+    let old: Vec<RemoteMessage> = (1..).zip(&folders).map(|(n, f)| copy(*f, n)).collect();
+    let after = |generation: u64| Checkpoint {
+        generation,
+        stage: Stage::Replay {
+            cursor: OpaqueCursor::new(format!("c{generation}")).expect("cursor"),
+        },
+    };
+    let done = s
+        .commit_snapshot_page(&account(), None, &old, &after(1), true)
+        .await
+        .expect("before");
+    assert_eq!((done.created, live_rows(&db).await.len()), (4, 4));
+    let kept: String = sqlx::query_scalar("SELECT id::text FROM messages WHERE provider_key = $1")
+        .bind(provider_sync::key::key_text(&old[1].key))
+        .fetch_one(&db)
+        .await
+        .expect("row");
+
+    let merged = RemoteMessage {
+        locations: folders.clone(),
+        ..old[1].clone()
+    };
+    let done = s
+        .commit_snapshot_page(
+            &account(),
+            Some(&after(1)),
+            std::slice::from_ref(&merged),
+            &after(2),
+            true,
+        )
+        .await
+        .expect("after");
+    assert_eq!((done.created, done.updated, done.removed), (0, 1, 3));
+    assert_eq!(live_rows(&db).await, expected_rows(&[merged]));
+    let live: String = sqlx::query_scalar("SELECT id::text FROM messages WHERE deleted_at IS NULL")
+        .fetch_one(&db)
+        .await
+        .expect("one row");
+    assert_eq!(live, kept);
+}

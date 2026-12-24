@@ -13,7 +13,7 @@ import type { MailActionKind } from '../../generated/api';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { MailboxFolder } from '../../store/mailboxes';
-import { MAX_ACTION_MESSAGES, type PriorState } from '../../store/outboxApply';
+import { MAX_ACTION_MESSAGES, type PriorState, applyIntent, rolesOf } from '../../store/outboxApply';
 
 /** What the user asked for (one desired state; never a toggle). */
 export interface ActionRequest {
@@ -191,12 +191,37 @@ export function destinationFolder(r: ActionRequest, accountId: string, folders: 
 /**
  * Whether the action takes its messages out of the list on screen: archive and delete always do (a list never shows
  * Archive or Trash mixed into an inbox view; in those folders the row is replaced once the store answers); a move does
- * unless the list is the destination folder itself; flag changes never do.
+ * unless the list is the destination folder itself; flag changes never do. `folder` is the listed one (`null`: a view
+ * over several). In a folder of a Gmail account a row leaves only when the message loses that label (ADR-0031): archive
+ * and a move elsewhere empty INBOX and keep the row in every other label and in All Mail.
  */
-export function leavesList(r: ActionRequest, folderId: string | null): boolean {
+export function leavesList(r: ActionRequest, folder: { accountId: string; folderId: string } | null, folders: readonly MailboxFolder[] = []): boolean {
+  if (r.kind === 'set_read' || r.kind === 'set_flagged') return false;
+  const folderId = folder?.folderId ?? null;
+  if (folderId !== null) {
+    const roles = rolesOf(folders.filter((f) => f.accountId === folder?.accountId));
+    if (roles.all !== null) {
+      const listed = { seen: false, flagged: false, folders: roles.alone.has(folderId) ? [folderId] : [folderId, roles.all] };
+      return !applyIntent(listed, intentOf(r), roles).folders.includes(folderId);
+    }
+  }
   if (r.kind === 'archive' || r.kind === 'trash') return true;
-  if (r.kind === 'move') return r.targetFolderId !== folderId;
-  return false;
+  return r.targetFolderId !== folderId;
+}
+
+const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targetFolderId ?? null });
+
+/** The folders a move of `targets` can go to: those of their one mailbox where it would change something. */
+export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): MailboxFolder[] {
+  const accountId = targets[0]?.accountId;
+  if (targets.some((m) => m.accountId !== accountId)) return [];
+  const own = folders.filter((f) => f.accountId === accountId);
+  const roles = rolesOf(own);
+  return own.filter((f) => targets.some((m) => {
+    const now = [...m.folderIds].sort();
+    const then = applyIntent({ seen: false, flagged: false, folders: now }, { kind: 'move', value: null, targetFolderId: f.folderId }, roles);
+    return then.folders.join('\n') !== now.join('\n');
+  }));
 }
 
 /** The flags a row shows right after a flag action, before the store's projection arrives. */

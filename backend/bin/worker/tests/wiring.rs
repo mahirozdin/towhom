@@ -25,6 +25,8 @@
 //!   after three provider failures in a row; the API process signs in neither for such an account;
 //! * a message that ToWhom moved keeps its row (P20.10, ADR-0031): the row takes the provider's new key and folder with
 //!   the operation's result, so the next sync neither deletes nor creates anything and an undo names the new place;
+//! * a Gmail message is one row whatever its labels (P20.11): archive, delete and their undo keep it, before and after
+//!   a sync, through the real IMAP adapter against a scripted Gmail account;
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -68,6 +70,9 @@ use worker::connector::{ConnectError, Connector, MailboxAdapter};
 use worker::jobs::{decode_backfill, encode_backfill, enqueue_backfill};
 use worker::keys::FieldRoots;
 use worker::process::{Ended, Worker, WorkerConfig};
+
+#[path = "../../../crates/provider-imap/tests/support/mod.rs"]
+mod imap_support;
 
 const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
 const ACCT_A: &str = "01900000-0000-7000-8000-0000000000a1";
@@ -4592,4 +4597,142 @@ async fn a_worker_that_lost_the_lease_during_the_move_rewrites_nothing() {
     assert_eq!(row_of(&db, id).await, at(&env.uid("inbox", 1)));
     assert_eq!(message_events(&db).await, [1, 0, 0]);
     assert_eq!(op_state(&db, op).await.0, "pending");
+}
+
+// ---------------------------------------------------------------- P20.11: one Gmail message is one row
+
+struct GmailLogin;
+
+impl provider_imap::LoginSource for GmailLogin {
+    async fn login(&self) -> Result<provider_imap::Login, ProviderError> {
+        Ok(provider_imap::Login::Password(
+            provider_imap::Credentials::password("alice@example.test", "correct horse"),
+        ))
+    }
+}
+
+/// Archive (`trash`: delete) and undo of one Gmail message through the worker and the real adapter.
+async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bool) {
+    use imap_support::gmail::{ALL, CAPS, FOLDERS, GmailBox, INBOX, LABEL, TRASH};
+    const GM: u64 = 1_278_455_344_230_334_865;
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    let pool = app_pool(&db).await;
+    let gmail = Arc::new(Mutex::new(GmailBox::default()));
+    gmail.lock().unwrap().add(GM, "fatura", &[INBOX, LABEL]);
+    gmail.lock().unwrap().add(2, "ba\u{15f}ka", &[INBOX]);
+    let mut script = imap_support::Script::new(imap_support::ServerTls::Implicit, CAPS);
+    script.gmail = Some(gmail.clone());
+    let cert = imap_support::test_cert(&["imap.gmail.test"]);
+    let srv = imap_support::start(script, &cert).await;
+    let mut config = provider_imap::AdapterConfig::new(
+        provider_imap::ImapServer {
+            host: "imap.gmail.test".into(),
+            port: srv.port,
+            security: provider_imap::Security::ImplicitTls,
+        },
+        None,
+    );
+    config.trust = cert.trust();
+    let guard = Arc::new(imap_support::loopback_guard());
+    let adapter = provider_imap::ImapAdapter::new(account(), guard, config, GmailLogin);
+    let r = roots();
+    let mut w = AccountWorker::new(
+        pool.clone(),
+        "worker-a",
+        claim(&pool, "worker-a", T0).await,
+        adapter,
+        CountingBodies::default(),
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        self::config(),
+        Arc::new(|| T0),
+    )
+    .expect("worker");
+    w.start().await.unwrap();
+    w.hint();
+    w.cycle().await.unwrap();
+
+    // One row per message, whatever its labels.
+    assert_eq!(message_events(&db).await, [2, 0, 0]);
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE deleted_at IS NULL AND provider_key LIKE '%:' || $1::text",
+    )
+    .bind(GM.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let id: Uuid = id.parse().unwrap();
+    let folder_ids: Vec<(String, String)> =
+        sqlx::query_as("SELECT provider_id, id::text FROM folders")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(folder_ids.len(), FOLDERS.len());
+    let folder = |name: &str| {
+        let found = folder_ids.iter().find(|(n, _)| n == name);
+        found.expect("folder").1.clone()
+    };
+    let places = |names: &[&str]| {
+        let mut v: Vec<String> = names.iter().map(|n| folder(n)).collect();
+        v.sort();
+        v
+    };
+    let stored = async || -> (bool, Vec<String>) {
+        let (_, live, at) = row_of(&db, id).await;
+        (live, at.into_iter().map(|(f, _)| f).collect())
+    };
+    assert_eq!(stored().await, (true, places(&[INBOX, ALL, LABEL])));
+    let received = hook_count(&db, "message.received").await;
+
+    let there = if trash { "trash" } else { "archive" };
+    record_action(&pool, uuid(0xab01), there, &[id], None, T0).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    let on_server = |f: &str| gmail.lock().unwrap().mail(GM).copies.contains_key(f);
+    assert!(!on_server(INBOX));
+    assert_eq!(on_server(TRASH), trash);
+    // Trash takes the other copies along, archive only the INBOX one, and the row says so with the operation.
+    let now = if trash { vec![TRASH] } else { vec![ALL, LABEL] };
+    assert_eq!(stored().await, (true, places(&now)));
+    if sync_between {
+        w.hint();
+        w.cycle().await.unwrap();
+        assert_eq!(stored().await, (true, places(&now)));
+    }
+
+    let inbox = FolderId::from_uuid(folder(INBOX).parse().unwrap());
+    let back = ("move", None, Some(inbox));
+    record(&pool, uuid(0xab02), back, &[id], T0, 8).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert!(on_server(INBOX) && !on_server(TRASH));
+    // After Trash the key names the All Mail copy; INBOX is known from the action, the label from the next sync.
+    let now = if trash {
+        vec![INBOX, ALL]
+    } else {
+        vec![INBOX, ALL, LABEL]
+    };
+    assert_eq!(stored().await, (true, places(&now)));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(stored().await, (true, places(&[INBOX, ALL, LABEL])));
+    let [created, _, deleted] = message_events(&db).await;
+    assert_eq!((created, deleted), (2, 0));
+    assert_eq!(hook_count(&db, "message.received").await, received);
+}
+
+#[tokio::test]
+async fn an_archived_gmail_message_keeps_its_row_and_comes_back() {
+    let server = TestServer::start().await.expect("test database");
+    for sync_between in [true, false] {
+        gmail_there_and_back(&server, false, sync_between).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_gmail_message_keeps_its_row_and_comes_back() {
+    let server = TestServer::start().await.expect("test database");
+    for sync_between in [true, false] {
+        gmail_there_and_back(&server, true, sync_between).await;
+    }
 }

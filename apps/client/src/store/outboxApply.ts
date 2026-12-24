@@ -101,7 +101,31 @@ export interface FolderRoles {
   inbox: ReadonlySet<string>;
   archive: string | null;
   trash: string | null;
+  /**
+   * All Mail of an account whose folders are labels (Gmail, ADR-0031: an All Mail folder and no archive folder): one
+   * message is in several folders there, and archive or a move only changes its labels. `null` elsewhere.
+   */
+  all: string | null;
+  /** Trash and Spam: a message there is in no other folder. */
+  alone: ReadonlySet<string>;
 }
+
+/** The roles of one account's folders. */
+export function rolesOf(folders: readonly { folderId: string; role: string | null }[]): FolderRoles {
+  const of = (...roles: string[]) => folders.filter((f) => f.role !== null && roles.includes(f.role)).map((f) => f.folderId).sort();
+  const archive = of('archive')[0] ?? null;
+  return {
+    inbox: new Set(of('inbox')),
+    archive,
+    trash: of('trash')[0] ?? null,
+    all: archive === null ? of('all')[0] ?? null : null,
+    alone: new Set(of('trash', 'junk')),
+  };
+}
+
+/** A labelled message out of INBOX, Trash and Spam, in All Mail and `target`; its other labels stay. */
+const relabelled = (folders: readonly string[], roles: FolderRoles, all: string, target: string): string[] =>
+  [...new Set([...folders.filter((f) => !roles.inbox.has(f) && !roles.alone.has(f)), all, target])].sort();
 
 /** The desired state of one action applied to `s` (pure; desired-state semantics, never a toggle). */
 export function applyIntent(
@@ -113,8 +137,17 @@ export function applyIntent(
     case 'set_flagged':
       return { ...s, flagged: a.value === true };
     case 'move':
-      return { ...s, folders: a.targetFolderId === null ? s.folders : [a.targetFolderId] };
+      if (a.targetFolderId === null) return s;
+      return {
+        ...s,
+        folders: roles.all === null || roles.alone.has(a.targetFolderId)
+          ? [a.targetFolderId] : relabelled(s.folders, roles, roles.all, a.targetFolderId),
+      };
     case 'archive': {
+      if (roles.all !== null) {
+        // a message in Trash or Spam is not in INBOX: already archived
+        return s.folders.some((f) => roles.alone.has(f)) ? s : { ...s, folders: relabelled(s.folders, roles, roles.all, roles.all) };
+      }
       const kept = s.folders.filter((f) => !roles.inbox.has(f) && f !== roles.trash);
       if (roles.archive !== null && !kept.includes(roles.archive)) kept.push(roles.archive);
       return { ...s, folders: kept.sort() };
@@ -129,15 +162,7 @@ const sameState = (a: FieldState, b: FieldState) =>
 
 export function folderRoles(db: SqlDb, accountId: string): FolderRoles {
   const rows = db.selectArrays('SELECT folder_id, role FROM folders WHERE account_id = ? ORDER BY folder_id', [accountId]);
-  const inbox = new Set<string>();
-  let archive: string | null = null;
-  let trash: string | null = null;
-  for (const [id, role] of rows) {
-    if (role === 'inbox') inbox.add(String(id));
-    if (role === 'archive' && archive === null) archive = String(id);
-    if (role === 'trash' && trash === null) trash = String(id);
-  }
-  return { inbox, archive, trash };
+  return rolesOf(rows.map(([id, role]) => ({ folderId: String(id), role: role === null ? null : String(role) })));
 }
 
 interface BaseRow {
@@ -479,7 +504,7 @@ export function cancelActionTx(db: SqlDb, actionId: string): void {
  * The desired-state actions that bring the messages of an action that already left the device (IN_FLIGHT, ACCEPTED
  * or reconciled) back to the state the user saw before it: set_read / set_flagged restore each message's previous
  * value; archive / trash / move move each message back to its previous provider inbox folder, else its first previous
- * folder (a move has one target: extra Gmail labels a message had besides that folder are not restored). Messages
+ * folder other than Gmail's All Mail (a move has one target: a label the action added stays). Messages
  * that no longer exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
  */
 export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): NewAction[] {
@@ -493,7 +518,8 @@ export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): Ne
     else if (u.kind === 'set_flagged') add(String(p.flagged), p.messageId);
     else {
       const folders = p.folderIds.filter((f) => known.has(f));
-      const home = folders.find((f) => roles.inbox.has(f)) ?? [...folders].sort()[0];
+      const home = folders.find((f) => roles.inbox.has(f)) ?? [...folders].sort((a, b) =>
+        Number(a === roles.all) - Number(b === roles.all) || (a < b ? -1 : 1))[0];
       if (home !== undefined) add(home, p.messageId);
     }
   }

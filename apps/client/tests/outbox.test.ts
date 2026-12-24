@@ -282,6 +282,61 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(await store.listActions(ACC)).toEqual([]);
   });
 
+  // P20.11 (ADR-0031): one Gmail message is in several folders. The later base is what the server syncs after the action
+  // (docs/quality/live-gmail-2026-12-24.md): the projection equals it, so nothing jumps and the action settles.
+  it('on Gmail an action changes only the labels it is about, and settles on the synced base', async () => {
+    const b = new FakeBackend(ACC, rng(11));
+    const f = Object.fromEntries((['inbox', 'all', 'important', 'trash', 'junk'] as const).map((r) => [r, b.addFolder(r, r).folder_id]));
+    f.label = b.addFolder('İş').folder_id;
+    const id = (name: string) => f[name] as string;
+    const at = (...names: string[]) => names.map(id).sort();
+    const four = at('inbox', 'all', 'important', 'label');
+    const cases: [string, string[], Pick<LocalAction, 'kind'> & { targetFolderId?: string }, string[], string[]?][] = [
+      ['archive', four, { kind: 'archive' }, at('all', 'important', 'label')],
+      ['to a label', at('inbox', 'all', 'important'), { kind: 'move', targetFolderId: id('label') }, at('all', 'important', 'label')],
+      ['to INBOX', at('all', 'label'), { kind: 'move', targetFolderId: id('inbox') }, at('inbox', 'all', 'label')],
+      ['to All Mail', four, { kind: 'move', targetFolderId: id('all') }, at('all', 'important', 'label')],
+      ['trash', four, { kind: 'trash' }, at('trash')],
+      ['to Spam', four, { kind: 'move', targetFolderId: id('junk') }, at('junk')],
+      // Gmail gives the labels back; until the sync they are unknown.
+      ['out of Trash', at('trash'), { kind: 'move', targetFolderId: id('inbox') }, at('inbox', 'all'), at('inbox', 'all', 'label')],
+      ['archive in Trash', at('trash'), { kind: 'archive' }, at('trash')],
+    ];
+    const ms = cases.map(([, before], i) => b.createMessage(T0 + i * 60_000, before));
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    const outbox = new OutboxDispatcher({ api: b, store, now: () => new Date(NOW), random: () => 0.5 });
+    await engine.sync(ACC);
+    b.deferApply = true;
+    for (const [i, [name, , action, projected, later = projected]] of cases.entries()) {
+      const mid = idOf(ms, i);
+      await store.enqueueAction({ accountId: ACC, messageIds: [mid], ...action }, NOW);
+      expect((await store.getMessage(mid))?.folderIds, name).toEqual(projected);
+      await outbox.flush();
+      if (later.join() !== cases[i]?.[1].join()) b.move(mid, later);
+      await engine.sync(ACC);
+      expect(await store.listActions(ACC), name).toEqual([]);
+      expect(await store.getMessage(mid), name).toMatchObject({ folderIds: later, pending: false });
+    }
+  });
+
+  it('on Gmail the undo of a delete goes back to INBOX, else to a label, and to All Mail only without one', async () => {
+    const b = new FakeBackend(ACC, rng(12));
+    const all = b.addFolder('Tüm Postalar', 'all').folder_id;
+    const inbox = b.addFolder('Gelen', 'inbox').folder_id;
+    const trash = b.addFolder('Çöp', 'trash').folder_id;
+    const label = b.addFolder('İş').folder_id;
+    const priors: [string[], string][] = [[[all, inbox, label], inbox], [[all, label], label], [[all], all]];
+    const { store } = await crashable();
+    const ms = priors.map((_, i) => b.createMessage(T0 + i * 60_000, [trash]));
+    await new SyncEngine({ api: b, store }).sync(ACC);
+    for (const [i, [folderIds, home]] of priors.entries()) {
+      const prior = [{ messageId: idOf(ms, i), seen: false, flagged: false, folderIds }];
+      const out = await store.undoAction({ actionId: uuid(900 + i), accountId: ACC, kind: 'trash', prior }, NOW);
+      expect(out.actions.map((a) => a.targetFolderId)).toEqual([home]);
+    }
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);

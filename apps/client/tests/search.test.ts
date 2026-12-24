@@ -141,6 +141,17 @@ describe('search filters (UX-05)', () => {
     expect(await find(store, { unread: true, accountId: 'acc-en' })).toEqual(['e1']);
   });
 
+  it('finds a Gmail message with four labels once, in the whole mailbox and in each label (P20.11)', async () => {
+    const store = await fixture();
+    await store.upsertAccount(account('acc-g'));
+    const roles = [['g-in', 'inbox'], ['g-all', 'all'], ['g-imp', 'important'], ['g-l', undefined]] as const;
+    await store.upsertFolders('acc-g', roles.map(([id, role]) => folder(id, id, role)));
+    await store.upsertMessages('acc-g', [message('g1', '2026-12-05T09:00:00Z', roles.map(([id]) => id))]);
+    await store.putEnvelope('g1', { sender: 'Ece', subject: 'Kira sözleşmesi', snippet: '' });
+    expect(await find(store, { text: 'kira' })).toEqual(['g1']);
+    for (const [folderId] of roles) expect(await find(store, { text: 'kira', accountId: 'acc-g', folderId })).toEqual(['g1']);
+  });
+
   it('refuses empty and inconsistent queries; FTS syntax in user text is only text', async () => {
     const store = await fixture();
     const code = async (q: SearchQuery) => store.searchMail(q).then(() => 'ok', (e: unknown) => (e instanceof SearchQueryInvalid ? e.code : String(e)));

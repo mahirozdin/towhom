@@ -492,7 +492,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, onArchive, r
     if (targets.length === 0) return;
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
-    const hide = leavesList(request, current.kind === 'folder' ? current.folderId : null);
+    const hide = leavesList(request, current.kind === 'folder' ? current : null, folders);
     setLayer((prev) => {
       const next = new Map(prev);
       for (const id of ids) {

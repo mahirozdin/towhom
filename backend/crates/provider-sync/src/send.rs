@@ -411,6 +411,18 @@ const CANCELLABLE: [SendState; 4] = [
     SendState::RetryWait,
 ];
 
+/// Whether two keys name the same provider copy. The key of a saved Gmail draft does not carry the message's Gmail id, the
+/// sync's key of the same copy does (P20.11).
+fn same_copy(a: &ProviderKey, b: &ProviderKey) -> bool {
+    match (a, b) {
+        (ProviderKey::Imap(a), ProviderKey::Imap(b)) => {
+            (a.account, a.folder, a.uidvalidity, a.uid)
+                == (b.account, b.folder, b.uidvalidity, b.uid)
+        }
+        _ => a == b,
+    }
+}
+
 /// The draft and send engine of one account's worker or request.
 pub struct SendEngine<'a, A, S> {
     adapter: &'a A,
@@ -541,7 +553,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                     continue;
                 };
                 if s.scheduled_for.is_some()
-                    && vanished.contains(&s.draft_key)
+                    && vanished.iter().any(|k| same_copy(k, &s.draft_key))
                     && let Some(r) = self.pause(account, op).await?
                 {
                     out.push(r);

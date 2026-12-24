@@ -100,6 +100,9 @@ pub enum SearchQuery {
     GmailRaw(String),
     /// The message with this Gmail id (`X-GM-MSGID`); Gmail only.
     GmailMessageId(u64),
+    /// Carries this Gmail label (`X-GM-LABELS`: the folder name as the server spells it, or a system label such as
+    /// `\Inbox`); Gmail only.
+    GmailLabel(Vec<u8>),
 }
 
 /// One encoded token.
@@ -182,6 +185,13 @@ impl Encoder {
             SearchQuery::GmailMessageId(id) => {
                 self.gmail_only = true;
                 self.key(&format!("X-GM-MSGID {id}"))
+            }
+            SearchQuery::GmailLabel(label) => {
+                self.gmail_only = true;
+                self.key("X-GM-LABELS")?;
+                self.non_ascii |= !label.is_ascii();
+                self.toks.push(Tok::Str(label.clone()));
+                Ok(())
             }
         }
     }

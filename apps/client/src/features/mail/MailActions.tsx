@@ -6,7 +6,7 @@ import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import {
   type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
-  destinationFolder, doneCount, failedCount,
+  destinationFolder, doneCount, failedCount, moveTargets,
 } from './mailActions';
 
 export interface ActionBarProps {
@@ -26,8 +26,7 @@ export function ActionBar({ targets, folders, selection, onAction }: ActionBarPr
   const single = accounts.size === 1 ? [...accounts][0] : undefined;
   const allSeen = targets.every((m) => m.flags.seen);
   const allFlagged = targets.every((m) => m.flags.flagged);
-  const moveTo = single === undefined ? [] : folders.filter((f) => f.accountId === single
-    && !targets.every((m) => m.folderIds.length === 1 && m.folderIds[0] === f.folderId));
+  const moveTo = moveTargets(targets, folders);
   return (
     <div className="mail-actions" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
       {selection ? (

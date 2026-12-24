@@ -69,6 +69,7 @@ pub mod error;
 pub mod fetch;
 #[cfg(test)]
 mod fuzz_smoke;
+mod gmail;
 pub mod idle;
 pub mod mailbox;
 pub mod mutate;

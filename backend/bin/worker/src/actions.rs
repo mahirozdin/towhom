@@ -22,7 +22,8 @@
 //! A message that a move put elsewhere keeps its row (P20.10, ADR-0031): the provider's new key and folder go into the row
 //! ([`PgSyncStore::rekey_moved`]) in the transaction that writes the operation's state, also when only a part of the
 //! batch was done (the retry would otherwise look for a message that is gone). Without a new key, or when it belongs to
-//! another live row, the row stays as it is and the next delta decides; the operation is `applied` either way.
+//! another live row, the row stays as it is and the next delta decides; the operation is `applied` either way. A Gmail
+//! message keeps its key when it is archived or gets a label (P20.11): then only the row's folders are rewritten.
 //!
 //! The final state is written behind the account lease fence. Only human actions reach this path (classification,
 //! boxes, Screener and snooze never enqueue it, I-07).
@@ -168,18 +169,32 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
             None => missing = true,
         }
     }
+    let to = match action {
+        ProviderAction::Move { to } => Some(to),
+        _ => None,
+    };
     let report = run_batch(adapter, &commands, max_per_chunk).await;
+    let relocates = matches!(
+        action,
+        ProviderAction::Move { .. } | ProviderAction::Archive
+    );
     let moved: Vec<(ProviderKey, ProviderKey)> = commands
         .iter()
         .zip(&report.outcomes)
-        .filter_map(|(c, o)| match o {
-            ItemOutcome::Applied { new_key: Some(new) } => {
-                Some((c.target.key().clone(), new.clone()))
+        .filter_map(|(c, o)| {
+            let old = c.target.key();
+            match o {
+                ItemOutcome::Applied { new_key: Some(new) } => Some((old.clone(), new.clone())),
+                // A Gmail message that changed its labels under the same key (P20.11).
+                ItemOutcome::Applied { new_key: None } if relocates => {
+                    Some((old.clone(), old.clone()))
+                }
+                _ => None,
             }
-            _ => None,
         })
         .collect();
-    rows.gone.extend(moved.iter().map(|(old, _)| old.clone()));
+    let replaced = moved.iter().filter(|(old, new)| old != new);
+    rows.gone.extend(replaced.map(|(old, _)| old.clone()));
     if let Some(e) = report.outcomes.iter().find_map(|o| match o {
         ItemOutcome::Deferred(e) => Some(*e),
         _ => None,
@@ -187,7 +202,9 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         if !moved.is_empty() {
             let mut tx = tenant_tx(pool, lease.organization).await?;
             fence(&mut tx, owner, lease, now_ms).await?;
-            rows.store.rekey_moved(&mut tx, &moved, generation).await?;
+            rows.store
+                .rekey_moved(&mut tx, &moved, to, generation)
+                .await?;
             tx.commit().await?;
         }
         if e.sign_in_refused() {
@@ -210,7 +227,9 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         .or(missing.then_some(ProviderErrorKind::NotFound.as_str()));
     let mut tx = tenant_tx(pool, lease.organization).await?;
     fence(&mut tx, owner, lease, now_ms).await?;
-    rows.store.rekey_moved(&mut tx, &moved, generation).await?;
+    rows.store
+        .rekey_moved(&mut tx, &moved, to, generation)
+        .await?;
     let result = settle(&mut tx, lease, operation, failed).await?;
     tx.commit().await?;
     Ok(result)
