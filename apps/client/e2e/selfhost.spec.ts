@@ -15,10 +15,15 @@
 //     checked cross-origin (the operator lists app://towhom in TOWHOM_CORS_ORIGINS), the sign-in opens in the system browser and returns as the
 //     towhom://auth/callback deep link (the instance is already claimed, no setup code), the mailbox connected on the
 //     web is there, the seeded message opens and a message sent from the desktop comes back the same way.
+//   * password (P20.13, ADR-0033) — alice's password changes on the mail server: the app says the mailbox needs a
+//     sign-in, and the server's own log shows ONE refused login of the worker and the api together, also after the user
+//     opened a message and the retry time passed. The new password entered in the app resumes the same account with its
+//     scheduled send. With the mail server cut off the network the app says "Sync problems", never "Needs sign-in".
 // infra/compose/e2e/run.sh then finds both sent messages in the mailbox over IMAPS.
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { expect, request, test, type ElectronApplication, type Page } from '@playwright/test';
 import { CLIENT, launchShell, shellEnv, virtualDisplay } from './electron-support';
 
@@ -28,13 +33,18 @@ const MAIL_USER = process.env['SELFHOST_MAIL_USER'] ?? '';
 const MAIL_PASSWORD = process.env['SELFHOST_MAIL_PASSWORD'] ?? '';
 const SEED_SUBJECT = process.env['SELFHOST_SEED_SUBJECT'] ?? '';
 const TOKEN = process.env['SELFHOST_SEED_TOKEN'] ?? '';
+const NEW_PASSWORD = process.env['SELFHOST_MAIL_NEW_PASSWORD'] ?? '';
+const MAIL_CONTAINER = process.env['SELFHOST_MAIL_CONTAINER'] ?? '';
+const MAIL_NETWORK = process.env['SELFHOST_MAIL_NETWORK'] ?? '';
+const MAIL_CA = process.env['SELFHOST_MAIL_CA'] ?? '';
 const MAIL_HOST = 'mail.towhom.test';
 
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(() => {
   // run.sh provides the stack; without it this spec must fail, never pass silently
-  for (const [k, v] of Object.entries({ SERVER, CODE, MAIL_USER, MAIL_PASSWORD, SEED_SUBJECT, TOKEN })) {
+  for (const [k, v] of Object.entries({ SERVER, CODE, MAIL_USER, MAIL_PASSWORD, SEED_SUBJECT, TOKEN,
+    NEW_PASSWORD, MAIL_CONTAINER, MAIL_NETWORK, MAIL_CA })) {
     expect(v, `SELFHOST_* variable for ${k} (run through infra/compose/e2e/run.sh)`).not.toBe('');
   }
 });
@@ -240,4 +250,124 @@ test('electron: the desktop shell signs in to the custom server through the deep
     x?.stop();
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60_000 });
+/** Runs provision.py against the run's mail server with the new password. */
+function provision(command: string, port: number, ...args: string[]): void {
+  const at = docker('port', MAIL_CONTAINER, `${port}/tcp`).split('\n').find((l) => l.startsWith('127.0.0.1:')) as string;
+  execFileSync('python3', ['-I', resolve(CLIENT, '../../infra/compose/e2e/provision.py'), command,
+    port === 8080 ? `http://${at}` : at.slice('127.0.0.1:'.length), ...args],
+  { env: { ...process.env, E2E_MAIL_PASSWORD: NEW_PASSWORD }, timeout: 90_000, stdio: 'pipe' });
+}
+/** alice's logins in the mail server's own log, whatever the protocol or the process that made them. */
+function serverLogins(kind: 'auth.failed' | 'auth.success'): string[] {
+  // the server writes its events to stderr, which `docker logs` keeps apart
+  const log = spawnSync('docker', ['logs', MAIL_CONTAINER], { encoding: 'utf8', timeout: 60_000 });
+  expect(log.status, log.stderr).toBe(0);
+  return `${log.stdout}\n${log.stderr}`.split('\n').filter((l) => l.includes(`(${kind})`) && l.includes(`"${MAIL_USER}"`));
+}
+
+test('web: a changed mailbox password is refused once, shown, and replaced in the same account', async ({ browser }) => {
+  test.setTimeout(1_200_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  const calls = recordCalls(page);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+
+  await page.goto(`${SERVER}/`);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
+  await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
+
+  await withCalls(calls, async () => {
+    const mailbox = page.locator('section[data-section="mailbox"]');
+    await expect(mailbox).toHaveCount(1, { timeout: 120_000 });
+    await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
+    const accountId = await mailbox.getAttribute('data-account');
+    await page.getByRole('button', { name: /^INBOX Provider folder/ }).click();
+    const rows = page.locator('.inbox-row');
+    const seeded = rows.filter({ hasText: SEED_SUBJECT });
+    await expect(seeded).toHaveCount(1, { timeout: 120_000 });
+    const before = await rows.count();
+
+    // a send for tomorrow, held by the server
+    await page.getByRole('button', { name: 'New message', exact: true }).first().click();
+    await page.locator('#composer-to').fill(MAIL_USER);
+    await page.locator('#composer-subject').fill(`Yarına ${TOKEN}`);
+    await page.locator('#composer-body').fill('Bu mesaj yarın gidecek.');
+    await page.locator('details.composer-schedule summary').click();
+    await page.locator('[data-send-time="tomorrow"]').click();
+    await page.locator('[data-action="schedule-send"]').click();
+    const confirm = page.locator('[data-action="confirm-send"]');
+    if (await confirm.count()) await confirm.click();
+    await page.locator('.reminder-tabs [data-tab="scheduled"]').click();
+    const scheduled = page.locator('.reminder-item[data-operation-id][data-status="scheduled"]');
+    await expect(scheduled).toHaveCount(1, { timeout: 120_000 });
+    const operationId = await scheduled.getAttribute('data-operation-id');
+
+    // the password changes at the provider
+    expect(serverLogins('auth.success').length, 'the mail server logs sign-ins').toBeGreaterThan(0);
+    expect(serverLogins('auth.failed')).toEqual([]);
+    provision('password', 8080);
+    const changedAt = Date.now();
+    await expect(mailbox).toHaveAttribute('data-state', 'auth_required', { timeout: 120_000 });
+    const shownAfter = Math.round((Date.now() - changedAt) / 1000);
+    await expect(mailbox.locator('.tree-state')).toHaveText('Needs sign-in');
+    expect(serverLogins('auth.failed')).toHaveLength(1);
+    // The user goes on: a message this page never opened needs the provider, so the api is asked for it …
+    const asked = page.waitForResponse((r) => /\/v1\/.*messages/.test(r.url()) && r.status() >= 400, { timeout: 30_000 });
+    await seeded.click();
+    await asked;
+    // … and the worker's claims (5 s) and its retry after a failure (30 s) pass: nobody tries the password again.
+    await page.waitForTimeout(45_000);
+    expect(serverLogins('auth.failed'), 'refused logins of worker and api together').toHaveLength(1);
+    await expect(mailbox).toHaveAttribute('data-state', 'auth_required');
+
+    // the new password, in the same account
+    await mailbox.locator('[data-action="mailbox-reconnect"]').click();
+    await mailbox.locator('input[type="password"]').fill(NEW_PASSWORD);
+    await mailbox.getByRole('button', { name: 'Save the new password', exact: true }).click();
+    await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
+    await expect(mailbox).toHaveCount(1);
+    await expect(mailbox).toHaveAttribute('data-account', accountId as string);
+    await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
+    const later = `Yeni parola ${TOKEN}`;
+    provision('seed', 993, MAIL_CA, later, `sonra-${TOKEN}`);
+    await expect(rows).toHaveCount(before + 1, { timeout: 180_000 });
+    await expect(rows.filter({ hasText: later })).toHaveCount(1, { timeout: 120_000 });
+    await rows.filter({ hasText: later }).click();
+    await expect(page.frameLocator('article.reader iframe.reader-frame').first().locator('body'))
+      .toContainText(`ilk mesaj: sonra-${TOKEN}`, { timeout: 60_000 });
+    expect(serverLogins('auth.failed')).toHaveLength(1);
+
+    // the network is cut: a sync problem, not a sign-in problem
+    const seen = new Set<string | null>();
+    const cutAt = Date.now();
+    let degradedAfter: number;
+    docker('network', 'disconnect', MAIL_NETWORK, MAIL_CONTAINER);
+    try {
+      await expect.poll(async () => {
+        const state = await mailbox.getAttribute('data-state');
+        seen.add(state);
+        return state;
+      }, { timeout: 480_000, intervals: [500] }).toBe('degraded'); // three failed attempts: measured 269 s
+      await expect(mailbox.locator('.tree-state')).toHaveText('Sync problems');
+      degradedAfter = Math.round((Date.now() - cutAt) / 1000);
+    } finally {
+      docker('network', 'connect', '--alias', MAIL_HOST, MAIL_NETWORK, MAIL_CONTAINER);
+    }
+    await expect.poll(async () => {
+      const state = await mailbox.getAttribute('data-state');
+      seen.add(state);
+      return state;
+    }, { timeout: 180_000, intervals: [500] }).toBe('connected');
+    expect([...seen].sort()).toEqual(['connected', 'degraded']);
+    await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
+    expect(serverLogins('auth.failed')).toHaveLength(1);
+    console.log(`selfhost password: refusal shown after ${shownAfter} s with 1 refused login in the server log; the new password resumed the same account; a cut network showed "Sync problems" after ${degradedAfter} s and all was well again after ${Math.round((Date.now() - cutAt) / 1000)} s`);
+  });
+  expect(errors).toEqual([]);
+  await context.close();
 });

@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-24 — P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-24 — P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -151,7 +151,9 @@ identity provider and a provisioned Stalwart; the official web client (Chromium)
 (`apps/client/playwright.selfhost.config.ts`, [e2e/selfhost.spec.ts](../../apps/client/e2e/selfhost.spec.ts)) sign in —
 the first with the `TOWHOM_BOOTSTRAP_CODE` migrate printed, Electron through the `towhom://auth/callback` deep link
 from `app://towhom` —, connect Stalwart over IMAP/SMTP implicit TLS, read the seeded message and send one each; both
-come back into the INBOX and are found over IMAPS. About 4 minutes with built images; the images keep the Rust dependencies in their own
+come back into the INBOX and are found over IMAPS. Since P20.13 a third test changes the mailbox password on that
+Stalwart: the app shows "Needs sign-in", Stalwart's own log holds one refused login of worker and api together, the new
+password resumes the same account and its scheduled send, and a cut network shows "Sync problems". About 10 minutes with built images; the images keep the Rust dependencies in their own
 layer and the model download in a BuildKit cache mount (P17.26).
 
 **Android mode** (`npm run verify:smoke -- mobile`, P12.14, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md); optional, never part of the default run, K2, CI or a merge gate, ADR-0018): [infra/smoke/mobile.sh](../../infra/smoke/mobile.sh) checks for exactly one ready device (`ANDROID_SERIAL` picks one; no adb / no device / unauthorized / several devices → FAIL with the reason), then [e2e/journeys-android.spec.ts](../../apps/client/e2e/journeys-android.spec.ts) (`playwright.mobile.config.ts`) builds the journey test build into the debug-only Capacitor variant ([smokeVariant.cjs](../../apps/shell-capacitor/src/smokeVariant.cjs): WebView debugging on, its own application ID `app.towhom.client.smoke`, cleartext to loopback only; the shipped configuration keeps refusing debugging), installs it fresh, serves the fake backends on the host over `adb reverse`, and runs the P12.09 journeys plus the Android capability column in the app's WebView; the app and the reverse port are removed afterwards. First device run 2026-12-17: API 35 x86_64 emulator, about 4 minutes, PASS (it found the Keystore plugin-proxy hang fixed in P12.14).

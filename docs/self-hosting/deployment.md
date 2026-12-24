@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-23 — P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-24 — P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -98,7 +98,8 @@ certificate, configured only through the settings below: `TOWHOM_OIDC_*` + `TOWH
 `TOWHOM_MAIL_CA_FILE`, `TOWHOM_EGRESS_PRIVATE_ALLOW` = the egress subnet, and `TOWHOM_CORS_ORIGINS=app://towhom` set as
 an operator sets it, in the environment `check-config.py` validates and the production compose forwards); the
 official web client and the Electron shell sign in (the first one with the bootstrap code), connect Stalwart, read
-the seeded message and send one each, which is then found in the mailbox over IMAPS (static checks:
+the seeded message and send one each, which is then found in the mailbox over IMAPS; a mailbox password changed at the
+provider is refused once and replaced in the app (P20.13) (static checks:
 `infra/scripts/test_selfhost_e2e.py`).
 
 | Requirement | How the compose meets it |

@@ -5,6 +5,7 @@
   provision.py wait      ADMIN_URL                       admin HTTP answers
   provision.py bootstrap ADMIN_URL                       leave bootstrap mode: domain towhom.test, no ACME, no DKIM
   provision.py accounts  ADMIN_URL CERT_PEM KEY_PEM      the test-CA certificate and the users alice and bob
+  provision.py password  ADMIN_URL                       alice's password becomes E2E_MAIL_PASSWORD (P20.13)
   provision.py seed      IMAP_PORT CA_PEM SUBJECT TOKEN  one message in alice's INBOX over IMAPS (verified chain)
   provision.py find      IMAP_PORT CA_PEM SUBJECT        exit 0 when alice's INBOX holds a message with SUBJECT
 
@@ -59,8 +60,13 @@ def wait(url: str) -> None:
 
 
 def bootstrap(url: str) -> None:
+    # The image has no /var/log/stalwart, so its default log file is never written: sign-ins go to the container's
+    # log instead, where selfhost.spec.ts counts the refused ones (a refusal is a debug event).
+    tracer = {'@type': 'Stdout', 'level': 'debug', 'enable': True, 'ansi': False, 'multiline': False, 'lossy': False,
+              'events': {'auth.failed': True, 'auth.success': True}, 'eventsPolicy': 'include', 'buffered': False}
     admin_call(url, [['x:Bootstrap/set', {'accountId': 'x', 'update': {'singleton': {
-        'defaultHostname': HOST, 'defaultDomain': DOMAIN, 'requestTlsCertificate': False, 'generateDkimKeys': False}}}, '0']])
+        'defaultHostname': HOST, 'defaultDomain': DOMAIN, 'requestTlsCertificate': False, 'generateDkimKeys': False,
+        'tracer': tracer}}}, '0']])
 
 
 def accounts(url: str, cert_pem: str, key_pem: str) -> None:
@@ -76,6 +82,13 @@ def accounts(url: str, cert_pem: str, key_pem: str) -> None:
         ['x:Account/set', {'accountId': 'x', 'create': {'u1': user('alice')}}, '1'],
         ['x:Account/set', {'accountId': 'x', 'create': {'u2': user('bob')}}, '2'],
     ])
+
+
+def password(url: str) -> None:
+    users = admin_call(url, [['x:Account/get', {'accountId': 'x'}, '0']])[0][1]['list']
+    alice = next(u['id'] for u in users if u['name'] == 'alice')
+    admin_call(url, [['x:Account/set', {'accountId': 'x', 'update': {
+        alice: {'credentials/0/secret': os.environ['E2E_MAIL_PASSWORD']}}}, '0']])
 
 
 def imap(port: str, ca_pem: str) -> imaplib.IMAP4_SSL:
@@ -120,4 +133,4 @@ def find(port: str, ca_pem: str, subject: str) -> None:
 
 if __name__ == '__main__':
     cmd, args = sys.argv[1], sys.argv[2:]
-    {'wait': wait, 'bootstrap': bootstrap, 'accounts': accounts, 'seed': seed, 'find': find}[cmd](*args)
+    {'wait': wait, 'bootstrap': bootstrap, 'accounts': accounts, 'password': password, 'seed': seed, 'find': find}[cmd](*args)

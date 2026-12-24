@@ -29,7 +29,8 @@
 # (provision.py: certificate, users alice and bob, one seeded message) → the one-time admin bootstrap code read from
 # the migrate log (P16.10) → Playwright (apps/client/playwright.selfhost.config.ts, e2e/selfhost.spec.ts): the official
 # web client the api serves and the Electron shell sign in, connect Stalwart, read the seeded message and send one each
-# → both sent messages are found in alice's INBOX over IMAPS (provision.py find). Always `down -v` of its own project. Exit 0 = passed.
+# → alice's password changes on the mail server: one refused login in its log, the new password entered in the app
+# (P20.13) → both sent messages are found in alice's INBOX over IMAPS (provision.py find). Always `down -v` of its own project. Exit 0 = passed.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -84,6 +85,7 @@ rand() { python3 -c 'import secrets; print(secrets.token_hex(16))'; }
 export TOWHOM_E2E_STALWART_ADMIN="admin:$(rand)"
 export STALWART_ADMIN=$TOWHOM_E2E_STALWART_ADMIN
 export E2E_MAIL_PASSWORD="e2e-$(rand)"
+new_mail_password="e2e-$(rand)"
 # A /24 in 10.231.0.0/16 no Docker network or host route uses.
 TOWHOM_E2E_EGRESS_SUBNET=$(python3 - <<'PY'
 import ipaddress, json, subprocess
@@ -209,9 +211,11 @@ seed_subject="Kendi sunucumuz hazır $token"
 provision seed "$(host_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "$seed_subject" "$token" || fail "seeding a message" "$scratch/provision.log"
 
 # 4. the official apps
-step "Playwright: web client + Electron shell sign in, connect, read, send"
+step "Playwright: web client + Electron shell sign in, connect, read, send; a refused password is replaced"
 (cd "$CLIENT" && SELFHOST_URL="https://localhost:$TOWHOM_HTTPS_PORT" SELFHOST_BOOTSTRAP_CODE="$code" \
   SELFHOST_MAIL_USER=alice@towhom.test SELFHOST_MAIL_PASSWORD="$E2E_MAIL_PASSWORD" SELFHOST_SEED_SUBJECT="$seed_subject" \
+  SELFHOST_MAIL_NEW_PASSWORD="$new_mail_password" SELFHOST_MAIL_CONTAINER="$(dc ps -q stalwart)" \
+  SELFHOST_MAIL_NETWORK="${PROJECT}_egress" SELFHOST_MAIL_CA="$TOWHOM_E2E_DIR/ca.pem" \
   SELFHOST_SEED_TOKEN="$token" SELFHOST_OUTPUT_DIR="$scratch/pw" \
   node_modules/.bin/playwright test -c playwright.selfhost.config.ts) >"$scratch/playwright.log" 2>&1 || {
   # the whole log, not its end: verify:smoke picks every failed test's error block out of this output (P17.30)
@@ -220,9 +224,10 @@ step "Playwright: web client + Electron shell sign in, connect, read, send"
 }
 grep -E '^selfhost ' "$scratch/playwright.log" || true
 
-# 5. both sends reached the mailbox over SMTP submission (checked over IMAPS, outside the apps)
+# 5. both sends reached the mailbox over SMTP submission (checked over IMAPS, outside the apps); the password is the new one by now
+export E2E_MAIL_PASSWORD=$new_mail_password
 for surface in web electron; do
   provision find "$(host_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "Self-host $surface $token" ||
     fail "the message sent from $surface is not in alice's INBOX" "$scratch/provision.log"
 done
-step "PASS (fresh stack; web + Electron signed in with the bootstrap code, connected Stalwart, read and sent)"
+step "PASS (fresh stack; web + Electron signed in with the bootstrap code, connected Stalwart, read and sent; the changed password was refused once and replaced)"
