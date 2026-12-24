@@ -20,9 +20,6 @@ use crate::session::{ImapSession, refusal};
 use crate::uidset::UidSet;
 use crate::wire::Arg;
 
-/// Most ranges per UID set in one header fetch.
-const MAX_SET_RANGES: usize = 400;
-
 /// How much of a message [`ImapSession::fetch_raw`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RawSection {
@@ -106,7 +103,7 @@ impl ImapSession {
         }
         let wanted: std::collections::BTreeSet<NonZeroU32> = uids.iter().copied().collect();
         let set = UidSet::from_uids(uids.iter().copied());
-        for chunk in set.chunks(MAX_SET_RANGES) {
+        for chunk in set.fetch_chunks() {
             let done = self
                 .command(&[
                     Arg::Raw("UID FETCH"),
@@ -150,7 +147,7 @@ impl ImapSession {
         }
         let wanted: std::collections::BTreeSet<NonZeroU32> = uids.iter().copied().collect();
         let set = UidSet::from_uids(uids.iter().copied());
-        for chunk in set.chunks(MAX_SET_RANGES) {
+        for chunk in set.fetch_chunks() {
             let done = self
                 .command(&[
                     Arg::Raw("UID FETCH"),

@@ -44,7 +44,7 @@ use domain::provider::{ImapKey, OpaqueId};
 use egress::{EgressGuard, Resolve};
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
-    MessagePayload, OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand,
+    MessagePayload, OpaqueCursor, Progress, ProviderAction, ProviderAdapter, ProviderCommand,
     ProviderDraftRef, ProviderError, ProviderErrorKind, ProviderKey, ProviderQuery, ProviderRef,
     RemoteChange, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
 };
@@ -165,6 +165,7 @@ pub struct ImapAdapter<R, L> {
     session: Mutex<Option<ImapSession>>,
     idle: Mutex<Option<ImapSession>>,
     state: StdMutex<State>,
+    progress: Progress,
 }
 
 impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
@@ -343,7 +344,13 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             session: Mutex::new(None),
             idle: Mutex::new(None),
             state: StdMutex::new(State::default()),
+            progress: Progress::default(),
         }
+    }
+
+    /// Ticks once per IMAP command the server answered, on every connection of this adapter.
+    pub fn progress(&self) -> Progress {
+        self.progress.clone()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -374,6 +381,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             self.config.limits,
         )
         .await?;
+        s.progress = self.progress.clone();
         match self.login.login().await? {
             Login::Password(c) => s.login(&c).await?,
             Login::XOAuth2(b) => s.login_xoauth2(&b).await?,

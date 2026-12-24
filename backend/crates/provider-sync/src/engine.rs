@@ -21,7 +21,7 @@
 //!
 //! **Scoped bodies:** after a snapshot page is committed, the newest [`SyncConfig::prefetch_bodies`]
 //! messages of the generation (the visible/prefetch items) are fetched once and handed to the
-//! [`BodySink`] in memory (I-06). A failed body fetch is counted and skipped; it never holds back
+//! [`BodySink`] in memory (I-06); a sink that wants none ([`NoBodies`]) costs no fetch. A failed body fetch is counted and skipped; it never holds back
 //! metadata.
 
 use std::fmt;
@@ -62,6 +62,11 @@ impl SyncConfig {
 /// Receives prefetched bodies. The payload is transient: consume it in memory and drop it; never
 /// write it to disk, a queue or a log (I-06).
 pub trait BodySink {
+    /// Whether this sink uses bodies at all (P20.07c). `false`: none is downloaded for it.
+    fn wants_bodies(&self) -> bool {
+        true
+    }
+
     /// One fetched message.
     fn accept(&self, message: &ProviderRef, payload: MessagePayload);
 }
@@ -71,6 +76,10 @@ pub trait BodySink {
 pub struct NoBodies;
 
 impl BodySink for NoBodies {
+    fn wants_bodies(&self) -> bool {
+        false
+    }
+
     fn accept(&self, _: &ProviderRef, _: MessagePayload) {}
 }
 
@@ -240,7 +249,11 @@ where
         self.current = next;
 
         // Scoped bodies: only the generation's newest `prefetch_bodies` messages, after the commit.
-        let scope = self.config.prefetch_bodies.saturating_sub(rows);
+        let scope = if self.bodies.wants_bodies() {
+            self.config.prefetch_bodies.saturating_sub(rows)
+        } else {
+            0
+        };
         let scope = usize::try_from(scope).unwrap_or(usize::MAX);
         let mut report = StepReport {
             applied,

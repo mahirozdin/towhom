@@ -148,6 +148,7 @@ fn provider_sync_and_error_producers_record_codes_only() {
         ProviderErrorKind::RateLimited,
     )));
     metrics.record_ended(&Ended::Failed(WorkerError::Database));
+    metrics.record_ended(&Ended::Stalled);
     metrics.record_ended(&Ended::Shutdown);
     let restarted = CycleReport {
         delta: Some(RunReport {
@@ -166,6 +167,7 @@ fn provider_sync_and_error_producers_record_codes_only() {
         "towhom_provider_rate_limited_total{preset=\"unknown\"} 2\n",
         "towhom_errors_total{operation=\"worker.account\",outcome=\"provider_rate_limited\"} 1\n",
         "towhom_errors_total{operation=\"worker.account\",outcome=\"database\"} 1\n",
+        "towhom_errors_total{operation=\"worker.account\",outcome=\"stalled\"} 1\n",
         "towhom_sync_cursor_resets_total{preset=\"gmail\"} 1\n",
     ] {
         assert!(text.contains(line), "{line}\n{text}");

@@ -39,6 +39,7 @@ use crate::decide::{ClassifyPass, Decisions, RescorePass};
 use crate::jobs::{
     BACKFILL_JOB, complete_job, fence, open_backfill, seal_backfill, tenant_tx, yield_job,
 };
+use crate::vitals::Vitals;
 use connection_manager::lease::{AccountLease, LeaseManager};
 
 /// Job type of a recorded action (`service::actions::ACTION_JOB`).
@@ -126,6 +127,7 @@ pub struct CycleReport {
 struct Recording<'s> {
     inner: &'s PgSyncStore,
     vanished: Mutex<Vec<ProviderKey>>,
+    vitals: &'s Vitals,
 }
 
 impl SyncStore for Recording<'_> {
@@ -141,9 +143,12 @@ impl SyncStore for Recording<'_> {
         next: &Checkpoint,
         sweep: bool,
     ) -> Result<Applied, StoreError> {
-        self.inner
+        let applied = self
+            .inner
             .commit_snapshot_page(account, expected, messages, next, sweep)
-            .await
+            .await?;
+        self.vitals.tick();
+        Ok(applied)
     }
 
     async fn commit_changes(
@@ -157,6 +162,7 @@ impl SyncStore for Recording<'_> {
             .inner
             .commit_changes(account, expected, changes, next)
             .await?;
+        self.vitals.tick();
         let mut v = self.vanished.lock().unwrap_or_else(|e| e.into_inner());
         v.extend(changes.iter().filter_map(|c| match c {
             RemoteChange::Vanished(k) => Some(k.clone()),
@@ -183,6 +189,7 @@ pub struct AccountWorker<A, B> {
     reconnected: bool,
     clock: Clock,
     renewal: Option<(Arc<LeaseManager>, u64)>,
+    vitals: Arc<Vitals>,
     decisions: Option<Decisions>,
     push: service::reminders::PushGateways,
 }
@@ -251,6 +258,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             reconnected: true,
             clock,
             renewal: None,
+            vitals: Arc::default(),
             decisions: None,
             push: service::reminders::PushGateways::default(),
         })
@@ -260,6 +268,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// only checked there.
     pub fn with_lease_renewal(mut self, leases: Arc<LeaseManager>, lease_ms: u64) -> Self {
         self.renewal = Some((leases, lease_ms));
+        self
+    }
+
+    /// P20.07a: shares `vitals` with the heartbeat of this account task.
+    pub fn with_vitals(mut self, vitals: Arc<Vitals>) -> Self {
+        self.vitals = vitals;
         self
     }
 
@@ -277,8 +291,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// The lease is still held at `now`: renewed when a renewal is configured, else checked against the fence.
-    /// `Err(LeaseLost)` once it expired or another worker took the account; nothing may call the provider then.
+    /// `Err(LeaseLost)` once it expired or another worker took the account, also when the heartbeat found that out
+    /// ([`Vitals::lost`]); nothing may call the provider then.
     pub async fn keep_lease(&self) -> Result<(), WorkerError> {
+        if self.vitals.lost() {
+            return Err(WorkerError::LeaseLost);
+        }
         let now = self.now();
         if let Some((leases, lease_ms)) = &self.renewal {
             // Only the expiry changes; the fence uses owner and epoch, so the held copy stays valid.
@@ -361,6 +379,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let recording = Recording {
             inner: &self.store,
             vanished: Mutex::new(Vec::new()),
+            vitals: &self.vitals,
         };
         let mut engine = InitialSync::resume(
             &self.adapter,
@@ -590,6 +609,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     result
                 }
             };
+            self.vitals.tick();
             out.push(result);
         }
         Ok(out)
@@ -657,6 +677,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 failed = true;
                 break;
             }
+            self.vitals.tick();
         }
         let state = backfill.state().clone();
         let fetched = state.fetched - before;
@@ -696,6 +717,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 // The check may heal: no submission without its evidence; retry it on the transient-retry path.
                 SentCheck::Retry(e) => self.engine().postpone(&account, op, now, e).await?,
                 SentCheck::Clear { .. } | SentCheck::NoEvidence => {
+                    // The watchdog never ends a running submission (P20.07a).
+                    let _running = self.vitals.submission();
                     self.engine().submit_one(&account, op, now).await?
                 }
             };

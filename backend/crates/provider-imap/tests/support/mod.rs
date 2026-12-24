@@ -12,6 +12,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use egress::{Deployment, EgressGuard, EgressPolicy, Resolve};
 use provider_imap::{CertificateDer, TlsTrust};
@@ -131,6 +132,112 @@ pub struct Script {
     pub later_replies: Vec<(String, String, String)>,
     /// IDLE behaviour per connection (index = connection number from 0; the last entry repeats).
     pub idle: Vec<IdleMode>,
+    /// Answers `EXAMINE`, `UID SEARCH UID` and `UID FETCH` from this folder (before `replies`).
+    pub folder: Option<ScriptFolder>,
+    /// A slow link: a pause after every this many response lines.
+    pub pace: Option<(usize, Duration)>,
+}
+
+/// A folder the scripted server really evaluates UID sets against (UIDVALIDITY 9; every message has the flags
+/// `\Seen`, size 100, one date and the Message-ID `<m{uid}@example.test>`).
+#[derive(Clone, Debug, Default)]
+pub struct ScriptFolder {
+    /// The messages when the folder is opened.
+    pub uids: Vec<u32>,
+    /// A message that arrives after `EXAMINE` answered.
+    pub arrives: Option<u32>,
+}
+
+impl ScriptFolder {
+    fn select(&self, set: &str) -> Vec<(usize, u32)> {
+        let all: Vec<u32> = self.uids.iter().copied().chain(self.arrives).collect();
+        let max = all.last().copied().unwrap_or(0);
+        let num = |s: &str| if s == "*" { max } else { s.parse().unwrap() };
+        let ranges: Vec<(u32, u32)> = set
+            .split(',')
+            .map(|p| p.split_once(':').unwrap_or((p, p)))
+            .map(|(a, b)| (num(a).min(num(b)), num(a).max(num(b))))
+            .collect();
+        all.into_iter()
+            .enumerate()
+            .filter(|(_, u)| ranges.iter().any(|(a, b)| (a..=b).contains(&u)))
+            .map(|(i, u)| (i + 1, u))
+            .collect()
+    }
+
+    fn answer(&self, upper: &str) -> Option<String> {
+        if upper.starts_with("EXAMINE") {
+            let next = self.uids.last().map_or(1, |u| u + 1);
+            return Some(format!(
+                "* {} EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n* OK [UIDNEXT {next}] ok\r\n",
+                self.uids.len()
+            ));
+        }
+        if let Some(set) = upper.strip_prefix("UID SEARCH UID ") {
+            let found: String = self
+                .select(set)
+                .iter()
+                .map(|(_, u)| format!(" {u}"))
+                .collect();
+            return Some(format!("* SEARCH{found}\r\n"));
+        }
+        let (set, items) = upper.strip_prefix("UID FETCH ")?.split_once(' ')?;
+        Some(
+            self.select(set)
+                .iter()
+                .map(|(seq, u)| {
+                    let mut line = format!("* {seq} FETCH (UID {u}");
+                    if items.contains("FLAGS") {
+                        line += " FLAGS (\\Seen)";
+                    }
+                    if items.contains("RFC822.SIZE") {
+                        line += " RFC822.SIZE 100 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"";
+                    }
+                    if items.contains("BODY.PEEK[HEADER.FIELDS") {
+                        let h = format!("Message-ID: <m{u}@example.test>\r\n\r\n");
+                        line +=
+                            &format!(" BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{h}", h.len());
+                    }
+                    line + ")\r\n"
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The compressed set text (`1:3,7`) of ascending `uids`.
+fn uid_set(uids: &[u32]) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for u in uids {
+        match ranges.last_mut() {
+            Some(r) if r.1 + 1 == *u => r.1 = *u,
+            _ => ranges.push((*u, *u)),
+        }
+    }
+    let text = |(a, b): &(u32, u32)| {
+        if a == b {
+            a.to_string()
+        } else {
+            format!("{a}:{b}")
+        }
+    };
+    ranges.iter().map(text).collect::<Vec<_>>().join(",")
+}
+
+/// The UIDs named in FETCH `lines`, ascending.
+fn uids_in(lines: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = lines
+        .lines()
+        .filter(|l| l.starts_with("* ") && l.contains(" FETCH "))
+        .filter_map(|l| l.split_once("UID ").map(|(_, r)| r))
+        .filter_map(|r| {
+            r.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse().ok())
+        })
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 impl Script {
@@ -149,7 +256,29 @@ impl Script {
             replies: Vec::new(),
             later_replies: Vec::new(),
             idle: vec![IdleMode::Silent],
+            folder: None,
+            pace: None,
         }
+    }
+
+    /// A folder listing from UID `first` on (P20.07b): `UID SEARCH UID first:*` names the UIDs of `lines`, and the
+    /// `UID FETCH` of exactly those UIDs with `items` answers `lines`.
+    pub fn listing(self, first: u32, items: &str, lines: &str) -> Self {
+        let uids = uids_in(lines);
+        let found: String = uids.iter().map(|u| format!(" {u}")).collect();
+        let s = self.reply(
+            &format!("UID SEARCH UID {first}:*"),
+            &format!("* SEARCH{found}\r\n"),
+            "OK SEARCH completed",
+        );
+        if uids.is_empty() {
+            return s;
+        }
+        s.reply(
+            &format!("UID FETCH {} {items}", uid_set(&uids)),
+            lines,
+            "OK UID FETCH completed",
+        )
     }
 
     pub fn reply(mut self, prefix: &str, untagged: &str, tagged: &str) -> Self {
@@ -419,6 +548,8 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             }
             log.lock().unwrap().push((tls, done.trim_end().to_string()));
             format!("{tag} OK IDLE terminated\r\n")
+        } else if let Some(untagged) = script.folder.as_ref().and_then(|f| f.answer(&upper)) {
+            format!("{untagged}{tag} OK done\r\n")
         } else if let Some((_, untagged, tagged)) = (if conn > 0 {
             script
                 .later_replies
@@ -440,7 +571,18 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         } else {
             format!("{tag} BAD unknown command\r\n")
         };
-        s.get_mut().write_all(out.as_bytes()).await?;
+        let Some((lines, pause)) = script.pace else {
+            s.get_mut().write_all(out.as_bytes()).await?;
+            continue;
+        };
+        let out: Vec<&str> = out.split_inclusive("\r\n").collect();
+        for (i, part) in out.chunks(lines).enumerate() {
+            if i > 0 {
+                tokio::time::sleep(pause).await;
+            }
+            s.get_mut().write_all(part.concat().as_bytes()).await?;
+            s.get_mut().flush().await?;
+        }
     }
     Ok(Phase::Closed)
 }

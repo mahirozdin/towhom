@@ -55,7 +55,7 @@ impl ImapSession {
             .list_from(
                 "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
                 since.unwrap_or(NonZeroU32::MIN),
-                state.uidnext,
+                &state,
             )
             .await?;
         Ok(found

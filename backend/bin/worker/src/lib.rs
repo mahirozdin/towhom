@@ -46,6 +46,7 @@ mod offline;
 pub mod process;
 pub mod production;
 pub mod routing;
+pub mod vitals;
 
 /// A worker failure. Carries codes only, never row content or provider text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -18,6 +18,8 @@
 //!   (`credentials_revoked`);
 //! * a backfill job steps through stored metadata, keeps its state only field-encrypted in the job record (no
 //!   content, I-06) and completes;
+//! * a call longer than the lease keeps the account (heartbeat); a hung one loses it, also when no other worker
+//!   exists; a running submission is never cut; a sink that wants no bodies costs no fetch (P20.07);
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -37,15 +39,16 @@ use domain::provider::{JmapKey, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
-    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery,
-    ProviderRef, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+    OpaqueCursor, Progress, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
+    ProviderQuery, ProviderRef, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome,
+    ThreadHeaders,
 };
-use provider_sync::BodySink;
 use provider_sync::backfill::{BackfillPlan, BackfillState, BackfillStatus, Position};
 use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 use provider_sync::pg::PgSendStore;
 use provider_sync::pipeline::ReconcilePolicy;
 use provider_sync::send::{SendConfig, SendEngine, SendRequest, SendStore};
+use provider_sync::{BodySink, NoBodies};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor, Row};
 use storage::APP_ROLE;
@@ -120,8 +123,18 @@ struct TestAdapter {
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
+    calls: Calls,
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
+}
+
+/// What reached the provider: snapshots started (`bootstrap(None)`), messages fetched, commands answered (P20.07).
+#[derive(Clone, Default)]
+struct Calls {
+    snapshots: Arc<AtomicU64>,
+    fetches: Arc<AtomicU64>,
+    answered: Progress,
 }
 
 /// The `remove_draft` calls that reached the provider, and the failures to answer the next ones with (P20.04).
@@ -151,7 +164,17 @@ impl ProviderAdapter for TestAdapter {
         a: &AccountRef,
         p: Option<OpaqueCursor>,
     ) -> impl Future<Output = provider_core::Result<SnapshotPage>> + Send {
-        self.fake.bootstrap(a, p)
+        if p.is_none() {
+            self.calls.snapshots.fetch_add(1, Ordering::SeqCst);
+        }
+        let hook = self.on_bootstrap.lock().unwrap().take();
+        let (fake, a) = (self.fake.clone(), *a);
+        async move {
+            if let Some(hook) = hook {
+                hook().await;
+            }
+            fake.bootstrap(&a, p).await
+        }
     }
     fn changes(
         &self,
@@ -165,6 +188,7 @@ impl ProviderAdapter for TestAdapter {
         m: &ProviderRef,
         f: FetchFields,
     ) -> impl Future<Output = provider_core::Result<MessagePayload>> + Send {
+        self.calls.fetches.fetch_add(1, Ordering::SeqCst);
         let hook = self.on_fetch.lock().unwrap().take();
         let fake = self.fake.clone();
         let m = m.clone();
@@ -281,6 +305,10 @@ impl MailboxAdapter for TestAdapter {
             .await
             .is_ok()
     }
+
+    fn progress(&self) -> Progress {
+        self.calls.answered.clone()
+    }
 }
 
 #[derive(Clone)]
@@ -290,6 +318,9 @@ struct Env {
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    /// Runs once, inside the next snapshot call (the account's folder map is known by then).
+    on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
+    calls: Calls,
     extra: Vec<RemoteFolder>,
     /// Mailboxes created at the provider after the adapters were made (another client), shared by all of them.
     created: Arc<Mutex<Vec<RemoteFolder>>>,
@@ -306,6 +337,8 @@ impl Env {
             notice: Arc::new(Notify::new()),
             on_submit: Arc::new(Mutex::new(None)),
             on_fetch: Arc::new(Mutex::new(None)),
+            on_bootstrap: Arc::new(Mutex::new(None)),
+            calls: Calls::default(),
             extra: Vec::new(),
             created: Arc::new(Mutex::new(Vec::new())),
             imap_ids: Arc::new(AtomicBool::new(false)),
@@ -338,6 +371,8 @@ impl Env {
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
             on_fetch: self.on_fetch.clone(),
+            on_bootstrap: self.on_bootstrap.clone(),
+            calls: self.calls.clone(),
             imap_ids: self.imap_ids.clone(),
             removals: self.removals.clone(),
         }
@@ -2524,4 +2559,358 @@ async fn due_reminders_are_pushed_through_the_process_gateways() {
     // At most once: the next pass sends nothing.
     let pass = w.run_reminders().await.expect("pass");
     assert_eq!((pass.notified, gw.sent().len()), (0, 1));
+}
+
+// ---------------------------------------------------------------- P20.07: the first sync survives
+
+type Process<B> = Worker<TestConnector, B>;
+
+/// A worker process on a moved clock: its heartbeat looks every few real milliseconds.
+fn process<B: BodySink + Send + Sync + 'static>(
+    pool: &PgPool,
+    owner: &str,
+    env: &Env,
+    now: &Arc<AtomicI64>,
+    bodies: B,
+) -> Arc<Process<B>> {
+    let connector = TestConnector {
+        env: env.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let config = WorkerConfig {
+        claim_every: Duration::from_millis(20),
+        poll: Duration::from_millis(20),
+        retry_after: Duration::from_millis(10),
+        heartbeat: Duration::from_millis(5),
+        account: config(),
+        ..WorkerConfig::default()
+    };
+    Arc::new(
+        Worker::new(
+            pool.clone(),
+            owner,
+            connector,
+            bodies,
+            roots(),
+            config,
+            clock(now),
+        )
+        .unwrap(),
+    )
+}
+
+/// `(owner, epoch, expiry in Unix ms)` of the account's lease row.
+async fn lease_row(db: &PgPool) -> (Option<String>, i64, i64) {
+    sqlx::query_as(
+        "SELECT lease_owner, lease_epoch, COALESCE((extract(epoch FROM lease_expires_at) * 1000)::bigint, 0)
+           FROM connection_leases WHERE mailbox_account_id = $1::uuid",
+    )
+    .bind(ACCT_A)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Polls `check` (real time, bounded) until it holds.
+async fn eventually<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
+    for _ in 0..1_000 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+/// Moves the clock by `secs` in steps of 10 s; before each next step the heartbeat has renewed whatever was due
+/// (a renewal is due after a third of 90 s, so more than 60 s are left then).
+async fn advance_renewed(db: &PgPool, now: &AtomicI64, secs: i64, each: impl Fn()) {
+    for _ in 0..secs / 10 {
+        let at = now.fetch_add(10_000, Ordering::SeqCst) + 10_000;
+        each();
+        eventually("the heartbeat renews the lease", || async move {
+            lease_row(db).await.2 - at > 60_000
+        })
+        .await;
+    }
+}
+
+async fn wait_synced(db: &PgPool, n: usize) {
+    eventually("the messages are stored", || async move {
+        live_keys(db).await.len() == n
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_first_sync_longer_than_the_lease_keeps_the_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let (env_h, db_h, pool_h, now_h) = (env.clone(), db.clone(), pool.clone(), now.clone());
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            env_h.deliver(1);
+            env_h.deliver(2);
+            // 100 s without a sign of life from the provider, longer than the 90 s lease.
+            advance_renewed(&db_h, &now_h, 100, || {}).await;
+            let b =
+                connection_manager::lease::LeaseManager::new(pool_h.clone(), "worker-b").unwrap();
+            let taken = b.claim(10, 90_000, now_h.load(Ordering::SeqCst)).await;
+            assert_eq!(taken, Ok(vec![]), "the account is still driven");
+            // Ten more minutes in which the provider keeps answering commands: slow is not hung.
+            let answered = env_h.calls.answered.clone();
+            advance_renewed(&db_h, &now_h, 600, move || answered.tick()).await;
+        })
+    }));
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    wait_synced(&db, 2).await;
+    assert_eq!(env.calls.snapshots.load(Ordering::SeqCst), 1);
+    let (owner, epoch, _) = lease_row(&db).await;
+    assert_eq!((owner.as_deref(), epoch), (Some("worker-a"), 1));
+
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+    // The task is over: nothing renews (or takes back) the lease.
+    now.fetch_add(60_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(lease_row(&db).await, (None, 1, 0));
+}
+
+/// Lets the next snapshot call hang for good.
+fn hang_next_snapshot(env: &Env) {
+    let env_h = env.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            env_h.deliver(1);
+            std::future::pending::<()>().await;
+        })
+    }));
+}
+
+/// Waits until the hanging snapshot runs, then moves the clock past the watchdog and the lease that follows.
+async fn hang_past_the_lease(db: &PgPool, env: &Env, now: &AtomicI64) {
+    eventually("the snapshot runs", || async {
+        env.calls.snapshots.load(Ordering::SeqCst) == 1
+            && env.on_bootstrap.lock().unwrap().is_none()
+    })
+    .await;
+    // Up to 5 minutes without progress the lease is renewed.
+    advance_renewed(db, now, 270, || {}).await;
+    // Then no longer: the last renewal was at most 5 minutes after the start and lasts 90 s.
+    for _ in 0..13 {
+        now.fetch_add(10_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_hung_account_goes_to_another_worker_and_the_first_writes_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    hang_next_snapshot(&env);
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let (a, stopped) = (a.clone(), stopped.clone());
+        async move { a.drive(lease, stopped).await }
+    });
+    hang_past_the_lease(&db, &env, &now).await;
+
+    let b = process(&pool, "worker-b", &env, &now, CountingBodies::default());
+    let lease_b = b.claim().await.unwrap().pop().expect("taken over");
+    assert_eq!(lease_b.epoch, 2);
+    let ended = tokio::time::timeout(Duration::from_secs(10), driven).await;
+    assert_eq!(ended.expect("the hung task ends").unwrap(), Ended::Stalled);
+    assert!(live_keys(&db).await.is_empty());
+    let checkpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_states")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(checkpoints, 0, "the first worker wrote nothing");
+
+    let driven = tokio::spawn({
+        let b = b.clone();
+        async move { b.drive(lease_b, stopped).await }
+    });
+    wait_synced(&db, 1).await;
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+}
+
+#[tokio::test]
+async fn a_single_worker_ends_its_hung_task_and_claims_the_account_again() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    hang_next_snapshot(&env);
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let (stop, stopped) = watch::channel(false);
+    let run = tokio::spawn({
+        let a = a.clone();
+        async move { a.run(stopped).await }
+    });
+    hang_past_the_lease(&db, &env, &now).await;
+    wait_synced(&db, 1).await;
+    let (owner, epoch, _) = lease_row(&db).await;
+    assert_eq!((owner.as_deref(), epoch), (Some("worker-a"), 2));
+    stop.send(true).unwrap();
+    run.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_never_claims_an_account_it_still_drives() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    // The lease ran out (no heartbeat: the task has not started yet), but this process still has the account.
+    now.fetch_add(100_000, Ordering::SeqCst);
+    assert_eq!(a.claim().await.unwrap(), vec![]);
+    assert_eq!(lease_row(&db).await.1, lease.epoch, "the epoch stays");
+    // Another worker takes it; then the task of the first ends and the account is free for it again.
+    let b = process(&pool, "worker-b", &env, &now, CountingBodies::default());
+    assert_eq!(b.claim().await.unwrap().pop().expect("lease").epoch, 2);
+    let (_stop, stopped) = watch::channel(false);
+    assert_eq!(a.drive(lease, stopped).await, Ended::LeaseLost);
+    now.fetch_add(100_000, Ordering::SeqCst);
+    assert_eq!(a.claim().await.unwrap().pop().expect("lease").epoch, 3);
+}
+
+#[tokio::test]
+async fn a_submission_running_during_a_takeover_ends_normally_and_is_not_repeated() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven_a = tokio::spawn({
+        let (a, stopped) = (a.clone(), stopped.clone());
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the folder map is known", || async {
+        env.map.lock().unwrap().is_some()
+    })
+    .await;
+    let (submitting, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (s, w) = (submitting.clone(), answer.clone());
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            s.notify_one();
+            w.notified().await;
+        })
+    }));
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.fetch_add(11_000, Ordering::SeqCst);
+    submitting.notified().await;
+
+    // The server does not answer the submission for longer than the watchdog and the lease.
+    for _ in 0..45 {
+        now.fetch_add(10_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let b = process(&pool, "worker-b", &env, &now, CountingBodies::default());
+    let lease_b = b.claim().await.unwrap().pop().expect("taken over");
+    let driven_b = tokio::spawn({
+        let b = b.clone();
+        async move { b.drive(lease_b, stopped).await }
+    });
+    let (db_s, op_s) = (&db, op.to_string());
+    let state = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT send_state FROM operation_dedupe WHERE id = $1::uuid",
+        )
+        .bind(&op_s)
+        .fetch_one(db_s)
+        .await
+        .unwrap()
+    };
+    eventually("the new holder records the unknown outcome", || async {
+        state().await == "unknown_outcome"
+    })
+    .await;
+    assert!(!driven_a.is_finished(), "a running submission is never cut");
+
+    answer.notify_one();
+    let ended = tokio::time::timeout(Duration::from_secs(10), driven_a).await;
+    assert_eq!(ended.expect("ends").unwrap(), Ended::LeaseLost);
+    assert_eq!(env.fake.sent_count(&account()), 1, "submitted once");
+    assert_eq!(state().await, "unknown_outcome", "the old holder is fenced");
+    stop.send(true).unwrap();
+    assert_eq!(driven_b.await.unwrap(), Ended::Shutdown);
+    assert_eq!(env.fake.sent_count(&account()), 1);
+}
+
+/// Syncs three messages and runs a backfill through a worker process with `bodies`; the messages fetched.
+async fn fetches_with<B: BodySink + Send + Sync + 'static>(server: &TestServer, bodies: B) -> u64 {
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let env_h = env.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { (1..=3).for_each(|n| env_h.deliver(n)) })
+    }));
+    let a = process(&pool, "worker-a", &env, &now, bodies);
+    let (stop, stopped) = watch::channel(false);
+    let run = tokio::spawn({
+        let a = a.clone();
+        async move { a.run(stopped).await }
+    });
+    wait_synced(&db, 3).await;
+    let keys = roots().keyring(org()).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let plan = BackfillPlan::new(Timestamp(T0 - 30 * 86_400_000));
+    let job = enqueue_backfill(&mut tx, &keys, acct(), &plan, T0)
+        .await
+        .unwrap()
+        .id;
+    tx.commit().await.unwrap();
+    let db_j = &db;
+    eventually("the backfill is done", || async move {
+        job_row(db_j, job).await.0 == "done"
+    })
+    .await;
+    stop.send(true).unwrap();
+    run.await.unwrap().unwrap();
+    env.calls.fetches.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_worker_whose_sink_wants_no_bodies_downloads_none() {
+    let server = TestServer::start().await.expect("test database");
+    assert_eq!(fetches_with(&server, NoBodies).await, 0);
+    // A real sink gets the three prefetched and the three backfilled ones.
+    assert_eq!(fetches_with(&server, CountingBodies::default()).await, 6);
 }

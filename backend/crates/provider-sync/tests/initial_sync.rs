@@ -571,6 +571,40 @@ fn bodies_are_fetched_only_for_the_prefetch_scope_and_never_stored() {
 }
 
 #[test]
+fn a_sink_that_wants_no_bodies_costs_no_fetch() {
+    // P20.07c: the worker drops every body, so none is downloaded; a real sink still gets the newest 50.
+    let p = provider(50, 60);
+    let c = counting(&p);
+    let store = MemoryStore::new();
+    let mut e = run(InitialSync::resume(
+        &c,
+        &store,
+        &NoBodies,
+        account(),
+        SyncConfig::default(),
+    ))
+    .expect("resume");
+    to_caught_up(&mut e, 20);
+    assert_eq!(c.fetches.load(Ordering::SeqCst), 0);
+    assert_eq!(store.messages(&account()), provider_state(&p));
+
+    let c = counting(&p);
+    let sink = Sink::default();
+    let store = MemoryStore::new();
+    let mut e = run(InitialSync::resume(
+        &c,
+        &store,
+        &sink,
+        account(),
+        SyncConfig::default(),
+    ))
+    .expect("resume");
+    to_caught_up(&mut e, 20);
+    assert_eq!(c.fetches.load(Ordering::SeqCst), 50);
+    assert_eq!(sink.keys.lock().expect("lock").len(), 50);
+}
+
+#[test]
 fn a_failed_body_fetch_never_blocks_the_metadata() {
     let p = provider(50, 60);
     p.script(

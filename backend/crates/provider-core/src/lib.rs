@@ -23,6 +23,8 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub use domain::capability::{Capabilities, Capability};
@@ -36,6 +38,24 @@ pub mod fake;
 
 /// Adapter result.
 pub type Result<T> = std::result::Result<T, ProviderError>;
+
+/// Counts the provider commands an adapter got an answer to (P20.07a), refused ones included. The sync worker
+/// watches it: a long listing whose commands are answered is alive, one that gets no answer hangs. Clones share the
+/// counter; it holds a number only.
+#[derive(Clone, Debug, Default)]
+pub struct Progress(Arc<AtomicU64>);
+
+impl Progress {
+    /// A command was answered.
+    pub fn tick(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The answers so far.
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 /// A typed provider failure: the taxonomy kind and, for `rate_limited`, the provider's `Retry-After`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

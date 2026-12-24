@@ -10,6 +10,8 @@
 //! * Bounded IDLE: change notice, bound, keep-alives ignored, `BYE` and drop are transient errors.
 //! * IDLE drop: the watcher reconnects with backoff and its first delta finds the mail that arrived while
 //!   the connection was down. Polling without IDLE. Permanent failure stops the watcher.
+//! * P20.07b: no `UID FETCH` of a listing names more than 500 messages; a sparse folder costs few commands; mail
+//!   arriving during the listing is found; a slow server never times a command out.
 //! * Read-only throughout: `EXAMINE`, `BODY.PEEK`, never `SELECT`/`STORE`/`EXPUNGE` (I-07).
 
 mod support;
@@ -30,7 +32,9 @@ use provider_imap::{
     Limits, MailboxName, PendingAction, RemapCandidate, Security, SessionFactory, TlsTrust,
     WatchConfig, WatchError, plan_remap, watch_folder,
 };
-use support::{IdleMode, Script, ServerTls, TestCert, loopback_guard, start, test_cert};
+use support::{
+    IdleMode, Script, ScriptFolder, ServerTls, TestCert, loopback_guard, start, test_cert,
+};
 
 const HOST: &str = "imap.example.test";
 const QRESYNC_CAPS: &str = "IMAP4rev1 ENABLE CONDSTORE QRESYNC IDLE";
@@ -238,11 +242,7 @@ fn condstore_script(examine: &str, changed: &str) -> Script {
             "* 3 FETCH (UID 3 RFC822.SIZE 10 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",
             "OK done",
         )
-        .reply(
-            "UID FETCH 1:* (UID)",
-            "* 1 FETCH (UID 1)\r\n* 2 FETCH (UID 3)\r\n",
-            "OK done",
-        )
+        .reply("UID SEARCH UID 1:*", "* SEARCH 1 3\r\n", "OK done")
 }
 
 #[tokio::test]
@@ -287,7 +287,7 @@ async fn condstore_counts_before_listing() {
             .any(|c| c.ends_with("EXAMINE \"INBOX\" (CONDSTORE)")),
         "{cmds:?}"
     );
-    assert!(!cmds.iter().any(|c| c.ends_with("(UID)")), "{cmds:?}");
+    assert!(!cmds.iter().any(|c| c.contains("SEARCH")), "{cmds:?}");
     assert!(!cmds.iter().any(|c| c.contains("ENABLE")), "{cmds:?}");
     assert_read_only(&cmds);
 
@@ -316,7 +316,7 @@ async fn condstore_counts_before_listing() {
     assert!(
         commands(&srv)
             .iter()
-            .any(|c| c.ends_with("UID FETCH 1:* (UID)"))
+            .any(|c| c.ends_with("UID SEARCH UID 1:*"))
     );
 }
 
@@ -327,12 +327,12 @@ fn legacy_script() -> Script {
             "* 3 EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n* OK [UIDNEXT 12] ok\r\n",
             "OK [READ-ONLY] EXAMINE completed",
         )
-        .reply(
-            "UID FETCH 1:* (UID FLAGS)",
+        .listing(
+            1,
+            "(UID FLAGS)",
             // Sequence numbers are not ids; the trailing FETCH without UID is an unsolicited update.
             "* 1 FETCH (UID 4 FLAGS (\\Seen))\r\n* 2 FETCH (UID 9 FLAGS (\\Flagged))\r\n\
              * 3 FETCH (UID 11 FLAGS ())\r\n* 2 FETCH (FLAGS (\\Seen))\r\n",
-            "OK done",
         )
         .reply(
             "UID FETCH 11 (UID RFC822.SIZE INTERNALDATE)",
@@ -432,10 +432,10 @@ async fn uidvalidity_change_remaps_one_folder_and_reviews_pending() {
             "* 3 EXISTS\r\n* OK [UIDVALIDITY 78] ok\r\n* OK [UIDNEXT 4] ok\r\n* OK [HIGHESTMODSEQ 3] ok\r\n",
             "OK [READ-ONLY] EXAMINE completed",
         )
-        .reply(
-            "UID FETCH 1:* (UID RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+        .listing(
+            1,
+            "(UID RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
             &listing,
-            "OK done",
         );
     let srv = start(script, &cert).await;
     let mut s = session(srv.port, &cert).await;
@@ -760,7 +760,7 @@ async fn idle_drop_reconnects_with_backoff_and_resyncs() {
             "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n* OK [HIGHESTMODSEQ 100] ok\r\n",
             "OK [READ-ONLY] EXAMINE completed",
         )
-        .reply("UID FETCH 1:* (UID FLAGS)", "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n", "OK done")
+        .listing(1, "(UID FLAGS)", "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n")
         .reply(
             "UID FETCH 1 (UID RFC822.SIZE INTERNALDATE)",
             "* 1 FETCH (UID 1 RFC822.SIZE 9 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",
@@ -877,4 +877,209 @@ async fn polling_without_idle_and_permanent_failure_stops() {
     .unwrap_err();
     assert_eq!(err, WatchError::Provider(ImapError::AuthenticationFailed));
     assert_eq!(bad.opened.load(Ordering::SeqCst), 1);
+}
+
+/// How many UIDs a `UID FETCH` command line names (`first:*` counts as unlimited).
+fn named(line: &str) -> Option<u64> {
+    let set = line.split_once("UID FETCH ")?.1.split(' ').next()?;
+    Some(
+        set.split(',')
+            .map(|p| match p.split_once(':') {
+                Some((_, "*")) => u64::from(u32::MAX),
+                Some((a, b)) => b.parse::<u64>().unwrap() - a.parse::<u64>().unwrap() + 1,
+                None => 1,
+            })
+            .sum(),
+    )
+}
+
+fn folder_script(uids: Vec<u32>, arrives: Option<u32>) -> Script {
+    let mut script = Script::new(ServerTls::Implicit, "IMAP4rev1");
+    script.folder = Some(ScriptFolder { uids, arrives });
+    script
+}
+
+async fn first_listing(srv: &support::Server, cert: &TestCert) -> Vec<u32> {
+    let mut s = session(srv.port, cert).await;
+    let d = delta(
+        s.delta(&target(), None, &KnownMessages::new(), DeltaStrategy::Auto)
+            .await
+            .expect("first listing"),
+    );
+    assert!(d.changes.iter().all(|c| c.new.is_some() && c.flags.seen));
+    d.changes.iter().map(|c| c.key.uid.get()).collect()
+}
+
+#[tokio::test]
+async fn no_fetch_names_more_than_500_messages() {
+    // P20.07b: 5,000 consecutive UIDs are one range, but a command must end within its deadline.
+    let cert = test_cert(&[HOST]);
+    let srv = start(folder_script((1..=5_000).collect(), None), &cert).await;
+    assert_eq!(first_listing(&srv, &cert).await, Vec::from_iter(1..=5_000));
+    // The other whole-folder reads: the Message-ID scan, the re-map fingerprints and the threading headers.
+    let inbox = MailboxName::new("INBOX");
+    let mut s = session(srv.port, &cert).await;
+    assert_eq!(
+        s.find_by_message_id(&inbox, "<m4321@example.test>", None)
+            .await,
+        Ok(vec![nz(4_321)])
+    );
+    let old_epoch = FolderCursor {
+        uidvalidity: nz(8),
+        highest_modseq: None,
+        uidnext: None,
+    };
+    let DeltaOutcome::UidValidityChanged { fingerprints, .. } = s
+        .delta(
+            &target(),
+            Some(&old_epoch),
+            &known(&[1]),
+            DeltaStrategy::Auto,
+        )
+        .await
+        .expect("new epoch")
+    else {
+        panic!("expected a UIDVALIDITY change")
+    };
+    assert_eq!(fingerprints.len(), 5_000);
+    let all: Vec<NonZeroU32> = (1..=5_000).map(nz).collect();
+    let headers = s.fetch_thread_headers(&inbox, nz(9), &all).await.unwrap();
+    assert_eq!(headers.len(), 5_000);
+
+    let cmds = commands(&srv);
+    let most = cmds.iter().filter_map(|c| named(c)).max();
+    assert_eq!(most, Some(500));
+    assert_read_only(&cmds);
+}
+
+#[tokio::test]
+async fn a_large_folder_is_searched_in_windows_and_a_sparse_one_costs_few_commands() {
+    let cert = test_cert(&[HOST]);
+    // More messages than one SEARCH window holds, with gaps at the window borders.
+    let uids: Vec<u32> = (1..=20_400)
+        .filter(|u| ![1, 20_000, 20_001].contains(u))
+        .chain([45_000, 45_002])
+        .collect();
+    let srv = start(folder_script(uids.clone(), None), &cert).await;
+    assert_eq!(first_listing(&srv, &cert).await, uids);
+    let most = commands(&srv).iter().filter_map(|c| named(c)).max();
+    assert_eq!(most, Some(500));
+
+    let srv = start(folder_script(vec![7, 450_000, 900_000], None), &cert).await;
+    assert_eq!(first_listing(&srv, &cert).await, [7, 450_000, 900_000]);
+    let n = commands(&srv).len();
+    assert!(n < 60, "{n} commands for three messages");
+
+    // An empty folder is listed without a FETCH.
+    let srv = start(folder_script(vec![], None), &cert).await;
+    assert_eq!(first_listing(&srv, &cert).await, [0u32; 0]);
+    assert!(commands(&srv).iter().all(|c| named(c).is_none()));
+}
+
+#[tokio::test]
+async fn mail_that_arrives_during_the_listing_is_found() {
+    let cert = test_cert(&[HOST]);
+    for uids in [vec![], vec![3, 4], (1..=700).collect::<Vec<u32>>()] {
+        let next = uids.last().map_or(1, |u| u + 1);
+        let srv = start(folder_script(uids.clone(), Some(next)), &cert).await;
+        let mut expected = uids;
+        expected.push(next);
+        assert_eq!(first_listing(&srv, &cert).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_slow_server_never_times_out_a_command() {
+    // 2,500 answers (three lines each) take 5 s on this link, 500 take 1 s; a command may take 3 s.
+    let cert = test_cert(&[HOST]);
+    let mut script = folder_script((1..=2_500).collect(), None);
+    script.pace = Some((150, Duration::from_millis(100)));
+    let srv = start(script, &cert).await;
+    let limits = Limits {
+        command_timeout: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let mut s = ImapSession::connect(&loopback_guard(), &server(srv.port), &cert.trust(), limits)
+        .await
+        .expect("connect");
+    s.login(&creds()).await.expect("login");
+    let found = s
+        .find_by_message_id(&MailboxName::new("INBOX"), "<m2500@example.test>", None)
+        .await;
+    assert_eq!(found, Ok(vec![nz(2_500)]));
+}
+
+/// Many arrivals since the cursor (a long downtime) are named and fetched in chunks by both incremental modes, and
+/// the changes of known messages still arrive.
+#[tokio::test]
+async fn many_arrivals_since_the_cursor_are_fetched_in_chunks() {
+    let cert = test_cert(&[HOST]);
+    let examine = "* 1202 EXISTS\r\n* OK [UIDVALIDITY 5] ok\r\n* OK [UIDNEXT 1203] ok\r\n\
+                   * OK [HIGHESTMODSEQ 15] ok\r\n";
+    let lines = |from: u32, to: u32, data: &str| -> String {
+        (from..=to)
+            .map(|u| format!("* {u} FETCH (UID {u} {data})\r\n"))
+            .collect()
+    };
+    let found: String = (3..=1_202).map(|u| format!(" {u}")).collect();
+    for caps in ["IMAP4rev1 CONDSTORE", QRESYNC_CAPS] {
+        let qresync = caps == QRESYNC_CAPS;
+        let seen = "* 1 FETCH (UID 1 FLAGS (\\Seen) MODSEQ (12))\r\n";
+        let mut script = Script::new(ServerTls::Implicit, caps)
+            .reply("ENABLE QRESYNC", "* ENABLED QRESYNC\r\n", "OK enabled")
+            .reply(
+                "EXAMINE",
+                &format!("{examine}{}", if qresync { seen } else { "" }),
+                "OK [READ-ONLY] EXAMINE completed",
+            )
+            .reply(
+                "UID FETCH 1:2 (UID FLAGS MODSEQ) (CHANGEDSINCE 10)",
+                seen,
+                "OK done",
+            )
+            .reply(
+                "UID SEARCH UID 3:*",
+                &format!("* SEARCH{found}\r\n"),
+                "OK done",
+            );
+        for (a, b) in [(3, 502), (503, 1_002), (1_003, 1_202)] {
+            script = script
+                .reply(
+                    &format!("UID FETCH {a}:{b} (UID FLAGS MODSEQ) (CHANGEDSINCE 10)"),
+                    &lines(a, b, "FLAGS () MODSEQ (14)"),
+                    "OK done",
+                )
+                .reply(
+                    &format!("UID FETCH {a}:{b} (UID RFC822.SIZE INTERNALDATE)"),
+                    &lines(
+                        a,
+                        b,
+                        "RFC822.SIZE 9 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"",
+                    ),
+                    "OK done",
+                );
+        }
+        let srv = start(script, &cert).await;
+        let mut s = session(srv.port, &cert).await;
+        let cursor = FolderCursor {
+            uidvalidity: nz(5),
+            highest_modseq: Some(10),
+            uidnext: Some(3),
+        };
+        let d = delta(
+            s.delta(
+                &target(),
+                Some(&cursor),
+                &known(&[1, 2]),
+                DeltaStrategy::Auto,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{caps}: {e:?} {:?}", commands(&srv))),
+        );
+        assert!(d.vanished.is_empty(), "{caps}");
+        assert_eq!(d.changes.len(), 1_201, "{caps}");
+        assert!(d.changes[0].flags.seen && d.changes[0].new.is_none());
+        assert!(d.changes[1..].iter().all(|c| c.new.is_some()));
+        assert_eq!(d.cursor.highest_modseq, Some(15));
+    }
 }

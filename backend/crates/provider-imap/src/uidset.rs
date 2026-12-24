@@ -9,6 +9,11 @@ use crate::error::{ImapError, Result};
 /// Most ranges one parsed set may hold (a hostile server cannot make the worker allocate without limit).
 const MAX_RANGES: usize = 100_000;
 
+/// Most messages one `UID FETCH` names [TARGET] (P20.07b).
+pub(crate) const MAX_FETCH_UIDS: u32 = 500;
+/// Most ranges in one `UID FETCH` (bounds the command line).
+pub(crate) const MAX_FETCH_RANGES: usize = 400;
+
 /// Inclusive UID ranges, sorted and merged.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UidSet {
@@ -90,6 +95,33 @@ impl UidSet {
             .collect()
     }
 
+    /// The set for `UID FETCH` commands (P20.07b): each text names at most [`MAX_FETCH_UIDS`] UIDs in at most
+    /// [`MAX_FETCH_RANGES`] ranges, ascending, so every command ends well within its deadline.
+    pub(crate) fn fetch_chunks(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut chunk = Self::default();
+        let mut room = MAX_FETCH_UIDS;
+        for &(a, b) in &self.ranges {
+            let mut start = a;
+            loop {
+                let end = b.min(start.saturating_add(room - 1));
+                chunk.ranges.push((start, end));
+                room -= end - start + 1;
+                if room == 0 || chunk.ranges.len() == MAX_FETCH_RANGES {
+                    out.extend(chunk.chunks(MAX_FETCH_RANGES));
+                    chunk.ranges.clear();
+                    room = MAX_FETCH_UIDS;
+                }
+                if end == b {
+                    break;
+                }
+                start = end + 1;
+            }
+        }
+        out.extend(chunk.chunks(MAX_FETCH_RANGES));
+        out
+    }
+
     /// Number of UIDs in the set.
     pub(crate) fn len(&self) -> u64 {
         self.ranges
@@ -128,6 +160,17 @@ impl UidSet {
             .iter()
             .filter(|r| r.0 < u)
             .map(|&(a, b)| (a, b.min(u - 1)))
+            .collect();
+        Self { ranges }
+    }
+
+    /// The UIDs from `first` to `last`, both included.
+    pub(crate) fn within(&self, first: u32, last: u32) -> Self {
+        let ranges = self
+            .ranges
+            .iter()
+            .filter(|r| r.0 <= last && r.1 >= first)
+            .map(|&(a, b)| (a.max(first), b.min(last)))
             .collect();
         Self { ranges }
     }
@@ -189,6 +232,24 @@ mod tests {
     }
 
     #[test]
+    fn fetch_chunks_bound_uids_and_ranges() {
+        let s = UidSet::parse("1:1200").unwrap();
+        assert_eq!(s.fetch_chunks(), ["1:500", "501:1000", "1001:1200"]);
+        let s = UidSet::parse("1:499,600:700,900").unwrap();
+        assert_eq!(s.fetch_chunks(), ["1:499,600", "601:700,900"]);
+        let s = UidSet::parse("1:500").unwrap();
+        assert_eq!(s.fetch_chunks(), ["1:500"]);
+        let s = UidSet::parse("4294967294:4294967295").unwrap();
+        assert_eq!(s.fetch_chunks(), ["4294967294:4294967295"]);
+        // Every second UID: the ranges bound the command.
+        let s = UidSet::from_uids((1..=401).map(|n| nz(2 * n)));
+        let chunks = s.fetch_chunks();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1], "802");
+        assert!(UidSet::default().fetch_chunks().is_empty());
+    }
+
+    #[test]
     fn len_and_highest() {
         let s = UidSet::parse("1:4294967295").unwrap();
         assert_eq!(s.len(), 4_294_967_295);
@@ -198,6 +259,14 @@ mod tests {
         assert_eq!(s.highest(3), [nz(3), nz(7), nz(9)]);
         assert_eq!(s.highest(10), [1, 2, 3, 7, 9].map(nz));
         assert!(s.highest(0).is_empty());
+    }
+
+    #[test]
+    fn within_clips_to_the_window() {
+        let s = UidSet::parse("1:3,5,7:9").unwrap();
+        assert_eq!(s.within(3, 7).chunks(10), ["3,5,7"]);
+        assert_eq!(s.within(10, u32::MAX), UidSet::default());
+        assert_eq!(s.within(1, u32::MAX), s);
     }
 
     #[test]

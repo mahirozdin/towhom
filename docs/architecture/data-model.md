@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-24 — P20.04
+> Last updated: 2026-12-24 — P20.07
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -287,7 +287,7 @@ Implemented by [`backend/migrations/20261209000005_jobs.up.sql`](../../backend/m
 
 Implemented by [`backend/migrations/20261209000009_connection_leases.up.sql`](../../backend/migrations/20261209000009_connection_leases.up.sql) and [`connection_manager::lease`](../../backend/crates/connection-manager/src/lease.rs) (P8.03, [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md)).
 
-- **One driver per mailbox:** `connection_leases` holds one row per account (tenant RLS, account cascade). `towhom_conn_lease_claim` hands free or expired leases of connectable accounts (`pending`, `connected`, `degraded`, not disabled) to a worker, fair share across organizations, `FOR UPDATE SKIP LOCKED`; every takeover increments `lease_epoch`. `_renew` and `_release` need the owner and epoch.
+- **One driver per mailbox:** `connection_leases` holds one row per account (tenant RLS, account cascade). `towhom_conn_lease_claim` hands free or expired leases of connectable accounts (`pending`, `connected`, `degraded`, not disabled) to a worker, fair share across organizations, `FOR UPDATE SKIP LOCKED`; every takeover increments `lease_epoch`. Its `p_exclude` leaves out the accounts the calling process still drives (P20.07, [`20261224030000`](../../backend/migrations/20261224030000_lease_claim_exclusion.up.sql)): their epoch stays even when the lease expired, and another worker can still take them. `_renew` and `_release` need the owner and epoch.
 - **Fencing:** `lease::fence` (`towhom_conn_lease_fence`) runs in the caller's tenant transaction, checks owner, epoch, expiry and organization, and holds a share lock until commit, so a takeover cannot interleave with the fenced writes. `lease::advance_cursor` fences, then writes `sync_states` and stamps `lease_epoch`, which never goes backwards.
 - **Scheduler role:** the functions are SECURITY DEFINER, owned by the NOLOGIN role `towhom_connection_scheduler` (policy `connection_scheduler`; reads only `id, organization_id, connection_state, disabled_at` of `mailbox_accounts`). `towhom_app` executes them and holds only `SELECT` on `connection_leases`.
 
@@ -349,6 +349,7 @@ Index plan:
 
 - `(mailbox_account_id, received_at DESC, id)` — `messages_account_received_idx`
 - `(mailbox_account_id, thread_id, received_at)` — `messages_account_thread_idx`
+- `(mailbox_account_id, provider_thread_id)` — `threads_account_provider_idx` (live threads the provider names, P20.07)
 - `(folder_id, message_id)` — unique `message_locations_folder_message_key`
 - `(user_id, decision, score)` — `priorities_user_decision_score_idx`
 - `(mailbox_account_id, seq)` — unique `change_log_account_seq_key`

@@ -28,14 +28,18 @@ use domain::id::{FolderId, MailboxAccountId, OrganizationId};
 use domain::mail::{MessageFlags, Timestamp};
 use domain::provider::{ImapKey, JmapKey, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider};
-use provider_core::{AccountRef, MessagePayload, ProviderRef, RemoteMessage, ThreadHeaders};
+use provider_core::{
+    AccountRef, MessagePayload, OpaqueCursor, ProviderRef, RemoteMessage, ThreadHeaders,
+};
 use provider_sync::backfill::{
     Backfill, BackfillPlan, BackfillStage, BackfillState, BackfillStatus,
 };
 use provider_sync::folders::{FolderRole, RemoteFolder};
 use provider_sync::pg::{PgSyncStore, SyncLease};
 use provider_sync::pipeline::sync_until_caught_up;
-use provider_sync::{BodySink, InitialSync, NoBodies, StoreError, SyncConfig, SyncStore};
+use provider_sync::{
+    BodySink, Checkpoint, InitialSync, NoBodies, Stage, StoreError, SyncConfig, SyncStore,
+};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor, Row};
 use storage::APP_ROLE;
@@ -114,9 +118,14 @@ async fn setup(db: &PgPool) {
 
 /// A pool in the production shape: a login role acting as the application role.
 async fn app_pool(db: &PgPool) -> PgPool {
+    app_pool_of(db, 4).await
+}
+
+/// [`app_pool`] with at most `connections` connections.
+async fn app_pool_of(db: &PgPool, connections: u32) -> PgPool {
     let login = harness::login_pool(db, APP_ROLE).await.expect("app login");
     let pool = PgPoolOptions::new()
-        .max_connections(4)
+        .max_connections(connections)
         .after_connect(|conn, _| {
             Box::pin(async move {
                 conn.execute(AssertSqlSafe(format!("SET ROLE {APP_ROLE}")))
@@ -675,4 +684,95 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
             ("message.updated".to_owned(), 1),
         ]
     );
+}
+
+/// Rows read so far from the tables a page commit looks into (all of them, whatever the plan).
+async fn rows_read(pool: &PgPool, db: &PgPool) -> i64 {
+    // The one connection of the store reports its counters when its next transaction ends.
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .expect("flush");
+    let read: i64 = sqlx::query_scalar(
+        "SELECT sum(seq_tup_read + COALESCE(idx_tup_fetch, 0))::bigint FROM pg_stat_user_tables
+          WHERE relname IN ('threads', 'messages', 'message_thread_keys', 'message_locations')",
+    )
+    .fetch_one(db)
+    .await
+    .expect("statistics");
+    read
+}
+
+/// P20.07: the commit of a snapshot page holds the account's lease row, so it must not get slower with every page of a
+/// large mailbox. Worst case: the tables were empty when the statements were planned and are not analyzed since.
+#[tokio::test]
+async fn a_page_commit_reads_rows_in_proportion_to_the_page_not_the_mailbox() {
+    const PAGE: u32 = 200;
+    const PAGES: u32 = 10;
+    let server = TestServer::start().await.expect("test database");
+    for provider_threads in [false, true] {
+        let db = server.fresh_db().await.expect("db");
+        setup(&db).await;
+        for t in [
+            "threads",
+            "messages",
+            "message_thread_keys",
+            "message_locations",
+        ] {
+            db.execute(AssertSqlSafe(format!(
+                "ALTER TABLE {t} SET (autovacuum_enabled = false)"
+            )))
+            .await
+            .expect("no autoanalyze");
+        }
+        let pool = app_pool_of(&db, 1).await;
+        let leases = claim(&pool, "worker-1", T0).await;
+        let epoch = leases.iter().find(|(a, _)| a == ACCT_A).expect("lease").1;
+        let s = store(&pool, "worker-1", epoch, T0 + 1_000);
+        let listed = [remote_folder(
+            "INBOX",
+            "Inbox",
+            Some(FolderRole::Inbox),
+            Some(7),
+        )];
+        let (map, _) = s.sync_folders(&account(), &listed).await.expect("folders");
+        let inbox = map.get("INBOX").expect("inbox");
+
+        let mut stored = None;
+        let mut before = 0;
+        for page in 0..PAGES {
+            // Every message is its own conversation: no lookup ends early.
+            let messages: Vec<RemoteMessage> = (page * PAGE..(page + 1) * PAGE)
+                .map(|n| RemoteMessage {
+                    thread: provider_threads
+                        .then(|| OpaqueId::new(format!("t{n}")).expect("thread")),
+                    headers: ThreadHeaders {
+                        message_id: Some(format!("m{n}@example.test")),
+                        subject: Some(format!("Fatura {n}")),
+                        ..ThreadHeaders::default()
+                    },
+                    ..msg(n, &[inbox])
+                })
+                .collect();
+            let next = Checkpoint {
+                generation: 1,
+                stage: Stage::Snapshot {
+                    next_page: Some(OpaqueCursor::new(format!("p{page}")).expect("cursor")),
+                    rows: u64::from((page + 1) * PAGE),
+                },
+            };
+            before = rows_read(&pool, &db).await;
+            let applied = s
+                .commit_snapshot_page(&account(), stored.as_ref(), &messages, &next, false)
+                .await
+                .expect("commit");
+            assert_eq!(applied.created, PAGE);
+            stored = Some(next);
+        }
+        let read = rows_read(&pool, &db).await - before;
+        assert!(
+            read <= i64::from(PAGE) * 20,
+            "provider threads {provider_threads}: the last page of {PAGE} messages read {read} rows"
+        );
+    }
 }

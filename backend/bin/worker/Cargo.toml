@@ -65,5 +65,10 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 name = "load_classified"
 path = "../../../tests/load/classified.rs"
 
+# P20.07: the first sync of a large mailbox over a slow link (same document).
+[[test]]
+name = "load_first_sync"
+path = "../../../tests/load/first_sync.rs"
+
 [lints]
 workspace = true

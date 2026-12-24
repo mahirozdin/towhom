@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-24 — P20.04
+> Last updated: 2026-12-24 — P20.07
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -245,10 +245,16 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `UID FETCH <uidnext>:* … (CHANGEDSINCE m)` for arrivals, because a server may limit its report to the known
   UIDs (Stalwart does). **CONDSTORE:** `EXAMINE box (CONDSTORE)` + `UID FETCH 1:* (UID FLAGS MODSEQ)
   (CHANGEDSINCE m)`; expunges by count (`EXISTS` = known + new → none), else a UID listing. **Full compare**
-  (legacy IMAP4rev1, `NOMODSEQ`, first listing): every UID and flag in 20,000-UID windows, diffed with the
-  known state. Metadata of new messages (`RFC822.SIZE`, `INTERNALDATE`, Gmail `X-GM-MSGID`/`X-GM-THRID`)
+  (legacy IMAP4rev1, `NOMODSEQ`, first listing): every UID and flag, diffed with the known state. Metadata of new messages (`RFC822.SIZE`, `INTERNALDATE`, Gmail `X-GM-MSGID`/`X-GM-THRID`)
   comes in one follow-up fetch; a new UID expunged meanwhile is dropped. The cursor's `HIGHESTMODSEQ` is the
   one `EXAMINE` reported before the fetches, so a change during the delta is read again (duplicates are safe).
+- **Listing (P20.07):** a command must end within 60 s, so a folder is listed in two steps: the UIDs with
+  `UID SEARCH UID <first>:*` (one command up to 20,000 messages however sparse the UIDs are, else one per 20,000-UID
+  window; the open end finds mail that arrived after `EXAMINE`), then `UID FETCH` of at most 500 of them [TARGET] in
+  at most 400 ranges. Flags, metadata, fingerprints, threading headers, `X-GM-MSGID` and the Message-ID scan all fetch
+  this way, and so do arrivals when more than 500 UIDs were assigned since the cursor. Not split: the changes of
+  already known messages (the `CHANGEDSINCE` fetch, the QRESYNC report); the answer holds only what changed, and
+  splitting would cost a command per 500 messages of the folder on every delta.
 - **Tombstones:** expunged known messages come back as `vanished` keys; a server-sent UID range is kept as
   ranges and only intersected with known UIDs (never expanded), so an unknown UID never becomes a tombstone.
   The caller commits changes, tombstones and the new cursor in one transaction.
@@ -458,7 +464,8 @@ P8.03, [`backend/crates/connection-manager`](../../backend/crates/connection-man
 
 - **Leases:** a worker drives a mailbox only while it holds the account's fenced lease
   ([connection leases](data-model.md#connection-leases)); an expired lease is taken over with a higher epoch and
-  the old holder's renew, fence and cursor write are refused.
+  the old holder's renew, fence and cursor write are refused. The worker's heartbeat renews it during long calls
+  ([sync worker wiring](sync.md#sync-worker-wiring-p814)).
 - **Limits:** every connection holds a `limits::Permit`. Per account: the preset bound (`account_cap`: IMAP
   connections; JMAP concurrent requests, else the session's `maxConcurrentRequests`, else 1). Per provider: the
   worker's configured bound (deployment configuration, no published value).

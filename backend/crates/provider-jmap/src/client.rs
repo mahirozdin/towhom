@@ -91,6 +91,7 @@ pub struct JmapClient<R: Resolve = SystemResolver> {
     pub(crate) requests: Arc<Semaphore>,
     pub(crate) uploads: Arc<Semaphore>,
     session_stale: AtomicBool,
+    progress: provider_core::Progress,
 }
 
 impl<R: Resolve> fmt::Debug for JmapClient<R> {
@@ -143,6 +144,7 @@ impl<R: Resolve> JmapClient<R> {
             requests: Arc::new(Semaphore::new(requests)),
             uploads: Arc::new(Semaphore::new(uploads)),
             session_stale: AtomicBool::new(false),
+            progress: provider_core::Progress::default(),
         })
     }
 
@@ -197,7 +199,15 @@ impl<R: Resolve> JmapClient<R> {
     }
 
     pub(crate) async fn send(&self, req: Request<'_>) -> Result<Response> {
-        http::send(&self.guard, &self.trust, req, self.limits.request_timeout).await
+        let answered =
+            http::send(&self.guard, &self.trust, req, self.limits.request_timeout).await?;
+        self.progress.tick();
+        Ok(answered)
+    }
+
+    /// Ticks once per HTTP request the server answered.
+    pub fn progress(&self) -> provider_core::Progress {
+        self.progress.clone()
     }
 
     /// Sends one API request with these calls (ids `c0`…). Refused before sending when there are more calls

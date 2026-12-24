@@ -62,11 +62,7 @@ fn script() -> Script {
         )
         .reply("EXAMINE", mailbox, "OK [READ-ONLY] EXAMINE completed")
         .reply("SELECT", mailbox, "OK [READ-WRITE] SELECT completed")
-        .reply(
-            "UID FETCH 1:* (UID FLAGS)",
-            "* 1 FETCH (UID 4 FLAGS ())\r\n",
-            "OK done",
-        )
+        .listing(1, "(UID FLAGS)", "* 1 FETCH (UID 4 FLAGS ())\r\n")
         .reply(
             "UID FETCH 4 (UID RFC822.SIZE INTERNALDATE)",
             "* 1 FETCH (UID 4 RFC822.SIZE 12 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",

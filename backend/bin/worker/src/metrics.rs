@@ -171,10 +171,22 @@ impl WorkerMetrics {
 
     /// How an account task ended.
     pub fn record_ended(&self, ended: &Ended) {
-        let Ended::Failed(e) = ended else {
-            return;
-        };
         let r = self.observability.recorder();
+        let e = match ended {
+            Ended::Failed(e) => e,
+            Ended::Stalled => {
+                r.add(
+                    Metric::Errors,
+                    &[
+                        (Label::Operation, code("worker.account")),
+                        (Label::Outcome, code("stalled")),
+                    ],
+                    1,
+                );
+                return;
+            }
+            Ended::Shutdown | Ended::LeaseLost | Ended::Revoked => return,
+        };
         r.add(
             Metric::Errors,
             &[

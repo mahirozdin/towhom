@@ -14,7 +14,7 @@ use domain::id::{FolderId, OperationId};
 use egress::Resolve;
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
-    MessagePayload, OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef,
+    MessagePayload, OpaqueCursor, Progress, ProviderAdapter, ProviderCommand, ProviderDraftRef,
     ProviderError, ProviderKey, ProviderQuery, ProviderRef, SearchPage, SnapshotPage,
     SubmissionOutcome,
 };
@@ -63,6 +63,10 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
     async fn wait_for_change(&self, max: Duration) -> bool {
         ImapAdapter::wait_for_change(self, max).await
     }
+
+    fn progress(&self) -> Progress {
+        ImapAdapter::progress(self)
+    }
 }
 
 impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
@@ -85,6 +89,10 @@ impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
 
     async fn wait_for_change(&self, max: Duration) -> bool {
         JmapAdapter::wait_for_change(self, max).await
+    }
+
+    fn progress(&self) -> Progress {
+        self.client().progress()
     }
 }
 
@@ -223,6 +231,13 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
 impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapter<R, L> {
     fn preset_key(&self) -> &'static str {
         self.preset.map_or("other", PresetId::key)
+    }
+
+    fn progress(&self) -> Progress {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::progress(a.as_ref()),
+            Protocol::Jmap(a) => MailboxAdapter::progress(a.as_ref()),
+        }
     }
 
     async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {

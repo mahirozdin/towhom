@@ -93,16 +93,8 @@ fn imap_script_of(sent_marked: bool, raw: &str) -> Script {
             "OK UID FETCH completed",
         )
         // The Sent lookup finds nothing unless a test overrides it.
-        .reply(
-            "UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
-            "",
-            "OK UID FETCH completed",
-        )
-        .reply(
-            "UID FETCH 10:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
-            "",
-            "OK UID FETCH completed",
-        )
+        .listing(1, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])", "")
+        .listing(10, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])", "")
         .reply("APPEND", "", "OK [APPENDUID 7 10] APPEND completed")
         .reply("UID STORE", "", "OK STORE completed")
         .reply("UID EXPUNGE", "", "OK EXPUNGE completed")
@@ -212,13 +204,13 @@ fn wire(t: &Setup) -> String {
 /// Sent (from `UIDNEXT` 10 on) holds one message with `id`.
 fn sent_holds(script: Script, id: &str) -> Script {
     let header = format!("Message-ID: {id}\r\n\r\n");
-    script.reply(
-        "UID FETCH 10:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+    script.listing(
+        10,
+        "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
         &format!(
             "* 2 FETCH (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})\r\n",
             header.len()
         ),
-        "OK UID FETCH completed",
     )
 }
 
@@ -273,8 +265,7 @@ async fn provider_saves_without_a_found_sent_copy_keeps_the_draft() {
     let cmds = submit(imap_script(true), SentCopy::ProviderSaves).await;
     assert!(!appended(&cmds), "the provider keeps the copy: {cmds:?}");
     assert!(
-        cmds.iter()
-            .any(|l| l.contains("UID FETCH 10:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")),
+        cmds.iter().any(|l| l.contains("UID SEARCH UID 10:*")),
         "looked up from Sent's UIDNEXT before the submission: {cmds:?}"
     );
     assert!(!draft_removed(&cmds), "no confirmed Sent copy: {cmds:?}");

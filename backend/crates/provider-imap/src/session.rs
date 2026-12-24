@@ -395,6 +395,8 @@ pub struct ImapSession {
     pub(crate) writable: bool,
     /// `ENABLE QRESYNC` succeeded on this connection (RFC 7162 §3.2.3).
     pub(crate) qresync_enabled: bool,
+    /// Ticks once per answered command.
+    pub(crate) progress: provider_core::Progress,
 }
 
 impl fmt::Debug for ImapSession {
@@ -490,6 +492,7 @@ impl ImapSession {
             selected: None,
             writable: false,
             qresync_enabled: false,
+            progress: provider_core::Progress::default(),
         };
         if session.caps.atoms().next().is_none() {
             session.refresh_capabilities().await?;
@@ -520,6 +523,7 @@ impl ImapSession {
         )
         .await
         .map_err(|_| ImapError::Timeout)??;
+        self.progress.tick();
         if done.untagged.iter().any(|u| {
             matches!(
                 u,

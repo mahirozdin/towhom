@@ -340,6 +340,12 @@ impl PgSyncStore {
         expected: Option<&Checkpoint>,
     ) -> Result<Transaction<'static, Postgres>, StoreError> {
         let mut tx = self.fenced(account).await?;
+        // A first sync fills empty tables faster than they are analyzed: a plan made (and cached) while they were
+        // empty scans them whole for every message. Every lookup of a commit has its index (P20.07).
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
         let (stored, epoch) = self.read_checkpoint(&mut tx, true).await?;
         if epoch > self.lease.epoch {
             return Err(StoreError::Fenced);
@@ -575,20 +581,36 @@ impl PgSyncStore {
             };
         }
         if !keys.lookup.is_empty() {
-            let linked = sqlx::query(
-                "SELECT t.id::text, t.confidence FROM threads t
-                  WHERE t.mailbox_account_id = $1::uuid AND t.deleted_at IS NULL AND t.provider_thread_id IS NULL
-                    AND EXISTS (SELECT 1 FROM message_thread_keys k JOIN messages m ON m.id = k.message_id
-                                 WHERE k.mailbox_account_id = $1::uuid AND k.key_hash = ANY($2)
-                                   AND m.thread_id = t.id AND m.deleted_at IS NULL)
-                  ORDER BY t.created_at, t.id
-                  FOR UPDATE OF t",
+            // Two steps from the keys to their threads (P20.07): as one statement the planner walked every thread of
+            // the account per message, so a page commit of a large mailbox outlasted the lease.
+            // The message lookup is a scalar subquery so that it can only run by primary key, once per found key.
+            let threads: Vec<Option<String>> = sqlx::query_scalar(
+                "SELECT (SELECT m.thread_id::text FROM messages m WHERE m.id = k.message_id AND m.deleted_at IS NULL)
+                   FROM message_thread_keys k
+                  WHERE k.mailbox_account_id = $1::uuid AND k.key_hash = ANY($2)",
             )
             .bind(&account)
             .bind(keys.lookup.iter().map(|d| d.to_vec()).collect::<Vec<_>>())
             .fetch_all(&mut *conn)
             .await
             .map_err(unavailable)?;
+            let threads: Vec<String> = threads.into_iter().flatten().collect();
+            let linked = if threads.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query(
+                    "SELECT id::text, confidence FROM threads
+                      WHERE id = ANY($2::text[]::uuid[]) AND (mailbox_account_id = $1::uuid) IS TRUE
+                        AND deleted_at IS NULL AND provider_thread_id IS NULL
+                      ORDER BY created_at, id
+                      FOR UPDATE",
+                )
+                .bind(&account)
+                .bind(&threads)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(unavailable)?
+            };
             if let Some(first) = linked.first() {
                 let winner = parse_uuid(first.get::<&str, _>(0))?;
                 let mut confidence = Confidence::Medium;
