@@ -9,19 +9,31 @@ import { trapTab } from '../../design/focusTrap';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
-  type BindingCheck, type Bindings, COMMAND_IDS, type CommandId, DEFAULT_BINDINGS, type ShortcutEnv, checkBinding, chordFromEvent,
+  type BindingCheck, type Bindings, aliasOf, COMMAND_IDS, type CommandId, DEFAULT_BINDINGS, type ShortcutEnv, checkBinding, chordFromEvent,
   formatChord, isSingleKey,
 } from './shortcuts';
 
 export const COMMAND_LABEL: Readonly<Record<CommandId, MessageKey>> = {
   'palette.open': 'commands.cmd.paletteOpen',
   'compose.new': 'commands.cmd.composeNew',
+  'compose.send': 'mail.compose.send',
   'search.focus': 'commands.cmd.searchFocus',
   'mail.archive': 'commands.cmd.archive',
+  'mail.trash': 'mail.actions.trash',
+  'mail.reply': 'mail.compose.reply',
+  'mail.replyAll': 'mail.compose.replyAll',
+  'mail.forward': 'mail.compose.forward',
+  'mail.star': 'commands.cmd.star',
+  'mail.select': 'commands.cmd.select',
+  'mail.markRead': 'mail.actions.read',
+  'mail.markUnread': 'mail.actions.unread',
+  'mail.undo': 'commands.cmd.undo',
   'mail.toggleRead': 'commands.cmd.toggleRead',
   'mail.snooze': 'commands.cmd.snooze',
   'nav.next': 'commands.cmd.next',
   'nav.previous': 'commands.cmd.previous',
+  'nav.open': 'commands.cmd.open',
+  'nav.back': 'commands.cmd.back',
   'nav.important': 'commands.cmd.important',
   'nav.review': 'commands.cmd.review',
   'nav.all': 'commands.cmd.all',
@@ -119,6 +131,7 @@ export function ShortcutSettings({ bindings, env, absent = [], onChange, onClose
           <tbody>
             {COMMAND_IDS.filter((c) => !absent.includes(c)).map((c, i) => {
               const chord = bindings[c];
+              const alias = aliasOf(bindings, c);
               const isDefault = chord === DEFAULT_BINDINGS[c];
               return (
                 <tr key={c} data-shortcut={c} data-keys={chord ?? ''}>
@@ -127,7 +140,10 @@ export function ShortcutSettings({ bindings, env, absent = [], onChange, onClose
                     {recording === c ? (
                       <span role="status">{t('commands.shortcuts.recording')}</span>
                     ) : (
-                      <kbd className="shortcut-keys" data-single={chord !== null && isSingleKey(chord)}>{shown(chord)}</kbd>
+                      <>
+                        <kbd className="shortcut-keys" data-single={chord !== null && isSingleKey(chord)}>{shown(chord)}</kbd>
+                        {alias ? <>{' '}<kbd className="shortcut-keys" data-alias={alias}>{shown(alias)}</kbd></> : null}
+                      </>
                     )}
                   </td>
                   <td>

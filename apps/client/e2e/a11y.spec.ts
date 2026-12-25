@@ -15,7 +15,7 @@
 //   * axe covers every mail harness the product mounts: also the optimistic actions, search, sync health, box groups
 //     and the attachment/contacts explorer (EN and TR);
 //   * a keyboard-only journey (no pointer event at all) reaches every pane: Tab to a message, Enter opens it, J/K step
-//     through the list, Shift+R/Shift+I switch views, Mod+K opens the palette with the focus in its field, typing and
+//     through the list, Shift+R and the palette switch views, Mod+K opens the palette with the focus in its field, typing and
 //     Enter runs a command, Escape closes it and gives the focus back; the shortcut dialog opens from the palette;
 //   * a modal dialog keeps the keyboard inside: Tab and Shift+Tab never leave the open palette or shortcut dialog.
 import AxeBuilder from '@axe-core/playwright';
@@ -23,11 +23,13 @@ import { expect, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
 import { ProductBackend } from './journeys-support';
 import { ridesOutNetworkChange, test } from './network-change';
+import { SessionBackend } from './session-support';
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
-async function serious(page: Page): Promise<string[]> {
-  const r = await new AxeBuilder({ page }).withTags(WCAG).analyze();
+async function serious(page: Page, within?: string): Promise<string[]> {
+  const axe = new AxeBuilder({ page }).withTags(WCAG);
+  const r = await (within === undefined ? axe : axe.include(within)).analyze();
   return r.violations
     .filter((v) => v.impact === 'serious' || v.impact === 'critical')
     .map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
@@ -236,6 +238,101 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
   });
 }
 
+for (const locale of ['en-GB', 'tr-TR'] as const) {
+  test(`axe and keyboard: Gmail's keys, the palette and the shortcut list in the shipped app, ${locale} (P21.10)`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ locale, viewport: { width: 1280, height: 800 } });
+    const page = ridesOutNetworkChange(await context.newPage());
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const fake = new SessionBackend();
+    for (const id of fake.mail.b.messages.keys()) fake.mail.bodies.set(id, `Merhaba ${id}`);
+    await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    const names = NAMES[locale];
+    await page.goto('/');
+    await page.getByRole('button', { name: names.connect, exact: true }).click();
+    await page.getByRole('button', { name: names.go, exact: true }).click();
+    const rows = page.locator('.inbox-row');
+    await expect(rows).toHaveCount(3, { timeout: 45_000 });
+    const openRow = () => page.locator('.inbox-row[aria-current="true"]').getAttribute('data-message-id', { timeout: 1_000 }).catch(() => null);
+    const ids = await rows.evaluateAll((all) => all.map((r) => (r as HTMLElement).dataset.messageId ?? ''));
+
+    await page.keyboard.press('j');
+    await page.keyboard.press('j');
+    expect(await openRow()).toBe(ids[1]);
+    expect(await serious(page, '.workspace-reader')).toEqual([]);
+    // back to the list: the focus is on the row, with a ring
+    await page.keyboard.press('u');
+    await expect(page.locator('.reader-message')).toHaveCount(0);
+    await expect(page.locator(`.inbox-row[data-message-id="${ids[1]}"]`)).toBeFocused();
+    await page.keyboard.press('o');
+    // a key pressed while the focus is in the message text
+    const text = page.frameLocator('iframe.reader-frame').getByText(`Merhaba ${ids[1]}`);
+    await expect(text).toBeVisible();
+    await text.click();
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
+    await page.keyboard.press('e');
+    await expect(rows).toHaveCount(2);
+    await expect.poll(() => fake.mail.b.messages.get(ids[1] ?? '')?.folder_ids).toEqual([fake.mail.archive]);
+    await page.keyboard.press('z');
+    await expect(rows).toHaveCount(3);
+
+    // Turkish Q: "?" is Shift+* and "/" is Shift+7; Chromium sends the character with the key that typed it
+    const typed = (key: string, code: string) => page.evaluate(([k, c]) => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k ?? '', code: c ?? '', shiftKey: true, bubbles: true, cancelable: true }));
+    }, [key, code]);
+    await typed('?', 'Minus');
+    const list = page.locator('[role="dialog"].shortcut-settings');
+    await expect(list).toBeVisible();
+    expect(await serious(page, '.shortcut-settings')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(list).toHaveCount(0);
+    await page.keyboard.press('Control+k');
+    await page.keyboard.type(locale === 'tr-TR' ? 'arsiv' : 'archive');
+    await expect(page.locator('.command-palette [role="option"]')).toHaveCount(1);
+    expect(await serious(page, '.command-palette')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await typed('/', 'Digit7');
+    await expect(page.locator('#mail-search-text')).toBeFocused();
+    await page.keyboard.type('e?#');
+    await expect(page.locator('#mail-search-text')).toHaveValue('e?#');
+    await expect(list).toHaveCount(0);
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+}
+
+test('J walks past the rows on screen: the list follows the open message (P21.10)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await harness(page, 'workspace', '?commands=1&long=1');
+  await page.locator('.tree-item', { hasText: '2026' }).first().click();
+  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  for (let i = 0; i < 60; i++) await page.keyboard.press('j');
+  const row = page.locator('.inbox-row[aria-current="true"]');
+  await expect(row).toBeInViewport({ ratio: 0.9 });
+  expect(Number(await row.locator('xpath=..').getAttribute('aria-posinset'))).toBe(60);
+  await page.keyboard.press('u');
+  await expect(page.locator('.inbox-row:focus')).toHaveCount(1);
+});
+
+test('Ctrl+Enter sends from the rich editor and leaves no line break in it (P21.10)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await harness(page, 'workspace', '?commands=1&sends=1');
+  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  await page.keyboard.press('c');
+  await expect(page.locator('#composer-to')).toBeFocused();
+  await page.keyboard.type('can@acme.com.tr');
+  await page.locator('[data-action="format-rich"]').click();
+  await page.locator('.composer-rich-root').click();
+  await page.keyboard.type('Merhaba ece');
+  await page.keyboard.press('Control+Enter');
+  await expect(page.locator('.composer')).toHaveCount(0);
+  await expect(page.locator('.outgoing')).toContainText('can@acme.com.tr');
+  await page.locator('.outgoing li', { hasText: 'can@acme.com.tr' }).locator('[data-action="undo-send"]').click();
+  await expect(page.locator('.composer-rich-root p')).toHaveCount(1);
+  await expect(page.locator('.composer-rich-root br')).toHaveCount(0);
+});
+
 /** The pane of each Tab stop, from the document start, until focus leaves the workspace or `max` stops. */
 async function tabPanes(page: Page, max = 80): Promise<string[]> {
   const panes: string[] = [];
@@ -359,13 +456,15 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await expect(subject).toHaveText(first ?? '');
   expect(await page.locator(`.inbox-row[data-message-id="${firstId}"]`).getAttribute('aria-current')).not.toBeNull();
 
-  // Shift+R → Needs review, Shift+I → Important
+  // Shift+R → Needs review, the palette → Important
   const important = await listTitle.textContent();
   await page.keyboard.press('Shift+R');
   await expect(listTitle).not.toHaveText(important ?? '');
   // the focused row left with the old list: the focus moved to the list heading, not to <body>
   expect(await focused(page)).toBe('h2');
-  await page.keyboard.press('Shift+I');
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('Go to Important');
+  await page.keyboard.press('Enter');
   await expect(listTitle).toHaveText(important ?? '');
 
   // Mod+K: the palette opens with the focus in its field; Tab stays inside the dialog

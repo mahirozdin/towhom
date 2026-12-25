@@ -107,6 +107,8 @@ export interface PlatformAdapter {
   onAuthCallback(listener: (url: string) => void): () => void;
   /** The platform this device's sessions are recorded with. */
   devicePlatform(): DevicePlatform;
+  /** A browser on an Apple device: its keyboard uses Cmd (P21.10). The shells say it with `devicePlatform()`. */
+  appleBrowser?(): boolean;
   /**
    * Lets the page reach the backend the user chose (P16 review r1, ADR-0013, I-03): `origin` is a custom server's
    * origin, null the build's official backend. 'ready' = the loaded page reaches it now; 'reload' = it does after one

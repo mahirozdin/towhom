@@ -276,7 +276,15 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await act(async () => announced.shown[0]?.onclick?.());
     await need(app, '.reader-message[data-message-id="m-new"]');
   } },
-  commands: { notWired: 'no shortcut and no command palette', until: 'P21.10' },
+  commands: { async probe(app) {
+    await tap(app, row(TASK));
+    await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true })));
+    await need(app, '.command-palette');
+    await app.settle();
+    const before = app.seen.length; // opening the message marked it read
+    await tap(app, '.command-palette [data-command="mail.archive"]');
+    expect((await sent(app, 'POST', /^\/v1\/actions$/, before)).body).toMatchObject({ action: 'archive', message_ids: [TASK] });
+  } },
   ai: { notWired: 'no server offers AI until a BYOK provider adapter exists', until: 'P13.14' },
 };
 

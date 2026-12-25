@@ -5,18 +5,20 @@
 // IME composition; UX-06: switch account, search, compose, archive, snooze, filter, navigate; shortcut remapping):
 //   * Cmd is the main modifier on macOS/iOS and Ctrl elsewhere; the other platform's modifier, key repeat, IME
 //     composition and bare modifiers are no shortcut; the Turkish layout's ı/İ give the same chord as I;
+//   * (P21.10) a symbol is the character typed, however the layout types it (Turkish Q: / = Shift+7, # = AltGr+3), unless
+//     Mod is held; the defaults are Gmail's keys, and Delete also deletes as long as Delete has a shortcut;
 //   * a remap is refused when another command holds the chord, when the browser keeps it (web only: new tab, close
 //     tab, tab 1–9, reload, zoom, devtools) or when the OS / editing / focus keys keep it (every surface);
 //   * stored remaps from a damaged setting never break the bindings: garbage is ignored, duplicates resolve to one
 //     command, a reserved chord falls back to the default;
 //   * the palette finds commands without case and accents, Turkish i forms folded ("arsiv" → "Arşivle");
 //   * only a fast, mostly horizontal touch/pen move is a swipe, mirrored in right-to-left layouts; every gesture's
-//     command has a default shortcut.
+//     command has a default shortcut, or the pair of commands it switches between has (P21.10: read / unread).
 import { describe, expect, it } from 'vitest';
 import { GESTURES, SWIPE_MAX_MS, detectSwipe } from '../src/features/commands/gestures';
 import { type PaletteCommand, filterCommands, foldText } from '../src/features/commands/palette';
 import {
-  COMMAND_IDS, DEFAULT_BINDINGS, type KeyLike, type ShortcutEnv, checkBinding, chordFromEvent, formatChord, isTypingTarget,
+  COMMAND_IDS, type CommandId, DEFAULT_BINDINGS, type KeyLike, type ShortcutEnv, aliasOf, checkBinding, chordFromEvent, commandFor, formatChord, isTypingTarget,
   normalizeChord, remapsToStore, reservedChords, resolveBindings, shortcutEnv,
 } from '../src/features/commands/shortcuts';
 
@@ -61,6 +63,25 @@ describe('chordFromEvent', () => {
     expect(chordFromEvent(key({ key: '1', code: 'Digit1', shiftKey: true }), 'other')).toBe('Shift+1');
     expect(chordFromEvent(key({ key: '/', code: 'Slash' }), 'other')).toBe('/');
     expect(chordFromEvent(key({ key: ' ', code: 'Space' }), 'other')).toBe('Space');
+  });
+
+  it('takes a symbol as typed, without Shift and AltGr (Turkish Q), and leaves chords with Mod alone', () => {
+    expect(chordFromEvent(key({ key: '/', code: 'Digit7', shiftKey: true }), 'other')).toBe('/');
+    expect(chordFromEvent(key({ key: '/', code: 'Digit7', shiftKey: true }), 'mac')).toBe('/');
+    // AltGr: Ctrl+Alt on Windows, no modifier flag on Linux, Option on macOS
+    expect(chordFromEvent(key({ key: '#', code: 'Digit3', ctrlKey: true, altKey: true }), 'other')).toBe('#');
+    expect(chordFromEvent(key({ key: '#', code: 'Digit3' }), 'other')).toBe('#');
+    expect(chordFromEvent(key({ key: '#', code: 'Digit3', altKey: true }), 'mac')).toBe('#');
+    expect(chordFromEvent(key({ key: '#', code: 'Digit3', shiftKey: true }), 'other')).toBe('#');
+    expect(chordFromEvent(key({ key: '?', code: 'Minus', shiftKey: true }), 'other')).toBe('?');
+    expect(chordFromEvent(key({ key: '?', code: 'Slash', shiftKey: true }), 'other')).toBe('?');
+    // Mod held: the physical key, so the reserved chords still match
+    expect(chordFromEvent(key({ key: '/', code: 'Digit7', shiftKey: true, ctrlKey: true }), 'other')).toBe('Mod+Shift+7');
+    expect(chordFromEvent(key({ key: '#', code: 'Digit3', altKey: true, metaKey: true }), 'mac')).toBe('Mod+Alt+3');
+    // a letter typed with AltGr stays the physical key and is no single key; Alt alone is no AltGr outside macOS
+    expect(chordFromEvent(key({ key: '€', code: 'KeyE', ctrlKey: true, altKey: true }), 'other')).toBe('Mod+Alt+E');
+    expect(chordFromEvent(key({ key: '/', code: 'Slash', altKey: true }), 'other')).toBe('Alt+/');
+    expect(chordFromEvent(key({ key: '7', code: 'Digit7' }), 'other')).toBe('7');
   });
 
   it('is no chord for a repeat, an IME composition or a bare modifier', () => {
@@ -139,8 +160,36 @@ describe('default bindings', () => {
     }
   });
 
-  it('give every gesture command a shortcut (non-gesture alternative)', () => {
-    for (const command of Object.values(GESTURES)) expect(DEFAULT_BINDINGS[command], command).not.toBeNull();
+  it('are the keys a Gmail user knows (P21.10)', () => {
+    expect(DEFAULT_BINDINGS).toMatchObject({
+      'compose.new': 'C', 'search.focus': '/', 'nav.next': 'J', 'nav.previous': 'K', 'nav.open': 'O', 'nav.back': 'U',
+      'mail.archive': 'E', 'mail.trash': '#', 'mail.reply': 'R', 'mail.replyAll': 'A', 'mail.forward': 'F', 'mail.star': 'S',
+      'mail.select': 'X', 'mail.undo': 'Z', 'mail.markRead': 'Shift+I', 'mail.markUnread': 'Shift+U', 'mail.snooze': 'B',
+      'compose.send': 'Mod+Enter', 'palette.open': 'Mod+K', 'shortcuts.open': '?', 'nav.all': null, 'nav.important': null, 'mail.toggleRead': null,
+    });
+  });
+
+  it('give every gesture command a shortcut (non-gesture alternative); a toggle has one for each direction', () => {
+    const pair: Partial<Record<CommandId, CommandId[]>> = { 'mail.toggleRead': ['mail.markRead', 'mail.markUnread'] };
+    for (const command of Object.values(GESTURES)) {
+      for (const c of pair[command] ?? [command]) expect(DEFAULT_BINDINGS[c], c).not.toBeNull();
+    }
+  });
+
+  it('Delete also deletes while Delete has a shortcut, and another command cannot take it then', () => {
+    expect(commandFor(DEFAULT_BINDINGS, 'Delete')).toBe('mail.trash');
+    expect(aliasOf(DEFAULT_BINDINGS, 'mail.trash')).toBe('Delete');
+    expect(checkBinding(DEFAULT_BINDINGS, 'mail.archive', 'Delete', WEB_WIN)).toEqual({ ok: false, reason: 'conflict', with: 'mail.trash' });
+    expect(checkBinding(DEFAULT_BINDINGS, 'mail.trash', 'Delete', WEB_WIN)).toEqual({ ok: true });
+    const moved = { ...DEFAULT_BINDINGS, 'mail.trash': 'Y' };
+    expect(commandFor(moved, 'Delete')).toBe('mail.trash');
+    const removed = { ...DEFAULT_BINDINGS, 'mail.trash': null };
+    expect(commandFor(removed, 'Delete')).toBeUndefined();
+    expect(checkBinding(removed, 'mail.archive', 'Delete', WEB_WIN)).toEqual({ ok: true });
+    // a command that took it meanwhile keeps it
+    const taken = { ...DEFAULT_BINDINGS, 'mail.archive': 'Delete' };
+    expect(commandFor(taken, 'Delete')).toBe('mail.archive');
+    expect(aliasOf(taken, 'mail.trash')).toBeNull();
   });
 });
 
@@ -159,8 +208,8 @@ describe('resolveBindings (stored remaps)', () => {
   });
 
   it('keeps one command per chord when the setting holds a duplicate', () => {
-    const b = resolveBindings({ 'compose.new': 'X', 'search.focus': 'X' }, WEB_WIN);
-    expect(b['compose.new']).toBe('X');
+    const b = resolveBindings({ 'compose.new': 'Y', 'search.focus': 'Y' }, WEB_WIN);
+    expect(b['compose.new']).toBe('Y');
     expect(b['search.focus']).toBe('/');
     const chords = Object.values(b).filter((c) => c !== null);
     expect(new Set(chords).size).toBe(chords.length);

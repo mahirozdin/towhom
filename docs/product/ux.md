@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P21.11, P21.09, P21.03, P21.08, P21.07
+> Last updated: 2026-12-25 — P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -130,21 +130,51 @@ order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
 the PlatformAdapter's `devicePlatform()`). The palette (Mod+K or the "Open commands" button) lists only the commands
-available now (compose, search, archive / mark read on the open message or selection, snooze (P12.04),
-next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
-keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
-keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
+available now (those of the key table below, Important / All Inbox, one "Show only <mailbox>" per mailbox, all
+mailboxes) and matches without case or accents, Turkish i forms folded, the other language's label as a
+keyword. Mod = Cmd on macOS/iOS (also in a browser there), Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
 single-key shortcuts never fire in a text field or during IME composition, and no shortcut fires while a modal
 dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus trap keeps every key. Remaps are stored on the device
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
-end), mirrored in RTL; each also has a shortcut, a palette entry and an action-bar button. Locked by
-`apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+end), mirrored in RTL; each also has a shortcut (one per direction of read / unread), a palette entry and an action-bar
+button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+
+**UX-06 in the shipped app (P21.10):** the default keys are Gmail's, each remappable in the list that `?` opens.
+
+| Command | Key |
+|---|---|
+| New message / search | `C` / `/` |
+| Next / previous message | `J` / `K` |
+| Open the current message / back to the list | `O` / `U` |
+| Archive / delete | `E` / `#` (also `Delete`) |
+| Reply / reply all / forward | `R` / `A` / `F` |
+| Star / select | `S` / `X` |
+| Mark as read / unread | `Shift+I` / `Shift+U` |
+| Undo the last action | `Z` |
+| Snooze | `B` |
+| Send, in the composer | `Mod+Enter` |
+| Commands / shortcut list | `Mod+K` / `?` |
+| Needs review (a server that sorts mail) | `Shift+R` |
+| All Inbox, Important, all mailboxes | none, in the palette |
+
+- **Layouts.** A symbol is the character typed, without the Shift, AltGr or Option that typed it, so on Turkish Q `/`
+  (Shift+7), `#` (AltGr+3) and `?` (Shift+*) work. With Mod held the physical key counts.
+- **`Delete`** is a fixed second key: it works while Delete has a shortcut, and no other command can take it then.
+- **The current message** is the row focused or opened last. `U` closes the open message, puts the focus on its row and
+  changes nothing on the server; its button is "Back to the list". The list follows `J` / `K`.
+- **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
+  older is undone.
+- **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; no key
+  changes the message behind it. `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
+- Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
+
+Locked by `apps/client/tests/app-commands.test.tsx` and the P21.10 cases of `apps/client/e2e/a11y.spec.ts`.
 
 **UX-09 in code (P12.04):** `apps/client/src/features/reminders/` wired into the mail workspace (`reminders` prop:
 a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
-and Follow up buttons on the open message (Snooze also from the palette and the H shortcut, on the open message or the
+and Follow up buttons on the open message (Snooze also from the palette and the B shortcut, on the open message or the
 selection) open a picker with Later today (+3 h), Tomorrow and Next week, each moved to the next working start when
 working hours are set, plus a custom time (a past time is refused). A live snooze hides its row; the row comes back by
 itself at its time, also offline. The sidebar panel has three tabs: **Snoozed** (subject, until when, Unsnooze, and

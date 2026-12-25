@@ -12,6 +12,7 @@
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
 import { useCallback, useMemo, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
+import type { WorkspaceCommands } from '../commands/useWorkspaceCommands';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
 import { RemainingBoxes, useRemainingBoxes } from '../boxes/RemainingBoxes';
@@ -46,6 +47,8 @@ export interface SignedInMailProps {
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: mail actions (archive, delete, move, star, read, undo); omitted = read-only views. */
   actions?: WorkspaceActions;
+  /** P21.10: the command palette, shortcuts and row swipes for this surface's keyboard; omitted = none of them. */
+  commands?: WorkspaceCommands;
   /** P21.02: the sync health line (mail runtimes, storage status); omitted = not shown. */
   health?: WorkspaceHealth;
   /** P21.03: search over the lists (server search, headers of results not on this device); omitted = no search form. */
@@ -74,7 +77,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 const LIBRARY = ['drafts', 'boxes'] as const;
 const WITHOUT_BOXES = ['drafts'] as const;
 
-export function SignedInMail({ store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -124,6 +127,7 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
           {...(kick ? { kick } : {})}
           {...(onVisible ? { onVisible } : {})}
           {...(actions ? { actions } : {})}
+          {...(commands ? { commands } : {})}
           {...(health ? { health } : {})}
           {...(search ? { search } : {})}
         />

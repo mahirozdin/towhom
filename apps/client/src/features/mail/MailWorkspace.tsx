@@ -31,6 +31,8 @@
 // sources, searched scope and coverage.
 // P12.03 (`commands`, UX-06): the command palette (Mod+K), remappable shortcuts with a collision check and row swipes
 // (useWorkspaceCommands.tsx); every command is also a button, so no action needs a shortcut or a gesture.
+// P21.10: Gmail's keys. The current row (`lastRow`) is the row focused or opened last: O opens it, X selects it, and J / K go
+// on from it after U closed the message. The composer opens with the focus in it, so what is typed next is text.
 // P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
 // Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
@@ -259,9 +261,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
   const [compose, setCompose] = useState<Composing>({ turn: 0, draftId: '' });
+  /** The draft whose composer takes the focus once it is there. */
+  const focusComposer = useRef<string | null>(null);
   /** Opens the composer; the one before it closes and saves what it holds. */
   const startComposing = useCallback((c: Omit<Composing, 'draftId' | 'turn'> & { draftId?: string }) => {
     const draftId = c.draftId ?? newDraftId();
+    focusComposer.current = draftId;
     setCompose((before) => ({ ...c, draftId, turn: before.turn + 1 }));
     setComposing(true);
   }, []);
@@ -302,6 +307,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [layer, setLayer] = useState<ReadonlyMap<string, Optimistic>>(new Map());
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  /** P21.10: the last action, once its result is known: what Undo takes back, also after the notice closed. */
+  const [undoable, setUndoable] = useState<BatchResult | null>(null);
+  const lastAction = useRef<ActionRequest | null>(null);
   // P21.02: null until the stored choice was read; nothing is marked read before that
   const [markRead, setMarkRead] = useState<MarkReadPreference | null>(null);
   /** One opening of a message: the automatic mark-read belongs to it, not to the message. `byUser`: a row the user chose. */
@@ -458,11 +466,15 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   // while the document focus fell to <body>, the list heading (or, with no list pane, the reader heading) takes it.
   const workspaceRoot = useRef<HTMLDivElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
+  /** P21.10: the current row, by message ID. */
+  const lastRow = useRef<string | null>(null);
   useEffect(() => {
     const root = workspaceRoot.current;
     if (!root) return undefined;
     const remember = (e: FocusEvent) => {
-      if (e.target instanceof HTMLElement) lastFocus.current = e.target;
+      if (!(e.target instanceof HTMLElement)) return;
+      lastFocus.current = e.target;
+      lastRow.current = e.target.closest('.mail-list li')?.querySelector<HTMLElement>('.inbox-row')?.dataset.messageId ?? lastRow.current;
     };
     root.addEventListener('focusin', remember);
     return () => root.removeEventListener('focusin', remember);
@@ -488,6 +500,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   // P20.08: the open message's snippet and attachments are wanted before those of the rows around it.
   const openId = open?.messageId;
+  useEffect(() => {
+    if (openId !== undefined) lastRow.current = openId;
+  }, [openId]);
   const showRows = useCallback((ids: readonly string[]) => onVisible?.(openId === undefined ? ids : [openId, ...ids]), [onVisible, openId]);
   useEffect(() => {
     if (!panes.list && openId !== undefined) onVisible?.([openId]);
@@ -564,6 +579,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const composeFrom = compose.accountId ?? sendFrom;
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
+  const answers = compose.reply !== undefined && compose.reply.mode !== 'forward';
   const openDraft = (draftId: string) => {
     const turn = ++paneTurn.current;
     if (draftId === composedId) {
@@ -584,11 +600,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   // P21.06: Undo or Edit in the outgoing bar: its draft opens, and the focus goes with it.
   const wanted = reopen?.draftId ?? null;
   const takeWanted = useRef<() => void>(() => undefined);
-  const focusComposer = useRef<string | null>(null);
   useEffect(() => {
     takeWanted.current = () => {
       if (wanted === null) return;
-      focusComposer.current = wanted;
+      focusComposer.current = wanted; // also when this draft is open already
       openDraft(wanted);
       reopen?.done();
     };
@@ -597,8 +612,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   useEffect(() => {
     if (composedId === null || focusComposer.current !== composedId) return;
     focusComposer.current = null;
-    document.getElementById('composer-to')?.focus();
-  }, [composedId]);
+    document.getElementById(answers ? 'composer-body' : 'composer-to')?.focus();
+  }, [composedId, answers]);
   /** Send was pressed (P21.06): the composer closes and what was there before is back. A scheduled send stays shown. */
   const sendQueued = (d: LocalDraft) => {
     setLastSender(d.accountId);
@@ -625,6 +640,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     openDrafts.changed();
     if (!gone) return;
     setUndoFailed(false);
+    lastAction.current = null;
+    setUndoable(null);
     setNotice(null); // one notice at a time, the latest
     setDeleted((all) => [...all, {
       draftId: gone.draftId, accountId: gone.accountId, until: Date.parse(gone.deleteAfter ?? ''), conflict: gone.provider?.conflict === true,
@@ -816,6 +833,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     // only the rows are urgent; the selection bar and the notice follow in the next render. A quiet (automatic) action
     // leaves user-owned state alone: the automatic mark-read on open keeps the ticked rows (P11.12)
     if (!quiet) {
+      lastAction.current = request;
+      setUndoable(null); // at once: Undo never takes back the action before this one
       startTransition(() => {
         setSelected(new Set());
         setDeleted([]);
@@ -835,6 +854,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       });
     };
     void runBatch(store, request, targets).then((result) => settle(queuedAccounts(result), () => {
+      if (lastAction.current === request && result.queued.length > 0) setUndoable(result);
       if (!quiet) setNotice((n) => (n?.phase === 'saving' && n.request === request ? { phase: 'done', result } : n));
     }), () => settle([], () => undefined));
   };
@@ -845,9 +865,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (m) setOpen((o) => (o?.messageId === openId ? { ...o, flags: m.flags, pending: m.pending } : o));
     }, () => undefined);
   };
-  const undo = () => {
-    if (notice?.phase !== 'done') return;
-    const result = notice.result;
+  const undo = (result: BatchResult) => {
+    setUndoable(null);
     setNotice({ phase: 'undoing', result });
     void undoBatch(store, result).then((undone) => {
       const show = () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result, undo: undone } : n));
@@ -889,12 +908,38 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   };
   const targets = (): StoredMessage[] => {
     const ticked = state.items.filter((m) => selected.has(m.messageId));
-    return ticked.length > 0 ? ticked : open && !open.remoteOnly ? [open] : [];
+    // the message behind a composer is not on screen: no key changes it
+    return ticked.length > 0 ? ticked : open && !open.remoteOnly && !composing ? [open] : [];
   };
+  /** The row that takes the focus once the list shows it; `orList`: else the list heading does. */
+  const rowFocus = useRef<{ messageId: string | null; orList: boolean } | null>(null);
+  useEffect(() => {
+    const want = rowFocus.current;
+    if (!want) return;
+    rowFocus.current = null;
+    const row = [...(workspaceRoot.current?.querySelectorAll<HTMLElement>('.inbox-row') ?? [])].find((r) => r.dataset.messageId === want.messageId);
+    (row ?? (want.orList ? listHeading.current : null))?.focus();
+  });
+  const currentRow = () => state.items.find((m) => m.messageId === lastRow.current) ?? state.items[0];
+  /** Back to the list: closes what the reader pane shows (in one pane as its Back button does). */
+  const closeReader = () => {
+    rowFocus.current = { messageId: lastRow.current, orList: true };
+    if (layout !== 'one') {
+      paneTurn.current++;
+      setOpen(null);
+      setComposing(false);
+    }
+    go('list');
+  };
+  const readerUsed = layout === 'one' ? stage === 'reader' : open !== null || composing;
   const step = (by: number) => {
-    const at = open ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
+    const from = open?.messageId ?? lastRow.current;
+    const at = state.items.findIndex((m) => m.messageId === from);
     const next = state.items[at === -1 ? (by > 0 ? 0 : state.items.length - 1) : at + by];
-    if (next) openMessage(next);
+    if (!next) return;
+    // a focused row hands the focus on, so Enter never opens the message before
+    if (document.activeElement?.matches('.inbox-row')) rowFocus.current = { messageId: next.messageId, orList: false };
+    openMessage(next);
   };
   const handlers: Partial<Record<CommandId, () => void>> = {
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
@@ -905,10 +950,38 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     } } : {}),
     ...(targets().length > 0 && actions ? {
       'mail.archive': () => act({ kind: 'archive' }, targets()),
+      'mail.trash': () => act({ kind: 'trash' }, targets()),
+      'mail.star': () => {
+        const list = targets();
+        act({ kind: 'set_flagged', value: !list.every((m) => m.flags.flagged) }, list);
+      },
+      'mail.markRead': () => act({ kind: 'set_read', value: true }, targets()),
+      'mail.markUnread': () => act({ kind: 'set_read', value: false }, targets()),
       'mail.toggleRead': () => {
         const list = targets();
         act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
       },
+    } : {}),
+    ...(actions && deleted.length > 0 ? { 'mail.undo': () => void undoDelete() }
+      : actions && undoable ? { 'mail.undo': () => undo(undoable) } : {}),
+    ...(open && !composing && panes.reader ? {
+      'mail.reply': () => answer(open, 'reply'),
+      'mail.replyAll': () => answer(open, 'replyAll'),
+      'mail.forward': () => answer(open, 'forward'),
+    } : {}),
+    ...(composing && panes.reader ? {
+      'compose.send': () => workspaceRoot.current?.querySelector<HTMLFormElement>('form.composer')?.requestSubmit(),
+    } : {}),
+    ...(readerUsed ? { 'nav.back': closeReader } : {}),
+    ...(panes.list && !draftsOpen && state.items.length > 0 ? {
+      'nav.open': () => {
+        const m = currentRow();
+        if (m) openMessage(m);
+      },
+      ...(actions ? { 'mail.select': () => {
+        const m = currentRow();
+        if (m && !m.remoteOnly) toggleSelected(m);
+      } } : {}),
     } : {}),
     ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
@@ -1068,6 +1141,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <h2 id="workspace-reader-back" className="pane-title" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2>
             </header>
           ) : null}
+          {commands && layout !== 'one' && readerUsed ? (
+            <button type="button" data-action="close-reader" onClick={closeReader}>{t('commands.cmd.back')}</button>
+          ) : null}
           {composing && composeFrom ? (
             <Composer key={compose.turn} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(compose.draft ? { draft: compose.draft } : {})} {...(drafts ? { autosave: drafts } : {})}
@@ -1113,7 +1189,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         </section>
       ) : null}
       {actions && notice ? (
-        <ActionNoticeBar notice={notice} folders={folders} onUndo={undo} onDismiss={() => setNotice(null)}
+        <ActionNoticeBar notice={notice} folders={folders} onUndo={() => notice.phase === 'done' && undo(notice.result)} onDismiss={() => setNotice(null)}
           {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
       ) : null}
       {deleted.length > 0 || undoFailed ? (

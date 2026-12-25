@@ -7,6 +7,8 @@
 //     single-key chords stay off while the focus is in a text field, and every key goes to the palette or the shortcut
 //     dialog while one is open; any other open modal dialog (aria-modal, e.g. the reminder picker or the app lock)
 //     keeps every key too, so a shortcut never moves the focus out of its trap (P17.16).
+//   - Send in the composer (P21.10) is taken before the focused field or the rich editor sees the key, and only there. Any
+//     other key the editor handles itself (`defaultPrevented`) is the editor's.
 //   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox; entries carry the
 //     other language's label as a keyword, so either word finds them.
 //   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
@@ -107,13 +109,27 @@ export function useWorkspaceCommands({ store, config, handlers, absent, accounts
       if (chord === null) return;
       if (isSingleKey(chord) && isTypingTarget(e.target as HTMLElement | null)) return;
       const command = commandFor(bindings, chord);
-      const run = command === undefined ? undefined : latest.current[command];
+      const run = command === undefined || command === 'compose.send' ? undefined : latest.current[command];
       if (!run) return;
       e.preventDefault();
       run();
     };
+    const onSendKey = (e: KeyboardEvent) => {
+      const at = e.target instanceof HTMLElement ? e.target : null;
+      const run = latest.current['compose.send'];
+      if (!run || !at?.closest('form.composer') || modalOpen()) return;
+      const chord = chordFromEvent(e, env.keys);
+      if (chord === null || commandFor(bindings, chord) !== 'compose.send' || (isSingleKey(chord) && isTypingTarget(at))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      run();
+    };
+    document.addEventListener('keydown', onSendKey, true);
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onSendKey, true);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [enabled, overlay, bindings, env.keys]);
 
   const commands = useMemo<PaletteCommand[]>(() => {

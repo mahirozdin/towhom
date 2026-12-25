@@ -190,7 +190,7 @@ describe('command palette (UX-06)', () => {
     await r.press('k', { ctrlKey: true });
     const input = r.el.querySelector<HTMLInputElement>('.command-palette input') as HTMLInputElement;
     await r.type(input, 'message');
-    expect(r.options()).toEqual(['compose.new', 'nav.next', 'nav.previous']);
+    expect(r.options()).toEqual(['compose.new', 'nav.next', 'nav.previous', 'nav.open', 'mail.select']);
     await r.press('ArrowDown', {}, input);
     expect(input.getAttribute('aria-activedescendant')).toBe(r.el.querySelectorAll('.command-palette [role="option"]')[1]?.id);
     await r.press('Enter', {}, input);
@@ -200,7 +200,7 @@ describe('command palette (UX-06)', () => {
 });
 
 describe('shortcuts (UX-06)', () => {
-  it('J opens the next message, E archives it through the outbox, U marks it unread', async () => {
+  it('J opens the next message, E archives it through the outbox, Shift+U marks it unread', async () => {
     const r = await mount();
     await r.press('j');
     expect(r.openId()).toBe('m4');
@@ -209,7 +209,7 @@ describe('shortcuts (UX-06)', () => {
     await r.press('k');
     expect(r.openId()).toBe('m4');
     const n = r.f.enqueued.length;
-    await r.press('u');
+    await r.press('U', { shiftKey: true });
     // the shortcut's own action (the mark-read-on-open preference may then mark the open message read again)
     expect(r.f.enqueued[n]).toMatchObject({ kind: 'set_read', messageIds: ['m4'], value: false });
     await r.press('e');
@@ -218,11 +218,12 @@ describe('shortcuts (UX-06)', () => {
     await r.unmount();
   });
 
-  it('Shift+R and Shift+A navigate views, C composes, / focuses the search field', async () => {
+  it('Shift+R shows Needs review, All Inbox is in the palette, C composes, / focuses the search field', async () => {
     const r = await mount();
     await r.press('R', { shiftKey: true, code: 'KeyR' });
     expect(r.el.querySelector('.workspace')?.getAttribute('data-selection')).toBe('view:review');
-    await r.press('A', { shiftKey: true, code: 'KeyA' });
+    await r.press('k', { ctrlKey: true });
+    await r.click('.command-palette [data-command="nav.all"]');
     expect(r.el.querySelector('.workspace')?.getAttribute('data-selection')).toBe('view:all');
     await r.press('c');
     expect(r.el.querySelector('.workspace-reader .composer, .workspace-reader form')).not.toBeNull();
@@ -401,7 +402,6 @@ describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
   it('has no command, shortcut or shortcut row for Important and Needs review, and their keys are free', async () => {
     const r = await mount({ classification: false });
     expect(r.title()).toBe('All Inbox');
-    await r.press('i', { shiftKey: true });
     await r.press('r', { shiftKey: true });
     expect(r.title()).toBe('All Inbox');
     await r.press('k', { ctrlKey: true });
@@ -413,8 +413,8 @@ describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
     expect(r.el.querySelector('[data-shortcut="nav.all"]')).not.toBeNull();
     expect(r.el.querySelector('[data-shortcut="nav.important"], [data-shortcut="nav.review"]')).toBeNull();
     await r.click('[data-shortcut="nav.next"] [data-action="record"]');
-    await r.press('i', { shiftKey: true }, r.el.querySelector('[data-shortcut="nav.next"] [data-action="record"]') as Element);
-    expect(r.el.querySelector('[data-shortcut="nav.next"]')?.getAttribute('data-keys')).toBe('Shift+I');
+    await r.press('r', { shiftKey: true }, r.el.querySelector('[data-shortcut="nav.next"] [data-action="record"]') as Element);
+    expect(r.el.querySelector('[data-shortcut="nav.next"]')?.getAttribute('data-keys')).toBe('Shift+R');
     await r.unmount();
   });
 
@@ -425,7 +425,7 @@ describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
     await settle();
     expect(r.title()).toBe('All Inbox');
     expect(r.f.inboxQueries.at(-1)).toMatchObject({ view: 'all' });
-    await r.press('a', { shiftKey: true });
+    await r.click('.tree-item[data-view="all"]');
     await r.show(true);
     await settle();
     expect(r.title()).toBe('All Inbox');

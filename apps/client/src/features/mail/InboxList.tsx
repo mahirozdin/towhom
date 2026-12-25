@@ -60,6 +60,21 @@ export function InboxList({
     if (el !== null && el.scrollTop !== top) el.scrollTop = top;
     setScrollTop(top);
   }, [state.items]);
+  // P21.10: a message opened by a key may be outside the rows on screen: the list follows it.
+  const followed = useRef(selectedId);
+  useLayoutEffect(() => {
+    if (followed.current === selectedId) return;
+    followed.current = selectedId;
+    const el = box.current;
+    const at = state.items.findIndex((m) => m.messageId === selectedId);
+    if (el === null || at === -1 || el.clientHeight === 0) return;
+    const row = at * ROW_HEIGHT;
+    const top = Math.max(Math.min(el.scrollTop, row), row + ROW_HEIGHT - el.clientHeight);
+    if (top === el.scrollTop) return;
+    el.scrollTop = top;
+    held.current.top = top;
+    setScrollTop(top);
+  }, [selectedId, state.items]);
   const range = visibleRange({ count: state.items.length, rowHeight: ROW_HEIGHT, viewportHeight: height, scrollTop });
   const wantMore = shouldLoadMore(range, state.items.length, state.hasMore, state.loading || state.error);
   useEffect(() => {

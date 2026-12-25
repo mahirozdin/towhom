@@ -44,6 +44,7 @@ interface PickerTypes {
 /** The subset of the browser global scope this adapter uses; every member may be missing. */
 export interface WebScope {
   navigator?: {
+    platform?: string;
     serviceWorker?: {
       register(url: string, o: { scope: string; type: 'module' }): Promise<unknown>;
       getRegistration(): Promise<RegistrationLike | undefined>;
@@ -315,6 +316,8 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
     devicePlatform(): DevicePlatform {
       return 'web';
     },
+
+    appleBrowser: () => /^(Mac|iPhone|iPad|iPod)/.test(nav.platform ?? ''),
 
     onPushWakeUp(listener) {
       // The service worker (src/sw.ts) posts `{type: WAKE_UP_MESSAGE, payload}` for every push it received.

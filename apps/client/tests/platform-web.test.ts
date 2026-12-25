@@ -262,6 +262,16 @@ describe('web PlatformAdapter services (P6.02)', () => {
   });
 });
 
+describe('the keyboard of a browser (P21.10)', () => {
+  it.each([['MacIntel', true], ['iPhone', true], ['iPad', true], ['Win32', false], ['Linux x86_64', false], ['', false]])('%s: Cmd = %s', (name, apple) => {
+    expect(createWebAdapter({ navigator: { platform: name } }).appleBrowser?.()).toBe(apple);
+  });
+
+  it('a browser that says nothing has no Cmd', () => {
+    expect(createWebAdapter({}).appleBrowser?.()).toBe(false);
+  });
+});
+
 describe('platform registry (P6.02)', () => {
   it('defaults to the web adapter and lets a shell install its own', () => {
     resetPlatform();
