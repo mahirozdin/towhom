@@ -7,6 +7,8 @@
 //!   `404`, an agent token `403` whatever its scopes; without a recent authentication `401 step_up_required`, audited;
 //! * only an account in `auth_required`: another state is `409`;
 //! * the answer says that the credential is stored (`pending`), a repeated key replays it;
+//! * every outcome on a visible account is audited: `409` as failed, read-only `403` and step-up as denied, a replay, a
+//!   `404` and an agent token not at all (P20.19);
 //! * the secret is in no answer, log line, audit event, change or key record.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -138,7 +140,22 @@ async fn a_refused_credential_is_renewed_by_its_manager_only() {
                 AND target_ref = 'mailbox_account:{ACCT_A}' ORDER BY id"
         ))
         .await;
-    assert_eq!(outcomes, ["denied", "succeeded"]);
+    // The first 409, the reader's 403, the missing step-up, the renewal; its replay adds nothing.
+    assert_eq!(outcomes, ["failed", "denied", "denied", "succeeded"]);
+    // A 404 or an agent token leaves no row anywhere: it would confirm to somebody that the account exists.
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'mailbox.credential'")
+            .await,
+        4
+    );
+    assert_eq!(
+        f.texts(&format!(
+            "SELECT actor_type || ' ' || actor_id::text FROM audit_events
+              WHERE action = 'mailbox.credential' AND organization_id = '{ORG_A}' ORDER BY id"
+        ))
+        .await,
+        [U_OWNER_A, U_READER_A, U_OWNER_A, U_OWNER_A].map(|u| format!("user {u}"))
+    );
 
     let hits = f.canary_hits(&[SECRET, "renewed-canary", "4711"]).await;
     assert!(hits.is_empty(), "plaintext found: {hits:?}");

@@ -33,11 +33,12 @@
 //! same account. The gate is that of the disconnect. Only an `auth_required` account that does not sign in with OAuth
 //! qualifies (`409`), with a method its preset offers (`400`). The vault row is replaced first; only then do the state
 //! (`auth_required` → `pending`, announced by [`set_connection_state`]), the idempotency record (without the secret) and the
-//! audit event commit together, so a failing vault changes nothing.
+//! audit event commit together, so a failing vault changes nothing. Every other outcome behind the gate, also a failure
+//! after the vault write, is audited as `failed` in a transaction of its own; a replay and a `404` are not (P20.19).
 //!
 //! `DELETE /v1/accounts/{id}` ([`Service::disconnect_account`]) is high-risk: a live `manage` grant (a read-only
-//! grantee `403`, anyone else `404`), then a **recent authentication** (step-up, `401 step_up_required`; the refusal
-//! is audited), then the blueprint §9.2 cascade:
+//! grantee `403`, anyone else `404`), then a **recent authentication** (step-up, `401 step_up_required`), then the
+//! blueprint §9.2 cascade. The `403` and the `401` are audited as `denied`, the `404` is not:
 //!
 //! 1. the vault credential is deleted at once (vault role);
 //! 2. in one tenant transaction: agent grants lose the account (revoked when it was their only account), webhook
@@ -577,6 +578,14 @@ async fn insert_dedupe(
     Ok(())
 }
 
+/// What a renewal behind the gate did.
+enum Renewal {
+    /// The new credential is in the vault; the state change waits for the commit.
+    Stored,
+    /// The key was applied before: nothing was written.
+    Replayed,
+}
+
 /// Audits `recorded` (action, outcome) of `user` on `account`.
 async fn record(
     conn: &mut sqlx::PgConnection,
@@ -861,6 +870,63 @@ impl Service {
         let mut auth = self
             .begin_high_risk(caller, account, ACTION, request_id)
             .await?;
+        let organization = auth.context.organization;
+        let error = match self
+            .replace_credential(
+                &mut auth, caller, key, account, method, secret, ACTION, request_id,
+            )
+            .await
+        {
+            Ok(Renewal::Replayed) => return Ok(()),
+            Ok(Renewal::Stored) => match auth.tx.commit().await {
+                Ok(()) => return Ok(()),
+                Err(e) => e.into(),
+            },
+            Err(e) => {
+                // Free the account's row before the event is written; a dead connection rolls back by itself.
+                let _ = auth.tx.rollback().await;
+                e
+            }
+        };
+        // An account that disappeared meanwhile is a `404` like any other: no row.
+        if error != ServiceError::NotFound {
+            let failed = (ACTION, AuditOutcome::Failed);
+            // The caller learns why the renewal failed, not that its event could not be written.
+            let _ = self
+                .record_alone(organization, caller.user, failed, account, request_id)
+                .await;
+        }
+        Err(error)
+    }
+
+    /// [`record`] in a transaction of its own.
+    async fn record_alone(
+        &self,
+        organization: OrganizationId,
+        user: UserId,
+        recorded: (&'static str, AuditOutcome),
+        account: MailboxAccountId,
+        request_id: Option<&str>,
+    ) -> Result<(), ServiceError> {
+        let mut tx = tenancy::scoped(&self.pool, organization, Some(user)).await?;
+        record(&mut tx, organization, user, recorded, account, request_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The renewal behind the gate, in `auth`'s transaction, which the caller commits or rolls back.
+    #[allow(clippy::too_many_arguments)]
+    async fn replace_credential(
+        &self,
+        auth: &mut Authorized,
+        caller: &Caller,
+        key: &str,
+        account: MailboxAccountId,
+        method: CredentialMethod,
+        secret: &SecretBytes,
+        action: &'static str,
+        request_id: Option<&str>,
+    ) -> Result<Renewal, ServiceError> {
         check_secret(secret)?;
         let config = self.accounts_config()?;
         let organization = auth.context.organization;
@@ -882,8 +948,8 @@ impl Service {
         .fetch_optional(&mut *auth.tx)
         .await?
         .ok_or(ServiceError::NotFound)?;
-        if replayed(&mut auth, &dedupe, &digest).await?.is_some() {
-            return Ok(());
+        if replayed(auth, &dedupe, &digest).await?.is_some() {
+            return Ok(Renewal::Replayed);
         }
         let preset = PresetId::from_key(&preset).ok_or(ServiceError::Internal("unknown_preset"))?;
         if preset.preset().oauth.is_some() {
@@ -899,26 +965,11 @@ impl Service {
         check_method(preset, protocol, method)?;
         let vault_method = method.vault().ok_or(ServiceError::BadRequest(METHOD))?;
 
-        if config
+        config
             .vault
             .store(organization, account, vault_method, secret)
             .await
-            .is_err()
-        {
-            auth.tx.rollback().await?;
-            let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
-            record(
-                &mut tx,
-                organization,
-                caller.user,
-                (ACTION, AuditOutcome::Failed),
-                account,
-                request_id,
-            )
-            .await?;
-            tx.commit().await?;
-            return Err(ServiceError::Internal("vault"));
-        }
+            .map_err(|_| ServiceError::Internal("vault"))?;
         set_connection_state(
             &mut auth.tx,
             organization,
@@ -939,17 +990,17 @@ impl Service {
             &mut auth.tx,
             organization,
             caller.user,
-            (ACTION, AuditOutcome::Succeeded),
+            (action, AuditOutcome::Succeeded),
             account,
             request_id,
         )
         .await?;
-        auth.tx.commit().await?;
-        Ok(())
+        Ok(Renewal::Stored)
     }
 
-    /// The gate of a high-risk change of `account`: a live `manage` grant (a read-only grantee `403`, anyone else `404`),
-    /// then a recent authentication (`401 step_up_required`, audited as a denied `action`), then the quota.
+    /// The gate of a high-risk change of `account`: a live grant (else `404`, never recorded: a row would confirm that the
+    /// account exists), the quota, a `manage` grant (a read-only grantee `403`), then a recent authentication
+    /// (`401 step_up_required`). Both refusals are audited as a denied `action`; the quota runs first, so it bounds the rows.
     async fn begin_high_risk(
         &self,
         caller: &Caller,
@@ -959,35 +1010,31 @@ impl Service {
     ) -> Result<Authorized, ServiceError> {
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
         let membership = auth.context.membership;
-        if !has_grant(&mut auth.tx, account, membership, MODIFY_SCOPES).await? {
-            return Err(
-                if has_grant(&mut auth.tx, account, membership, READ_SCOPES).await? {
-                    ServiceError::ScopeRequired
-                } else {
-                    ServiceError::NotFound
-                },
-            );
-        }
+        require_read(&mut auth, account).await?;
         let config = self.accounts_config()?;
+        self.charge(&auth, Some(account))?;
         let fresh = caller
             .authenticated_at_s
             .is_some_and(|at| now_ms() / 1000 - at <= config.step_up_max_age_s);
-        if !fresh {
-            let organization = auth.context.organization;
-            record(
-                &mut auth.tx,
-                organization,
-                caller.user,
-                (action, AuditOutcome::Denied),
-                account,
-                request_id,
-            )
-            .await?;
-            auth.tx.commit().await?;
-            return Err(ServiceError::StepUpRequired);
-        }
-        self.charge(&auth, Some(account))?;
-        Ok(auth)
+        let refusal = if !has_grant(&mut auth.tx, account, membership, MODIFY_SCOPES).await? {
+            ServiceError::ScopeRequired
+        } else if !fresh {
+            ServiceError::StepUpRequired
+        } else {
+            return Ok(auth);
+        };
+        let organization = auth.context.organization;
+        record(
+            &mut auth.tx,
+            organization,
+            caller.user,
+            (action, AuditOutcome::Denied),
+            account,
+            request_id,
+        )
+        .await?;
+        auth.tx.commit().await?;
+        Err(refusal)
     }
 
     /// `DELETE /v1/accounts/{account_id}`: step-up, then the §9.2 disconnect cascade.

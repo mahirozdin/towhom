@@ -58,7 +58,13 @@
     the credential was stored, not that the provider accepted it; the next state change says that.
   - The `Idempotency-Key` record excludes the secret, as in connect: a repeat with the same key replays the first
     answer, so a corrected password needs a new key.
-  - Every outcome is audited (`succeeded`, `failed`, `denied`) with the account ID only.
+  - Every outcome is audited (`succeeded`, `failed`, `denied`) with the account ID only, once the caller is known to
+    see the account (P20.19): `403` and `401 step_up_required` are `denied` (for disconnect too); a wrong state, method
+    or secret, an OAuth account, a key used for another request and any error up to the commit are `failed`. A failure
+    after the vault write is recorded in a transaction of its own, and the caller gets the original error.
+  - Not recorded: a replay, which does nothing; a `404`, because a row would confirm that the account exists; an agent
+    token, which is refused before the account is looked at; a malformed request; and `429`. The quota is charged before
+    any row is written, so a configured user or organization limit also bounds the rows.
 - **[DECISION] The account survives.** Account ID, folders, messages, corrections, grants and scheduled sends stay. A
   refused password does not take the path of a deleted credential, which cancels scheduled sends (`revoke` in
   `backend/bin/worker/src/account.rs`). The provider mailbox is not touched (I-07).
@@ -90,7 +96,7 @@
 
 ## Enforcement
 
-All tests below are added by **P20.13**, each seen red first.
+All tests below are added by **P20.13** (audit rows: **P20.19**), each seen red first.
 
 - Worker (`backend/bin/worker/tests/`): a refused sign-in writes `auth_required`, one `account.updated` change and no
   further claim; the same with an action and two due sends waiting costs one login and no attempt; network, throttling and
@@ -98,7 +104,8 @@ All tests below are added by **P20.13**, each seen red first.
 - API process: an account in `auth_required` and three envelope requests give no connection attempt.
 - Service and API (`backend/crates/service/tests/accounts.rs`, `backend/crates/server-api/tests/`): the same account ID,
   corrections and scheduled sends after renewal; another tenant `404`, read-only `403`, no step-up `401`, wrong state
-  `409`; the secret appears in no answer, log or audit row.
+  `409`; the secret appears in no answer, log or audit row. P20.19: one audit row for each refusal and failure, none for a
+  replay, a `404` or an agent; a database failure after the vault write; the quota bounds the rows.
 - Contract: `contracts/openapi.yaml` first, then `npm run contracts:check` (I-16).
 - Client: a component test through the real `App` shows the refusal and resumes the same account.
 - Wrong passwords are tried only against a local mail server or a fake, never against a real provider account.

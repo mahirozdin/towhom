@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-25 — P20.18, P20.17, P20.15
+> Last updated: 2026-12-25 — P20.19, P20.18, P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -76,7 +76,7 @@ Tests: `backend/crates/egress/tests/guard.rs`.
 - A refused password is presented once: the account becomes `auth_required` and neither the worker nor the API process
   signs in again until it is renewed, so ToWhom causes no provider lockout ([ADR-0033](../adr/0033-mailbox-credential-renewal.md),
   P20.13). `PUT /v1/accounts/{id}/credential` replaces it: `manage` grant, recent sign-in, never an agent, every outcome
-  audited with the account ID only; the secret goes one way and no answer, log, change or key record holds it. Whoever
+  on an account the caller can see audited with the account ID only (a `404` leaves no row, P20.19); the secret goes one way and no answer, log, change or key record holds it. Whoever
   holds a live session cannot swap a mailbox credential without that recent sign-in.
 - Backups copy vault rows as ciphertext (never opened) inside an encrypted backup file; a restore deletes every
   credential and BYOK key a newer replay set no longer lists, so a deleted secret never comes back (P16.02,

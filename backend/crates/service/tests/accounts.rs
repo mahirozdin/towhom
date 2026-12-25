@@ -22,7 +22,9 @@
 //!   none) and leaves other accounts untouched; a repeat is 404;
 //! * until the vault holds the credential of a new account no worker can claim it (P20.13);
 //! * a refused password is replaced in the same account (P20.13, ADR-0033): mail, corrections, grants and scheduled sends
-//!   stay, the state moves to `pending` and is announced; a failing vault changes nothing; a repeated key stores nothing.
+//!   stay, the state moves to `pending` and is announced; a failing vault changes nothing; a repeated key stores nothing;
+//! * every refused or failed renewal of a visible account is audited once, a replay and a `404` never; a read-only grantee's
+//!   `403` is audited as denied; the quota bounds the rows (P20.19).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -33,7 +35,7 @@ use service::accounts::{
 };
 use service::actions::{ActionKind, ActionRequest};
 use service::harness::*;
-use service::{Caller, Service, ServiceConfig, ServiceError};
+use service::{Caller, Limit, QuotaConfig, Service, ServiceConfig, ServiceError};
 use storage::harness;
 use storage::vault::{AuthMethod, FileKek, SecretBytes, VaultError, VaultWriter};
 
@@ -752,6 +754,13 @@ async fn disconnect_access_and_step_up(f: &ApiFixture) {
             .await,
         Err(ServiceError::NotFound)
     );
+    // Only the refusal of somebody who may see the account is recorded (P20.19).
+    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'mailbox.disconnect'")
+            .await,
+        1
+    );
     // A stale authentication (or none known) needs a step-up; the refusal is audited and nothing changes.
     let mut stale = fresh(U_OWNER_A, Some(ORG_A));
     stale.authenticated_at_s = Some(now_s() - 301);
@@ -765,7 +774,7 @@ async fn disconnect_access_and_step_up(f: &ApiFixture) {
             Err(ServiceError::StepUpRequired)
         );
     }
-    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 2);
+    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 3);
     assert_eq!(
         f.count(&format!(
             "SELECT count(*) FROM mailbox_accounts WHERE id = '{ACCT_A}'"
@@ -1262,6 +1271,7 @@ async fn a_refused_password_is_replaced_in_the_same_account() {
             .await,
         Err(ServiceError::Conflict)
     );
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 2);
     for state in ["pending", "connected", "degraded"] {
         f.exec(&format!(
             "UPDATE mailbox_accounts SET connection_state = '{state}' WHERE id = '{ACCT_A}'"
@@ -1276,6 +1286,7 @@ async fn a_refused_password_is_replaced_in_the_same_account() {
         );
     }
     assert_eq!(stored.lock().unwrap().len(), 1);
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 5);
 
     // Refused again: a new key stores the corrected password. Two at once store one.
     f.exec(&format!(
@@ -1330,6 +1341,95 @@ async fn a_renewal_follows_the_preset() {
         .unwrap_err();
     assert_eq!(e, ServiceError::SignsInWithOAuth);
     assert!(e.message().contains("/oauth/authorize"));
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 5);
     assert_eq!(state_of(&f, ACCT_A).await, "auth_required");
     assert_eq!(secrets(&f, ACCT_A).await, 0);
+}
+
+/// P20.19: the vault holds the new password, then the database refuses the state change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_after_the_vault_write_is_audited_and_can_be_retried() {
+    let f = ApiFixture::start().await.expect("fixture");
+    refused_account(&f).await;
+    let owner = fresh(U_OWNER_A, Some(ORG_A));
+    let secret = SecretBytes::copy_from_str(SECRET);
+    let renew = || {
+        f.service.renew_credential(
+            &owner,
+            "late-1",
+            id(ACCT_A),
+            CredentialMethod::AppPassword,
+            &secret,
+            Some("req-late"),
+        )
+    };
+    f.exec(
+        "CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
+         CREATE TRIGGER test_refuse BEFORE INSERT ON change_log FOR EACH ROW EXECUTE FUNCTION test_refuse();",
+    )
+    .await;
+    assert!(matches!(renew().await, Err(ServiceError::Internal(_))));
+    assert_eq!(secrets(&f, ACCT_A).await, 1, "the vault write came first");
+    assert_eq!(state_of(&f, ACCT_A).await, "auth_required");
+    let rows = || {
+        f.texts(
+            "SELECT outcome || ' ' || request_id FROM audit_events
+              WHERE action = 'mailbox.credential' ORDER BY id",
+        )
+    };
+    assert_eq!(rows().await, ["failed req-late"]);
+
+    f.exec("DROP TRIGGER test_refuse ON change_log").await;
+    renew().await.expect("the same key succeeds");
+    assert_eq!(state_of(&f, ACCT_A).await, "pending");
+    assert_eq!(rows().await, ["failed req-late", "succeeded req-late"]);
+    let hits = f.canary_hits(&[SECRET]).await;
+    assert!(hits.is_empty(), "plaintext found: {hits:?}");
+}
+
+/// P20.19: a caller who is refused over and over cannot fill the audit trail.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_quota_bounds_the_audited_refusals() {
+    let f = ApiFixture::start_with(ServiceConfig {
+        quota: QuotaConfig {
+            user: Some(Limit {
+                requests: 3,
+                window_ms: 600_000,
+            }),
+            ..QuotaConfig::default()
+        },
+    })
+    .await
+    .expect("fixture");
+    let secret = SecretBytes::copy_from_str(SECRET);
+    let mut stale = fresh(U_OWNER_A, Some(ORG_A));
+    stale.authenticated_at_s = Some(now_s() - 301);
+    for (who, want) in [
+        (fresh(U_READER_A, Some(ORG_A)), ServiceError::ScopeRequired),
+        (stale, ServiceError::StepUpRequired),
+    ] {
+        for n in 0..6 {
+            let got = f
+                .service
+                .renew_credential(
+                    &who,
+                    "q-1",
+                    id(ACCT_A),
+                    CredentialMethod::AppPassword,
+                    &secret,
+                    None,
+                )
+                .await;
+            if n < 3 {
+                assert_eq!(got, Err(want.clone()), "{n}");
+            } else {
+                assert!(
+                    matches!(got, Err(ServiceError::RateLimited { .. })),
+                    "{n} {got:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(audits(&f, "mailbox.credential", "denied", ACCT_A).await, 6);
 }
