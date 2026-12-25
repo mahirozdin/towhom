@@ -369,6 +369,13 @@ ALTER TABLE body_cache ADD COLUMN parts BLOB;`,
 ALTER TABLE sync_cursors ADD COLUMN notify_since TEXT;
 UPDATE sync_cursors SET notify_since = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE phase = 'live' OR snapshot_gen > 1;`,
   },
+  {
+    version: 17,
+    name: 'header fields in the body cache (P21.12)',
+    // ADR-0034: the bounded header fields of the message, sealed on their own, with the lifetime of the body; `bytes`
+    // counts them. NULL = the server sent none, or a row from before this version.
+    sql: 'ALTER TABLE body_cache ADD COLUMN headers BLOB;',
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

@@ -405,9 +405,13 @@ opened message's thread in the same account (never across accounts), oldest firs
 collapsed (sender, time, snippet) until clicked. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
 address always shows next to the display name; a display name showing another address gets a notice, and Reply-To
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
-server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
-bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps the body only, P21.08). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
+server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Details** (P21.12)
+lists From, To, Cc, Bcc, Reply-To, the date and the topmost `Authentication-Results` (the lower ones came with the message and
+may be made up), then every header field, all as text and bounded; a cut list says so. **Show source**, below them, asks the
+backend for the raw message on the click only and shows at most 1 MiB [PROPOSED] of it escaped in the sandboxed frame; it is
+never kept. The header fields come with the body and are kept with it
+([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. A
+server that sends none is reported as "not available". Locked by `apps/client/tests/app-message-details.test.tsx`. The message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
@@ -523,7 +527,9 @@ is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactl
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
 folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
 account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
-alone. No mailto unsubscribe (it would send mail, I-08). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+alone. No mailto unsubscribe (it would send mail, I-08). Since P21.12 the header fields it needs reach the shipped app, also on
+a cached open; when the server refuses (`409`), the reader says that this sender offers no verified one-click unsubscribe
+(`apps/client/tests/app-unsubscribe.test.tsx`). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
 from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
 referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
 unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
@@ -539,7 +545,7 @@ with `nosniff`, sandbox CSP, `Cross-Origin-Resource-Policy: same-origin`; unknow
 no redirect, is limited to 30 per user and 30 per account per hour (engineering defaults) and audited as
 `mail.unsubscribe` (succeeded/denied/failed). The "trusted `Authentication-Results`" is the topmost one, and only when
 its authserv-id is in the deployment's `trusted_authserv_ids` list; with an empty list nothing qualifies (fail closed),
-and a message that does not qualify is 409 `conflict` (the client shows "not available"). `towhom-api --real-providers` wires
+and a message that does not qualify is 409 `conflict`. `towhom-api --real-providers` wires
 the account adapters and takes the list from `TOWHOM_TRUSTED_AUTHSERV_IDS`; without them the endpoints answer 503.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).

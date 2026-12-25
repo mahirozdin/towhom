@@ -3348,8 +3348,9 @@ async fn get_stream_grant(
         let message: MessageId = path_id(&message)?;
         let target = match (q.target.as_deref(), q.part_id) {
             (Some("body"), None) => GrantTarget::Body,
+            (Some("raw"), None) => GrantTarget::Raw,
             (Some("attachment"), Some(part)) => GrantTarget::Attachment(part),
-            (Some("body"), Some(_)) => {
+            (Some("body" | "raw"), Some(_)) => {
                 return Err(ServiceError::BadRequest(
                     "part_id is only for target=attachment",
                 ));
@@ -3359,7 +3360,7 @@ async fn get_stream_grant(
             }
             _ => {
                 return Err(ServiceError::BadRequest(
-                    "target must be body or attachment",
+                    "target must be body, attachment or raw",
                 ));
             }
         };
@@ -3427,9 +3428,56 @@ async fn message_body(
                     filename: p.filename,
                 })
                 .collect(),
+            headers: Some(
+                b.headers
+                    .into_iter()
+                    .map(|h| wire::MessageHeaderField {
+                        name: h.name,
+                        value: h.value,
+                    })
+                    .collect(),
+            ),
+            headers_truncated: Some(b.headers_truncated),
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// The answer of a byte stream: the bytes under exactly the headers the service named.
+fn download_response(
+    download: service::streams::AttachmentDownload,
+) -> Result<Response, ServiceError> {
+    let mut res = download.bytes.into_response();
+    for (name, value) in download.headers {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| ServiceError::Internal("response_header"))?;
+        let value =
+            HeaderValue::from_str(&value).map_err(|_| ServiceError::Internal("response_header"))?;
+        res.headers_mut().insert(name, value);
+    }
+    Ok(res)
+}
+
+/// `GET …/source?grant=` (`getMessageSource`, P21.12).
+async fn message_source(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+    query: Result<Query<StreamQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let grant = stream_grant_param(query)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let source = state
+            .service
+            .stream_source(&c, account, message, &grant)
+            .await?;
+        download_response(source)
+    };
+    run.await.map_err(|e| fail(&rid, e))
 }
 
 /// `GET …/attachments/{part_id}?grant=` (`getAttachment`).
@@ -3449,15 +3497,7 @@ async fn get_attachment(
             .service
             .stream_attachment(&c, account, message, &part, &grant)
             .await?;
-        let mut res = download.bytes.into_response();
-        for (name, value) in download.headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| ServiceError::Internal("response_header"))?;
-            let value = HeaderValue::from_str(&value)
-                .map_err(|_| ServiceError::Internal("response_header"))?;
-            res.headers_mut().insert(name, value);
-        }
-        Ok::<_, ServiceError>(res)
+        download_response(download)
     };
     run.await.map_err(|e| fail(&rid, e))
 }
@@ -4970,6 +5010,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/body",
             get(message_body),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/source",
+            get(message_source),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",

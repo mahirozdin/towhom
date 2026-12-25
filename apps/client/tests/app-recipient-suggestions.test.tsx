@@ -85,9 +85,9 @@ describe('recipient suggestions (P21.12b)', () => {
     expect((await c.key('Tab')).defaultPrevented).toBe(true);
     await c.settle();
     expect(c.field('to').value).toBe('ayse@example.com, isik@acme.com.tr, ');
-    // saving the draft is the only thing that leaves the client
-    expect(c.seen.slice(before).filter((s) => !/^\/v1\/(drafts|accounts\/[^/]+\/(sender-addresses|changes))/.test(s.path))).toEqual([]);
-    expect(JSON.stringify(c.seen.slice(before).map((s) => s.path))).not.toMatch(/ay|isi/);
+    // only the draft that is saved carries an address out
+    const others = c.seen.slice(before).filter((r) => !r.path.startsWith('/v1/drafts'));
+    expect(others.filter((r) => /ayse@|isik@|contact|recipient/.test(`${r.path} ${JSON.stringify(r.body)}`))).toEqual([]);
   }, TIMEOUT);
 
   it.each(['AYŞE', 'ayşe', 'Ayse y', 'ayse@ex', 'AYŞE YIL'])('%s finds Ayşe', async (typed) => {

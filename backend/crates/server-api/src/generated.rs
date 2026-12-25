@@ -3080,6 +3080,21 @@ pub struct MessageBodyContent {
     pub remote_images: i64,
     /// `inline`
     pub inline: Vec<InlinePart>,
+    /// The top-level header fields in message order, unfolded, values as sent (untrusted text, encoded words not decoded); at most 200, each value at most 8 KiB, 64 KiB in all. Absent from a server before P21.12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<MessageHeaderField>>,
+    /// Header fields were left out or a value was cut to stay within the bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_truncated: Option<bool>,
+}
+
+/// One header field of a message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageHeaderField {
+    /// `name`
+    pub name: String,
+    /// `value`
+    pub value: String,
 }
 
 /// A context representation (blueprint §11.3).
@@ -5476,6 +5491,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "getMessageSource",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/source",
+        scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
         id: "listAttachments",
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/attachments",
@@ -7124,6 +7146,42 @@ pub fn get_message_body_request(
 /// Decodes the response of [`get_message_body_request`].
 pub fn get_message_body_decode(response: &Response<'_>) -> Result<MessageBodyContent, ClientError> {
     decode(response)
+}
+
+/// Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:body`.
+pub fn get_message_source_request(
+    account_id: &str,
+    message_id: &str,
+    grant: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![("grant", grant.to_string())];
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/source{}",
+            encode_component(account_id),
+            encode_component(message_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_message_source_request`].
+pub fn get_message_source_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    decode_binary(response)
 }
 
 /// List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`.

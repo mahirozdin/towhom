@@ -12,7 +12,7 @@
 //     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
 //   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
 import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot } from '../generated/api';
-import { MAX_CACHED_HTML_BYTES, type BodyInput, type CachedBody, type InlinePart } from './bodyCache';
+import { MAX_CACHED_HTML_BYTES, type BodyInput, type CachedBody, type HeaderList, type InlinePart } from './bodyCache';
 import { seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
 import { createKeys, type KeyStore } from './keyStore';
 import { DATA_TABLES, migrate } from './migrations';
@@ -484,12 +484,15 @@ export class LocalStore {
       const blob = await seal(this.keys, `body_cache:${messageId}`, text);
       const htmlBlob = html === undefined ? null : await seal(this.keys, `body_cache.html:${messageId}`, html);
       const partsBlob = html === undefined || !body.parts?.length ? null : await sealJson(this.keys, `body_cache.parts:${messageId}`, body.parts);
+      const headers = body.headers === undefined ? null : JSON.stringify(body.headers);
+      const headersBlob = headers === null ? null : await seal(this.keys, `body_cache.headers:${messageId}`, headers);
+      const bytes = te.encode(text).length + (html === undefined ? 0 : htmlBytes) + (headers === null ? 0 : te.encode(headers).length);
       const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), text);
       transaction(this.db, () => {
-        run(this.db, `INSERT INTO body_cache (message, body, kind, html, parts, bytes, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        run(this.db, `INSERT INTO body_cache (message, body, kind, html, parts, headers, bytes, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (message) DO UPDATE SET body = excluded.body, kind = excluded.kind, html = excluded.html, parts = excluded.parts,
-            bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
-        [id, blob, kind, htmlBlob, partsBlob, te.encode(text).length + (html === undefined ? 0 : htmlBytes), fetchedAt]);
+            headers = excluded.headers, bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
+        [id, blob, kind, htmlBlob, partsBlob, headersBlob, bytes, fetchedAt]);
         this.writeFts(id, fts);
       });
       return true;
@@ -501,13 +504,15 @@ export class LocalStore {
       const id = this.rowId(messageId);
       const text = id === null ? null : await this.readBody(id, messageId);
       if (id === null || text === null) return null;
-      const [kind, htmlBlob, partsBlob] = this.db.selectArrays('SELECT kind, html, parts FROM body_cache WHERE message = ?', [id])[0] ?? [];
+      const [kind, htmlBlob, partsBlob, headersBlob] = this.db.selectArrays('SELECT kind, html, parts, headers FROM body_cache WHERE message = ?', [id])[0] ?? [];
       const html = asBytes(htmlBlob);
       const parts = asBytes(partsBlob);
+      const headers = asBytes(headersBlob);
       return {
         kind: kind === 'html' || kind === 'text' ? kind : null, text,
         ...(html ? { html: await unseal(this.keys, `body_cache.html:${messageId}`, html) } : {}),
         ...(parts ? { parts: await unsealJson<InlinePart[]>(this.keys, `body_cache.parts:${messageId}`, parts) } : {}),
+        ...(headers ? { headers: await unsealJson<HeaderList>(this.keys, `body_cache.headers:${messageId}`, headers) } : {}),
       };
     });
   }

@@ -102,7 +102,7 @@ describe('local store migrations (P6.01)', () => {
     await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
     await before.putBody('m1', { kind: 'text', text: 'Fatura ₺120' }, '2026-12-01T11:00:00Z');
     // back to the schema of v14
-    for (const c of ['kind', 'html', 'parts']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
+    for (const c of ['kind', 'html', 'parts', 'headers']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
     db.exec('ALTER TABLE sync_cursors DROP COLUMN notify_since');
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
@@ -128,6 +128,21 @@ describe('local store migrations (P6.01)', () => {
     const since = Object.fromEntries(db.selectArrays('SELECT account_id, notify_since FROM sync_cursors'));
     expect(since['first']).toBeNull();
     for (const id of ['live', 'again']) expect(Math.abs(Date.parse(String(since[id])) - Date.now())).toBeLessThan(60_000);
+  });
+
+  it('v17: a body kept before header fields were opens without them (P21.12)', async () => {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+    const before = await LocalStore.open({ db, profile, keyStore });
+    await before.upsertAccount(account('a1'));
+    await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
+    await before.putBody('m1', { kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' }, '2026-12-01T11:00:00Z');
+    db.exec('ALTER TABLE body_cache DROP COLUMN headers');
+    db.exec('PRAGMA user_version = 16');
+    const store = await LocalStore.open({ db, profile, keyStore });
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    expect(await store.getBody('m1')).toEqual({ kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' });
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

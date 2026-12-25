@@ -171,6 +171,8 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
 /// of `ACCT_A` for the cancel case (P8.16).
 struct Grants {
     body: String,
+    /// P21.12: the message source.
+    raw: String,
     part: String,
     send_op: String,
     /// P10.04: the owner's box for the get/patch/preview calls, and another one for deleteSmartBox.
@@ -523,6 +525,9 @@ fn request_for(
         }
         "getMessageBody" => {
             wire::get_message_body_request(account, MSG_A[0], &grants.body, None, org)
+        }
+        "getMessageSource" => {
+            wire::get_message_source_request(account, MSG_A[0], &grants.raw, None, org)
         }
         "getAttachment" => {
             wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
@@ -1018,6 +1023,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
     // The owner's stream grants for the stream endpoints.
     let mut grants = Grants {
         body: String::new(),
+        raw: String::new(),
         part: String::new(),
         send_op: String::new(),
         smart_box: String::new(),
@@ -1275,7 +1281,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .decode_as(wire::send_draft_decode)
         .expect("send")
         .operation_id;
-    for (target, part) in [("body", None), ("attachment", Some("2"))] {
+    for (target, part) in [("body", None), ("raw", None), ("attachment", Some("2"))] {
         let r = send(
             &app,
             wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, part, None, Some(ORG_A)),
@@ -1286,6 +1292,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         let g = r.decode_as(wire::get_stream_grant_decode).expect("grant");
         if part.is_some() {
             grants.part = g.grant;
+        } else if target == "raw" {
+            grants.raw = g.grant;
         } else {
             grants.body = g.grant;
         }
@@ -1972,6 +1980,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "createAction"
                 | "getStreamGrant"
                 | "getMessageBody"
+                | "getMessageSource"
                 | "getAttachment"
                 | "listAttachments"
                 | "getMessageEnvelopes"

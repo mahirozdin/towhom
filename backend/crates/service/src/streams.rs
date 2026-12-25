@@ -8,7 +8,7 @@
 //! * [`Service::issue_stream_grant`]: the message must be a live message of the account; the grant
 //!   ([`StreamKeyring::issue`]) binds organization, account, caller, message and target (body or one attachment
 //!   section number). Nothing is fetched or stored.
-//! * [`Service::stream_body`] / [`Service::stream_attachment`]: the same checks again, then the grant is verified
+//! * [`Service::stream_body`] / [`Service::stream_attachment`] / [`Service::stream_source`] (P21.12): the same checks again, then the grant is verified
 //!   against the scope this request derives (its own organization, account, message, target and the authenticated
 //!   caller), so a grant of another user, tenant, message or part — or an expired, altered or retired-key one —
 //!   answers `not_found` exactly like an unknown message. The stored size is checked ([`admit_size`]) before
@@ -37,7 +37,7 @@ use tenancy::authz::{Authorized, Permission};
 /// Stream size and archive limits (re-exported for the façades and their tests).
 pub use provider_sync::stream::StreamLimits;
 
-use crate::remote::{HeaderField, header_fields, remote_image_urls};
+use crate::remote::{HeaderField, header_fields, remote_image_urls, shown_header_fields};
 use crate::{Caller, Service, ServiceError, now_ms, require_read};
 
 /// A boxed, sendable future (the stream port is object-safe).
@@ -222,6 +222,8 @@ pub enum GrantTarget {
     Body,
     /// One attachment part (section number).
     Attachment(String),
+    /// The raw message (its source).
+    Raw,
 }
 
 /// An issued grant.
@@ -272,6 +274,10 @@ pub struct BodyContent {
     pub remote_images: usize,
     /// Inline parts.
     pub inline: Vec<InlinePart>,
+    /// The top-level header fields in order, bounded ([`crate::remote::shown_header_fields`], P21.12).
+    pub headers: Vec<HeaderField>,
+    /// Header fields were left out or cut.
+    pub headers_truncated: bool,
 }
 
 impl fmt::Debug for BodyContent {
@@ -422,6 +428,7 @@ impl Service {
             GrantTarget::Attachment(part) => StreamTarget::attachment(part).ok_or(
                 ServiceError::BadRequest("part_id must be a section number such as 2 or 2.1"),
             )?,
+            GrantTarget::Raw => StreamTarget::Raw,
         };
         let (auth, _, _) = self.stream_message(caller, account, message).await?;
         self.charge(&auth, Some(account))?;
@@ -434,6 +441,7 @@ impl Service {
             StreamTarget::Attachment(part) => {
                 format!("{base}/attachments/{part}?grant={}", issued.token)
             }
+            StreamTarget::Raw => format!("{base}/source?grant={}", issued.token),
         };
         Ok(IssuedGrant {
             grant: issued.token,
@@ -487,7 +495,10 @@ impl Service {
             .open_body(&reference, &config.limits)
             .await
             .map_err(stream_error)?;
+        let (headers, headers_truncated) = shown_header_fields(&body.header_block);
         Ok(BodyContent {
+            headers,
+            headers_truncated,
             html: body.kind == BodyKind::Html,
             content: body.content,
             simplified: body.simplified,
@@ -532,6 +543,34 @@ impl Service {
         Ok(AttachmentDownload {
             headers: stream.response_headers(),
             bytes: stream.chunks().flatten().copied().collect(),
+        })
+    }
+
+    /// `GET /v1/accounts/{account}/messages/{message}/source?grant=…` (P21.12): the raw message, fetched transiently,
+    /// with its download-only response headers.
+    pub async fn stream_source(
+        &self,
+        caller: &Caller,
+        account: MailboxAccountId,
+        message: MessageId,
+        grant: &str,
+    ) -> Result<AttachmentDownload, ServiceError> {
+        let config = self.streams_config()?;
+        let reference = self
+            .open_stream(&config, caller, account, message, StreamTarget::Raw, grant)
+            .await?;
+        let bytes = config
+            .source
+            .open_raw(&reference, &config.limits)
+            .await
+            .map_err(stream_error)?;
+        Ok(AttachmentDownload {
+            headers: stream::download_headers(
+                "application/octet-stream",
+                bytes.len(),
+                Some("message.eml"),
+            ),
+            bytes,
         })
     }
 

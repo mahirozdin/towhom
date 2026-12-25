@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-25 — P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-25 — P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -161,7 +161,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   bytes; `previewDocument` = `readerDocument` under `READER_CSP` in an iframe with `READER_SANDBOX`; `downloadSaver`
   saves an `application/octet-stream` Blob under `saveName`). Pure rules: `src/store/attachments.ts`
   (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).
-  Store: `LocalStore.listAttachments` / `listContacts` / `contactHistory` over the v6 tables (data-model). Bytes are
+  Store: `LocalStore.listAttachments` / `listContacts` / `contactHistory` over the v6 tables (data-model); `recipientBook`
+  (P21.12) lists the same people for the composer's suggestions, who are matched there by the start of a word. Bytes are
   never cached by these views; no "open" action exists (mime-reader rule: never auto-open executables).
   `MailWorkspace` passes `attachmentFiles` and `remoteContent` to the reader; `mailArea.tsx` builds both over the
   session's client and `surface.saveFile` (P21.04). `saveFile` on the web falls back to a download link when the browser
@@ -231,7 +232,8 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   cache asks for the `cid:` parts again (`BodySource.inline`) and leaves remote images blocked. HTML over
   `MAX_CACHED_HTML_BYTES` = 512 KiB [PROPOSED] keeps only its text: such a message shows its text at once, is fetched
   again online, and says that it is the simplified version when that fails. A row from before (unknown kind) is fetched
-  once more. Measured on 2026-12-25 (UTF-8 bytes of `tests/html-corpus/`, 13 synthetic messages): the 11 HTML messages inside the size
+  once more. The bounded header fields are kept with text and HTML alike (P21.12); the raw source
+  (`BodySource.source`) is asked for on a click and never kept. Measured on 2026-12-25 (UTF-8 bytes of `tests/html-corpus/`, 13 synthetic messages): the 11 HTML messages inside the size
   bound have 217 to 2,381 bytes, the over-limit one 2,703,360. The corpus therefore sets no lower bound for real
   mail; 512 KiB leaves room for one embedded `data:` image of the largest allowed size (256 KiB) and has to be checked against real mailboxes.
 - **Implementation (P11.09):** `src/store/offlineScope.ts` (`OFFLINE_SCOPES`, `defaultOfflineScope(capabilities)` —

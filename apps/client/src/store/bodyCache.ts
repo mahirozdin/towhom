@@ -2,7 +2,8 @@
 // What the local store keeps of a message body (P21.08, ADR-0034): its text (the only source for search and reply
 // quoting) and, for HTML mail, the HTML exactly as the backend's sanitizer returned it, each sealed on its own. A cached
 // body is as untrusted as a fetched one: every render runs the client pass and the sandboxed frame again. Images are not
-// kept: of `cid:` parts only the descriptors, so that they can be asked for again.
+// kept: of `cid:` parts only the descriptors, so that they can be asked for again. The bounded header fields (P21.12) are
+// kept beside it, so that the message details and the unsubscribe offer survive a cached open.
 
 /** One inline part a `cid:` image of the body points at, without its bytes. */
 export interface InlinePart {
@@ -13,12 +14,27 @@ export interface InlinePart {
   size: number;
 }
 
+/** One header field, unfolded; the value is untrusted text as it was sent. */
+export interface MessageHeader {
+  name: string;
+  value: string;
+}
+
+/** The header fields of a message as the server listed them (bounded there). */
+export interface HeaderList {
+  fields: readonly MessageHeader[];
+  /** Fields were left out or a value was cut. */
+  cut: boolean;
+}
+
 /** A body to cache; without `html` an HTML mail keeps only its text. */
 export interface BodyInput {
   kind: 'html' | 'text';
   text: string;
   html?: string;
   parts?: readonly InlinePart[];
+  /** P21.12; absent = the server sent none. */
+  headers?: HeaderList;
 }
 
 /** A cached body. `kind: null` = stored before the kind was; `kind: 'html'` without `html` = it was over the limit. */

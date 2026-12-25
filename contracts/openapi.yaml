@@ -1390,7 +1390,7 @@ paths:
       summary: Short-lived grant for one message body or attachment stream.
       description: >-
         Issues an opaque, HMAC-signed grant bound to the organization, the account, the caller, the message and
-        the target (`body`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
+        the target (`body`, `raw`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
         five minutes (60 s by default). Nothing is fetched or stored: the grant is the short-lived URL's
         credential, checked again against the caller by the stream endpoint. Needs a live grant on the account
         (any scope reads); an ungranted, foreign or unknown account or message is not_found.
@@ -1430,7 +1430,8 @@ paths:
       description: >-
         Fetches the message from the provider through the account's adapter, transiently (nothing is written to
         disk, a queue, a log or a cache; I-06), and answers the top-level HTML part after the server sanitizer
-        pass (remote images inert; simplified text when too large or deep), else the plain text. Inline parts
+        pass (remote images inert; simplified text when too large or deep), else the plain text, with the message's
+        top-level header fields (P21.12). Inline parts
         are listed by descriptor only; each streams through its own attachment grant. The `grant` must have been
         issued to the caller for exactly this account, message and the body; any other grant is not_found. A
         message whose stored size is over the limit is too_large before anything is fetched.
@@ -1452,6 +1453,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MessageBodyContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/source:
+    get:
+      operationId: getMessageSource
+      summary: Stream the source of one message (raw MIME) as a download.
+      description: >-
+        P21.12. Fetches the message from the provider transiently and answers it byte for byte; nothing is written to
+        disk, a queue, a log or a cache (I-06). Always served as `application/octet-stream` with
+        `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+        `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer` and
+        `Cross-Origin-Resource-Policy: same-origin`. The `grant` must have been issued to the caller for exactly this
+        account and message with `target=raw`; any other grant is not_found. A message whose stored size is over the
+        limit is too_large before anything is fetched.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The message bytes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -5249,10 +5293,10 @@ components:
       name: target
       in: query
       required: true
-      description: What the grant opens; `attachment` needs `part_id`, `body` must not have one.
+      description: What the grant opens; `attachment` needs `part_id`, `body` and `raw` (the message source) must not have one.
       schema:
         type: string
-        enum: [body, attachment]
+        enum: [body, attachment, raw]
     PartIdQuery:
       name: part_id
       in: query
@@ -8296,6 +8340,25 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InlinePart'
+        headers:
+          type: array
+          description: >-
+            The top-level header fields in message order, unfolded, values as sent (untrusted text, encoded words not
+            decoded); at most 200, each value at most 8 KiB, 64 KiB in all. Absent from a server before P21.12.
+          items:
+            $ref: '#/components/schemas/MessageHeaderField'
+        headers_truncated:
+          type: boolean
+          description: Header fields were left out or a value was cut to stay within the bounds.
+    MessageHeaderField:
+      type: object
+      description: One header field of a message.
+      required: [name, value]
+      properties:
+        name:
+          type: string
+        value:
+          type: string
     ContextRepresentation:
       type: string
       description: A context representation (blueprint §11.3).

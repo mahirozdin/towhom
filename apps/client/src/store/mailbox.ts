@@ -8,7 +8,7 @@
 //     HTML as it came (ADR-0034), never images.
 //     Opening never waits for a full sync (docs/product/ux.md).
 import type { StoreApi, StoreMethod } from './host';
-import type { InlinePart } from './bodyCache';
+import type { InlinePart, MessageHeader } from './bodyCache';
 import type { DraftInput, DraftProblem, LocalDraft } from './drafts';
 import type { InboxQuery } from './importance';
 import type { ListQuery, StoredMessage } from './localStore';
@@ -26,18 +26,19 @@ export interface MessageBody {
   inline?: Readonly<Record<string, string>>;
   /** The inline parts the HTML may show; cached without their bytes. */
   parts?: readonly InlinePart[];
-  /**
-   * The message's header fields in order (P11.03 headers view), when the backend stream delivered them. Shown as text
-   * only, never cached.
-   */
+  /** The message's header fields in order, bounded (P21.12), when the server sent them; shown as text only. */
   headers?: readonly MessageHeader[];
-  /** The raw message source (P11.03 source view), when delivered; shown escaped in the sandboxed frame, never cached. */
+  /** Header fields were left out or cut. */
+  headersCut?: boolean;
+  /** The raw message source, when it is known already; shown escaped in the sandboxed frame, never cached. */
   source?: string;
 }
 
-export interface MessageHeader {
-  name: string;
-  value: string;
+/** The message source as text (P21.12), never cached. */
+export interface MessageSource {
+  text: string;
+  /** Only its beginning is here. */
+  cut: boolean;
 }
 
 /** Fetches one message body through the backend (I-03). Production: `createBodySource` (src/sync/streams.ts, P8.15). */
@@ -45,6 +46,8 @@ export interface BodySource {
   (accountId: string, messageId: string, signal?: AbortSignal): Promise<MessageBody>;
   /** The `cid:` images of a body that came from the cache, by Content-ID; what cannot be fetched is left out. */
   inline?(accountId: string, messageId: string, parts: readonly InlinePart[], signal?: AbortSignal): Promise<Readonly<Record<string, string>>>;
+  /** The message source, asked for only when the user wants it (P21.12). */
+  source?(accountId: string, messageId: string, signal?: AbortSignal): Promise<MessageSource>;
 }
 
 export class BodyUnavailableError extends Error {
@@ -207,10 +210,11 @@ export interface CachedOpen {
 export async function cachedBody(store: MailStoreCaller, messageId: string): Promise<CachedOpen | null> {
   const row = await store.call('getBody', messageId);
   if (row === null) return null;
+  const headers = row.headers ? { headers: row.headers.fields, ...(row.headers.cut ? { headersCut: true } : {}) } : {};
   if (row.html !== undefined) {
-    return { body: { kind: 'html', content: row.html, ...(row.parts ? { parts: row.parts } : {}) }, textOnly: null };
+    return { body: { kind: 'html', content: row.html, ...(row.parts ? { parts: row.parts } : {}), ...headers }, textOnly: null };
   }
-  return { body: { kind: 'text', content: row.text }, textOnly: row.kind === 'text' ? null : row.kind === 'html' ? 'simplified' : 'unknown' };
+  return { body: { kind: 'text', content: row.text, ...headers }, textOnly: row.kind === 'text' ? null : row.kind === 'html' ? 'simplified' : 'unknown' };
 }
 
 /** Fetches a body through the backend and caches it sealed: its text, and the HTML as the backend returned it. */
@@ -222,9 +226,10 @@ export async function fetchBody(
   now: () => string = () => new Date().toISOString(),
 ): Promise<MessageBody> {
   const body = await source(msg.accountId, msg.messageId, signal);
+  const headers = body.headers ? { headers: { fields: body.headers, cut: body.headersCut === true } } : {};
   await store.call('putBody', msg.messageId, body.kind === 'html'
-    ? { kind: 'html', text: bodyText(body), html: body.content, ...(body.parts ? { parts: body.parts } : {}) }
-    : { kind: 'text', text: body.content }, now());
+    ? { kind: 'html', text: bodyText(body), html: body.content, ...(body.parts ? { parts: body.parts } : {}), ...headers }
+    : { kind: 'text', text: body.content, ...headers }, now());
   return body;
 }
 

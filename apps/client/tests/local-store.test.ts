@@ -74,6 +74,25 @@ describe('LocalStore (P6.01)', () => {
     await expect(store.getBody('m1')).rejects.toThrow();
   });
 
+  it('keeps the header fields sealed with the body, for text too, counted and gone with it (P21.12, ADR-0034)', async () => {
+    const { db, store } = await seeded();
+    const headers = { fields: [{ name: 'X-Gizli', value: 'mx.ornek; dkim=pass' }, { name: 'X-Gizli', value: '' }], cut: true };
+    expect(await store.putBody('m1', { kind: 'text', text: 'abc', headers }, '2026-12-02T11:00:00Z')).toBe(true);
+    expect(await store.getBody('m1')).toEqual({ kind: 'text', text: 'abc', headers });
+    const bytes = await fileBytes(db);
+    for (const probe of ['X-Gizli', 'mx.ornek', 'dkim=pass']) expect(containsText(bytes, probe), probe).toBe(false);
+    expect(ids(await store.search('gizli'))).toEqual([]);
+    await store.putBody('m2', { kind: 'text', text: 'abc' }, '2026-12-02T11:00:00Z');
+    const size = 6 + JSON.stringify(headers).length;
+    expect(await store.listOfflineScopes()).toEqual([expect.objectContaining({ cachedBodies: 2, cachedBytes: size })]);
+    // a later body without them does not keep the old ones
+    await store.putBody('m1', { kind: 'text', text: 'abc' }, '2026-12-02T12:00:00Z');
+    expect(await store.getBody('m1')).toEqual({ kind: 'text', text: 'abc' });
+    await store.putBody('m1', { kind: 'text', text: 'abc', headers }, '2026-12-02T12:00:00Z');
+    db.exec("UPDATE body_cache SET headers = body WHERE message = (SELECT id FROM messages WHERE message_id = 'm1')");
+    await expect(store.getBody('m1')).rejects.toThrow();
+  });
+
   it('counts text and HTML, and narrowing the offline scope removes both (P21.08)', async () => {
     const { db, store } = await seeded();
     const text = 'çilek';

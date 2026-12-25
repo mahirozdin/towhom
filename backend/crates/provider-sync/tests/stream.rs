@@ -75,7 +75,7 @@ fn grants_are_short_lived_and_bound_to_their_scope() {
 
     // Every scope field is bound.
     let mut others = Vec::new();
-    for f in 0..6 {
+    for f in 0..7 {
         let mut s = body.clone();
         match f {
             0 => s.organization = ORG_B.parse::<OrganizationId>().expect("org"),
@@ -83,6 +83,7 @@ fn grants_are_short_lived_and_bound_to_their_scope() {
             2 => s.user = USER_2.parse::<UserId>().expect("user"),
             3 => s.message = MSG_2.parse::<MessageId>().expect("message"),
             4 => s.target = StreamTarget::attachment("1").expect("part"),
+            5 => s.target = StreamTarget::Raw,
             _ => s.target = StreamTarget::attachment("2").expect("part"),
         }
         others.push(s);
@@ -98,6 +99,17 @@ fn grants_are_short_lived_and_bound_to_their_scope() {
         keys.verify(&ga.token, &body, T0),
         Err(GrantError::WrongScope)
     );
+
+    // The source has a grant of its own (P21.12).
+    let source = scope(StreamTarget::Raw);
+    let gr = keys.issue(&source, T0);
+    assert_eq!(keys.verify(&gr.token, &source, T0), Ok(()));
+    for other in [&body, &part] {
+        assert_eq!(
+            keys.verify(&gr.token, other, T0),
+            Err(GrantError::WrongScope)
+        );
+    }
 
     // Altered anywhere → refused.
     let raw = g.token.as_bytes();
@@ -292,6 +304,13 @@ async fn body_and_attachment_streams_enforce_type_size_and_bomb_limits() {
     assert_eq!(body.inline.len(), 1);
     assert_eq!(body.inline[0].content_id.as_deref(), Some("logo@x"));
     assert!(!format!("{body:?}").contains("Merhaba"));
+    // The header block comes with it, as sent, and stops at the first empty line (P21.12).
+    let head = String::from_utf8_lossy(&body.header_block).into_owned();
+    assert!(head.contains("Content-Type: multipart/mixed"), "{head}");
+    assert!(
+        head.ends_with("\r\n") && !head.contains("Merhaba"),
+        "{head}"
+    );
 
     // 2: a real PDF — byte-identical, its own type, previewable, download-only headers.
     let pdf = open_attachment(&p, &msg, "2", &limits).await.expect("pdf");

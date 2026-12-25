@@ -8,6 +8,8 @@
 //     grants and handed to the reader as data: URLs, only for PNG/JPEG/GIF/WebP served under that type, at most
 //     INLINE_MAX_PARTS parts of at most INLINE_MAX_BYTES each; a failed inline part just stays missing.
 //     Its `inline` fetches them again for a body that came from the cache (P21.08).
+//     The header fields come with the body (P21.12); its `source` streams the raw message through a grant of its own, only
+//     when it is called, and hands over at most SOURCE_MAX_BYTES of it as text.
 //   - createAttachmentSource: one attachment's bytes and the type the backend served (after its own declared-vs-sniffed
 //     check; executables and mismatches arrive as application/octet-stream).
 //   - createAttachmentLister: the attachment descriptors of one message, no bytes (a forward before its preview).
@@ -21,12 +23,18 @@ import { BodyOfflineError, BodyUnavailableError, type BodySource, type MessageBo
 import { attachmentsFromWire } from './envelopes';
 import { noAnswer } from './network';
 
-export type StreamApi = Pick<ApiClient, 'getStreamGrant' | 'getMessageBody' | 'getAttachment'>;
+export type StreamApi = Pick<ApiClient, 'getStreamGrant' | 'getMessageBody' | 'getMessageSource' | 'getAttachment'>;
 
 export interface StreamOptions {
   /** Organization the requests act in (`X-Organization-Id`); absent = the personal organization. */
   organizationId?: string;
 }
+
+/** The most of a message source that is shown [PROPOSED]. */
+export const SOURCE_MAX_BYTES = 1024 * 1024;
+/** The server's bounds of the header list, held here too. */
+const MAX_HEADERS = 200;
+const MAX_HEADER_VALUE = 8 * 1024;
 
 export const INLINE_MAX_PARTS = 20;
 export const INLINE_MAX_BYTES = 2 * 1024 * 1024;
@@ -60,7 +68,7 @@ const shownParts = (parts: readonly InlinePart[]): InlinePart[] =>
   parts.filter((p) => INLINE_TYPES.has(p.type) && p.size <= INLINE_MAX_BYTES).slice(0, INLINE_MAX_PARTS);
 
 /** The production BodySource over the backend's stream endpoints. */
-export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySource & Required<Pick<BodySource, 'inline'>> {
+export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySource & Required<Pick<BodySource, 'inline' | 'source'>> {
   const inlineImages = async (accountId: string, messageId: string, parts: readonly InlinePart[], signal?: AbortSignal) => {
     const inline: Record<string, string> = {};
     for (const p of shownParts(parts)) {
@@ -86,6 +94,10 @@ export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySou
       throw e;
     }
     const out: MessageBody = { kind: body.kind, content: body.content };
+    if (body.headers) {
+      out.headers = body.headers.slice(0, MAX_HEADERS).map((h) => ({ name: h.name, value: h.value.slice(0, MAX_HEADER_VALUE) }));
+      if (body.headers_truncated) out.headersCut = true;
+    }
     if (body.kind !== 'html') return out;
     const parts = shownParts(body.inline.map((p) => ({ contentId: p.content_id, partId: p.part_id, type: p.content_type, size: p.size })));
     if (parts.length === 0) return out;
@@ -94,7 +106,20 @@ export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySou
     if (Object.keys(inline).length) out.inline = inline;
     return out;
   };
-  return Object.assign(source, { inline: inlineImages });
+  const messageSource = async (accountId: string, messageId: string, signal?: AbortSignal) => {
+    const opt = common(o, signal);
+    try {
+      const grant = await api.getStreamGrant({ accountId, messageId, target: 'raw', ...opt });
+      const { bytes } = await api.getMessageSource({ accountId, messageId, grant: grant.grant, ...opt });
+      return { text: new TextDecoder().decode(bytes.subarray(0, SOURCE_MAX_BYTES)), cut: bytes.length > SOURCE_MAX_BYTES };
+    } catch (e) {
+      // a server from before the source endpoint refuses its target as malformed
+      if (unavailable(e) || (e instanceof ApiError && e.code === 'bad_request')) throw new BodyUnavailableError();
+      if (noAnswer(e)) throw new BodyOfflineError();
+      throw e;
+    }
+  };
+  return Object.assign(source, { inline: inlineImages, source: messageSource });
 }
 
 /** The production AttachmentLister: a forward whose original's preview is not stored yet. */

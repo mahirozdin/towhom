@@ -35,8 +35,9 @@
   - Online, `cid:` parts are requested again. Offline, they are missing and the rest of the message renders.
   - A cached open never loads a remote image by itself; "Load images" stays a user action per open (ADR-0003).
   - Small raster `data:` images that are part of the sanitized HTML (at most 256 KiB each) stay in it.
-- **[PROPOSED] Header fields.** P21.12 may keep the bounded header fields of the message in the same row, sealed and with
-  the same lifetime, so that message details and the unsubscribe offer survive a cached open.
+- **[DECISION] Header fields** (proposed here, taken up by P21.12). The bounded header fields of the message are kept in the
+  same row, sealed on their own and with the same lifetime, for text and HTML mail alike, so that message details and the
+  unsubscribe offer survive a cached open. The raw source is never kept.
 - **[DECISION] Size limit.** The reader's 2 MiB HTML bound (`MAX_HTML_BYTES`) is the hard maximum. A lower storage
   limit is chosen from measurements in P21.08 and recorded in the [client architecture](../architecture/client.md);
   no number is claimed here. Above the limit only the text is cached: the message is fetched again online, and offline

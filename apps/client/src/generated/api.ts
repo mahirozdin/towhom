@@ -1276,6 +1276,16 @@ export interface MessageBodyContent {
   /** Remote images left as inert placeholders. */
   remote_images: number;
   inline: InlinePart[];
+  /** The top-level header fields in message order, unfolded, values as sent (untrusted text, encoded words not decoded); at most 200, each value at most 8 KiB, 64 KiB in all. Absent from a server before P21.12. */
+  headers?: MessageHeaderField[];
+  /** Header fields were left out or a value was cut to stay within the bounds. */
+  headers_truncated?: boolean;
+}
+
+/** One header field of a message. */
+export interface MessageHeaderField {
+  name: string;
+  value: string;
 }
 
 /** A context representation (blueprint §11.3). */
@@ -2544,7 +2554,7 @@ export interface GetStreamGrantOptions {
   accountId: string;
   /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
   messageId: string;
-  /** What the grant opens; `attachment` needs `part_id`, `body` must not have one. */
+  /** What the grant opens; `attachment` needs `part_id`, `body` and `raw` (the message source) must not have one. */
   target: string;
   /** Attachment part (section number) for `target=attachment`. */
   partId?: string;
@@ -2558,6 +2568,22 @@ export interface GetStreamGrantOptions {
 
 /** Options of getMessageBody. */
 export interface GetMessageBodyOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMessageSource. */
+export interface GetMessageSourceOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
   accountId: string;
   /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
@@ -3819,6 +3845,8 @@ export interface ApiClient {
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
+  /** Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:body`. */
+  getMessageSource(options: GetMessageSourceOptions): Promise<BinaryResponse>;
   /** List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`. */
   listAttachments(options: ListAttachmentsOptions): Promise<AttachmentList>;
   /** The envelopes of up to 50 messages of one account, read transiently from the provider. `POST /v1/accounts/{account_id}/envelopes` · scope `mail:body`. */
@@ -4244,6 +4272,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<MessageBodyContent>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/body` + query([['grant', opts.grant]]), headers, true, opts.signal, undefined);
+    },
+    getMessageSource(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/source` + query([['grant', opts.grant]]), headers, true, opts.signal);
     },
     listAttachments(opts) {
       const headers: Record<string, string> = {

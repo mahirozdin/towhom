@@ -132,8 +132,10 @@ const rules: [string, string[]][] = [
   ]],
   ['.reader-remote p, .reader-unsubscribe p, .reader-note', ['margin: 0;']],
   ['.reader-note', ['font-size: var(--font-size-sm);', 'color: var(--color-text-muted);']],
+  ['.reader-details', ['margin-block: 0 var(--space-2);', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;']],
+  ['.reader-headers-title', ['margin: 0;', 'font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);']],
   ['.reader-headers', ['font-size: var(--font-size-xs);', 'max-block-size: 40vh;', 'overflow: auto;', 'overflow-wrap: anywhere;']],
-  ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
+  ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, 30%) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
   ['.reader-header dd', ['margin: 0;']],
   // P11.06 optimistic actions: selection, action bar, result/undo notice, mark-read preference.
   ['.inbox-select', ['flex: 0 0 auto;', 'margin-inline: var(--space-2) 0;', 'min-inline-size: 1.25rem;', 'min-block-size: 1.25rem;']],

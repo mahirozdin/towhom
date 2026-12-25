@@ -324,6 +324,25 @@ for (const [name, query, width] of [['EN', '', 1280], ['TR dark', '&locale=tr&th
   });
 }
 
+for (const [name, query, width] of [['EN', '', 1280], ['TR on a phone', '&locale=tr', 390]] as const) {
+  test(`axe and keyboard: message details and source, ${name} (P21.12)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await harness(page, 'reader', `?open=r2${query}`);
+    const card = page.locator('.reader-message[data-message-id="r2"]');
+    await card.locator('[data-action="headers"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(card.locator('.reader-details')).toBeVisible();
+    await expect(card.locator('.reader-headers')).toBeVisible();
+    // the next stops: the list, which scrolls, then the source button
+    await page.keyboard.press('Tab');
+    await expect(card.locator('.reader-headers')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(card.locator('.reader-source iframe')).toBeVisible();
+    expect(await serious(page, '.reader-panel')).toEqual([]);
+  });
+}
+
 test('J walks past the rows on screen: the list follows the open message (P21.10)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
   await harness(page, 'workspace', '?commands=1&long=1');
@@ -341,6 +360,7 @@ test('Ctrl+Enter sends from the rich editor and leaves no line break in it (P21.
   await page.setViewportSize({ width: 1280, height: 800 });
   await harness(page, 'workspace', '?commands=1&sends=1');
   await expect(page.locator('.inbox-row').first()).toBeVisible();
+  await expect(page.locator('[data-action="compose"]')).toBeVisible(); // the key works once a mailbox to send from is known
   await page.keyboard.press('c');
   await expect(page.locator('#composer-to')).toBeFocused();
   await page.keyboard.type('can@acme.com.tr');

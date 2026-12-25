@@ -121,6 +121,11 @@ pub const ROUTES: &[Declared] = &[
         id: "getMessageBody",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P21.12: the message source, a stream like the body with its own grant.
+    Declared {
+        id: "getMessageSource",
+        access: Access::Member(Permission::MailboxRead),
+    },
     Declared {
         id: "getAttachment",
         access: Access::Member(Permission::MailboxRead),
