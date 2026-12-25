@@ -612,6 +612,8 @@ async fn a_crash_mid_submission_ends_in_unknown_outcome_never_a_resend() {
 struct LeaseLostAfter<'a> {
     inner: &'a MemorySendStore,
     transitions: Mutex<usize>,
+    /// Another process records the same provider copy just before (P21.16).
+    rival: bool,
 }
 
 impl SendStore for LeaseLostAfter<'_> {
@@ -635,16 +637,22 @@ impl SendStore for LeaseLostAfter<'_> {
     ) -> impl Future<Output = std::result::Result<bool, SendStoreError>> + Send {
         self.inner.draft_held(account, id)
     }
-    fn replace_draft_key(
+    async fn replace_draft_key(
         &self,
         account: &AccountRef,
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
         mark: Option<&[u8; 32]>,
-    ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
+    ) -> std::result::Result<DraftRecord, SendStoreError> {
+        if self.rival {
+            self.inner
+                .replace_draft_key(account, id, expected, key, None)
+                .await?;
+        }
         self.inner
             .replace_draft_key(account, id, expected, key, mark)
+            .await
     }
     fn delete_draft(
         &self,
@@ -732,6 +740,7 @@ async fn a_postponed_send_is_never_left_where_recovery_takes_it_for_submitted() 
         let lossy = LeaseLostAfter {
             inner: &store,
             transitions: Mutex::new(1),
+            rival: false,
         };
         let dying = SendEngine::new(&w, &lossy, CONFIG);
         let transient = ProviderError::new(ProviderErrorKind::Transient);
@@ -1385,4 +1394,69 @@ async fn postgres_concurrent_send_retries_replay_through_the_draft_lock() {
             assert!([op(10 * n), op(10 * n + 1)].contains(&r1.operation));
         }
     }
+}
+
+/// P21.16: two processes save the same draft at once. Both pass the revision check and both write a copy; the one that
+/// loses is a conflict and its copy goes to Trash, so Drafts holds the recorded copy only.
+#[tokio::test]
+async fn postgres_concurrent_saves_leave_one_copy_in_drafts() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let (s1, s2) = (
+        PgSendStore::new(pool.clone()),
+        PgSendStore::new(pool.clone()),
+    );
+    let p = provider();
+    let (e1, e2) = (
+        SendEngine::new(&p, &s1, CONFIG),
+        SendEngine::new(&p, &s2, CONFIG),
+    );
+    let a = account();
+    e1.create_draft(&a, draft_id(1), member(MEMBER_A), &raw("v1"))
+        .await
+        .expect("create");
+    let holder = lock_draft(&db, draft_id(1)).await;
+    let (v2, v3) = (raw("v2"), raw("v3"));
+    let (r1, r2, ()) = tokio::join!(
+        e1.update_draft(&a, draft_id(1), 1, &v2),
+        e2.update_draft(&a, draft_id(1), 1, &v3),
+        release_after_waiters(&db, holder, 2),
+    );
+    let mut r = [r1, r2];
+    r.sort_by_key(|x| x.is_err());
+    let [Ok(won), Err(SendError::Conflict)] = r else {
+        panic!("one save wins, the other is a conflict: {r:?}");
+    };
+    assert_eq!(p.draft_count(&a), 1, "no second copy in Drafts");
+    assert_eq!(p.trash_count(&a), 1, "the refused text is not destroyed");
+    let copy = ProviderRef::new(a, won.key.clone());
+    p.fetch_message(&copy, FetchFields::Full)
+        .await
+        .expect("the recorded copy is there");
+    assert_eq!(s1.draft(&a, draft_id(1)).await, Ok(Some(won)));
+}
+
+/// P21.16: a server without UIDPLUS can name one copy to both saves. The save refused by the store then keeps its hands
+/// off the copy the record points at.
+#[tokio::test]
+async fn a_refused_save_never_removes_the_recorded_copy() {
+    let p = provider();
+    let store = MemorySendStore::new();
+    let a = account();
+    SendEngine::new(&p, &store, CONFIG)
+        .create_draft(&a, draft_id(1), member(MEMBER_A), &raw("v1"))
+        .await
+        .expect("create");
+    let shared = LeaseLostAfter {
+        inner: &store,
+        transitions: Mutex::new(0),
+        rival: true,
+    };
+    let r = SendEngine::new(&p, &shared, CONFIG)
+        .update_draft(&a, draft_id(1), 1, &raw("v2"))
+        .await;
+    assert_eq!(r, Err(SendError::Conflict));
+    assert_eq!((p.draft_count(&a), p.trash_count(&a)), (1, 0));
 }

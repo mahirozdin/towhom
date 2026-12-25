@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.25 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.16 (faz review), P21.17, P21.18 (second live run) |
+| P21 | IN_PROGRESS | Live MVP: wiring | P21.17, P21.18 (second live run) |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -712,7 +712,7 @@ Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wirin
 - [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.**
 - [x] **P21.14 — Message details show authentication results only from a trusted server.**
 - [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.**
-- [ ] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
 - [ ] **P21.17 — New mail is found within seconds while the app is open.** [Spec](docs/development/live-mvp/p21-wiring.md#p2117--new-mail-is-found-within-seconds-while-the-app-is-open). Kritik yol.
 - [ ] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Kritik yol.
 

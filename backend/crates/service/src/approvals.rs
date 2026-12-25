@@ -538,8 +538,17 @@ impl Service {
         let key_version = i32::try_from(keys.current_version())
             .map_err(|_| ServiceError::Internal("field_keys"))?;
         let reference = AccountRef::new(organization, account);
-        let record =
-            Self::save_edit(&config, reference, draft, base_revision, message, mark).await?;
+        let turn = config.turns.take(draft).await;
+        let record = Self::save_edit(
+            &config,
+            turn,
+            reference,
+            draft,
+            base_revision,
+            message,
+            mark,
+        )
+        .await?;
         let hasher = HashKey::Keyed(&keys, keys.current_version());
         let unheld = || ServiceError::Internal("field_keys");
         let hash = payload_hash(&hasher, "send", account, draft, record.revision, &exact)

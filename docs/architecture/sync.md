@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-25 — P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-25 — P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -291,6 +291,11 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   client asks at once, else before the next save (`provider.lostSaves` keeps the keys until a save gets its answer, because a
   late one may still arrive), and goes on from that revision under the same draft ID, also for a queued send. Without that
   proof a copy that moved stays a conflict. An app closed while its update is on the way has not kept the key: a conflict then.
+- **Writers of one draft take turns (P21.16).** An update, upload, approval edit, delete or send of a draft waits in the API
+  process (`DraftTurns`) until a running save of it is recorded, also one whose caller hung up. So a retry sent meanwhile is
+  a conflict before anything is written, and a delete takes the copy the save made. Two processes can still save at once:
+  the store lets one win, and the other moves its own copy to Trash (best effort). It leaves that copy in Drafts when a send
+  took the draft or the draft was deleted meanwhile, as it may be the only one left.
 - **Deleting a draft (P21.05):** `discardDraft` marks the local draft `deleted`, so it leaves the list at once; Undo
   (`restoreDraft`) is possible for 10 s. After that the runtime claims it ([`sync/draftDeletes.ts`](../../apps/client/src/sync/draftDeletes.ts)) and sends one
   `DELETE /v1/drafts/{id}`; offline it waits in the store, also over a restart. `404` ends it like a success, a definite

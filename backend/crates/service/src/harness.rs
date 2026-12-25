@@ -906,6 +906,7 @@ impl FakeMail {
                 provider_sync::pg::PgSendStore::new(pool),
                 provider_sync::send::SendConfig::default(),
             )),
+            turns: Default::default(),
         }
     }
 

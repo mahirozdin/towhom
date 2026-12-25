@@ -43,10 +43,11 @@
 //! (and the accounts configuration for the `From` address) every draft or send call is `provider_unavailable`:
 //! `towhom-api --real-providers` configures it over `worker::routing::ConnectedAccounts` (P8.24).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use domain::id::{DraftId, MailboxAccountId, MembershipId, MessageId, OperationId};
@@ -1082,6 +1083,31 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
 pub struct DraftsConfig {
     /// The engine over the account adapters.
     pub port: Box<dyn DraftPort>,
+    /// The turns of the requests that write a draft.
+    pub turns: DraftTurns,
+}
+
+/// One writer of a draft at a time in this process (P21.16): a save writes its copy at the provider before the store
+/// records it, so a second save, a delete or a send in between would work on a copy that is being replaced.
+/// Another process is stopped by the store's revision check ([`SendEngine::update_draft`]).
+#[derive(Clone, Default)]
+pub struct DraftTurns(Arc<Mutex<HashMap<DraftId, Arc<tokio::sync::Mutex<()>>>>>);
+
+/// The turn of one writer; dropping it lets the next one go on.
+pub(crate) type DraftTurn = tokio::sync::OwnedMutexGuard<()>;
+
+impl DraftTurns {
+    /// Waits for the turn to write `draft`. The caller holds no database transaction meanwhile: the writer it waits for
+    /// needs a connection of the same pool.
+    pub(crate) async fn take(&self, draft: DraftId) -> DraftTurn {
+        let turn = {
+            let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            // Held or waited for by nobody: only the map has it.
+            turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+            turns.entry(draft).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
 }
 
 impl fmt::Debug for DraftsConfig {
@@ -1784,6 +1810,7 @@ impl Service {
         let mark = save_digest(auth.context.membership, key, draft, base_revision);
         drop(auth);
         let from = crate::aliases::finish_sender(&config, &reference, plan).await?;
+        let turn = config.turns.take(draft).await;
         let current_needed = keep_bcc
             || attachments
                 .is_none_or(|refs| refs.iter().any(|r| r.source == AttachmentSource::Draft));
@@ -1819,8 +1846,16 @@ impl Service {
         }
         drop(current);
         let message = compose_from(&from, content, &threading, &parts)?;
-        let record =
-            Self::save_edit(&config, reference, draft, base_revision, message, mark).await?;
+        let record = Self::save_edit(
+            &config,
+            turn,
+            reference,
+            draft,
+            base_revision,
+            message,
+            mark,
+        )
+        .await?;
         Ok(composed(&record, &parts))
     }
 
@@ -1846,6 +1881,7 @@ impl Service {
         self.charge(&auth, Some(account))?;
         let reference = AccountRef::new(auth.context.organization, account);
         drop(auth);
+        let _turn = config.turns.take(draft).await;
         config
             .port
             .delete(&reference, draft, OperationId::from_uuid(new_id()?))
@@ -1879,6 +1915,7 @@ impl Service {
         let reference = AccountRef::new(auth.context.organization, account);
         let digest = upload_digest(auth.context.membership, key, draft, base_revision, &file);
         drop(auth);
+        let turn = config.turns.take(draft).await;
         let current = match Self::current_copy(&config, &reference, draft, base_revision).await {
             Ok(current) => current,
             Err(ServiceError::DraftConflict) => {
@@ -1896,15 +1933,25 @@ impl Service {
         let message = DraftMessage::new(with_parts(&current, &parts)?);
         drop(current);
         // P12.34: the mark says which request made the revision, so a retry whose first answer was lost is answered.
-        let record =
-            Self::save_edit(&config, reference, draft, base_revision, message, digest).await?;
+        let record = Self::save_edit(
+            &config,
+            turn,
+            reference,
+            draft,
+            base_revision,
+            message,
+            digest,
+        )
+        .await?;
         Ok(composed(&record, &parts))
     }
 
     /// Saves the next revision of `draft` with its `mark` in a task of its own: a caller whose connection drops cannot
-    /// stop the save between the provider and the store, which would leave a second copy in Drafts (P21.15).
+    /// stop the save between the provider and the store, which would leave a second copy in Drafts (P21.15). The task
+    /// keeps `turn` until the save is over, so a retry sent meanwhile finds its revision (P21.16).
     pub(crate) async fn save_edit(
         config: &Arc<DraftsConfig>,
+        turn: DraftTurn,
         reference: AccountRef,
         draft: DraftId,
         base_revision: i64,
@@ -1913,6 +1960,7 @@ impl Service {
     ) -> Result<DraftRecord, ServiceError> {
         let config = config.clone();
         tokio::spawn(async move {
+            let _turn = turn;
             config
                 .port
                 .update(&reference, draft, base_revision, &message, &mark)
@@ -2084,10 +2132,12 @@ impl Service {
             undo_window_ms: undo_window_seconds.map(|s| s * 1_000),
         };
         let reference = AccountRef::new(organization, account);
+        let turn = config.turns.take(draft).await;
         let sent = config
             .port
             .send(&reference, &request, send_at, Timestamp(now_ms()))
             .await;
+        drop(turn);
         let record = match sent {
             Ok(record) => record,
             Err(e) => {
