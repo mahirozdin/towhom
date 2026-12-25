@@ -1128,7 +1128,9 @@ paths:
         draft's current provider copy to the provider's Trash and drops the backend's reference with its ended sends
         and approval requests. A draft held by a send is 409 conflict (cancel the send first), as is one another
         save replaced meanwhile; nothing is dropped then. A copy that is already gone at the provider drops the
-        reference and answers not_found, so a repeat answers not_found. Same grants as createDraft.
+        reference and answers not_found, so a repeat answers not_found. A move the provider refuses for good (the
+        mailbox has no Trash folder, or it does not allow the move) is 400 bad_request, not retryable; the draft and
+        its copy stay (P21.13). Same grants as createDraft.
       tags: [drafts]
       x-scope: mail:draft
       parameters:

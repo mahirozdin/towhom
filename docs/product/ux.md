@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -316,7 +316,7 @@ before the page is left while something exists only there ([sync](../architectur
 "No recipient", subject, mailbox (with more than one) and time. A click goes on where the user stopped, with the same text, recipients,
 format and files. A queued send is not listed, and a draft written in another mail program is in the provider's own Drafts
 folder. **Delete** takes a draft from the list at once and offers Undo for 10 s; then its copy in the mailbox moves to Trash,
-offline as soon as there is a connection. Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
+offline as soon as there is a connection. If the mailbox refuses that (it has no Trash folder), the draft is listed again (P21.13). Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
 `features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
 
 **From (P21.07):** From is always shown and lists the usable addresses of every active mailbox, grouped by mailbox, with the

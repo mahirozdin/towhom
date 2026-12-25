@@ -2297,3 +2297,72 @@ async fn a_deleted_draft_goes_to_trash_and_only_its_owner_can_delete_it() {
     assert_eq!(e.f.count("SELECT count(*) FROM provider_drafts").await, 0);
     assert_eq!(places(), (0, 3));
 }
+
+/// P21.13: a mailbox without a Trash folder refuses the move every time. The answer says so, or the client asks forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_delete_the_provider_refuses_for_good_is_not_retryable() {
+    use domain::error::ProviderErrorKind as Kind;
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "c-1",
+            None,
+            org,
+            &create(D1, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY)),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    for (kind, status, code, retryable) in [
+        (Kind::Unsupported, 400, "bad_request", false),
+        (Kind::PermissionDenied, 400, "bad_request", false),
+        (Kind::Permanent, 400, "bad_request", false),
+        // These pass, or the user can end them: the deletion waits.
+        (Kind::Transient, 503, "provider_unavailable", true),
+        (Kind::RateLimited, 503, "provider_unavailable", true),
+        (Kind::Conflict, 503, "provider_unavailable", true),
+        (Kind::CursorInvalid, 503, "provider_unavailable", true),
+        (Kind::Unauthorized, 503, "provider_unavailable", true),
+    ] {
+        e.mail.refuse_next_apply(ORG_A, ACCT_A, kind);
+        let r = call(
+            app,
+            wire::delete_draft_request(D1, "k-del", None, org),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (
+                r.status,
+                r.code().as_str(),
+                r.json()["error"]["retryable"].as_bool()
+            ),
+            (status, code, Some(retryable)),
+            "{kind:?}: {}",
+            r.show()
+        );
+        // Nothing changed: the copy and the draft stay.
+        assert_eq!(
+            (
+                e.mail.draft_count(ORG_A, ACCT_A),
+                e.mail.trash_count(ORG_A, ACCT_A)
+            ),
+            (1, 0),
+            "{kind:?}"
+        );
+        let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+        assert_eq!(r.status, 200, "{kind:?}: {}", r.show());
+    }
+    // Once the provider takes it, the same request succeeds.
+    let r = call(
+        app,
+        wire::delete_draft_request(D1, "k-del", None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+}

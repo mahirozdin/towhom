@@ -988,6 +988,21 @@ impl FakeMail {
         self.fail_next(org, account, provider_core::fake::Op::Apply);
     }
 
+    /// The next mail action of `account` fails with `kind` (P21.13).
+    pub fn refuse_next_apply(
+        &self,
+        org: &str,
+        account: &str,
+        kind: domain::error::ProviderErrorKind,
+    ) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Apply,
+            ScriptedFailure::new(kind),
+        );
+    }
+
     /// Another mail program moves the copy stored under `key` to Trash (P21.05).
     pub async fn move_to_trash(&self, org: &str, account: &str, key: &str) {
         use provider_core::{ProviderAction, ProviderAdapter as _, ProviderCommand, ProviderRef};

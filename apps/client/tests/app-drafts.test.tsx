@@ -26,7 +26,7 @@ const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
 const refused = (status: number, code: string) =>
   new Response(JSON.stringify({ error: { code, message: code, retryable: false, request_id: 'req_1' } }), { status });
 
-interface Copy { revision: number; held: boolean; subject: string; text: string; to: string[] }
+interface Copy { revision: number; held: boolean; refuses?: boolean; subject: string; text: string; to: string[] }
 
 /** The provider's Drafts behind the backend's draft endpoints: one copy per draft, with its revision. */
 class DraftServer {
@@ -57,6 +57,7 @@ class DraftServer {
       }) },
       { method: 'DELETE', path: /^\/v1\/drafts\/[^/]+$/, answer: (s) => known(s, (c) => {
         if (c.held) return refused(409, 'conflict');
+        if (c.refuses) return refused(400, 'bad_request'); // P21.13: e.g. a mailbox without a Trash folder
         this.copies.delete(id(s));
         return { draft_id: id(s) };
       }) },
@@ -377,6 +378,20 @@ describe('deleting a draft (P21.05c)', () => {
     expect(app.has(UNDO)).toBe(false);
     expect((await app.drafts()).map((d) => d.body)).toEqual(['kalsın']);
     expect([...app.server.copies.values()].map((c) => c.text)).toEqual(['kalsın']);
+  }, 60_000);
+
+  it('a deletion the provider refuses for good is asked once and the draft is listed again', async () => {
+    const app = await withDrafts('kalır');
+    for (const c of app.server.copies.values()) c.refuses = true;
+    await remove(app, 'kalır');
+    await app.until(() => listed(app).length === 0);
+    await app.wait(10_500);
+    await app.until(() => app.asked('DELETE').length > 0 && listed(app).length === 1);
+    await app.run();
+    await app.run();
+    expect(app.asked('DELETE')).toHaveLength(1);
+    expect((await app.drafts()).map((d) => [d.status, d.body])).toEqual([['draft', 'kalır']]);
+    expect(app.server.copies.size).toBe(1);
   }, 60_000);
 
   it('offline the request waits; a draft open in the composer closes with it and comes back whole', async () => {

@@ -1170,6 +1170,23 @@ pub(crate) fn send_error(e: SendError) -> ServiceError {
     }
 }
 
+/// [`send_error`] of a delete. A refusal that a retry cannot change (P21.13: the mailbox has no Trash folder, or the
+/// provider does not allow the move) is final, so the client lists the draft again instead of asking on every run.
+fn delete_error(e: SendError) -> ServiceError {
+    use domain::error::ProviderErrorKind as Kind;
+    match e {
+        SendError::Provider(e)
+            if matches!(
+                e.kind(),
+                Kind::Unsupported | Kind::PermissionDenied | Kind::Permanent
+            ) =>
+        {
+            ServiceError::BadRequest("The mail provider refused to move the draft to Trash")
+        }
+        e => send_error(e),
+    }
+}
+
 /// Longest undo window a send request may name (P20.06).
 pub const MAX_UNDO_WINDOW_SECONDS: i64 = 30;
 
@@ -1732,7 +1749,8 @@ impl Service {
     }
 
     /// `DELETE /v1/drafts/{draft}` (P21.05): the provider copy moves to Trash and the draft is gone. A human's action
-    /// only (I-08): deleting mail is never an agent's. `Idempotency-Key`: format only, a repeat is `not_found`.
+    /// only (I-08): deleting mail is never an agent's. `Idempotency-Key`: format only, a repeat is `not_found`. A move
+    /// the provider refuses for good is `bad_request` and changes nothing (P21.13).
     pub async fn delete_draft(
         &self,
         caller: &Caller,
@@ -1756,7 +1774,7 @@ impl Service {
             .port
             .delete(&reference, draft, OperationId::from_uuid(new_id()?))
             .await
-            .map_err(send_error)
+            .map_err(delete_error)
     }
 
     /// `POST /v1/drafts/{draft}/attachments` (P12.19): the draft's current copy at `base_revision`, composed anew

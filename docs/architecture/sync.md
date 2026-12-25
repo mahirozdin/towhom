@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-25 — P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-25 — P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -288,7 +288,8 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 - **Deleting a draft (P21.05):** `discardDraft` marks the local draft `deleted`, so it leaves the list at once; Undo
   (`restoreDraft`) is possible for 10 s. After that the runtime claims it ([`sync/draftDeletes.ts`](../../apps/client/src/sync/draftDeletes.ts)) and sends one
   `DELETE /v1/drafts/{id}`; offline it waits in the store, also over a restart. `404` ends it like a success, a definite
-  refusal (a send holds the draft) makes it a draft again. A draft in conflict goes only from this device. At the backend
+  refusal (a send holds the draft, or the provider will not move the copy, as in a mailbox without a Trash folder: `400`,
+  P21.13) makes it a draft again, so it is asked once and does not count as unsent. A draft in conflict goes only from this device. At the backend
   (`SendEngine::delete_draft`) the provider copy moves to Trash first, then `provider_drafts` drops the row with its ended
   sends and approval requests. Client tests of these rules: `apps/client/tests/app-drafts.test.tsx`, `draft-saves.test.ts`.
 - **Moving a draft to another mailbox (P21.07):** a draft ID belongs to one account, so From in another mailbox gives the
