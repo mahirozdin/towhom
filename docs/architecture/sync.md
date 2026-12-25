@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-25 — P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-25 — P21.18, P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -405,20 +405,26 @@ at a time and seals each answer with `putEnvelope` (sender `"Name" <address>` fr
   shows nothing in their place.
 - **Step 2, `parts: preview`:** the full envelope of the messages that have only headers, 10 per request, because each
   one is a whole-message read and new mail waits for the running request. The rows on screen come first and alone (the
-  list hands them in through `showing`, the open message first), then newest first. While headers are still missing, one
-  preview request follows every four header requests. An answer without attachment metadata is final (over 4 MiB).
+  list hands them in through `showing`, the open message first), then newest first. While headers are still missing, only
+  rows on screen get previews, one request after every four header requests; the others wait for the last header (P21.18).
+  An answer without attachment metadata is final (over 4 MiB).
 - **State:** the store keeps the step per message (`messages.envelope_state`), so a reload goes on where it stopped;
   headers never replace a full envelope, and a preview re-indexes search and the attachment explorer. A backend from
   before the steps answers step 1 with the full envelope, stored as complete.
 - **Failures:** IDs the backend lists as missing are not asked again by that runtime; a failed request changes nothing
   and never fails the run. The fill has its own lane (P20.05): one per runtime, awaited by no run, at most 60 requests; a run
-  that ends during a fill starts one more afterwards; `onChange` fires after every stored answer; a `429` or `503` pauses
+  that ends during a fill starts one more afterwards; answers stored within 200 ms refresh the list once (P21.18); a `429` or `503` pauses
   only the lane, for at least `Retry-After` (30 s without one); `stop()` aborts the request and nothing is written after it.
   While the account is `auth_required` nothing is asked; the fill goes on when the state changes (P20.13).
 - **Backend:** [`service::envelopes`](../../backend/crates/service/src/envelopes.rs) reads step 1 with one bulk call
   (`ProviderAdapter::fetch_headers`: one `EXAMINE` and one `UID FETCH` per folder) and everything else message by message
   (whole up to 4 MiB stored size, else `FetchFields::Headers`), parses with `mime` in RAM and stores nothing
-  ([REST](../api/rest.md#body-and-attachment-streams)).
+  ([REST](../api/rest.md#body-and-attachment-streams)). A provider failure behind a `503` is logged once with its kind
+  ([observability](../operations/observability.md#log-and-telemetry-schema), P21.18).
+- **Hints beside the list (P21.18):** the list's refresh says only that something changed. What concerns other views goes
+  through [`sync/hints.ts`](../../apps/client/src/sync/hints.ts): a send that moved, a mailbox that came or went, a run that
+  works again after a failed one, new mail. The reminders listen there ([client](client.md)). Test:
+  `apps/client/tests/app-reminder-requests.test.tsx`.
 
 ### Local full-text search
 

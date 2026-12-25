@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.25 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.18 (second live run) |
+| P21 | IN_PROGRESS | Live MVP: wiring | — |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -714,7 +714,7 @@ Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wirin
 - [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.**
 - [x] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
 - [x] **P21.17 — New mail is found within seconds while the app is open.** [Spec](docs/development/live-mvp/p21-wiring.md#p2117--new-mail-is-found-within-seconds-while-the-app-is-open). Live 15 s run open: P23.02 step 28. Kritik yol.
-- [ ] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Kritik yol.
+- [x] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Fill of 1,630 messages: 33 header + 163 preview requests; own time client 4.7 s in all, backend 14–20 ms per request (measured locally, fake provider); about 2.7 s per answer in the live run, so nearly all of it is the provider (derived). Last header after request 35 instead of 41 (about 95 s instead of 110 s, derived); far previews follow in about 7 min. Live request count open: P23.02 step 13. Kritik yol.
 
 ### Kabul kriterleri
 - The registry of P21.01 has no `notWired` entry except `ai`.

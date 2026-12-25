@@ -88,6 +88,7 @@ import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { knownProfiles, markWipe } from '../store/knownProfiles';
+import { MailHints } from '../sync/hints';
 import { type WebSocketCtor, createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
@@ -264,6 +265,7 @@ export function App({
   // P20.03: where the session outlives the page; null = this surface cannot keep keys, so nothing is stored.
   const records = useMemo(() => (surface.capabilities.secureKeyStorage ? new SessionRecords(surface.keyStore()) : null), [surface]);
   const openDrafts = useMemo(() => new OpenDrafts(), []);
+  const mailHints = useMemo(() => new MailHints(), []);
   const [startStep, setStartStep] = useState<StartStep | 'ready'>(() => (records || surface.activeTab ? 'starting' : 'ready'));
   const start = useRef(startStep);
   const setStep = useCallback((step: StartStep | 'ready') => {
@@ -722,6 +724,7 @@ export function App({
           } } : {}),
           openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
+          onHint: mailHints.tell,
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
           onRuntimes: (all) => {
             if (!ended) setMailRuntimes(all);
@@ -755,7 +758,7 @@ export function App({
       else if (wipes && !publicComputer) void after.then(loadRuntimes).then((m) => m.finishWipes(sessionStore, profiles)).then(markClosed, () => markClosed(false));
       else void after.then(() => markClosed(true));
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, fetchFn, webSocket, locale]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, fetchFn, webSocket, locale]);
   useEffect(() => {
     if (signedIn || aside) return undefined;
     let live = true;
@@ -960,7 +963,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>

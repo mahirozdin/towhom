@@ -12,10 +12,14 @@
 //     (the local queue) until the dispatcher pinned it; the workspace's composer gets the working hours (`hours`).
 //   - P21.06: a scheduled send the backend took stays in the store as `sending`. Until its time this list owns it: what the
 //     list says about it (the user cancelled it, the server did) is taken over, so its text is a draft again or a failed send.
+//   - P21.18 (reminderLoads.ts): the three lists are asked for once, then after the user's own change here and after a hint
+//     (sync/hints.ts) that concerns them: a send that moved, a mailbox that came or went, the connection being back, new
+//     mail while a follow-up waits. Any other `refreshKey` asks at most once per five minutes; it always reads the sends
+//     that wait on this device, which costs no request.
 //   - `WorkingHoursEditor`: days and a daily window in a time zone (UX-12 setting; the backend pushes due reminders
 //     only inside them, and the presets start at the next working start).
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
-import { type ReactNode, useCallback, useContext, useEffect, useId, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { trapTab } from '../../design/focusTrap';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
@@ -25,6 +29,8 @@ import { type MailStoreCaller, cancelSend as cancelLocalSend } from '../../store
 import type {
   ReminderKind, ReminderView, RemindersSource, ScheduledSendView, WorkingHoursInput, WorkingHoursView,
 } from '../../sync/reminders';
+import type { MailHints } from '../../sync/hints';
+import { ReminderLoads } from './reminderLoads';
 import {
   type SnoozePreset, clockToMinutes, customTime, deviceTimeZone, followupStatus, hiddenBySnooze, isTimeZone,
   minutesToClock, nextSnoozeEnd, presetTime, reasonKey, scheduledStatus,
@@ -34,6 +40,8 @@ export interface WorkspaceReminders {
   source: RemindersSource;
   /** The server can push to this device (capabilities.push and a registered subscription). */
   pushAvailable: boolean;
+  /** P21.18: what the mail runtimes noticed; omitted = only the user's own changes and the pause below reload. */
+  hints?: MailHints;
   /** Clock (tests); default `new Date()`. */
   now?: () => Date;
 }
@@ -103,27 +111,41 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   const [failed, setFailed] = useState(false);
 
   const openDrafts = useContext(OpenDraftsContext);
-  const reload = useCallback(() => {
-    if (!config) return Promise.resolve();
-    const local = localScheduled(store);
+  const showWaiting = useCallback((local: WaitingSend[]) => setWaiting((was) => (was.length + local.length === 0 ? was : local)), []);
+  const read = useCallback(async (): Promise<boolean> => {
+    if (!config) return true;
+    const local = localScheduled(store).then(showWaiting);
     return Promise.all([config.source.list(), config.source.scheduledSends(), config.source.workingHours()]).then(async ([r, s, h]) => {
-      const held = new Set(s.map((x) => x.draftId));
+      await local;
       setReminders(r);
       setSends(s);
-      setWaiting((await local).filter((w) => !held.has(w.draftId)));
       setHours(h);
       setLoad('ready');
       const settled = await Promise.all(s.filter((x) => x.state === 'cancelled' || x.state === 'provider_draft')
         .map((x) => store.call('settleSend', x.draftId, { operationId: x.operationId, state: x.state, resultCode: x.resultCode }).catch(() => null)));
       if (settled.some((x) => x !== null)) openDrafts.changed();
+      return true;
     }, async () => {
-      setWaiting(await local);
+      await local;
       setLoad('failed');
+      return false;
     });
-  }, [config, store, openDrafts]);
+  }, [config, store, openDrafts, showWaiting]);
+  const loads = useMemo(() => new ReminderLoads(read, now), [read, now]);
+  const reload = useCallback(() => loads.load(), [loads]);
   useEffect(() => {
-    void reload();
-  }, [reload, refreshKey]);
+    if (!config) return;
+    void localScheduled(store).then(showWaiting);
+    loads.refresh();
+  }, [config, store, loads, showWaiting, refreshKey]);
+  const followed = useRef(false);
+  useEffect(() => {
+    followed.current = reminders.some((r) => r.kind === 'followup' && (r.state === 'pending' || r.state === 'due'));
+  }, [reminders]);
+  const hints = config?.hints;
+  useEffect(() => hints?.subscribe((hint) => {
+    if (hint !== 'arrived' || followed.current) void loads.load();
+  }), [hints, loads]);
 
   // A hidden row comes back by itself when its snooze ends.
   useEffect(() => {
@@ -182,7 +204,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
       if (config && messages.length > 0) setPicking({ kind, messages });
     },
     panel: config ? (
-      <RemindersPanel load={load} reminders={reminders} sends={sends} waiting={waiting} hours={hours} pushAvailable={config.pushAvailable}
+      <RemindersPanel load={load} reminders={reminders} sends={sends} waiting={waiting.filter((w) => !sends.some((s) => s.draftId === w.draftId))} hours={hours} pushAvailable={config.pushAvailable}
         failed={failed} store={store} now={now()} onCancel={cancel} onCancelSend={cancelSend} onCancelWaiting={cancelWaiting}
         onSaveHours={saveHours} />
     ) : null,

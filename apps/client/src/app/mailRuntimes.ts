@@ -54,6 +54,7 @@ import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
 import { LiveChannel, type LiveOptions } from '../sync/live';
+import type { MailHint } from '../sync/hints';
 import type { OutboxApi } from '../sync/outbox';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
 import { type NewMailHost, NewMailNotifier, type NewMailStore } from './newMail';
@@ -88,6 +89,8 @@ export interface MailRuntimesOptions {
   timers?: MailRuntimeOptions['timers'];
   /** Called after a run or an account pass changed what the user sees. */
   onChange?(): void;
+  /** P21.18: what concerns the views beside the list (src/sync/hints.ts). */
+  onHint?(hint: MailHint): void;
   /** The device's record of persistent profiles (P8.35; the app: `localStorage`). Without it only an opened or known profile is wiped. */
   profiles?: KnownProfiles;
   /** The organization the session record names (P20.03): opened at once, verified later. */
@@ -284,7 +287,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (now.length === runtimes.length && now.every((rt, i) => rt === runtimes[i])) return;
     runtimes = now;
     live?.watch(now.map((rt) => rt.health.accountId));
-    if (!stopped) o.onRuntimes?.(runtimes);
+    if (stopped) return;
+    o.onRuntimes?.(runtimes);
+    o.onHint?.('accounts');
   };
 
   const stopRuntimes = (gone: readonly MailRuntime[]): void => {
@@ -341,6 +346,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         ...(o.connectivity ? { connectivity: o.connectivity } : {}),
         ...(o.timers ? { timers: o.timers } : {}),
         onChange,
+        ...(o.onHint ? { onHint: o.onHint } : {}),
         onArrived: (messageIds) => void notifier?.arrived(accountId, messageIds),
       });
       rt.subscribe(() => {

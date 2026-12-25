@@ -20,8 +20,8 @@
 // of the sends (src/sync/sendOutcomes.ts), a fresh one again after a few seconds.
 // P20.13 (ADR-0033): while the mailbox is `auth_required` the lane asks for nothing; it goes on once the state changed.
 // P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
-// a 503 there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
-// that changed something. User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
+// a 503 there never fails a run and only pauses the lane. `onChange` fires after every run that changed something and for the
+// stored envelope answers, once for those that come within FILL_SHOW_MS (P21.18). User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
 // timer starts it when the undo delay of a queued send ends. `stop()` aborts the fill; `fillEnded()` tells when its last
 // store write is done.
 import { type ApiClient, ApiError } from '../generated/api';
@@ -36,6 +36,7 @@ import { type DraftDeleteCaller, dispatchDraftDeletes } from './draftDeletes';
 import { type DraftSaveCaller, DraftSaver } from './draftSaves';
 import { followSends, type SendOutcomeCaller } from './sendOutcomes';
 import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
+import type { MailHint } from './hints';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
@@ -118,6 +119,8 @@ export interface MailRuntimeOptions {
   outbox?: Pick<OutboxOptions, 'now' | 'random' | 'baseDelayMs' | 'maxDelayMs' | 'maxAttempts'>;
   /** Called after a run or a local action changed what the user sees. */
   onChange?(): void;
+  /** P21.18: what concerns the views beside the list (hints.ts): sends, a connection that is back, new mail. */
+  onHint?(hint: MailHint): void;
   /** New mail one run brought into the inbox (P21.09); called when the run ended, also when it stopped early. */
   onArrived?(messageIds: readonly string[]): void;
   /** P21.05: the page's open composers; with it a run also saves the drafts nobody has open to the provider's Drafts. */
@@ -135,6 +138,8 @@ const OUTCOME_POLL_MS = 5000;
 const FRESH_SEND_MS = 2 * 60_000;
 /** Pause of the envelope fill after a 429 or 503 that names none. */
 const FILL_PAUSE_S = 30;
+/** Envelope answers within this time refresh the list once (P21.18); one alone waits this long, or for the fill's end. */
+const FILL_SHOW_MS = 200;
 /** Longest delay `setTimeout` takes; a longer one would fire at once. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -163,6 +168,8 @@ export class MailRuntime {
   private signInNeeded = false;
   private visible: readonly string[] = [];
   private sendTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set while a stored envelope answer waits to be shown. */
+  private showTimer: ReturnType<typeof setTimeout> | undefined;
   private timer: unknown = null;
   private state: RuntimeStatus = 'idle';
   private problem: SyncProblem | null = null;
@@ -225,6 +232,8 @@ export class MailRuntime {
     this.opts.connectivity?.removeEventListener('online', this.onOnline);
     this.stopped = true;
     clearTimeout(this.sendTimer);
+    clearTimeout(this.showTimer);
+    this.showTimer = undefined;
     this.fillAbort?.abort();
     this.drafts?.stop();
   }
@@ -274,7 +283,7 @@ export class MailRuntime {
           total.online = r.online;
           add(total, r);
           this.setState(r.online ? 'online' : 'offline');
-          if (changed(r)) this.opts.onChange?.();
+          if (changed(r)) this.show();
         } while (this.again);
       } finally {
         this.running = null;
@@ -309,7 +318,9 @@ export class MailRuntime {
     // One that waits for the connection changes no list, only what is said about it.
     if (this.sends.some((x) => x.outcome === 'retry')) this.opts.openDrafts?.changed();
     await this.armSendTimer(since).catch(() => undefined);
-    return { ...flushed, dispatched: this.sends.filter((x) => x.outcome === 'sent').length, settled: refused + known };
+    const dispatched = this.sends.filter((x) => x.outcome === 'sent').length;
+    if (dispatched + refused + known > 0) this.hint('sends');
+    return { ...flushed, dispatched, settled: refused + known };
   }
 
   /** User work beside a run that reads the feed; single-flight, with one more pass for a call during it. */
@@ -323,7 +334,7 @@ export class MailRuntime {
         this.asideAgain = false;
         const w = await this.userWork();
         if (this.total) add(this.total, w);
-        if (changed(w)) this.opts.onChange?.();
+        if (changed(w)) this.show();
       } while (this.asideAgain);
     })().catch(() => undefined).finally(() => { this.aside = null; });
   }
@@ -349,6 +360,17 @@ export class MailRuntime {
     this.sendTimer = setTimeout(() => void this.kick(), Math.min(Math.max(Math.min(...due) - Date.now(), 0), MAX_TIMEOUT_MS));
   }
 
+  /** The list is read again now, with every envelope stored so far. */
+  private show(): void {
+    clearTimeout(this.showTimer);
+    this.showTimer = undefined;
+    this.opts.onChange?.();
+  }
+
+  private showSoon(): void {
+    if (!this.stopped) this.showTimer ??= setTimeout(() => this.show(), FILL_SHOW_MS);
+  }
+
   /** Starts the envelope fill unless one runs (then one more follows it), the runtime stopped or the backend throttles. */
   private startFill(): void {
     const filler = this.envelopes;
@@ -365,7 +387,7 @@ export class MailRuntime {
           this.fillAgain = false;
           await this.checkSignIn();
           if (this.signInNeeded || this.now().getTime() < this.fillNotBefore) break;
-          await filler.fill({ signal: abort.signal, onStored: () => this.opts.onChange?.(), visible: () => this.visible });
+          await filler.fill({ signal: abort.signal, onStored: () => this.showSoon(), visible: () => this.visible });
         } while (this.fillAgain && !abort.signal.aborted);
       } catch (e) {
         // The mail state is committed; the next successful run tries again.
@@ -373,6 +395,7 @@ export class MailRuntime {
           this.fillNotBefore = this.now().getTime() + (e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000;
         }
       } finally {
+        if (this.showTimer !== undefined) this.show();
         this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
       }
     })();
@@ -384,6 +407,10 @@ export class MailRuntime {
     const needed = accounts.some((a) => a.accountId === this.opts.accountId && a.connectionState === 'auth_required');
     if (this.signInNeeded && !needed) this.fillNotBefore = 0;
     this.signInNeeded = needed;
+  }
+
+  private hint(hint: MailHint): void {
+    if (!this.stopped) this.opts.onHint?.(hint);
   }
 
   private now(): Date {
@@ -409,9 +436,13 @@ export class MailRuntime {
     } finally {
       this.syncing = false;
     }
-    if (this.arrived.length > 0 && !this.stopped) this.opts.onArrived?.(this.arrived.splice(0));
+    if (this.arrived.length > 0 && !this.stopped) {
+      this.opts.onArrived?.(this.arrived.splice(0));
+      this.hint('arrived');
+    }
     const at = this.now().toISOString();
     if (r.online) {
+      if (this.problem !== null) this.hint('online');
       this.problem = null;
       this.lastSuccessAt = at;
     }

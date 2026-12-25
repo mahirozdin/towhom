@@ -39,6 +39,7 @@ import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
 import { createEnvelopeReader } from '../sync/envelopes';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
+import type { MailHints } from '../sync/hints';
 import { createRemindersSource } from '../sync/reminders';
 import { createRemoteImageSource, createUnsubscribeSource } from '../sync/remoteContent';
 import { createScreenerDecider } from '../sync/screener';
@@ -58,6 +59,8 @@ export interface MailAreaProps {
   features: ServerIdentity['features'];
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey: number;
+  /** P21.18: what the mail runtimes noticed beside the list (reminders load again on it). */
+  hints?: MailHints;
   /** P20.05: runs the mail runtimes now (a Send was queued); P21.02: with an account ID, that mailbox's (a mail action). */
   kick?(accountId?: string): void;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
@@ -93,7 +96,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, features, refreshKey, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, features, refreshKey, hints, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
@@ -112,11 +115,11 @@ export function MailArea({ api, organizationId, store, features, refreshKey, kic
       screener: { decide: createScreenerDecider(api, o) },
       ...(classification ? { actionViews: { correct: createTaskCorrector(api, o) } } : {}),
       smartBoxes: createSmartBoxSource(api, o),
-      reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
+      reminders: { source: createRemindersSource(api, o), pushAvailable: canPush, ...(hints ? { hints } : {}) },
       senders: identities.choices,
       drafts: { api, organizationId, temporary: publicComputer },
     };
-  }, [api, organizationId, canPush, surface, publicComputer, identities, classification]);
+  }, [api, organizationId, canPush, surface, publicComputer, identities, classification, hints]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const commands = useMemo<WorkspaceCommands>(() => {
     const device = surface.devicePlatform();

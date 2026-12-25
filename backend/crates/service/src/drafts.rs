@@ -1229,7 +1229,7 @@ pub(crate) fn send_error(e: SendError) -> ServiceError {
         SendError::Provider(e) if e.kind() == domain::error::ProviderErrorKind::MessageTooLarge => {
             ServiceError::TooLarge
         }
-        SendError::Provider(_) => ServiceError::Unavailable,
+        SendError::Provider(e) => crate::streams::provider_failure(e.kind()),
         SendError::Unavailable => ServiceError::Internal("send_store"),
         // The service's store has no lease fence; a fenced store is the worker's.
         SendError::Fenced => ServiceError::Internal("send_store"),

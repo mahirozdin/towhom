@@ -524,7 +524,7 @@ impl Service {
         let mut complete = true;
         // Provider hits per account (`None`: no textual term, all live messages are candidates).
         let mut searched: Vec<(MailboxAccountId, Option<Vec<String>>)> = Vec::new();
-        let mut failed = 0usize;
+        let mut failed = None;
         match q.provider_text() {
             None => searched.extend(q.accounts.iter().map(|a| (*a, None))),
             Some(text) => {
@@ -545,13 +545,15 @@ impl Service {
                         Err(e) => {
                             complete = false;
                             if e.kind() != ProviderErrorKind::Unsupported {
-                                failed += 1;
+                                failed = Some(e.kind());
                             }
                         }
                     }
                 }
-                if searched.is_empty() && failed > 0 {
-                    return Err(ServiceError::Unavailable);
+                if searched.is_empty()
+                    && let Some(kind) = failed
+                {
+                    return Err(crate::streams::provider_failure(kind));
                 }
             }
         }

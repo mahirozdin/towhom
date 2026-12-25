@@ -875,6 +875,32 @@ impl FakeMail {
         self.fail_next(org, account, provider_core::fake::Op::FetchHeaders);
     }
 
+    /// The next fetch of one message of `account` fails with `kind` (P21.18).
+    pub fn refuse_next_fetch(
+        &self,
+        org: &str,
+        account: &str,
+        kind: domain::error::ProviderErrorKind,
+    ) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        let account = Self::account(org, account);
+        self.provider
+            .script(&account, Op::Fetch, ScriptedFailure::new(kind));
+    }
+
+    /// The next bulk header read of `account` fails with `kind` (P21.18).
+    pub fn refuse_next_headers(
+        &self,
+        org: &str,
+        account: &str,
+        kind: domain::error::ProviderErrorKind,
+    ) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        let account = Self::account(org, account);
+        self.provider
+            .script(&account, Op::FetchHeaders, ScriptedFailure::new(kind));
+    }
+
     /// How often `account` was asked for one message, and for the headers of many (P20.08).
     pub fn reads(&self, org: &str, account: &str) -> (u64, u64) {
         use provider_core::fake::Op;
