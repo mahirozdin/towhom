@@ -3,8 +3,13 @@
 // any other host (I-03, ADR-0013). The mobile build's first <head> element is a boot script that writes the build's
 // CSP plus at most the remembered and the checked server origin (exact https origins, plain http only on loopback,
 // over https + wss); the Capacitor adapter admits an origin for the next load and remembers it after the handshake.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'vite';
 import { describe, expect, it } from 'vitest';
-import { backendCsp } from '../vite.config';
+import { APPEARANCE_BOOT_PATH } from '../src/design/boot';
+import { appearanceBoot, backendCsp } from '../vite.config';
 import { createCapacitorAdapter, type CapacitorRuntime, type CapacitorScope } from '../src/platform/capacitor';
 import {
   ADMIT_TRIAL_KEY,
@@ -165,6 +170,19 @@ describe('Vite plugin, TOWHOM_SURFACE=mobile (P16.21)', () => {
     (plugin.generateBundle as unknown as (this: unknown) => void).call({ emitFile: (f: never) => emitted.push(f) });
     expect(emitted).toEqual([{ type: 'asset', fileName: 'csp-boot.js', source }]);
     expect(source.startsWith('// SPDX-License-Identifier: AGPL-3.0-only\n')).toBe(true);
+  });
+
+  it('the policy script stays the first <head> element, before the appearance script (P22.01)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'towhom-mobile-head-'));
+    try {
+      writeFileSync(join(root, 'index.html'), '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>x</title></head><body></body></html>');
+      await build({ configFile: false, root, logLevel: 'silent', plugins: [backendCsp(OFFICIAL, 'mobile'), appearanceBoot()] });
+      const head = /<head>([\s\S]*)<\/head>/.exec(readFileSync(join(root, 'dist/index.html'), 'utf8'))?.[1] ?? '';
+      expect(head.trim().startsWith(`<script src="${CSP_BOOT_PATH}"></script>`)).toBe(true);
+      expect(head.indexOf(APPEARANCE_BOOT_PATH)).toBeGreaterThan(head.indexOf(CSP_BOOT_PATH));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('web and desktop builds keep the static meta and emit no script; unknown surfaces fail the build', () => {

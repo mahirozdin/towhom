@@ -3,11 +3,10 @@
 // flat "dotted.key": "text" map; English is the reference and the fallback. Key parity, empty values and
 // {placeholder} names are gated by `npm run i18n:check`; literal JSX strings are rejected by the client lint.
 import en from './locales/en.json';
+import { DEFAULT_LOCALE, LOCALES, type Locale } from './locale';
 import trJson from './locales/tr.json';
 
-export const LOCALES = ['en', 'tr'] as const;
-export type Locale = (typeof LOCALES)[number];
-export const DEFAULT_LOCALE: Locale = 'en';
+export { DEFAULT_LOCALE, LOCALES, type Locale };
 
 export type MessageKey = keyof typeof en;
 export type Catalogue = Readonly<Record<string, string>>;

@@ -22,6 +22,8 @@
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
 import { useT } from '../i18n/I18nProvider';
+import { mailCss } from '../design/css/mail';
+import { installStyles } from '../design/install';
 import type { WorkspaceCommands } from '../features/commands/useWorkspaceCommands';
 import type { WorkspaceActions, WorkspaceArrivals, WorkspaceHealth } from '../features/mail/MailWorkspace';
 import { SignedInMail } from '../features/mail/SignedInMail';
@@ -47,6 +49,9 @@ import { createServerSearchSource } from '../sync/search';
 import { createSmartBoxSource } from '../sync/smartBoxes';
 import { createAttachmentLister, createAttachmentSource, createBodySource } from '../sync/streams';
 import { createTaskCorrector } from '../sync/taskCorrection';
+
+// Before the area renders: this module is loaded right before it (P22.01).
+installStyles('mail', mailCss);
 
 export interface MailAreaProps {
   /** The session's backend client. */

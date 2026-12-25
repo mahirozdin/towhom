@@ -60,8 +60,11 @@
 // ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
 // P21.09: the runtimes get the session's live channel (new mail without a 30 s wait); `webSocket` is its test seam.
 // New mail is announced while the app is open when the server does not sort mail (`NewMailHost`, src/app/newMail.ts).
-import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// P22.01: the appearance stored on this device (src/design/appearance.ts) applies from the first render; its language wins
+// over the browser's, and a change of it touches neither the store nor the mail runtimes.
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
+import { applyAppearance, currentAppearance, readAppearance, subscribeAppearance } from '../design/appearance';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
@@ -255,6 +258,10 @@ export function App({
   adapter, fetch: fetchFn, webSocket, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
 }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
+  // Before the first child renders: the list computes its row height from it.
+  useState(() => {
+    if (globalThis.document) applyAppearance(globalThis.document.documentElement, readAppearance(webStorage('localStorage')));
+  });
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
   useEffect(() => {
     if (appShell) surface.registerServiceWorker(SERVICE_WORKER_URL).catch(() => undefined);
@@ -653,7 +660,14 @@ export function App({
     };
   }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession, finishMarked, records, resumeAddress, openDrafts, setStep]);
 
-  const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
+  const chosenLocale = useSyncExternalStore(subscribeAppearance, currentAppearance, currentAppearance).locale;
+  const browserLocale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
+  const locale = chosenLocale ?? browserLocale;
+  // The running mail runtimes read it here: as a dependency of their effect it would close and reopen the store.
+  const localeNow = useRef(locale);
+  useEffect(() => {
+    localeNow.current = locale;
+  }, [locale]);
   // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
   useEffect(() => {
     if (globalThis.document) applyDocumentLanguage(globalThis.document.documentElement, locale);
@@ -714,7 +728,7 @@ export function App({
             active: () => announces.current,
             watching: (id) => globalThis.document.hasFocus() && (runner.inbox === 'all' || runner.inbox === id),
             notify: (n) => surface.notify({ ...n, background: true }),
-            text: (key, params) => translate(locale, key, params),
+            text: (key, params) => translate(localeNow.current, key, params),
             open: (messageId) => {
               if (!ended) setArrival({ messageId });
             },
@@ -758,7 +772,7 @@ export function App({
       else if (wipes && !publicComputer) void after.then(loadRuntimes).then((m) => m.finishWipes(sessionStore, profiles)).then(markClosed, () => markClosed(false));
       else void after.then(() => markClosed(true));
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, fetchFn, webSocket, locale]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, fetchFn, webSocket]);
   useEffect(() => {
     if (signedIn || aside) return undefined;
     let live = true;

@@ -7,13 +7,16 @@
 // P14.03: with `approvals` the view shows the approval queue (UX-16), also behind the app lock gate.
 // P10.14: with `mail` (the session's store is open) the view shows the mail area: the workspace with the Screener and
 // the action views, and the custom boxes screen (SignedInMail), also behind the app lock gate.
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, Suspense, lazy, useState } from 'react';
 import { ApprovalQueue, type ApprovalQueueProps } from '../approvals/ApprovalQueue';
 import { AppLockGate, DeviceSecurity, type DeviceSecurityProps } from '../security/DeviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ServerIdentity } from '../../session/handshake';
-import { Onboarding, type OnboardingProps } from '../onboarding/Onboarding';
+import type { OnboardingProps } from '../onboarding/Onboarding';
+
+/** Its own chunk (P22.01): only a member without a connected mailbox needs it (entry bundle budget, §16.1). */
+const Onboarding = lazy(() => import('../onboarding/Onboarding').then((m) => ({ default: m.Onboarding })));
 
 export interface SignedInViewProps {
   server: ServerIdentity;
@@ -71,7 +74,9 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
           <button type="button" onClick={() => { setDone(false); setRound((r) => r + 1); }}>{t('onboarding.done.another')}</button>
         </div>
       ) : (
-        <Onboarding key={round} {...onboarding} onFinish={(m) => { setDone(true); onMailboxReady?.(m.accountId); }} />
+        <Suspense fallback={null}>
+          <Onboarding key={round} {...onboarding} onFinish={(m) => { setDone(true); onMailboxReady?.(m.accountId); }} />
+        </Suspense>
       )}
       {mail}
       {approvals && <ApprovalQueue {...approvals} />}

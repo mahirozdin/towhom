@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { ImportantInbox } from '../../src/features/mail/ImportantInbox';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import type { Locale } from '../../src/i18n';
-import { buildStylesheet } from '../../src/design';
+import { buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
@@ -94,7 +94,7 @@ function Harness() {
 }
 
 const tokenStyle = document.createElement('style');
-tokenStyle.textContent = buildStylesheet();
+tokenStyle.textContent = buildStylesheet() + buildLayoutStylesheet();
 document.head.append(tokenStyle);
 const container = document.getElementById('root');
 if (!container) throw new Error('#root element missing');

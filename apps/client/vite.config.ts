@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { resolve } from 'node:path';
 import { build as viteBuild, type InlineConfig, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { APPEARANCE_BOOT_PATH, appearanceBootScript, firstPaintStyle } from './src/design/boot';
 import { type AppShellManifest, type BuiltFile, appShellManifest } from './src/sync/appShellWorker';
 import { CSP_BOOT_PATH, contentSecurityPolicy, cspBackendFromOrigin, cspBootScript } from './src/sync/csp';
 
@@ -45,6 +46,37 @@ export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN, su
         attrs: { 'http-equiv': 'Content-Security-Policy', content: contentSecurityPolicy({ backend, dev }) },
         injectTo: 'head-prepend',
       }];
+    },
+  };
+}
+
+// P22.01: the stored theme, density, text size and language apply before the first paint. The page CSP allows no inline
+// script, so a classic script (src/design/boot.ts) is served beside the app: an emitted asset in a build, so that the
+// app-shell precache has it, and answered here on the dev server, whose pages (the e2e harnesses too) name it as well.
+// Both tags go to the end of <head>: the policy stays its first element.
+export function appearanceBoot(): Plugin {
+  let build = false;
+  return {
+    name: 'towhom-appearance-boot',
+    configResolved(config) {
+      build = config.command === 'build' && !config.build.lib;
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split('?')[0] !== APPEARANCE_BOOT_PATH) return next();
+        res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.end(appearanceBootScript());
+      });
+    },
+    generateBundle() {
+      if (build) this.emitFile({ type: 'asset', fileName: APPEARANCE_BOOT_PATH.slice(1), source: appearanceBootScript() });
+    },
+    transformIndexHtml() {
+      return [
+        { tag: 'script', attrs: { src: APPEARANCE_BOOT_PATH }, injectTo: 'head' },
+        { tag: 'style', attrs: { 'data-first-paint': '' }, children: firstPaintStyle(), injectTo: 'head' },
+      ];
     },
   };
 }
@@ -102,7 +134,7 @@ export function serviceWorkerEntry(o: { build?: (config: InlineConfig) => Promis
 }
 
 export default defineConfig({
-  plugins: [backendCsp(), serviceWorkerEntry(), react()],
+  plugins: [backendCsp(), appearanceBoot(), serviceWorkerEntry(), react()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: { outDir: 'dist', sourcemap: true },

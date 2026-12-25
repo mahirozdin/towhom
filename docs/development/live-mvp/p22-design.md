@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-25 — P22.00
+> Last updated: 2026-12-25 — P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -491,7 +491,9 @@ controls, icons and menu behaviour, and a theme choice needs a place to live bef
   `buildLayoutStylesheet()` keeps its name and returns all of them: 12 harnesses call it.
 - **a.** `legacy.ts` is written with `:where(…)`, so it never wins over a new class; today's `.workspace-pane
   button:not(.tree-item):not(.inbox-row)` would beat `.btn`. Each task deletes its part. P22.08 asserts that the file is
-  gone.
+  gone. As built there is a second one, `legacyEntry.ts`: screens without styles of their own keep the browser's look
+  under the reset of `base.ts`. The task that redraws a screen takes it out of the list `SCREENS` there; P22.08 asserts
+  that both files are gone.
 - **a.** `main.tsx` adds only tokens, `base` and `auth` to the page. The mail area chunk adds `workspace`, `settings`
   and `narrow` through `installStyles(id, css)` (`C/design/install.ts`, once per ID) when `mailArea.tsx` loads, before
   it renders.
@@ -597,7 +599,7 @@ CSS: §3 without the tree, the notice block of §3, `.mail-prompt` and `.pending
   store while onboarding still needs the screen: right after the connection, before the first sync is shown, and with
   Microsoft even before the browser approval.
 - **a.** Finished onboarding never returns: once an account was seen in this session, `onboarding` opens only through
-  "Add account". Removing the last account shows it again. `Onboarding` becomes a lazy chunk.
+  "Add account". Removing the last account shows it again. `Onboarding` is a lazy chunk since P22.01a.
 - **a.** Mail and Settings keep each other's place. `SignedInMail` wraps the workspace in React's `<Activity
   mode="hidden">`: the message, selection and rows stay, while effects are cleaned up, so keys, timers and
   `arrivals.showing` stop. `InboxList` writes `held.current.top` back in a layout effect, because a hidden element may
@@ -1314,12 +1316,14 @@ CSS: §10, the empty and skeleton parts of §4.
 | Entry chunk | 170,000 B gzip | `npm run bundle:check` in every task that adds texts, CSS or icons |
 | Boot script and first-paint style | 1 KB each [TARGET] | `T/appearance-boot.test.ts` |
 
-- The entry size at `c33a74d` was **NOT MEASURED** for this file (no build was run). P22.01a measures and records it
-  first.
+- Entry (`npm run bundle:check`, 2026-12-25): 167,977 B before P22.01, 164,062 B after P22.01a. The CSS of the mail area
+  left it, but tokens, base CSS and the appearance store weigh more than that (170,665 B), so the next lever, onboarding
+  as a lazy chunk, was taken in P22.01a instead of P22.02a.
+- Nothing the entry imports may import `C/design/index.ts`: it leads to the CSS of the mail area and pulls it in.
 - Measured on the source files with gzip level 9: the prototype's hand-written CSS 10.7 KB, all icons 3.5 KB, today's
   `layout.ts` 4.1 KB, the English and Turkish texts 26.2 and 28.3 KB. Both languages are in the entry.
 - Levers, in this order: workspace, settings and narrow CSS and 54 icons outside the entry (P22.01); onboarding as a
-  lazy chunk (P22.02a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
+  lazy chunk (done in P22.01a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
   passes 165,000 B. The limit itself is not raised.
 - A comfortable row has more elements than today (avatar, dot, date, icons): keep `Row` memoized, do not render the
   avatar and the snippet in compact, pass `accountLabel`, `today` and `rowHeight` as stable values, and read no layout

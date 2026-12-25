@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -16,14 +16,19 @@ How the single component tree is built and shipped to six surfaces: [client arch
 
 Every user-facing string is localized in English and Turkish (I-14; [market and language](vision-and-scope.md#market-and-language)).
 
-**Tokens in code (P4.09):** [`apps/client/src/design/`](../../apps/client/src/design/tokens.ts) is the single source: four palettes
-(light/dark × standard/more contrast; text roles reach WCAG AA 4.5:1, AAA 7:1 in more contrast, focus ring and accent 3:1),
-one accent hue (informational state reuses it), success/warning/danger, a rem type scale multiplied by a user text scale
-(0.85–2), compact/comfortable density, 8-point spacing, a 48 px coarse-pointer touch target, 100/150/200 ms motion
-collapsing to 0 under reduced motion, and opaque surfaces without blur under reduced transparency. `buildStylesheet()`
-emits CSS custom properties where OS preferences apply until `applyAppearance()` writes an explicit `data-*` override;
-`resolveAppearance()` gives the same values to code that cannot read CSS. The contrast rules and the stylesheet are
-locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
+**Tokens in code (P4.09, direction B since P22.01):** [`apps/client/src/design/`](../../apps/client/src/design/tokens.ts) is
+the single source of the values; what each one is for stands in the
+[design specification](../development/live-mvp/p22-design.md#tokens). Four palettes (light/dark × standard/more contrast)
+with seven grounds; on every ground text reaches 4.5:1 (7:1 with more contrast), and focus ring, control edges, star and
+account dots 3:1. One accent hue, six account and avatar colours without a meaning of their own, a rem type scale
+multiplied by a user text scale (0.85–2), compact/comfortable density, 8-point spacing, a 48 px coarse-pointer touch
+target, 100/150/200 ms motion collapsing to 0 under reduced motion, and opaque surfaces under reduced transparency.
+`buildStylesheet()` emits CSS custom properties where OS preferences apply until `applyAppearance()` writes an explicit
+`data-*` override; `resolveAppearance()` gives the same values to code that cannot read CSS. The contrast rules and the
+stylesheet are locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
+
+**Appearance choices (P22.01):** theme, density, text size and language are kept on the device and apply before the first
+paint, also offline ([client architecture](../architecture/client.md#appearance)). Settings shows them from P22.07 on.
 
 **Accessibility and Turkish in code (P12.08):** `<html lang>` and `dir` follow the UI language (`src/i18n/document.ts`,
 set by `App`; RTL scripts mirror the logical-property layout). `apps/client/e2e/a11y.spec.ts` runs axe-core
@@ -388,7 +393,7 @@ every provider-inbox message of the active mailboxes, any decision; a folder lis
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
 its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px two adaptive panes (sidebar +
 list while choosing, list + reader otherwise), < 640 px a one-pane stack with Back buttons and focus moved to the
-incoming pane. Styles (`src/design/layout.ts`) use only tokens and logical properties, so dark, compact and RTL need no
+incoming pane. Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
 extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`).
 Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).

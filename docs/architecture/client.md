@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-25 — P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-25 — P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -134,8 +134,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   No inference on the client (I-02); nothing here writes provider state (I-07).
 - **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
   tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
-  `MailboxTree.tsx` (Views vs per-mailbox provider folders, `buildMailboxTree`), `src/design/layout.ts`
-  (`buildLayoutStylesheet()`, injected next to the token stylesheet; tokens + logical properties only). Store:
+  `MailboxTree.tsx` (Views vs per-mailbox provider folders, `buildMailboxTree`), `src/design/css/`
+  (added by `installStyles()`, see [Appearance](#appearance); tokens + logical properties only). Store:
   `listMailboxFolders` (`src/store/mailboxes.ts`: active mailboxes' folders with provider names, roles and unread/total
   counts on the optimistic projection, `sortFolders`) and the `all` view of `listInbox` (every provider-inbox message).
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
@@ -219,6 +219,24 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
 
 <sub>Blueprint §6.3</sub>
+
+## Appearance
+
+**Status: [IMPLEMENTED] (P22.01)**
+
+- **Record.** `src/design/appearance.ts` keeps the user's choices in one `localStorage` record, `towhom.appearance` =
+  `{ v: 1, theme, density, textScale, locale }`. A value that cannot be used is left out on its own; a record of another
+  version is not read. It holds no personal data and stays after a sign-out; in a public-computer session a choice is
+  applied but not written (`saveAppearance(null, …)`). A stored language wins over the browser's. Changing it neither
+  closes the store nor restarts the mail runtimes.
+- **First paint.** The page CSP allows no inline script and the module script runs after the first paint, so the Vite
+  plugin `appearanceBoot` puts `/appearance-boot.js` (a classic script, `src/design/boot.ts`) and a small `<style
+  data-first-paint>` at the end of `<head>`; the policy stays its first element. The script is an emitted file, so the
+  app-shell precache has it for an offline start; the dev server answers the path itself.
+- **Styles.** `src/design/css/entry.ts` is in the entry, `css/mail.ts` comes with the mail area's chunk; `installStyles()`
+  adds each once. `css/legacy.ts` and `css/legacyEntry.ts` hold the look of screens P22 has not redrawn yet, without
+  selector weight. The onboarding screens are a chunk of their own (entry budget).
+- **Row height.** `rowHeight()` gives the list its row height from density, text size and the browser's font size.
 
 ## Local storage and offline
 
