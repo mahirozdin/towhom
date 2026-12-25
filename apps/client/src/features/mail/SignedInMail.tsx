@@ -9,14 +9,16 @@
 // Behind another screen the workspace stays with its state (React `<Activity>`): the open message, the ticks, the search and
 // the rows are there on the way back, while its effects are off, so no key, timer or request of it runs. Only the composer
 // is closed before (MailWorkspace `leaveTo`).
-// P21.06: on every screen the outgoing bar says what becomes of a send.
+// P22.02: beside them, on every screen, the notices say what became of an action and what becomes of a send (P21.06), and
+// ask once about notifications; what can still be undone is kept here for them.
 // The app builds the production sources over the session's backend client, acting in the organization the store was
 // opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
-import { Activity, useCallback, useEffect, useMemo, useState } from 'react';
+import { Activity, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Icon } from '../../design/Icon';
 import { arrowLeft } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
+import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { WorkspaceCommands } from '../commands/useWorkspaceCommands';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
@@ -25,7 +27,10 @@ import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
 import { Settings, type SettingsProps } from '../settings/Settings';
+import { Notices } from '../shell/Notices';
+import { NotifyPrompt, type NotifyQuestion } from '../shell/NotifyPrompt';
 import type { Shell } from '../shell/shell';
+import { useMailNotices } from '../shell/useMailNotices';
 import type { SenderChoices } from '../settings/senderAliases';
 import type { AttachmentServices } from './attachmentFiles';
 import { mailboxLabels } from './ImportantInbox';
@@ -77,6 +82,8 @@ export interface SignedInMailProps {
   drafts?: NonNullable<MailWorkspaceProps['drafts']>;
   /** P21.09: new mail notifications: a click shows the Mail section and opens the message. */
   arrivals?: WorkspaceArrivals;
+  /** P22.02: ask about notifications now (new mail came and something would announce it here); omitted = no question. */
+  notifyQuestion?: NotifyQuestion;
   /** P12.13: the Settings screen's sources and callbacks (everything but the store); omitted = no Settings entry. */
   settings?: Omit<SettingsProps, 'store' | 'labels'>;
 }
@@ -85,7 +92,7 @@ export interface SignedInMailProps {
 const LIBRARY = ['drafts', 'boxes'] as const;
 const WITHOUT_BOXES = ['drafts'] as const;
 
-export function SignedInMail({ shell, store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
+export function SignedInMail({ shell, store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, notifyQuestion, settings }: SignedInMailProps) {
   const t = useT();
   const { screen, show, signOut, lockChanged } = shell;
   const [boxesOpen, setBoxesOpen] = useState(false);
@@ -115,6 +122,8 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   const { accounts, addresses } = useMailboxAddresses(store, senders, refreshKey);
   const labels = useMemo(() => mailboxLabels(accounts, t, addresses), [accounts, t, addresses]);
   const reopen = useMemo(() => ({ draftId, done: () => setDraftId(null) }), [draftId]);
+  const openDrafts = useContext(OpenDraftsContext);
+  const notices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
   const openBoxes = useCallback(() => setBoxesOpen(true), []);
   const library = useMemo(() => ({ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: openBoxes }), [hasBoxes, openBoxes]);
   const openSettings = useCallback(() => show('settings'), [show]);
@@ -140,6 +149,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           classification={classification}
           {...(actionViews ? { actionViews } : {})}
           library={library}
+          notices={notices}
           {...(settings ? { onSettings: openSettings } : {})}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
@@ -170,9 +180,9 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {classification ? <SmartBoxes source={smartBoxes} store={store} /> : <RemainingBoxes {...remaining} />}
         </div>
       ) : null}
-      <div className="shell-notices">
-        <OutgoingBar store={store} onOpen={openInMail} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />
-      </div>
+      <Notices notices={notices} closeAfterMs={actions?.noticeMs}
+        outgoing={(onShown) => <OutgoingBar store={store} onOpen={openInMail} onShown={onShown} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />}
+        prompt={notifyQuestion ? <NotifyPrompt store={store} question={notifyQuestion} /> : null} />
     </div>
   );
 }

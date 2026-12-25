@@ -28,6 +28,8 @@ export function notificationMode(
 
 /** This device's switch for new mail while the app is open (P21.09); in the profile, so it goes with a sign-out. */
 export const NEW_MAIL_SETTING = 'notify.new_mail';
+/** The user was asked about notifications on this device, or used a switch for them (P22.02): the shell never asks again. */
+export const NOTIFY_ASKED_SETTING = 'notify.asked';
 
 /** Whether every new message is announced while the app is open: only where the server does not sort mail (ADR-0030). */
 export function announcesNewMail(server: Pick<ServerIdentity, 'features'>): boolean {

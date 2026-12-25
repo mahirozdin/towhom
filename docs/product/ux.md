@@ -347,8 +347,8 @@ inserts the address and the focus stays, Escape closes; nothing is inserted by i
 client for it. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`; locked by
 `apps/client/tests/app-recipient-suggestions.test.tsx` and `e2e/a11y.spec.ts`.
 
-**What becomes of a send (P21.06):** after Send the composer closes, what was there before is back, and a line above the
-sections (`features/mail/OutgoingBar.tsx`, in Mail, Custom boxes and Settings alike) says what happens to the message:
+**What becomes of a send (P21.06):** after Send the composer closes, what was there before is back, and a card among
+the [notices](#notices) (`features/mail/OutgoingBar.tsx`, on every screen) says what happens to the message:
 
 | Shown | When | The user can |
 |---|---|---|
@@ -359,7 +359,7 @@ sections (`features/mail/OutgoingBar.tsx`, in Mail, Custom boxes and Settings al
 | Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
 | This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
 
-While a message has not left the device, the line asks to keep the tab open. "Not sent" and "may have been sent" stay until the
+While a message has not left the device, the card asks to keep the tab open. "Not sent" and "may have been sent" stay until the
 user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the Scheduled tab until its
 time; cancelled there it is a draft again. Signing out, switching the server and disconnecting the mailbox count all of these as
 unsent mail, and the sync health line counts them. The seconds are not announced to screen readers. A bounce that arrives later is
@@ -597,6 +597,22 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
   Basic inbox, reader and plain composer: P6.07 ([client](../architecture/client.md#client-rules)); a body the
   server cannot provide shows "not available" with a retry; a queued send says it stays on the device and is sent
   once when the connection allows.
+
+### Notices
+
+P22.02, `apps/client/src/features/shell/`: one place on every screen says what became of an action and what becomes of a send,
+under the sidebar from 1024 px, across the bottom below that. It has a row of its own and covers no row, field or subject.
+
+- At most two cards: the newest mail action or deleted draft, and the [outgoing sends](#screens-and-acceptance-criteria).
+  Undo works on every screen.
+- A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
+  that is not read out shows the rest. A partial result, a refused undo, a failed and an uncertain send stay until the user
+  acts. The notice of a deleted draft leaves when its undo really ends, also under the pointer: the store deletes it then.
+- **"Notify you about new mail?"** shows there once per device, when the first new message came, nobody chose yet, the
+  browser does not forbid notifications and something would announce mail here ([client](../architecture/client.md#notifications)).
+  It waits until no other card is there. Only its button asks the browser; a refusal says once where to allow it. Either
+  answer, and either notification switch in Settings, is the last word.
+- Tests: `apps/client/tests/{app-notices,app-notify}.test.tsx`, `apps/client/e2e/shell.spec.ts`.
 
 ### Mail actions and undo
 

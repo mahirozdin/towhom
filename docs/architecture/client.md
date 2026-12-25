@@ -113,7 +113,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   how many mailboxes there are (`onAccounts`: at once when the store holds some, else after the server's account list
   answered, also when the store cannot open). `SignedInMail` keeps the workspace behind another screen in React's
   `<Activity mode="hidden">`: its state stays, its effects end. What must not live through that is closed before
-  (`MailWorkspace` `leaveTo`): a hidden composer would give its draft free (`OpenDrafts.own`), the runtime would save it and
+  (`MailWorkspace` `leaveTo`); what can still be undone is kept above it (`features/shell/useMailNotices.ts`). A hidden composer would give its draft free (`OpenDrafts.own`), the runtime would save it and
   move its revision on, and the composer would go on from the old one. Test: `apps/client/tests/app-shell-screens.test.tsx`.
   The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
@@ -420,6 +420,10 @@ notification; with the feature this path is off and only `important` mail is ann
 - **Switch and permission:** the profile setting `notify.new_mail`, off until the user turns it on in Settings or
   onboarding; it goes with a sign-out. Only that click asks for the permission: a new message uses
   `PlatformAdapter.notify({ background: true })`, which never asks.
+- **The question in the shell (P22.02):** `NewMailHost.ask` reports new messages on every server, before the check above; the first
+  snapshot reports none. `MailArea` offers the question where the surface can notify and this app or the server's push would
+  announce mail; its button runs what onboarding runs, the push registration included. The profile setting `notify.asked`
+  keeps that it was answered. Text: [ux](../product/ux.md#notices).
 - **Click:** brings the window forward and opens the message; a summary opens All Inbox. Where the browser shows
   notifications only through a service worker (Chrome on Android) the click brings the app forward without opening the
   message. The Capacitor shell has no local notifications, so it offers no switch.

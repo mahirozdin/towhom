@@ -979,6 +979,8 @@
   "settings.notifications.push.failed": "Bu cihazdaki bildirim ayarı değiştirilemedi. Yeniden deneyin.",
   "settings.notifications.newMail": "ToWhom açıkken yeni e-postaları bildir",
   "settings.notifications.newMailHint": "ToWhom kapalıyken yeni e-posta bildirilmez.",
+  "notify.ask.title": "Yeni iletide haber verelim mi?",
+  "notify.ask.body": "ToWhom açıkken gelir. Gönderen ve konu görünmez; Ayarlar'dan açabilirsiniz.",
   "notify.newMail": "Yeni e-posta",
   "notify.newMailCount": "{count} yeni ileti",
   "push.mail.title": "Önemli e-posta",

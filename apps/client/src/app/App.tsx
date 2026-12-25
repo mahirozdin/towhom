@@ -70,7 +70,7 @@ import { applyAppearance, currentAppearance, readAppearance, subscribeAppearance
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
-import { NEW_MAIL_SETTING, announcesNewMail } from '../features/settings/notificationMode';
+import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, announcesNewMail } from '../features/settings/notificationMode';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
@@ -692,8 +692,10 @@ export function App({
   // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
   const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
   const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingInbox }), [arrival, runner]);
-  // "Turn on notifications" in onboarding, until the store has it: that may still be opening then.
-  const [newMailWanted, setNewMailWanted] = useState(false);
+  // The answer to "Turn on notifications", until the store has it: that may still be opening then.
+  const [notifyAnswer, setNotifyAnswer] = useState<{ newMail: boolean } | null>(null);
+  // P22.02: new messages came in this session: the shell may ask about notifications.
+  const [mailArrived, setMailArrived] = useState(false);
   /** The server does not sort mail, as its latest handshake said. */
   const announces = useRef(false);
   const kickMail = useCallback((accountId?: string) => {
@@ -732,6 +734,9 @@ export function App({
           after,
           wakeUps: surface,
           newMail: {
+            ask: () => {
+              if (!ended) setMailArrived(true);
+            },
             active: () => announces.current,
             watching: (id) => globalThis.document.hasFocus() && (runner.inbox === 'all' || runner.inbox === id),
             notify: (n) => surface.notify({ ...n, background: true }),
@@ -773,7 +778,8 @@ export function App({
       setMailStore(null);
       setAccounts(null);
       setArrival(null);
-      setNewMailWanted(false);
+      setNotifyAnswer(null);
+      setMailArrived(false);
       setMailRuntimes([]);
       hints?.removeEventListener('online', attempt);
       const end = sessionEnd.current?.end;
@@ -934,9 +940,12 @@ export function App({
     announces.current = server !== null && announcesNewMail(server);
   }, [server]);
   useEffect(() => {
-    if (!newMailWanted || !mailStore) return;
-    void mailStore.store.call('setSetting', NEW_MAIL_SETTING, true).catch(() => undefined).then(() => setNewMailWanted(false));
-  }, [newMailWanted, mailStore]);
+    if (!notifyAnswer || !mailStore) return;
+    const { store: kept } = mailStore;
+    void Promise.all([
+      kept.call('setSetting', NOTIFY_ASKED_SETTING, true), ...(notifyAnswer.newMail ? [kept.call('setSetting', NEW_MAIL_SETTING, true)] : []),
+    ]).catch(() => undefined).then(() => setNotifyAnswer(null));
+  }, [notifyAnswer, mailStore]);
   const appLock = useMemo(
     () => (signedIn && !publicComputer ? new AppLockStore(webStorage('localStorage'), signedIn.server.instanceId) : undefined),
     [signedIn, publicComputer],
@@ -988,8 +997,32 @@ export function App({
     forgetConsentRequest(pending);
     (navigate ?? ((u: string) => globalThis.location.assign(u)))(url);
   }, [pending, navigate]);
+  /** From the user's click, in onboarding or in the shell's question (P22.02). */
+  const enableNotifications = useCallback(async (): Promise<boolean> => {
+    if (!server || !api) return false;
+    // Background push when this server and surface offer it (registered in the session's organization); else a
+    // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
+    const { createPushRegistrar } = await import('../sync/push');
+    const push = createPushRegistrar({
+      api,
+      adapter: surface,
+      server,
+      deviceId: deviceIdentity(webStorage('localStorage'), surface.devicePlatform()).id,
+      publicComputer,
+      organizationId: async () => (await api.getMe()).organization_id,
+      prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+    });
+    const pushed = push.available && (await push.enable()) === 'enabled';
+    const local = announcesNewMail(server);
+    // Without `classification` push brings only due reminders; new mail is announced here (P21.09).
+    const on = pushed || ((local || !push.available)
+      && await surface.notify({ title: translate(locale, 'onboarding.first.notifyShown'), background: push.available }));
+    setNotifyAnswer({ newMail: on && local });
+    return on;
+  }, [server, api, surface, publicComputer, locale]);
+  const notifyAsk = useMemo(() => (mailArrived ? { enable: enableNotifications } : undefined), [mailArrived, enableNotifications]);
   const mail = api && mailStore ? (shell: Shell): ReactNode => (
-      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
   ) : undefined;
@@ -1006,29 +1039,9 @@ export function App({
       announcesNewMail: announcesNewMail(server),
       classification: offers(server, 'classification'),
       ai: offers(server, 'ai'),
-      enableNotifications: async () => {
-        // Background push when this server and surface offer it (registered in the session's organization); else a
-        // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
-        const { createPushRegistrar } = await import('../sync/push');
-        const push = createPushRegistrar({
-          api,
-          adapter: surface,
-          server,
-          deviceId: deviceIdentity(webStorage('localStorage'), surface.devicePlatform()).id,
-          publicComputer,
-          organizationId: async () => (await api.getMe()).organization_id,
-          prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
-        });
-        const pushed = push.available && (await push.enable()) === 'enabled';
-        const local = announcesNewMail(server);
-        // Without `classification` push brings only due reminders; new mail is announced here (P21.09).
-        const on = pushed || ((local || !push.available)
-          && await surface.notify({ title: translate(locale, 'onboarding.first.notifyShown'), background: push.available }));
-        if (on && local) setNewMailWanted(true);
-        return on;
-      },
+      enableNotifications,
     };
-  }, [server, api, surface, pending, locale, publicComputer, kickMail]);
+  }, [server, api, surface, pending, kickMail, enableNotifications]);
   const organizationId = mailStore?.organizationId;
   const reconnector = useMemo(() => {
     if (!signedIn || !api) return null;

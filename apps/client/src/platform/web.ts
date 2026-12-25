@@ -172,6 +172,8 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       return sub ? sub.unsubscribe() : false;
     },
 
+    notificationsDenied: () => scope.Notification?.permission === 'denied',
+
     async notify({ title, body, tag, background, onClick }) {
       const N = scope.Notification;
       if (!capabilities.notifications || !N) return false;

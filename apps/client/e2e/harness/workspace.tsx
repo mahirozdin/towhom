@@ -153,10 +153,10 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready && withSends ? <OutgoingBar store={store} onOpen={setDraftId} /> : null}
-        {ready ? <MailWorkspace classification reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
+        {ready ? <div className="signed-in"><div className="signed-in-mail" data-mail-section="mail"><MailWorkspace classification reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
-          {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
+          {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} />
+          {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} /></div> : null}</div></div> : null}
       </I18nProvider>
     </main>
   );

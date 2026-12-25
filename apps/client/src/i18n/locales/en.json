@@ -979,6 +979,8 @@
   "settings.notifications.push.failed": "Notifications on this device could not be changed. Try again.",
   "settings.notifications.newMail": "Notify me about new mail while ToWhom is open",
   "settings.notifications.newMailHint": "New mail is not announced while ToWhom is closed.",
+  "notify.ask.title": "Notify you about new mail?",
+  "notify.ask.body": "Only while ToWhom is open. Sender and subject stay hidden; you can show them in Settings.",
   "notify.newMail": "New mail",
   "notify.newMailCount": "{count} new messages",
   "push.mail.title": "Important mail",

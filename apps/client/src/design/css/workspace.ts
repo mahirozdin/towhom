@@ -8,6 +8,9 @@ export const grid = (state: string): string => `:not(.signed-in-mail) > .workspa
 /** The same for something inside. */
 const inGrid = (state: string, what: string) => grid(state).split(', ').map((g) => `${g} > ${what}`).join(', ');
 
+/** Where the notices lie across the bottom instead of under the sidebar. */
+const WIDE = ':is(.workspace:not([data-layout="three"]), .signed-in-mail:has(> .workspace:not([data-layout="three"])), .signed-in-mail:not([data-mail-section="mail"]))';
+
 export const workspaceCss = `
 .signed-in { display: flex; flex-direction: column; block-size: 100dvh; background: var(--color-app); }
 .signed-in > * { flex: none; }
@@ -42,6 +45,38 @@ ${grid('[data-layout="two"]')} { grid-template-columns: clamp(18.5rem, 40vw, 20r
 .workspace[data-layout="two"] .mail-detail { grid-column: 2; }
 .shell-notices { grid-column: 1 / -1; }
 ${inGrid('[data-layout="three"][data-sidebar="open"]', '.shell-notices')} { grid-column: 1; }
+
+/* The notices have a row of their own: they cover no row, field or subject. */
+.shell-notices > * { margin: 0.5rem 0.75rem 0; animation: rise var(--motion-base) var(--easing-standard); }
+:is(.mail-notice, .outgoing) { position: relative; overflow: hidden; border-radius: var(--radius-md); background: var(--color-toast); color: var(--color-on-toast); font-size: var(--font-size-sm); }
+:is(.mail-notice, .outgoing) .btn { min-block-size: 1.75rem; padding: 0; color: var(--color-toast-action); }
+:is(.mail-notice, .outgoing) .btn-icon { inline-size: 2rem; block-size: 2rem; color: inherit; }
+:is(.mail-notice, .outgoing) :is(.btn, .btn-icon):hover { background: transparent; color: inherit; text-decoration: underline; }
+:is(.mail-notice, .outgoing) :focus-visible { outline-color: var(--color-toast-action); }
+.mail-notice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 0.25rem; padding: 0.375rem 0.375rem 0.375rem 0.875rem; }
+.mail-notice .tooltip { display: none; }
+.mail-notice-text { padding-block: 0.25rem; overflow-wrap: anywhere; }
+.mail-notice-actions { grid-column: 1 / -1; display: flex; gap: 1rem; padding-block-end: 0.25rem; }
+.mail-notice-time { position: absolute; inset-inline: 0; inset-block-end: 0; block-size: 3px; background: var(--color-toast-action); transform: scaleX(0); transform-origin: left; animation: notice-time linear; }
+[dir="rtl"] .mail-notice-time { transform-origin: right; }
+.mail-notice-time[data-held="true"] { animation-play-state: paused; }
+@keyframes notice-time { from { transform: scaleX(1); } }
+.outgoing { max-block-size: 40dvh; overflow: auto; padding: 0.5rem 0.875rem; }
+.outgoing-hint { padding-block-end: 0.25rem; font-size: var(--font-size-xs); }
+.outgoing-list { display: grid; row-gap: 0.5rem; }
+.outgoing-list > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; }
+.outgoing-list > li > [role="alertdialog"] { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.outgoing-list > li > [role="alertdialog"] > p { flex: 1 1 100%; }
+.outgoing-about { flex: 1 1 100%; overflow-wrap: anywhere; }
+.outgoing-list > li > .btn { margin-inline-end: 0.5rem; }
+.mail-prompt { display: grid; gap: 0.375rem; padding: 0.875rem; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-raised); font-size: var(--font-size-sm); }
+.mail-prompt h2 { font-size: var(--font-size-base); font-weight: var(--font-weight-semibold); }
+.mail-prompt > p { color: var(--color-text-muted); }
+.mail-prompt > div { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-block-start: 0.25rem; }
+${WIDE} > .shell-notices > * { margin: 0.5rem; }
+${WIDE} .mail-notice { grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 0.125rem; }
+${WIDE} .mail-notice-actions { grid-column: 2; grid-row: 1; padding: 0; }
+${WIDE} .mail-notice > .tooltip-anchor { grid-column: 3; grid-row: 1; }
 
 .workspace[data-drawer="open"] > .workspace-sidebar { position: fixed; z-index: 45; inset-block: 0; inset-inline-start: 0; inline-size: 18rem; padding-block: 0.5rem; background: var(--color-app); box-shadow: var(--shadow-pop); animation: slide var(--motion-slow) var(--easing-standard); }
 .drawer-scrim { position: fixed; inset: 0; z-index: 44; background: var(--color-scrim); }

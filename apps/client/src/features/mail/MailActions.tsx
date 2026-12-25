@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Action bar, result/undo notice and mark-read preference of the mail workspace (P11.06; logic in mailActions.ts).
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
+import { IconButton } from '../../design/controls/IconButton';
+import { x } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
+import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
   type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
   destinationFolder, doneCount, failedCount, moveTargets, spamRequest,
@@ -86,16 +89,6 @@ export interface ActionNoticeProps {
 
 export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfterMs = 10_000 }: ActionNoticeProps) {
   const t = useT();
-  const close = useRef(onDismiss);
-  useEffect(() => {
-    close.current = onDismiss;
-  });
-  const settled = notice.phase === 'done' || notice.phase === 'undone';
-  useEffect(() => {
-    if (!settled || closeAfterMs <= 0) return undefined;
-    const h = setTimeout(() => close.current(), closeAfterMs);
-    return () => clearTimeout(h);
-  }, [settled, closeAfterMs, notice]);
   const request = notice.phase === 'saving' ? notice.request : notice.result.request;
   const label = t(`mail.actions.result.${actionLabel(request)}`);
   let text: string;
@@ -128,11 +121,17 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
   }
   const partial = (notice.phase === 'done' && failedCount(notice.result) > 0) || (notice.phase === 'undone' && notice.undo.notUndone > 0);
   const canUndo = notice.phase === 'done' && notice.result.queued.length > 0;
+  // What did not work stays until the user has seen it (P22.02).
+  const settled = (notice.phase === 'done' || notice.phase === 'undone') && !partial;
+  const leaves = settled && closeAfterMs > 0 ? closeAfterMs : null;
+  const card = useRef<HTMLDivElement>(null);
+  const { held } = useLeaveAfter(card, leaves, notice, onDismiss);
   return (
-    <div className="mail-notice" data-notice={notice.phase} data-partial={partial}>
+    <div className="mail-notice" ref={card} data-notice={notice.phase} data-partial={partial}>
       <p role="status" className="mail-notice-text">{text}</p>
-      {canUndo ? <button type="button" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button> : null}
-      <button type="button" data-action="dismiss-notice" onClick={onDismiss}>{t('mail.actions.dismiss')}</button>
+      <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
+      {canUndo ? <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button></div> : null}
+      {leaves === null ? null : <span key={notice.phase} className="mail-notice-time" aria-hidden="true" data-held={held} style={{ animationDuration: `${leaves}ms` }} />}
     </div>
   );
 }

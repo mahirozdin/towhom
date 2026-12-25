@@ -280,7 +280,7 @@ export function notifications(permission: string, answer = 'granted') {
     }
   }
   const web = createWebAdapter({ Notification: FakeNotification, focus: () => void state.focus++ } as unknown as WebScope);
-  return { shown, state, adapter: { capabilities: { ...surface('/').adapter.capabilities, notifications: true }, notify: web.notify } };
+  return { shown, state, adapter: { capabilities: { ...surface('/').adapter.capabilities, notifications: true }, notify: web.notify, notificationsDenied: () => state.permission === 'denied' } };
 }
 
 export const settle = async () => {

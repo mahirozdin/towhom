@@ -3,6 +3,8 @@
 // still being written, of every mailbox, last changed first. A click goes on where the user stopped. A queued send is not
 // a draft any more and is not listed. Delete takes a draft from the list at once and can be undone for 10 s; then the
 // provider's copy goes to its Trash (sync/draftDeletes.ts). A draft written in another mail program is in the provider's Drafts folder.
+import { IconButton } from '../../design/controls/IconButton';
+import { x } from '../../design/icons/entry';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { LocalDraft } from '../../store/drafts';
 
@@ -45,8 +47,8 @@ export function DraftNoticeBar({ deleted, failed, onUndo, onDismiss }: DraftNoti
   return (
     <div className="mail-notice" data-notice="draft">
       <p role="status" className="mail-notice-text">{text}</p>
-      {failed ? null : <button type="button" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button>}
-      <button type="button" data-action="dismiss-notice" onClick={onDismiss}>{t('mail.actions.dismiss')}</button>
+      <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
+      {failed ? null : <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button></div>}
     </div>
   );
 }

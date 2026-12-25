@@ -20,7 +20,7 @@
 // P21.09: `arrivals`: a clicked new-mail notification opens its message; Settings gets this device's switch for them.
 // P22.02: `shell`: the screens; Settings has the device list and the approval queue.
 // P21.10: `commands`: the palette and the shortcuts, written and read for this surface's keyboard.
-import { useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { ApiClient } from '../generated/api';
 import { useT } from '../i18n/I18nProvider';
 import { mailCss } from '../design/css/mail';
@@ -30,11 +30,12 @@ import type { WorkspaceActions, WorkspaceArrivals, WorkspaceHealth } from '../fe
 import { SignedInMail } from '../features/mail/SignedInMail';
 import { createDeveloperSource } from '../features/developer/developerSettings';
 import { createPlanSource } from '../features/plan/planPanel';
-import { NEW_MAIL_SETTING, type NewMailSwitch, announcesNewMail } from '../features/settings/notificationMode';
+import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, type NewMailSwitch, announcesNewMail } from '../features/settings/notificationMode';
 import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
 import { createSenderAliasSource } from '../features/settings/senderAliases';
 import { createAccountDisconnector, createTelemetryConsentSource } from '../features/settings/settings';
+import type { NotifyQuestion } from '../features/shell/NotifyPrompt';
 import type { Shell } from '../features/shell/shell';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
@@ -78,8 +79,10 @@ export interface MailAreaProps {
   health: WorkspaceHealth;
   /** P21.09: what a clicked notification opens, and which inbox is on screen. */
   arrivals?: WorkspaceArrivals;
+  /** P22.02: new mail came in this session; what the button of the question about notifications does. */
+  notifyAsk?: { enable(): Promise<boolean> };
   /** This surface: capability flags, notifications, push for Settings, and the save dialog of an attachment (P21.04). */
-  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'notify'>;
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'notify' | 'notificationsDenied'>;
   /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
   publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
@@ -105,7 +108,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, onVisible, health, arrivals, notifyAsk, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
@@ -135,18 +138,34 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
     return device === 'web' && surface.appleBrowser?.() ? { device: 'macos', web: true } : { device };
   }, [surface]);
   const t = useT();
+  // P22.02: either answer to the question, and either switch in Settings, is the last word on this device.
+  const [notifyAnswered, setNotifyAnswered] = useState(false);
+  const answered = useCallback(() => {
+    setNotifyAnswered(true);
+    void store.call('setSetting', NOTIFY_ASKED_SETTING, true).catch(() => undefined);
+  }, [store]);
+  const notifyQuestion = useMemo<NotifyQuestion | undefined>(() => {
+    // something has to announce mail here: this app on a server that does not sort, or the server's push
+    if (!notifyAsk || notifyAnswered || !surface.capabilities.notifications || (classification && !canPush) || surface.notificationsDenied?.()) return undefined;
+    return { body: classification ? 'onboarding.first.notifyBody' : 'notify.ask.body', enable: notifyAsk.enable, answered };
+  }, [notifyAsk, notifyAnswered, surface, classification, canPush, answered]);
   const newMail = useMemo<NewMailSwitch>(() => ({
     get: async () => (await store.call('getSetting', NEW_MAIL_SETTING)) === true,
     async set(on) {
+      answered();
       const now = on && await surface.notify({ title: t('onboarding.first.notifyShown') });
       await store.call('setSetting', NEW_MAIL_SETTING, now);
       return now;
     },
-  }), [store, surface, t]);
+  }), [store, surface, t, answered]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store' | 'labels'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
     const { deviceId, publicComputer: shared, preparePush, ...session } = settings;
+    const push = createPushRegistrar({
+      api, adapter: surface, server: settings.server, deviceId, publicComputer: shared, organizationId,
+      ...(preparePush ? { prepare: preparePush } : {}),
+    });
     return {
       ...session,
       onSwitchServer,
@@ -154,10 +173,17 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
       surface: surface.capabilities,
       disconnect: createAccountDisconnector(api, o),
       notifications: createNotificationPreviewSource(api, o),
-      push: createPushRegistrar({
-        api, adapter: surface, server: settings.server, deviceId, publicComputer: shared, organizationId,
-        ...(preparePush ? { prepare: preparePush } : {}),
-      }),
+      push: {
+        available: push.available,
+        enable: () => {
+          answered();
+          return push.enable();
+        },
+        disable: () => {
+          answered();
+          return push.disable();
+        },
+      },
       ...(surface.capabilities.notifications && announcesNewMail(settings.server) ? { newMail } : {}),
       ai: createAiSource(api, o),
       byok: createByokSource(api, o),
@@ -167,6 +193,6 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
       telemetry: createTelemetryConsentSource(api, o),
       plan: createPlanSource(api, organizationId),
     };
-  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail]);
-  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail, answered]);
+  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...(notifyQuestion ? { notifyQuestion } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

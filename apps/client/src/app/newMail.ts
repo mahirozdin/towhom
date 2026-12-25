@@ -22,6 +22,8 @@ const MAX_SUBJECT = 200;
 
 /** The app's side: what is on screen, how a notification is shown and what its click does. */
 export interface NewMailHost {
+  /** P22.02: new messages came, on any server and whatever was chosen: the shell may ask about notifications. */
+  ask?(): void;
   /** The server does not sort mail (its latest handshake). */
   active(): boolean;
   /** The user looks at this mailbox's inbox now. */
@@ -60,7 +62,9 @@ export class NewMailNotifier {
   /** The messages one run brought into the inbox of a mailbox. Never rejects. */
   async arrived(accountId: string, messageIds: readonly string[]): Promise<void> {
     const { host, store } = this.o;
-    if (messageIds.length === 0 || !host.active()) return;
+    if (messageIds.length === 0) return;
+    host.ask?.();
+    if (!host.active()) return;
     if (await store.call('getSetting', this.o.setting).catch(() => null) !== true) return;
     if (host.watching(accountId)) return;
     const fresh: string[] = [];

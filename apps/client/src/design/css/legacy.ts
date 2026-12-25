@@ -24,10 +24,6 @@ export const legacyCss = `
 :where(.inbox-row) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; column-gap: var(--space-2); inline-size: 100%; block-size: 100%; font-size: var(--font-size-sm); line-height: var(--line-height-tight); box-sizing: border-box; padding-inline: var(--density-row-padding-x); border: 0; border-block-end: 1px solid var(--color-border); background: transparent; text-align: start; cursor: pointer; }
 :where(.draft-list) { list-style: none; margin: 0; padding: 0; }
 :where(.draft-row) { flex: 1 1 auto; min-inline-size: 0; }
-:where(.outgoing) { padding: var(--space-2) var(--density-row-padding-x); border-block-end: 1px solid var(--color-border); font-size: var(--font-size-sm); }
-:where(.outgoing-list) { list-style: none; margin: 0; padding: 0; display: grid; row-gap: var(--space-2); }
-:where(.outgoing-hint) { margin: 0; }
-:where(.outgoing-about) { overflow-wrap: anywhere; }
 :where(.inbox-account) { grid-column: 1; grid-row: 1; max-inline-size: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :where(.inbox-sender) { grid-column: 2; grid-row: 1; }
 :where(.inbox-importance, .inbox-pending) { grid-column: 3; grid-row: 1; }
@@ -60,8 +56,6 @@ export const legacyCss = `
 :where(.mail-actions-count) { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 :where(.mail-actions-move, .mark-read-setting) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 :where(.mark-read-setting) { padding: var(--space-2) var(--density-row-padding-x); font-size: var(--font-size-sm); }
-:where(.mail-notice) { position: fixed; inset-block-end: var(--space-3); inset-inline: 0; margin-inline: auto; inline-size: fit-content; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-inline-size: min(36rem, calc(100vw - 2rem)); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); color: var(--color-text); z-index: 10; }
-:where(.mail-notice-text) { margin: 0; font-size: var(--font-size-sm); }
 :where(.mail-search) { display: grid; row-gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); border-block-end: 1px solid var(--color-border); }
 :where(.mail-search-row) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 :where(.mail-search-filters) { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--space-2); margin: 0; padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
@@ -107,7 +101,6 @@ export const legacyCss = `
 :where(.draft-list > li) { display: flex; align-items: center; block-size: 64px; }
 :where(.reader-remote p, .reader-unsubscribe p) { margin: 0; }
 :where(.reader-header dd) { margin: 0; }
-:where(.mail-notice button) { font: inherit; color: inherit; background: transparent; min-block-size: var(--density-control); cursor: pointer; }
 :where(.mail-search-filters label) { display: grid; row-gap: var(--space-1); }
 :where(.mail-search-coverage p) { margin: 0; }
 :where(.contact-history h4) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }

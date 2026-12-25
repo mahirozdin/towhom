@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Outgoing messages (P21.06, UX-04; docs/product/ux.md "What becomes of a send"): what the user sent and no provider is
-// known to have accepted yet, above every section of the mail area, so it is there without the composer and in Settings.
+// known to have accepted yet, one of the notices of the shell (P22.02), so it is there without the composer and in Settings.
 // It reads the local store, the only place that knows: held for Undo Send (with the countdown), on its way, waiting for
 // the connection, not sent (why, Edit, Dismiss) or uncertain. Failed and uncertain messages stay until the user acts, over
 // a reload too. A send scheduled for later belongs to the Scheduled view until its time. "Sent" says that the provider
@@ -13,6 +13,7 @@ import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { holdRunning, isUnsent, type LocalDraft, scheduledLater } from '../../store/drafts';
 import type { MailStoreCaller } from '../../store/mailbox';
+import { useLeaveAfter } from '../shell/useLeaveAfter';
 import { draftRecipients } from './DraftsView';
 
 export interface OutgoingBarProps {
@@ -23,6 +24,8 @@ export interface OutgoingBarProps {
   kick?(accountId: string): void;
   /** Opens a draft in the composer (after Undo or Edit). */
   onOpen(draftId: string): void;
+  /** P22.02: told whether it shows anything. */
+  onShown?(shown: boolean): void;
 }
 
 type Phase = 'held' | 'sending' | 'waiting' | 'failed' | 'unknown';
@@ -64,11 +67,23 @@ function Message({ id, draft }: { id?: string; draft: LocalDraft }) {
   );
 }
 
-/** How long "Sent" stays. */
+/** How long "Sent" stays while nobody is on it. */
 const SENT_MS = 10_000;
+
+function Sent({ draft, onEnd }: { draft: LocalDraft; onEnd(): void }) {
+  const t = useT();
+  const row = useRef<HTMLLIElement>(null);
+  useLeaveAfter(row, SENT_MS, draft, onEnd);
+  return (
+    <li ref={row} data-send="sent" data-draft-id={draft.draftId}>
+      <Message draft={draft} />{' '}
+      <span role="status" className="outgoing-state">{t('mail.outgoing.sent')}</span>
+    </li>
+  );
+}
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
-export function OutgoingBar({ store, refreshKey, kick, onOpen }: OutgoingBarProps) {
+export function OutgoingBar({ store, refreshKey, kick, onOpen, onShown }: OutgoingBarProps) {
   const t = useT();
   const title = useId();
   const openDrafts = useContext(OpenDraftsContext);
@@ -92,11 +107,6 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen }: OutgoingBarProp
       live = false;
     };
   }, [store, refreshKey, turn]);
-  useEffect(() => {
-    if (sent.length === 0) return undefined;
-    const h = setTimeout(() => setSent([]), SENT_MS);
-    return () => clearTimeout(h);
-  }, [sent]);
   // The next moment something here changes by itself: a second of a countdown, or the time of a scheduled send.
   useEffect(() => {
     const until = (at: string | null | undefined, step: number) => {
@@ -141,8 +151,14 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen }: OutgoingBarProp
     openDrafts.changed();
   };
 
-  const shown = sends.filter((d) => !scheduledLater(d, now));
-  if (shown.length === 0 && sent.length === 0 && !tooLate) return null;
+  // what can still be undone comes first: a long list scrolls inside its card
+  const all = sends.filter((d) => !scheduledLater(d, now));
+  const shown = [...all.filter((d) => phaseOf(d, now) === 'held'), ...all.filter((d) => phaseOf(d, now) !== 'held')];
+  const any = shown.length > 0 || sent.length > 0 || tooLate;
+  useEffect(() => {
+    onShown?.(any);
+  }, [any, onShown]);
+  if (!any) return null;
   const leaving = shown.some((d) => d.status === 'pending_send');
   return (
     <section className="outgoing" ref={section} tabIndex={-1} aria-labelledby={title} data-outgoing={shown.length}
@@ -165,16 +181,16 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen }: OutgoingBarProp
                 <span data-part="countdown">{t('mail.outgoing.countdown', { seconds: secondsLeft(Date.parse(d.sendAfter ?? ''), now) })}</span>
               ) : null}
               {phase === 'held' || phase === 'waiting' ? (
-                <button type="button" data-action="undo-send" aria-describedby={about} onClick={() => void reopen('cancelSend', d)}>
+                <button type="button" className="btn btn-quiet" data-action="undo-send" aria-describedby={about} onClick={() => void reopen('cancelSend', d)}>
                   {t('mail.compose.undo')}
                 </button>
               ) : null}
               {ended && asking !== d.draftId ? (
                 <>
-                  <button type="button" data-action="edit-send" aria-describedby={about} onClick={() => void reopen('reopenSend', d)}>
+                  <button type="button" className="btn btn-quiet" data-action="edit-send" aria-describedby={about} onClick={() => void reopen('reopenSend', d)}>
                     {t('mail.outgoing.edit')}
                   </button>
-                  <button type="button" data-action="dismiss-send" aria-describedby={about} onClick={() => setAsking(d.draftId)}>
+                  <button type="button" className="btn btn-quiet" data-action="dismiss-send" aria-describedby={about} onClick={() => setAsking(d.draftId)}>
                     {t('mail.actions.dismiss')}
                   </button>
                 </>
@@ -183,19 +199,14 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen }: OutgoingBarProp
                 <div role="alertdialog" aria-label={t('mail.outgoing.dismissTitle')} aria-describedby={`${about}-ask`}
                   onKeyDown={(e) => { if (e.key === 'Escape') setAsking(null); }}>
                   <p id={`${about}-ask`}>{t('mail.outgoing.dismissAsk')}</p>
-                  <button type="button" data-action="dismiss-send-cancel" autoFocus onClick={() => setAsking(null)}>{t('mail.outgoing.dismissNo')}</button>
-                  <button type="button" data-action="dismiss-send-confirm" onClick={() => void dismiss(d)}>{t('mail.outgoing.dismissYes')}</button>
+                  <button type="button" className="btn btn-quiet" data-action="dismiss-send-cancel" autoFocus onClick={() => setAsking(null)}>{t('mail.outgoing.dismissNo')}</button>
+                  <button type="button" className="btn btn-quiet" data-action="dismiss-send-confirm" onClick={() => void dismiss(d)}>{t('mail.outgoing.dismissYes')}</button>
                 </div>
               ) : null}
             </li>
           );
         })}
-        {sent.map((d) => (
-          <li key={d.draftId} data-send="sent" data-draft-id={d.draftId}>
-            <Message draft={d} />{' '}
-            <span role="status" className="outgoing-state">{t('mail.outgoing.sent')}</span>
-          </li>
-        ))}
+        {sent.map((d) => <Sent key={d.draftId} draft={d} onEnd={() => setSent((all) => all.filter((x) => x !== d))} />)}
       </ul>
     </section>
   );

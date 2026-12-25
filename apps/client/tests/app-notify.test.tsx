@@ -8,11 +8,13 @@
 //   * more than three at once are one "{count} new messages";
 //   * only with the device switch on, never asking for the permission by itself, not while the user looks at that inbox,
 //     and not on a server that sorts mail (there only Important is announced);
+//   * P22.02b: the first new message on a device where nobody chose asks, once, in the shell; only its button asks the browser;
 //   * sender and subject only when the member and the policy allow it; the click opens the message.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
-import { ACC, ACC2, cleanUpApps, mailbox, notifications, openApp, type Mail, type Net } from './app-support';
+import type { PlatformAdapter } from '../src/platform/adapter';
+import { ACC, ACC2, cleanUpApps, connectivity, mailbox, notifications, openApp, signedIn, unmount, type Mail, type Net } from './app-support';
 import { FakeLive } from './live-support';
 import { folder } from './store-support';
 
@@ -42,13 +44,17 @@ interface Options {
   answer?: string;
   features?: string[];
   previews?: { granted: boolean; allowed_by_policy: boolean };
+  push?: Record<string, unknown>;
+  adapter?: Partial<PlatformAdapter>;
 }
 
 async function start(o: Options = {}) {
-  const net: Net = { online: true, accounts: [ACC], ...(o.features ? { features: o.features } : {}) };
+  const net: Net = { online: true, accounts: [ACC], ...(o.features ? { features: o.features } : {}), ...(o.push ? { push: o.push } : {}) };
   const box = mailbox(net, ACC, { folders: FOLDERS, mails: [mail('m-1', { receivedAt: OLD })] });
   if (o.previews) net.routes?.push({ method: 'GET', path: '/v1/me/notification-previews', answer: () => ({ ...o.previews, version: 'v1' }) });
   const n = notifications(o.permission ?? 'granted', o.answer);
+  if (o.push) n.adapter.capabilities = { ...n.adapter.capabilities, webPush: true };
+  Object.assign(n.adapter, o.adapter);
   const live = new FakeLive();
   const app = await openApp(net, { adapter: n.adapter, webSocket: live.ctor });
   const store = app.store as unknown as MailStoreCaller;
@@ -322,5 +328,126 @@ describe('the switch in Settings (P21.09b)', () => {
     await app.until(() => app.has('[data-push-mode]'));
     await app.settle();
     expect(app.has(box)).toBe(false);
+  }, TIMEOUT);
+});
+
+describe('the question at the first new message (P22.02b)', () => {
+  const PROMPT = '.mail-prompt';
+  const words = (app: Awaited<ReturnType<typeof start>>) => app.el.querySelector(PROMPT)?.textContent ?? '';
+  const button = (app: Awaited<ReturnType<typeof start>>, action: string) => app.press(`${PROMPT} [data-action="${action}"]`);
+  const PUSH = { web_push: true, mobile: 'none', vapid_public_key: btoa(`\u0004${'k'.repeat(64)}`).replace(/=+$/, '') };
+  const subscriber = () => {
+    const calls: string[] = [];
+    return { calls, adapter: {
+      registerServiceWorker: async () => 'registered' as const,
+      subscribePush: async () => {
+        calls.push('subscribe');
+        return { endpoint: 'https://push.example.net/1', keys: { p256dh: 'p', auth: 'a' } };
+      },
+    } };
+  };
+
+  it('asks after a new message, not after the first sync, and asks the browser only on the click', async () => {
+    const app = await start({ on: false, permission: 'default' });
+    expect(app.has(PROMPT)).toBe(false);
+    await app.arrives(mail('m-2'));
+    await app.until(() => app.has(PROMPT));
+    expect(words(app)).toContain('Notify you about new mail?');
+    expect(words(app)).toContain('Only while ToWhom is open.');
+    expect(app.state.asked).toBe(0);
+    await button(app, 'notify-on');
+    await app.settle();
+    expect(app.state.asked).toBe(1);
+    expect(app.has(PROMPT)).toBe(false);
+    expect(await app.device.call('getSetting', 'notify.new_mail')).toBe(true);
+    app.shown.length = 0;
+    await app.arrives(mail('m-3'));
+    expect(app.titles()).toEqual(['New mail']);
+  }, TIMEOUT);
+
+  it('"Not now" is the last word, also after a reload', async () => {
+    const app = await start({ on: false, permission: 'default' });
+    await app.arrives(mail('m-2'));
+    await app.until(() => app.has(PROMPT));
+    await act(async () => app.el.querySelector<HTMLElement>(`${PROMPT} [data-action="notify-later"]`)?.focus());
+    await button(app, 'notify-later');
+    await app.settle();
+    expect(app.has(PROMPT)).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    await app.arrives(mail('m-3'));
+    expect(app.has(PROMPT)).toBe(false);
+    await unmount();
+    const live = new FakeLive();
+    const again = await signedIn(app.store, app.seen, app.net, connectivity(), { adapter: app.adapter, webSocket: live.ctor });
+    await again.until(() => again.el.querySelector(row('m-3')) !== null);
+    app.box.deliver(mail('m-4'));
+    await act(async () => live.last.push({ type: 'changed', account_id: ACC }));
+    await again.until(() => again.el.querySelector(row('m-4')) !== null);
+    await again.settle();
+    expect(again.el.querySelector(PROMPT)).toBeNull();
+    expect(app.state.asked).toBe(0);
+  }, TIMEOUT);
+
+  it('a refusal of the browser says once where to allow it', async () => {
+    const app = await start({ on: false, permission: 'default', answer: 'denied' });
+    await app.arrives(mail('m-2'));
+    await app.until(() => app.has(PROMPT));
+    await button(app, 'notify-on');
+    await app.until(() => app.has('.mail-notice[data-notice="notify-refused"]'));
+    expect(app.el.querySelector('.mail-notice[data-notice="notify-refused"]')?.textContent).toContain('You can allow them in your browser settings.');
+    await app.press('.mail-notice[data-notice="notify-refused"] [data-action="dismiss-notice"]');
+    await app.arrives(mail('m-3'));
+    expect(app.has('.mail-notice, .mail-prompt')).toBe(false);
+  }, TIMEOUT);
+
+  it('a server that sorts mail asks for important mail only when it can push, and the click registers push', async () => {
+    const push = subscriber();
+    const app = await start({ on: false, permission: 'default', features: ['classification'], push: PUSH, adapter: push.adapter });
+    await app.arrives(mail('m-2'));
+    await app.until(() => app.has(PROMPT));
+    expect(words(app)).toContain('Get a notification when important mail arrives.');
+    expect(push.calls).toEqual([]);
+    app.net.routes?.push({ method: 'PUT', path: /^\/v1\/devices\/[^/]+\/push$/, answer: () => ({}) });
+    await button(app, 'notify-on');
+    await app.until(() => app.seen.some((s) => s.method === 'PUT' && s.path.endsWith('/push')));
+    expect(push.calls).toEqual(['subscribe']);
+    expect(app.has(PROMPT)).toBe(false);
+  }, TIMEOUT);
+
+  it('no question where nothing would be announced, where notifications are denied, or where the switch was used', async () => {
+    const sorting = await start({ on: false, permission: 'default', features: ['classification'] });
+    await sorting.arrives(mail('m-2'));
+    expect(sorting.has(PROMPT)).toBe(false);
+    await unmount();
+    const denied = await start({ on: false, permission: 'denied' });
+    await denied.arrives(mail('m-2'));
+    expect(denied.has(PROMPT)).toBe(false);
+    await unmount();
+    const chosen = await start({ on: false, permission: 'default' });
+    await chosen.openSettings();
+    await chosen.until(() => chosen.has('input[name="notify-new-mail"]:not(:disabled)'));
+    await chosen.press('input[name="notify-new-mail"]');
+    await chosen.settle();
+    await chosen.press('input[name="notify-new-mail"]');
+    await chosen.settle();
+    await chosen.backToMail();
+    await chosen.arrives(mail('m-2'));
+    expect(chosen.has(PROMPT)).toBe(false);
+    expect(await chosen.device.call('getSetting', 'notify.asked')).toBe(true);
+  }, TIMEOUT);
+
+  it('waits until the notices are gone', async () => {
+    const app = await start({ on: false, permission: 'default' });
+    await app.press('.inbox-select[data-select="m-1"]');
+    await app.press('.mail-list .mail-actions [data-action="archive"]');
+    await app.until(() => app.has('.mail-notice'));
+    app.box.deliver(mail('m-2'));
+    await app.sync();
+    await app.until(() => app.has(row('m-2')));
+    await app.settle();
+    expect(app.has(PROMPT)).toBe(false);
+    await app.press('.mail-notice [data-action="dismiss-notice"]');
+    await app.until(() => app.has(PROMPT));
+    expect(app.has(PROMPT)).toBe(true);
   }, TIMEOUT);
 });

@@ -183,6 +183,19 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-section="library"] [data-library="boxes"]');
     await sent(app, 'GET', /^\/v1\/smart-boxes$/);
   } },
+  // the notice of an action outlives the workspace's screen (P22.02)
+  notices: { async probe(app) {
+    await tap(app, `[data-select="${TASK}"]`);
+    await tap(app, '.mail-list .mail-actions [data-action="archive"]');
+    await app.openSettings();
+    await need(app, '.mail-notice [data-action="undo"]');
+  } },
+  // the first new message on a device where nobody chose about notifications (P22.02)
+  notifyQuestion: { options: { adapter: announced.adapter }, features: [], async probe(app) {
+    app.box.deliver(mail('m-ask', new Date(Date.now() + 60_000).toISOString(), [INBOX]));
+    await act(async () => app.c.online());
+    await tap(app, '.mail-prompt [data-action="notify-later"]');
+  } },
   onSettings: { async probe(app) {
     await tap(app, '[data-action="settings"]');
     await need(app, '.settings');

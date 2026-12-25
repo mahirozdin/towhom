@@ -11,11 +11,13 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
+import { SignedInMail } from '../src/features/mail/SignedInMail';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import { type MailboxAccount, pendingImportance } from '../src/store/importance';
 import type { StoredMessage } from '../src/store/localStore';
 import type { BodySource, MailStoreCaller } from '../src/store/mailbox';
 import type { MailboxFolder } from '../src/store/mailboxes';
+import type { SmartBoxSource } from '../src/sync/smartBoxes';
 
 const renders = vi.hoisted(() => ({ tree: 0, reader: 0, setting: 0, rows: [] as string[] }));
 vi.mock('../src/features/mail/MailboxTree', async (importOriginal) => {
@@ -88,14 +90,21 @@ const settle = () => act(async () => {
   for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 5));
 });
 
-async function mount() {
+const SHELL = { screen: 'mail', show: () => undefined, signOut: () => undefined, lockChanged: () => undefined } as const;
+const ACTIONS = { noticeMs: 0 };
+const SCREENER = { decide: () => Promise.reject(new Error('unused')) };
+const BOXES = { list: () => Promise.resolve([]) } as unknown as SmartBoxSource;
+
+/** The workspace alone, or in the shipped shell, which keeps its notices (P22.02). */
+async function mount(shell = false) {
   const f = fixture();
   host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(
     <I18nProvider locale="en">
-      <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={{ noticeMs: 0 }} />
+      {shell ? <SignedInMail shell={SHELL} classification store={f.store} bodySource={f.bodySource} actions={ACTIONS} screener={SCREENER} smartBoxes={BOXES} />
+        : <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={ACTIONS} />}
     </I18nProvider>,
   ));
   await settle();
@@ -129,8 +138,8 @@ async function urgentUpdate(q: (sel: string) => HTMLElement, sel: string, shown:
 }
 
 describe('P11-K2 an optimistic action re-renders only what it changes', () => {
-  it('archive from the reader: the row leaves; only the rows that moved up render, not the tree, the setting or the reader', async () => {
-    const r = await mount();
+  it.each([false, true])('archive from the reader: the row leaves; only the rows that moved up render, not the tree, the setting or the reader (in the shell: %s)', async (shell) => {
+    const r = await mount(shell);
     await act(async () => r.q('.inbox-row[data-message-id="m1"]').click());
     await settle();
     expect(r.el.querySelector('.workspace-reader .reader-message[data-message-id="m1"]')).not.toBeNull();

@@ -77,6 +77,8 @@ export interface PlatformAdapter {
   unsubscribePush(): Promise<boolean>;
   /** Shows a local notification, asking permission first (unless `background`); false when not shown. */
   notify(options: NotifyOptions): Promise<boolean>;
+  /** The user or the system forbade notifications here, so nobody should ask for them (P22.02); omitted = not known. */
+  notificationsDenied?(): boolean;
   /** Where LocalStore keeps profile key pairs on this surface (ADR-0002). */
   keyStore(): KeyStore;
   saveFile(suggestedName: string, data: Blob): Promise<SaveOutcome>;

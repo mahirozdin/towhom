@@ -76,12 +76,14 @@ import type { ReplyContext, ReplyMode } from '../../composer/reply';
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
-import { type DeletedDraft, DraftList, DraftNoticeBar } from './DraftsView';
+import { DraftList } from './DraftsView';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
-import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
+import { ActionBar, MarkReadSetting } from './MailActions';
+import { Notices } from '../shell/Notices';
+import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
-  type ActionRequest, type BatchResult, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
-  markReadPreference, nextOpen, optimisticFlags, runBatch, undoBatch,
+  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
+  markReadPreference, nextOpen, optimisticFlags, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
@@ -151,6 +153,8 @@ export interface MailWorkspaceProps {
   addresses?: ReadonlyMap<string, string>;
   /** P10.11: the Library group's entries: `drafts` is shown here (P21.05), the host opens the others; omitted = no group. */
   library?: WorkspaceLibrary;
+  /** P22.02: what can be told and undone, kept by the host over its screens; omitted = the workspace shows its own notices. */
+  notices?: MailNotices;
   /** P22.02: opens Settings, another screen; omitted = no way there. */
   onSettings?(): void;
 }
@@ -225,9 +229,6 @@ const MarkRead = memo(MarkReadSetting);
 const Reader = memo(MessageReader);
 const ScreenerSwitch = memo(ScreenerSetting);
 
-/** The mailboxes a batch queued something for. */
-const queuedAccounts = (r: BatchResult) => [...new Set(r.queued.map((c) => c.accountId))];
-
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 /** Device setting: the mailbox that sent last (P21.07). */
 const LAST_SENDER_SETTING = 'compose.last_account';
@@ -277,7 +278,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, onSettings }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings }: MailWorkspaceProps) {
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
@@ -341,10 +342,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [metaKey, setMetaKey] = useState(0);
   const [layer, setLayer] = useState<ReadonlyMap<string, Optimistic>>(new Map());
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [notice, setNotice] = useState<ActionNotice | null>(null);
-  /** P21.10: the last action, once its result is known: what Undo takes back, also after the notice closed. */
-  const [undoable, setUndoable] = useState<BatchResult | null>(null);
-  const lastAction = useRef<ActionRequest | null>(null);
   // P21.02: null until the stored choice was read; nothing is marked read before that
   const [markRead, setMarkRead] = useState<MarkReadPreference | null>(null);
   /** One opening of a message: the automatic mark-read belongs to it, not to the message. `byUser`: a row the user chose. */
@@ -725,14 +722,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setComposing(false);
     if (!open) go('list');
   };
-  // P21.05: deleted drafts that can still be brought back; each leaves the notice when its own time is over
-  const [deleted, setDeleted] = useState<readonly DeletedDraft[]>([]);
-  const [undoFailed, setUndoFailed] = useState(false);
-  useEffect(() => {
-    if (deleted.length === 0) return undefined;
-    const h = setTimeout(() => setDeleted((all) => all.filter((d) => d.until > Date.now())), Math.max(Math.min(...deleted.map((d) => d.until)) - Date.now(), 0));
-    return () => clearTimeout(h);
-  }, [deleted]);
+  const ownNotices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
+  const notices = hostNotices ?? ownNotices;
   const deleteDraft = async (d: LocalDraft) => {
     paneTurn.current++;
     // The composer goes first: its last save is what an Undo brings back.
@@ -741,21 +732,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const gone = await store.call('discardDraft', d.draftId).catch(() => null);
     openDrafts.changed();
     if (!gone) return;
-    setUndoFailed(false);
-    lastAction.current = null;
-    setUndoable(null);
-    setNotice(null); // one notice at a time, the latest
-    setDeleted((all) => [...all, {
+    notices.draftDeleted({
       draftId: gone.draftId, accountId: gone.accountId, until: Date.parse(gone.deleteAfter ?? ''), conflict: gone.provider?.conflict === true,
-    }]);
+    });
     kick?.(gone.accountId); // sets its timer for the end of Undo
-  };
-  const undoDelete = async () => {
-    const all = deleted;
-    setDeleted([]);
-    const back = await Promise.all(all.map((d) => store.call('restoreDraft', d.draftId).catch(() => false)));
-    if (back.includes(false)) setUndoFailed(true);
-    openDrafts.changed();
   };
   const changeMarkRead = useCallback((v: MarkReadPreference) => {
     setMarkRead(v);
@@ -935,13 +915,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     // only the rows are urgent; the selection bar and the notice follow in the next render. A quiet (automatic) action
     // leaves user-owned state alone: the automatic mark-read on open keeps the ticked rows (P11.12)
     if (!quiet) {
-      lastAction.current = request;
-      setUndoable(null); // at once: Undo never takes back the action before this one
-      startTransition(() => {
-        setSelected(new Set());
-        setDeleted([]);
-        setNotice({ phase: 'saving', request, total: new Set(ids).size });
-      });
+      notices.begin(request, new Set(ids).size, folders);
+      startTransition(() => setSelected(new Set()));
     }
     const settle = (accountIds: readonly string[], after: () => void) => {
       if (accountIds.length > 0) actions?.onQueued?.(accountIds);
@@ -956,8 +931,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       });
     };
     void runBatch(store, request, targets).then((result) => settle(queuedAccounts(result), () => {
-      if (lastAction.current === request && result.queued.length > 0) setUndoable(result);
-      if (!quiet) setNotice((n) => (n?.phase === 'saving' && n.request === request ? { phase: 'done', result } : n));
+      if (!quiet) notices.settled(request, result);
     }), () => settle([], () => undefined));
   };
   /** The open message is a copy: after an undo it takes the flags the store has now. */
@@ -967,18 +941,15 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (m) setOpen((o) => (o?.messageId === openId ? { ...o, flags: m.flags, pending: m.pending } : o));
     }, () => undefined);
   };
-  const undo = (result: BatchResult) => {
-    setUndoable(null);
-    setNotice({ phase: 'undoing', result });
-    void undoBatch(store, result).then((undone) => {
-      const show = () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result, undo: undone } : n));
-      actions?.onQueued?.(queuedAccounts(result));
+  // P22.02: an undo may come from the notice while another screen shows; the lists are read again all the same.
+  const { onUndone } = notices;
+  useEffect(() => {
+    onUndone(async (ids) => {
       setMetaKey((n) => n + 1);
-      showUndone(result.queued.flatMap((c) => c.messageIds));
-      // the notice tells what the undo did, also when the list could not be read again
-      return pager.refresh().then(show, show);
+      showUndone(ids);
+      await pager.refresh();
     });
-  };
+  });
 
   // Mark-read preference: opening an unread message marks it read at once, after a moment, or never; at most once per
   // opening, so a later "Mark as unread" stays (P21.02).
@@ -1050,6 +1021,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     go('list');
     setSearchFocus((n) => n + 1);
   };
+  const { undoable } = notices;
   const handlers: Partial<Record<CommandId, () => void>> = {
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
     ...(search ? { 'search.focus': openSearch } : {}),
@@ -1067,8 +1039,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
       },
     } : {}),
-    ...(actions && deleted.length > 0 ? { 'mail.undo': () => void undoDelete() }
-      : actions && undoable ? { 'mail.undo': () => undo(undoable) } : {}),
+    ...(actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts }
+      : actions && undoable ? { 'mail.undo': () => notices.undo(undoable) } : {}),
     ...(open && !composing && panes.reader ? {
       'mail.reply': () => answer(open, 'reply'),
       'mail.replyAll': () => answer(open, 'replyAll'),
@@ -1317,16 +1289,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           )}
         </section>
       ) : null}
-      {actions && notice ? (
-        <ActionNoticeBar notice={notice} folders={folders} onUndo={() => notice.phase === 'done' && undo(notice.result)} onDismiss={() => setNotice(null)}
-          {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
-      ) : null}
-      {deleted.length > 0 || undoFailed ? (
-        <DraftNoticeBar deleted={deleted} failed={undoFailed} onUndo={() => void undoDelete()} onDismiss={() => {
-          setDeleted([]);
-          setUndoFailed(false);
-        }} />
-      ) : null}
+      {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} />}
       {cmd.overlay}
       {rem.picker}
     </div>
