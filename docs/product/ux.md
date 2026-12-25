@@ -324,6 +324,14 @@ draft in the new mailbox, the old one and its copy go. A signature the user did 
 A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
 says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/app-compose-sender.test.tsx`.
 
+**Recipient suggestions (P21.12):** To, Cc and Bcc are comboboxes over the people of the mail on this device. The part after
+the last comma or semicolon is matched, Turkish letters folded, with the start of a name, an address or a domain; at most 8
+rows [PROPOSED], people the user has written to first, then the latest contact. The arrow keys choose, Enter, Tab or a click
+inserts the address and the focus stays, Escape closes; nothing is inserted by itself. The list is read from the local store
+(`LocalStore.recipientBook`, at most 5000 people [PROPOSED]) when such a field first takes the focus, and no address leaves the
+client for it. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`; locked by
+`apps/client/tests/app-recipient-suggestions.test.tsx` and `e2e/a11y.spec.ts`.
+
 **What becomes of a send (P21.06):** after Send the composer closes, what was there before is back, and a line above the
 sections (`features/mail/OutgoingBar.tsx`, in Mail, Custom boxes and Settings alike) says what happens to the message:
 

@@ -146,7 +146,7 @@ describe('the last save on leaving (P21.05a)', () => {
     await app.compose({ to: 'can@acme.com.tr, half@', body: 'Merhaba' });
     await app.tap(row('m-a'));
     await app.run();
-    expect(await app.drafts()).toMatchObject([{ status: 'draft', body: 'Merhaba', raw: { to: 'can@acme.com.tr,half@' } }]);
+    expect(await app.drafts()).toMatchObject([{ status: 'draft', body: 'Merhaba', raw: { to: 'can@acme.com.tr, half@' } }]);
     expect(app.asked('POST')).toHaveLength(0);
     await app.compose({ to: 'half@', body: 'İkinci' });
     await app.tap('.composer button[type="submit"]');

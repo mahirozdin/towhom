@@ -42,6 +42,7 @@
 // backend writes `multipart/alternative`. Switching to plain text keeps the text and drops the formatting.
 // P20.03: the composer registers with the app (src/composer/openDrafts.ts), which saves it before another tab takes the
 // store over; every change is numbered, so a change made while a save is on its way is known to be unsaved.
+// P21.12: To, Cc and Bcc suggest the people of this device's mail (RecipientField.tsx).
 // P21.05: nothing typed is lost. The composer saves its draft at once when it goes away (another message, another section,
 // a closed or hidden page), also with an unfinished address; one nobody edited leaves no draft. What is known about the
 // provider's copy is kept with the draft, so a reopened draft that was changed elsewhere is a conflict. While it is open
@@ -73,6 +74,8 @@ import { customTime } from '../reminders/reminderTime';
 import type { WorkingHoursView } from '../../sync/reminders';
 import type { SenderAddress } from '../../generated/api';
 import { type SenderChoices, fromChoices, mayNotSend } from '../settings/senderAliases';
+import { type RecipientIndex, indexRecipients } from '../../composer/recipients';
+import { RecipientField } from './RecipientField';
 import { FromField, type FromFieldProps } from './FromField';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
@@ -167,9 +170,15 @@ export interface ComposerViewProps {
   rich?: ComposerRich;
   /** P21.07: the mailboxes and addresses From offers; omitted = no From (nothing is known about the sender). */
   from?: Pick<FromFieldProps, 'mailboxes' | 'accountId' | 'pinned' | 'onChoose'>;
+  /** P21.12: the people To, Cc and Bcc suggest; omitted = none. */
+  people?: readonly RecipientIndex[];
+  /** A recipient field took the focus: `people` is needed. */
+  onPeopleNeeded?(): void;
   /** P21.05: a public computer: drafts are not kept here. */
   temporary?: boolean;
 }
+
+const NOBODY: readonly RecipientIndex[] = [];
 
 export type RichNotice = 'remoteDropped' | 'imageRefused' | 'missingImage';
 
@@ -369,7 +378,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, from, temporary = false,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false,
 }: ComposerViewProps) {
   const t = useT();
   const time = useTimeText();
@@ -390,6 +399,9 @@ export function ComposerView({
     readOnly: locked,
     onChange: (e: { currentTarget: { value: string } }) => onChange({ ...fields, [k]: e.currentTarget.value }),
   });
+  const recipients = (k: 'to' | 'cc' | 'bcc') => ({
+    value: fields[k] ?? '', readOnly: locked, people, onNeeded: onPeopleNeeded, onChange: (v: string) => onChange({ ...fields, [k]: v }),
+  });
   // Pasted text keeps its characters but loses control characters (the clipboard is untrusted input).
   const pasteBody = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     if (locked) return;
@@ -407,16 +419,9 @@ export function ComposerView({
       <h2 id="composer-title">{t(TITLE[mode])}</h2>
       {temporary ? <p className="composer-hint" data-part="temporary">{t('mail.compose.temporary')}</p> : null}
       {from ? <FromField {...from} from={fields.from} disabled={locked} /> : null}
-      <label htmlFor="composer-to">{t('mail.compose.to')}</label>
-      <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
-      <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
-      <input id="composer-cc" type="email" multiple autoComplete="email" {...field('cc')} />
-      {bccOpen || fields.bcc ? (
-        <>
-          <label htmlFor="composer-bcc">{t('mail.compose.bcc')}</label>
-          <input id="composer-bcc" type="email" multiple autoComplete="email" {...field('bcc')} />
-        </>
-      ) : (
+      <RecipientField id="composer-to" label={t('mail.compose.to')} {...recipients('to')} />
+      <RecipientField id="composer-cc" label={t('mail.compose.cc')} {...recipients('cc')} />
+      {bccOpen || fields.bcc ? <RecipientField id="composer-bcc" label={t('mail.compose.bcc')} {...recipients('bcc')} /> : (
         <button type="button" data-action="show-bcc" disabled={locked} onClick={() => setBccOpen(true)}>
           {t('mail.compose.bcc.show')}
         </button>
@@ -1119,6 +1124,17 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store, attachments, inline]);
 
+  // P21.12: who can be suggested as a recipient, read once per composer, when a recipient field takes the focus
+  const [people, setPeople] = useState(NOBODY);
+  const peopleRead = useRef(false);
+  const readPeople = () => {
+    if (peopleRead.current) return;
+    peopleRead.current = true;
+    store.call('recipientBook').then((book) => setPeople(indexRecipients(book)), () => {
+      peopleRead.current = false;
+    });
+  };
+
   const sending = isSending(status);
   const dispatched = isQueued(status);
   useEffect(() => {
@@ -1142,6 +1158,8 @@ export function Composer({
     <ComposerView
       fields={fields}
       status={status}
+      people={people}
+      onPeopleNeeded={readPeople}
       {...(senderKnown ? {
         from: { mailboxes: fromMailboxes, accountId, pinned: attachments?.some((a) => a.original !== undefined) === true, onChoose: sendAs },
       } : {})}

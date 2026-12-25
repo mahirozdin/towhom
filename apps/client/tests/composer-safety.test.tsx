@@ -227,8 +227,8 @@ describe('send review', () => {
     const store = await openStore();
     const original = { from: ['Bora <bora@client.example>'], to: ['can@acme.com.tr'], cc: ['deniz@partner.example'] };
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], replyAllOf: original });
-        // bare addresses (the draft model); an email field drops the spaces around commas (HTML value sanitization)
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example,can@acme.com.tr');
+        // bare addresses (the draft model)
+    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example, can@acme.com.tr');
     expect(ui.el.querySelector<HTMLInputElement>('#composer-cc')?.value).toBe('deniz@partner.example');
     await ui.send();
     expect(ui.step()).toBe('review');

@@ -302,6 +302,28 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
   });
 }
 
+for (const [name, query, width] of [['EN', '', 1280], ['TR dark', '&locale=tr&theme=dark', 1280], ['a phone, RTL', '&dir=rtl', 390]] as const) {
+  test(`axe and keyboard: recipient suggestions, ${name} (P21.12)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await harness(page, 'workspace', `?commands=1&sends=1${query}`);
+    await page.locator('[data-action="compose"]').click();
+    const to = page.locator('#composer-to');
+    await expect(to).toBeFocused();
+    await page.keyboard.type('ay');
+    const list = page.locator('#composer-to-suggestions');
+    await expect(list).toBeVisible();
+    await expect(list.locator('[role="option"]').first()).toBeInViewport({ ratio: 1 });
+    expect(await serious(page, '.composer')).toEqual([]);
+    await page.keyboard.press('ArrowDown');
+    await expect(list.locator('[aria-selected="true"]')).toHaveCount(1);
+    expect(await serious(page, '.composer')).toEqual([]);
+    await page.keyboard.press('Enter');
+    await expect(to).toHaveValue(/^ayse@[^ ,]+, $/);
+    await expect(to).toBeFocused();
+    await expect(list).toBeHidden();
+  });
+}
+
 test('J walks past the rows on screen: the list follows the open message (P21.10)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
   await harness(page, 'workspace', '?commands=1&long=1');

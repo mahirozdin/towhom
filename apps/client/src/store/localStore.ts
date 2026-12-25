@@ -50,8 +50,9 @@ import {
   type ScreenerChoice, type ScreenerSetting,
 } from './screener';
 import {
-  CORRESPONDENT_ROLES, attachmentKind, checkAttachments, explorerLimit, normalizeAddress, type AttachmentEntry, type AttachmentKind,
+  CORRESPONDENT_ROLES, MAX_RECIPIENT_BOOK, attachmentKind, checkAttachments, explorerLimit, normalizeAddress, type AttachmentEntry, type AttachmentKind,
   type AttachmentList, type AttachmentMeta, type AttachmentQuery, type ContactList, type ContactQuery, type CorrespondentRole,
+  type KnownRecipient,
 } from './attachments';
 import { parseMailbox } from '../reader/sender';
 import {
@@ -767,6 +768,26 @@ export class LocalStore {
         };
       }));
       return { contacts, truncated: rows.length > limit };
+    });
+  }
+
+  /**
+   * The people of the active mailboxes to suggest as recipients (P21.12): those the user has written to first (a To, Cc
+   * or Bcc of a message in a Sent folder), then the others, the latest contact first in both. The index holds hashes of
+   * whole words only, so the start of a name is matched by the caller over this list.
+   */
+  recipientBook(): Promise<KnownRecipient[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT c.addr_key, c.info FROM correspondents c
+          JOIN message_correspondents mc ON mc.correspondent = c.id JOIN messages m ON m.id = mc.message
+          JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ac.connection_state <> 'disabled' GROUP BY c.id
+        ORDER BY max(mc.role <> 'from' AND m.id IN (SELECT l.message FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id
+            WHERE f.role = 'sent')) DESC, max(m.received_at) DESC, c.addr_key LIMIT ?`, [MAX_RECIPIENT_BOOK]);
+      return Promise.all(rows.map(async ([key, info]) => {
+        const i = await unsealJson<{ address: string; name: string }>(this.keys, `correspondents:${String(key)}`, asBytes(info) ?? new Uint8Array());
+        return { address: i.address, name: i.name };
+      }));
     });
   }
 

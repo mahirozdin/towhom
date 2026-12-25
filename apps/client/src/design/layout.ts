@@ -98,6 +98,19 @@ const rules: [string, string[]][] = [
   ['.inbox-sender, .inbox-subject, .inbox-snippet', ['overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
   ['.inbox-empty, .pane-empty', ['padding-inline: var(--density-row-padding-x);', 'color: var(--color-text-muted);']],
   ['.workspace-reader', ['padding-inline: var(--density-row-padding-x);']],
+  // P21.12 recipient suggestions, over what follows the field.
+  ['.recipient-field', ['position: relative;', 'display: inline-block;', 'max-inline-size: 100%;']],
+  ['.recipient-suggestions', [
+    'position: absolute;', 'z-index: 1;', 'inset-block-start: 100%;', 'inset-inline-start: 0;', 'min-inline-size: 100%;', 'max-inline-size: 80vw;', 'margin: 0;', 'padding: 0;',
+    'list-style: none;', 'background: var(--color-surface-raised);', 'color: var(--color-text);', 'border: 1px solid var(--color-border);',
+    'border-radius: var(--radius-sm);', 'font-size: var(--font-size-sm);',
+  ]],
+  ['.recipient-suggestions[hidden]', ['display: none;']],
+  ['.recipient-suggestions [role="option"]', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'column-gap: var(--space-2);', 'min-block-size: var(--density-control);',
+    'padding-inline: var(--space-2);', 'overflow-wrap: anywhere;', 'cursor: pointer;',
+  ]],
+  ['.recipient-suggestions [aria-selected="true"]', ['background: var(--color-accent);', 'color: var(--color-on-accent);']],
   // P11.03 reader: thread list, sender facts, notices, tools, headers, quoted history.
   ['.reader-thread', ['list-style: none;', 'margin: 0;', 'padding: 0;', 'display: grid;', 'row-gap: var(--space-2);']],
   ['.reader-message, .reader-collapsed', ['border-block-end: 1px solid var(--color-border);', 'padding-block: var(--space-2);']],
