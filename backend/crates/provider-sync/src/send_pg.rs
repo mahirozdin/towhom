@@ -452,6 +452,7 @@ impl PgSendStore {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> Result<DraftRecord, SendStoreError> {
         if key.account() != account.account() {
             return Err(SendStoreError::NotFound);
@@ -474,6 +475,21 @@ impl PgSendStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+        if let Some(mark) = mark {
+            sqlx::query(
+                "INSERT INTO draft_upload_marks (id, organization_id, upload_digest, upload_revision)
+                 VALUES ($1::uuid, $2::uuid, $3, $4)
+                 ON CONFLICT (id) DO UPDATE SET upload_digest = EXCLUDED.upload_digest,
+                                                upload_revision = EXCLUDED.upload_revision",
+            )
+            .bind(id.to_string())
+            .bind(account.organization().to_string())
+            .bind(mark.as_slice())
+            .bind(revision)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(DraftRecord {
             key: key.clone(),
@@ -610,8 +626,9 @@ impl SendStore for PgSendStore {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send {
-        self.do_replace_draft_key(account, id, expected, key)
+        self.do_replace_draft_key(account, id, expected, key, mark)
     }
 
     fn delete_draft(

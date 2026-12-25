@@ -308,7 +308,12 @@ async fn ui_rest_and_mcp_share_one_service_one_authorization_and_one_quota() {
     let r = rest(&app, update_draft("ru-1", &d1, 1), &rest_agent).await;
     ok(&r);
     assert_eq!(r.body["revision"], 2, "{}", r.body);
-    let r = rest(&app, wire::get_draft_request(&d1, None, Some(ORG_A)), &ui).await;
+    let r = rest(
+        &app,
+        wire::get_draft_request(&d1, None, None, Some(ORG_A)),
+        &ui,
+    )
+    .await;
     ok(&r);
     assert_eq!(r.body["revision"], 2, "{}", r.body);
     // A stale revision is a conflict on every surface.

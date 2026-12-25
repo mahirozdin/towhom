@@ -1044,13 +1044,17 @@ paths:
       description: >-
         The backend's reference to a provider draft: its account, current revision and whether a send that is
         live or may have been delivered holds it (read-only until that send is cancelled). No content. A draft
-        of an ungranted or foreign account is not_found.
+        of an ungranted or foreign account is not_found. P21.15: `save_key` names an updateDraft whose answer was
+        lost, by its Idempotency-Key; the answer has `attachments` only when that request of the same caller made
+        the current revision and no send holds the draft. Without them the revision is not known to be that
+        request's (another save made it, or the request never ran), so it is never written over. Writes nothing.
       tags: [drafts]
       x-scope: mail:draft
       parameters:
         - $ref: '#/components/parameters/XRequestId'
         - $ref: '#/components/parameters/XOrganizationId'
         - $ref: '#/components/parameters/DraftIdPath'
+        - $ref: '#/components/parameters/DraftSaveKeyQuery'
       responses:
         '200':
           description: The draft.
@@ -1061,6 +1065,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -5131,6 +5137,15 @@ components:
       schema:
         type: string
         maxLength: 64
+    DraftSaveKeyQuery:
+      name: save_key
+      in: query
+      required: false
+      description: The Idempotency-Key of an updateDraft whose answer was lost (P21.15).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
     BaseRevisionQuery:
       name: base_revision
       in: query
@@ -7806,7 +7821,8 @@ components:
           type: array
           description: >-
             P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in
-            order; absent from getDraft (the backend keeps no content to describe).
+            order; absent from getDraft (the backend keeps no content to describe) unless its `save_key` made the
+            current revision (P21.15).
           items:
             $ref: '#/components/schemas/DraftAttachment'
     SendDraftRequest:

@@ -263,13 +263,15 @@ pub trait SendStore {
     ) -> impl Future<Output = Result<bool, SendStoreError>> + Send;
 
     /// Points the draft at its new provider copy if its revision still is `expected` (`Conflict`) and no send
-    /// holds it (`Busy`); returns the record with the next revision.
+    /// holds it (`Busy`); returns the record with the next revision. `mark` (the digest of the request that made the
+    /// copy) is recorded with it in the same commit, so whoever sees the new revision can also see whose it is.
     fn replace_draft_key(
         &self,
         account: &AccountRef,
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send;
 
     /// Drops the draft with its ended sends if its revision still is `expected` (`Conflict`) and no send holds it
@@ -487,6 +489,20 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         expected_revision: i64,
         draft: &DraftMessage,
     ) -> Result<DraftRecord, SendError> {
+        self.update_draft_marked(account, id, expected_revision, draft, None)
+            .await
+    }
+
+    /// [`Self::update_draft`], recording `mark` (a digest of the request, never its content) with the new revision,
+    /// so that a request whose answer was lost can be told from another editor's (P12.34, P21.15).
+    pub async fn update_draft_marked(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected_revision: i64,
+        draft: &DraftMessage,
+        mark: Option<&[u8; 32]>,
+    ) -> Result<DraftRecord, SendError> {
         let current = self
             .store
             .draft(account, id)
@@ -506,7 +522,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
             .map_err(SendError::Provider)?;
         Ok(self
             .store
-            .replace_draft_key(account, id, expected_revision, &key)
+            .replace_draft_key(account, id, expected_revision, &key, mark)
             .await?)
     }
 
@@ -1088,6 +1104,7 @@ impl SendStore for MemorySendStore {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        _mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send {
         let mut st = self.lock();
         let busy = st

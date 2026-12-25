@@ -2210,16 +2210,23 @@ async fn create_draft(
         .map_err(|e| fail(&rid, e))
 }
 
+#[derive(Deserialize)]
+struct DraftQuery {
+    save_key: Option<String>,
+}
+
 async fn get_draft(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    query: Result<Query<DraftQuery>, QueryRejection>,
 ) -> Reply<Json<wire::Draft>> {
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
         let id: DraftId = path_id(&id)?;
-        state.service.get_draft(&c, id).await
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        state.service.get_draft(&c, id, q.save_key.as_deref()).await
     };
     run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
 }

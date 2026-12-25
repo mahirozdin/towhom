@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.24 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.15 (faz review) |
+| P21 | IN_PROGRESS | Live MVP: wiring | — |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -710,7 +710,7 @@ Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wirin
 - [x] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** Parts a to d: addresses, localized folder names, suggestions, headers. [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe). Kritik yol.
 - [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.** Without a Trash folder the copy stays and delete is retried (`backend/crates/service/src/drafts.rs:1166`). Kaynak: P21 faz review. Kritik yol.
 - [x] **P21.14 — Message details show authentication results only from a trusted server.** A sender-forged header can appear as the result (`apps/client/src/features/mail/MessageReader.tsx:175`). Kaynak: P21 faz review. Kritik yol.
-- [ ] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.** The dispatcher takes its own revision for another editor's (`apps/client/src/sync/drafts.ts:138`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.** The dispatcher takes its own revision for another editor's (`apps/client/src/sync/drafts.ts:138`). Kaynak: P21 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - The registry of P21.01 has no `notWired` entry except `ai`.

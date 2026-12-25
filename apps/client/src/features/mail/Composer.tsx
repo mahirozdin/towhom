@@ -641,6 +641,8 @@ export function Composer({
   const providerUnresolved = useRef(draft?.provider?.unresolved === true);
   // P12.36: that upload's file, kept here too because the user may remove it from the draft before it is settled.
   const providerLost = useRef<AutosaveResult['lost']>(draft?.provider?.lost);
+  // P21.15: updates without an answer, settled before the next autosave writes.
+  const providerLostSaves = useRef<AutosaveResult['lostSaves']>(draft?.provider?.lostSaves);
   const providerStopped = useRef(draft?.provider?.conflict === true);
   // P12 review r1: provider saves run one at a time (each starts from the revision and parts the one before it
   // reached); of the saves waiting for their turn only the newest runs.
@@ -941,6 +943,7 @@ export function Composer({
       providerRevision.current = d.provider.revision;
       providerUnresolved.current = d.provider.unresolved === true;
       providerLost.current = d.provider.lost;
+      providerLostSaves.current = d.provider.lostSaves;
       providerSaved.current = d.provider;
       providerParts.current = new Map(d.attachments?.map((a) => [a.key, a.part] as const));
       if (d.provider.conflict) {
@@ -976,6 +979,7 @@ export function Composer({
     providerRevision.current = null;
     providerUnresolved.current = false;
     providerLost.current = undefined;
+    providerLostSaves.current = undefined;
     providerSaved.current = undefined;
     providerParts.current = new Map();
     providerStopped.current = false;
@@ -1091,6 +1095,7 @@ export function Composer({
               ...(src.online ? { online: src.online() } : {}),
               unresolved: providerUnresolved.current,
               lost: providerLost.current,
+              lostSaves: providerLostSaves.current,
             });
             const reached = providerState(done, local?.edit ?? 0, before);
             if (writing.current === draftId) providerSaved.current = reached;
@@ -1102,6 +1107,7 @@ export function Composer({
           providerRevision.current = r.revision;
           providerUnresolved.current = r.unresolved === true;
           providerLost.current = r.lost;
+          providerLostSaves.current = r.lostSaves;
           // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
           const placed = r.attachments;
           if (placed) {

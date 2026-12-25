@@ -1001,7 +1001,7 @@ export interface Draft {
   revision: number;
   /** A send that is live or may have been delivered holds the draft (read-only until cancelled). */
   held: boolean;
-  /** P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe). */
+  /** P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe) unless its `save_key` made the current revision (P21.15). */
   attachments?: DraftAttachment[];
 }
 
@@ -2446,6 +2446,8 @@ export interface CreateDraftOptions {
 export interface GetDraftOptions {
   /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
   draftId: string;
+  /** The Idempotency-Key of an updateDraft whose answer was lost (P21.15). */
+  saveKey?: string;
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
   requestId?: string;
   /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
@@ -4209,7 +4211,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
-      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
+      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}` + query([['save_key', opts.saveKey]]), headers, true, opts.signal, undefined);
     },
     updateDraft(opts) {
       const headers: Record<string, string> = {

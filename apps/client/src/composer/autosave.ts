@@ -28,11 +28,15 @@
 //     removed (or put others before) meanwhile is still settled, and the save that follows drops it (P12.36). It
 //     carries the parts the provider draft held before that upload (`beside`), so the answer's parts are told apart
 //     whatever the user changed in the list, and nothing already there is uploaded again (P12 review r1).
+//   * An update whose answer is lost (P21.15: no answer, one that is not the backend's, or an internal error) is settled by
+//     its Idempotency-Key: `getDraft` with it says whether that update made the current revision. If so autosave goes on
+//     from there; another editor's save is still a `conflict`. While it is not settled the result carries it in
+//     `lostSaves` (also when the draft had not moved: the update may still arrive), and the next save settles it first.
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
-import type { DraftAttachment, DraftInput, DraftProvider, LostUpload } from '../store/drafts';
-import { type AttachmentApi, attachmentsField, heldCopy, uploadMissing } from './attachments';
+import type { DraftAttachment, DraftInput, DraftProvider, LostSave, LostUpload } from '../store/drafts';
+import { type AttachmentApi, attachmentsField, heldCopy, keptParts, located, uploadMissing } from './attachments';
 import { draftContent } from './content';
 
 export type AutosaveApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft'> & Partial<AttachmentApi>;
@@ -59,6 +63,8 @@ export interface AutosaveResult {
    * when the user removed the file from the draft meanwhile.
    */
   lost?: LostUpload;
+  /** P21.15: updates from `revision` without an answer. Pass them back as `AutosaveOptions.lostSaves`. */
+  lostSaves?: readonly LostSave[];
   /** P21.06: the message is too large for the mailbox: the same content is not worth another try. */
   tooLarge?: true;
 }
@@ -73,6 +79,8 @@ export interface AutosaveOptions {
   unresolved?: boolean;
   /** P12.36: the file of that upload (`AutosaveResult.lost`). */
   lost?: LostUpload | undefined;
+  /** P21.15: the updates the attempts before left without an answer (`AutosaveResult.lostSaves`). */
+  lostSaves?: readonly LostSave[] | undefined;
   /** Told the error of an attempt that ends as `failed` (the queued send decides by it whether to try again). */
   onError?: (e: unknown) => void;
 }
@@ -90,6 +98,14 @@ function original(d: DraftInput): { original_message_id?: string } {
 function conflict(e: unknown): boolean {
   return e instanceof ApiError && e.status === 409 && e.code === 'conflict';
 }
+
+/** Whether a refused update may have been made all the same: no answer, one that is not the backend's, or its own error. */
+function maybeSaved(e: unknown): boolean {
+  return !(e instanceof ApiError) || e.code === 'unexpected_response' || e.code === 'internal';
+}
+
+/** Lost updates kept at most; one is dropped only when this many got no answer since the last known revision. */
+const MAX_LOST_SAVES = 8;
 
 function isOnline(o: AutosaveOptions): boolean {
   if (typeof o.online === 'boolean') return o.online;
@@ -109,14 +125,16 @@ export async function autosaveProviderDraft(
   const pending = o.unresolved === true && revision !== null;
   // What a result says while the lost upload it was given is not settled yet.
   const open = { unresolved: true as const, ...(o.lost ? { lost: o.lost } : {}) };
-  if (!isOnline(o)) return { outcome: 'offline', revision, ...(pending ? open : {}) };
+  let lostSaves: readonly LostSave[] = revision === null ? [] : o.lostSaves ?? [];
+  const unanswered = () => (lostSaves.length ? { lostSaves } : {});
+  if (!isOnline(o)) return { outcome: 'offline', revision, ...(pending ? open : {}), ...unanswered() };
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const key = () => `autosave-${draft.draftId}-${(o.newKey ?? (() => crypto.randomUUID()))()}`;
   // P12.34: an upload's Idempotency-Key names the request (draft, file, base revision), so its retry is the same
   // request and the backend answers it from the revision it committed instead of refusing it as stale.
   const uploadKey = (a: DraftAttachment, base: number) => `autosave-${draft.draftId}-upload-${a.key}-${base}`;
   // What the provider draft has reached during this attempt, kept when a later step fails (P12.25).
-  let reached: AutosaveResult = { outcome: 'failed', revision };
+  let reached: AutosaveResult = { outcome: 'failed', revision, ...unanswered() };
   // The files the new copy does not hold yet are streamed in after the save (P12.19).
   const saved = async (base: number | null, d: Draft, src: DraftInput = draft): Promise<AutosaveResult> => {
     reached = { outcome: 'failed', revision: d.revision };
@@ -181,13 +199,84 @@ export async function autosaveProviderDraft(
     }
     return { outcome: 'saved', revision: parts.revision, ...(parts.attachments ? { attachments: parts.attachments } : {}) };
   };
+  // P21.15: where the draft is, and which of the lost updates from `base` made that revision.
+  const settle = async (base: number): Promise<{ now: Draft; own?: LostSave }> => {
+    let now: Draft | undefined;
+    for (const save of [...lostSaves].reverse()) {
+      now = await api.getDraft({ ...org, draftId: draft.draftId, saveKey: save.key });
+      if (now.held || now.revision === base) break;
+      if (now.attachments) return { now, own: save };
+    }
+    return { now: now ?? await api.getDraft({ ...org, draftId: draft.draftId }) };
+  };
+  // Goes on from the revision a lost update made: `src` with where that copy holds its files.
+  const goOn = (now: Draft, own: LostSave, src: DraftInput): Promise<AutosaveResult> => {
+    lostSaves = [];
+    const at = src.attachments ? { ...src, attachments: located(src.attachments, own.kept ?? [], now) } : src;
+    reached = { outcome: 'failed', revision: now.revision, ...(at.attachments ? { attachments: at.attachments } : {}) };
+    return update(now.revision, at);
+  };
   const update = async (base: number, src: DraftInput = draft): Promise<AutosaveResult> => {
-    const updated = await api.updateDraft({
-      ...org, draftId: draft.draftId, idempotencyKey: key(),
-      body: { base_revision: base, content: content(src), ...original(src), ...attachmentsField(src, base) },
-    });
+    const kept = keptParts(src, base)?.keys;
+    const save: LostSave = { key: key(), ...(kept ? { kept } : {}) };
+    let updated: Draft;
+    try {
+      updated = await api.updateDraft({
+        ...org, draftId: draft.draftId, idempotencyKey: save.key,
+        body: { base_revision: base, content: content(src), ...original(src), ...attachmentsField(src, base) },
+      });
+    } catch (e) {
+      const open = maybeSaved(e);
+      if (open) {
+        lostSaves = [...lostSaves, save].slice(-MAX_LOST_SAVES);
+        reached = { ...reached, revision: base, lostSaves };
+      }
+      if (!lostSaves.length || !(open || conflict(e))) throw e;
+      let found: Awaited<ReturnType<typeof settle>>;
+      try {
+        found = await settle(base);
+      } catch (unread) {
+        throw open ? e : unread; // not settled: the next save asks again first
+      }
+      const { now, own } = found;
+      if (now.held) return { ...reached, outcome: 'held' };
+      if (own && own !== save) return goOn(now, own, src); // an earlier update, with the text of then
+      if (!own) {
+        if (now.revision === base) throw e;
+        return { outcome: 'conflict', revision: base };
+      }
+      updated = now;
+    }
+    lostSaves = [];
     return saved(base, updated, src);
   };
+  // What an attempt that ended in `e` reports.
+  const stopped = async (e: unknown): Promise<AutosaveResult> => {
+    let error = e;
+    if (conflict(e)) {
+      try {
+        const existing = await api.getDraft({ ...org, draftId: draft.draftId });
+        return { outcome: existing.held ? 'held' : 'conflict', revision: reached.revision };
+      } catch (unread) {
+        error = unread;
+      }
+    }
+    o.onError?.(error);
+    if (error instanceof ApiError && error.code === 'too_large') return { ...reached, tooLarge: true };
+    return reached;
+  };
+  if (revision !== null && lostSaves.length) {
+    try {
+      const { now, own } = await settle(revision);
+      if (now.held) return { ...reached, outcome: 'held' };
+      if (own) return await goOn(now, own, draft);
+      // An upload that is open too may have moved the draft: it is settled below.
+      if (now.revision !== revision && !pending) return { outcome: 'conflict', revision };
+    } catch (e) {
+      const r = await stopped(e);
+      return pending && r.revision === revision && r.outcome === 'failed' ? { ...r, ...open } : r;
+    }
+  }
   if (pending) {
     // P12.32: a lost upload left unresolved is settled by reading the draft before anything is written.
     let now: Draft;
@@ -195,9 +284,9 @@ export async function autosaveProviderDraft(
       now = await api.getDraft({ ...org, draftId: draft.draftId });
     } catch (e) {
       o.onError?.(e);
-      return { outcome: 'failed', revision, ...open };
+      return { outcome: 'failed', revision, ...open, ...unanswered() };
     }
-    if (now.held) return { outcome: 'held', revision };
+    if (now.held) return { outcome: 'held', revision, ...unanswered() };
     if (now.revision !== revision) {
       // P12.34: the draft moved. The uploads are retried from `revision` by their keys first: the backend answers the
       // one that committed from its own revision, so the save continues from there; another editor's save is a
@@ -261,17 +350,15 @@ export async function autosaveProviderDraft(
       if (existing.revision !== 1) return { outcome: 'conflict', revision: null };
       return await update(existing.revision);
     }
-    try {
-      return await update(revision);
-    } catch (e) {
-      if (!conflict(e)) throw e;
-      const existing = await api.getDraft({ ...org, draftId: draft.draftId });
-      return { outcome: existing.held ? 'held' : 'conflict', revision: reached.revision };
-    }
   } catch (e) {
     o.onError?.(e);
     if (e instanceof ApiError && e.code === 'too_large') return { ...reached, tooLarge: true };
     return reached;
+  }
+  try {
+    return await update(revision);
+  } catch (e) {
+    return stopped(e);
   }
 }
 
@@ -283,5 +370,11 @@ export function providerState(r: AutosaveResult, edit: number, before?: DraftPro
     ...(r.outcome === 'conflict' ? { conflict: true as const } : {}),
     ...(r.unresolved ? { unresolved: true as const } : {}),
     ...(r.lost ? { lost: r.lost } : {}),
+    ...(r.lostSaves?.length ? { lostSaves: r.lostSaves } : {}),
   };
+}
+
+/** What the save after it is told of an attempt kept as `p`: what is still open. */
+export function openSaves(p: DraftProvider | undefined): Pick<AutosaveOptions, 'unresolved' | 'lost' | 'lostSaves'> {
+  return { ...(p?.unresolved ? { unresolved: true, lost: p.lost } : {}), ...(p?.lostSaves ? { lostSaves: p.lostSaves } : {}) };
 }

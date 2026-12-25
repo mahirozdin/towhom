@@ -119,6 +119,14 @@ export interface LostUpload extends DraftAttachment {
   beside: DraftAttachment[];
 }
 
+/** P21.15: an update of the provider draft, made from the known revision, that got no answer. */
+export interface LostSave {
+  /** Its Idempotency-Key: the backend says by it whether that update made the revision it is at. */
+  key: string;
+  /** The local keys of the parts it kept, in the provider draft's order. */
+  kept?: string[];
+}
+
 /** P21.05: what this device knows about the provider's copy of a draft (docs/architecture/sync.md "Drafts"). */
 export interface DraftProvider {
   /** The revision this device saved last (null = none yet): an edit is made from it, so a draft that moved is refused. */
@@ -130,6 +138,8 @@ export interface DraftProvider {
   /** A file upload without an answer, settled before the next save (composer/autosave.ts, P12.32, P12.36). */
   unresolved?: true;
   lost?: LostUpload;
+  /** P21.15: updates made from `revision` whose answers were lost, newest last. */
+  lostSaves?: readonly LostSave[];
 }
 
 export interface LocalDraft extends DraftInput {

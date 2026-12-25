@@ -3,7 +3,7 @@
 // before its autosave, or written offline and closed. The same save as the composer's (composer/autosave.ts), made from
 // the revision kept with the local draft, so one that was changed elsewhere stops as a conflict and is never written
 // over. A draft with an unfinished address stays on this device. Nothing here sends (I-08).
-import { type AutosaveApi, autosaveProviderDraft, providerState } from '../composer/autosave';
+import { type AutosaveApi, autosaveProviderDraft, openSaves, providerState } from '../composer/autosave';
 import type { OpenDrafts } from '../composer/openDrafts';
 import { type DraftAttachment, type DraftProvider, type LocalDraft, providerSaveDue } from '../store/drafts';
 
@@ -79,7 +79,7 @@ export class DraftSaver {
     const r = await autosaveProviderDraft(this.o.api, d, d.provider?.revision ?? null, {
       ...(this.o.organizationId === undefined ? {} : { organizationId: this.o.organizationId }),
       online: true, // the run just reached the server
-      ...(d.provider?.unresolved ? { unresolved: true, lost: d.provider.lost } : {}),
+      ...openSaves(d.provider),
     });
     if (r.outcome === 'failed' || r.outcome === 'held') {
       const before = this.failed.get(d.draftId);

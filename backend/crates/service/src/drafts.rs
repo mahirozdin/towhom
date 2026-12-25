@@ -49,7 +49,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use domain::id::{DraftId, MailboxAccountId, MessageId, OperationId};
+use domain::id::{DraftId, MailboxAccountId, MembershipId, MessageId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{AccountRef, DraftMessage, ProviderAdapter, ProviderRef};
 use provider_sync::key::parse_key;
@@ -830,17 +830,18 @@ pub trait DraftPort: Send + Sync {
         &'a self,
         account: &'a AccountRef,
         id: DraftId,
-        created_by: domain::id::MembershipId,
+        created_by: MembershipId,
         draft: &'a DraftMessage,
     ) -> DraftFuture<'a, DraftRecord>;
 
-    /// Saves an edit made from `expected` (next revision).
+    /// Saves an edit made from `expected` (next revision); `mark` is the digest of the request that made it.
     fn update<'a>(
         &'a self,
         account: &'a AccountRef,
         id: DraftId,
         expected: i64,
         draft: &'a DraftMessage,
+        mark: &'a [u8; 32],
     ) -> DraftFuture<'a, DraftRecord>;
 
     /// Moves the draft's provider copy to Trash and drops the draft (P21.05); `operation` names the provider command.
@@ -928,7 +929,7 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
         &'a self,
         account: &'a AccountRef,
         id: DraftId,
-        created_by: domain::id::MembershipId,
+        created_by: MembershipId,
         draft: &'a DraftMessage,
     ) -> DraftFuture<'a, DraftRecord> {
         Box::pin(async move {
@@ -944,10 +945,11 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
         id: DraftId,
         expected: i64,
         draft: &'a DraftMessage,
+        mark: &'a [u8; 32],
     ) -> DraftFuture<'a, DraftRecord> {
         Box::pin(async move {
             SendEngine::new(&*self.adapter, &self.store, self.config)
-                .update_draft(account, id, expected, draft)
+                .update_draft_marked(account, id, expected, draft, Some(mark))
                 .await
         })
     }
@@ -1116,29 +1118,67 @@ fn view(record: &DraftRecord, held: bool) -> DraftView {
 /// P12.34: SHA-256 of an upload request — the member, its Idempotency-Key, the draft, the base revision and the file
 /// (name, type and bytes, each length-prefixed). Only the digest is stored, never the key or the file (I-06).
 fn upload_digest(
-    membership: domain::id::MembershipId,
+    membership: MembershipId,
     key: &str,
     draft: DraftId,
     base_revision: i64,
     file: &DraftPart,
 ) -> [u8; 32] {
+    let fields: [&[u8]; 3] = [
+        file.filename.as_bytes(),
+        file.content_type.as_bytes(),
+        &file.bytes,
+    ];
+    request_digest(
+        b"towhom.draft-upload.v1",
+        membership,
+        key,
+        draft,
+        base_revision,
+        &fields,
+    )
+}
+
+/// P21.15: SHA-256 of an update request — the member, its Idempotency-Key, the draft and the base revision. The content
+/// is left out: it only tells whose save a revision is and replays nothing.
+pub(crate) fn save_digest(
+    membership: MembershipId,
+    key: &str,
+    draft: DraftId,
+    base_revision: i64,
+) -> [u8; 32] {
+    request_digest(
+        b"towhom.draft-save.v1",
+        membership,
+        key,
+        draft,
+        base_revision,
+        &[],
+    )
+}
+
+fn request_digest(
+    domain: &[u8],
+    membership: MembershipId,
+    key: &str,
+    draft: DraftId,
+    base_revision: i64,
+    more: &[&[u8]],
+) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"towhom.draft-upload.v1");
+    h.update(domain);
     let (membership, draft, base) = (
         membership.to_string(),
         draft.to_string(),
         base_revision.to_be_bytes(),
     );
-    let fields: [&[u8]; 7] = [
+    let fields: [&[u8]; 4] = [
         membership.as_bytes(),
         key.as_bytes(),
         draft.as_bytes(),
         &base,
-        file.filename.as_bytes(),
-        file.content_type.as_bytes(),
-        &file.bytes,
     ];
-    for field in fields {
+    for field in fields.iter().chain(more) {
         h.update((field.len() as u64).to_be_bytes());
         h.update(field);
     }
@@ -1506,7 +1546,7 @@ impl Service {
         config: &DraftsConfig,
         reference: &AccountRef,
         draft: DraftId,
-        membership: domain::id::MembershipId,
+        membership: MembershipId,
         content: &DraftContent,
         threading: &Threading,
         attachments: &[AttachmentRef],
@@ -1634,12 +1674,18 @@ impl Service {
         Ok(raw)
     }
 
-    /// `GET /v1/drafts/{draft}`.
+    /// `GET /v1/drafts/{draft}`. `save_key` (P21.15): the Idempotency-Key of an update whose answer the caller lost.
+    /// When that request of the same member made the current revision, the answer names the copy's attachment parts;
+    /// otherwise (another editor's save, a later write) it has none. Nothing is written.
     pub async fn get_draft(
         &self,
         caller: &Caller,
         draft: DraftId,
+        save_key: Option<&str>,
     ) -> Result<DraftView, ServiceError> {
+        if let Some(key) = save_key {
+            validate_key(key)?;
+        }
         let config = self.drafts_config()?;
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         let account = Self::draft_account(&mut auth, draft)
@@ -1648,6 +1694,7 @@ impl Service {
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
         self.charge(&auth, Some(account))?;
         let reference = AccountRef::new(auth.context.organization, account);
+        let membership = auth.context.membership;
         drop(auth);
         let (record, held) = config
             .port
@@ -1655,7 +1702,38 @@ impl Service {
             .await
             .map_err(send_error)?
             .ok_or(ServiceError::NotFound)?;
-        Ok(view(&record, held))
+        let Some(key) = save_key.filter(|_| !held) else {
+            return Ok(view(&record, held));
+        };
+        let mark = save_digest(membership, key, draft, record.revision.saturating_sub(1));
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        let own: Option<bool> = sqlx::query_scalar(
+            "SELECT upload_digest = $2 AND upload_revision = $3 FROM draft_upload_marks WHERE id = $1::uuid",
+        )
+        .bind(draft.to_string())
+        .bind(mark.as_slice())
+        .bind(record.revision)
+        .fetch_optional(&mut *auth.tx)
+        .await?
+        .flatten();
+        drop(auth);
+        if own != Some(true) {
+            return Ok(view(&record, held));
+        }
+        match Self::current_copy(&config, &reference, draft, record.revision).await {
+            Ok(raw) => Ok(composed(&record, &all_parts(&raw, true)?)),
+            // It moved, or a send took it, while the copy was read: what it is now.
+            Err(ServiceError::DraftConflict | ServiceError::DraftBusy) => {
+                let (record, held) = config
+                    .port
+                    .draft(&reference, draft)
+                    .await
+                    .map_err(send_error)?
+                    .ok_or(ServiceError::NotFound)?;
+                Ok(view(&record, held))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// `PATCH /v1/drafts/{draft}`: the edit made from `base_revision` (composed anew: `original` as in
@@ -1703,6 +1781,7 @@ impl Service {
             .sender_plan(&mut auth, account, content.from.as_deref())
             .await?;
         let reference = AccountRef::new(auth.context.organization, account);
+        let mark = save_digest(auth.context.membership, key, draft, base_revision);
         drop(auth);
         let from = crate::aliases::finish_sender(&config, &reference, plan).await?;
         let current_needed = keep_bcc
@@ -1740,11 +1819,8 @@ impl Service {
         }
         drop(current);
         let message = compose_from(&from, content, &threading, &parts)?;
-        let record = config
-            .port
-            .update(&reference, draft, base_revision, &message)
-            .await
-            .map_err(send_error)?;
+        let record =
+            Self::save_edit(&config, reference, draft, base_revision, message, mark).await?;
         Ok(composed(&record, &parts))
     }
 
@@ -1819,44 +1895,32 @@ impl Service {
         parts.push(file);
         let message = DraftMessage::new(with_parts(&current, &parts)?);
         drop(current);
-        let record = config
-            .port
-            .update(&reference, draft, base_revision, &message)
-            .await
-            .map_err(send_error)?;
-        // P12.34: the provider holds the new copy; remember which request made it so a retry whose first answer was
-        // lost is answered instead of refused. Best effort: the upload itself succeeded, so a failure here only means
-        // that a retry would be a conflict (the behaviour before P12.34), never a second copy of the file.
-        let _ = self
-            .mark_upload(caller, draft, record.revision, &digest)
-            .await;
+        // P12.34: the mark says which request made the revision, so a retry whose first answer was lost is answered.
+        let record =
+            Self::save_edit(&config, reference, draft, base_revision, message, digest).await?;
         Ok(composed(&record, &parts))
     }
 
-    /// P12.34: records that `digest` (an upload request, [`upload_digest`]) saved `revision` of `draft`.
-    async fn mark_upload(
-        &self,
-        caller: &Caller,
+    /// Saves the next revision of `draft` with its `mark` in a task of its own: a caller whose connection drops cannot
+    /// stop the save between the provider and the store, which would leave a second copy in Drafts (P21.15).
+    pub(crate) async fn save_edit(
+        config: &Arc<DraftsConfig>,
+        reference: AccountRef,
         draft: DraftId,
-        revision: i64,
-        digest: &[u8; 32],
-    ) -> Result<(), ServiceError> {
-        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
-        let organization = auth.context.organization;
-        sqlx::query(
-            "INSERT INTO draft_upload_marks (id, organization_id, upload_digest, upload_revision)
-             VALUES ($1::uuid, $2::uuid, $3, $4)
-             ON CONFLICT (id) DO UPDATE SET upload_digest = EXCLUDED.upload_digest,
-                                            upload_revision = EXCLUDED.upload_revision",
-        )
-        .bind(draft.to_string())
-        .bind(organization.to_string())
-        .bind(digest.as_slice())
-        .bind(revision)
-        .execute(&mut *auth.tx)
-        .await?;
-        auth.tx.commit().await?;
-        Ok(())
+        base_revision: i64,
+        message: DraftMessage,
+        mark: [u8; 32],
+    ) -> Result<DraftRecord, ServiceError> {
+        let config = config.clone();
+        tokio::spawn(async move {
+            config
+                .port
+                .update(&reference, draft, base_revision, &message, &mark)
+                .await
+        })
+        .await
+        .map_err(|_| ServiceError::Internal("draft_save"))?
+        .map_err(send_error)
     }
 
     /// P12.34: the retry of an upload whose answer was lost. When the draft's current revision is the one this same

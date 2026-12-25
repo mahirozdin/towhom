@@ -531,17 +531,15 @@ impl Service {
             .await?;
         let (_, exact) = read_draft(message.raw())?;
         let organization = auth.context.organization;
+        let mark = crate::drafts::save_digest(auth.context.membership, key, draft, base_revision);
         drop(auth);
         // P14.16: keyed per tenant under the current field hash key version (derived before the draft is touched).
         let keys = self.accounts_config()?.keyring(organization)?;
         let key_version = i32::try_from(keys.current_version())
             .map_err(|_| ServiceError::Internal("field_keys"))?;
         let reference = AccountRef::new(organization, account);
-        let record = config
-            .port
-            .update(&reference, draft, base_revision, &message)
-            .await
-            .map_err(crate::drafts::send_error)?;
+        let record =
+            Self::save_edit(&config, reference, draft, base_revision, message, mark).await?;
         let hasher = HashKey::Keyed(&keys, keys.current_version());
         let unheld = || ServiceError::Internal("field_keys");
         let hash = payload_hash(&hasher, "send", account, draft, record.revision, &exact)

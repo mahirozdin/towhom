@@ -173,7 +173,12 @@ async fn scenario(app: &Router, t: &Tenant) -> Vec<(&'static str, u16, String)> 
     )
     .await;
     step("createDraft", &r);
-    let r = call(app, wire::get_draft_request(t.draft, None, org), &owner).await;
+    let r = call(
+        app,
+        wire::get_draft_request(t.draft, None, None, org),
+        &owner,
+    )
+    .await;
     step("getDraft", &r);
     let r = call(
         app,

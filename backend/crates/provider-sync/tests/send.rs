@@ -641,8 +641,10 @@ impl SendStore for LeaseLostAfter<'_> {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
-        self.inner.replace_draft_key(account, id, expected, key)
+        self.inner
+            .replace_draft_key(account, id, expected, key, mark)
     }
     fn delete_draft(
         &self,

@@ -2408,7 +2408,7 @@ pub struct Draft {
     pub revision: i64,
     /// A send that is live or may have been delivered holds the draft (read-only until cancelled).
     pub held: bool,
-    /// P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe).
+    /// P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe) unless its `save_key` made the current revision (P21.15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<DraftAttachment>>,
 }
@@ -6853,6 +6853,7 @@ pub fn create_draft_decode(response: &Response<'_>) -> Result<Draft, ClientError
 /// A draft's reference, revision and whether a send holds it. `GET /v1/drafts/{draft_id}` · scope `mail:draft`.
 pub fn get_draft_request(
     draft_id: &str,
+    save_key: Option<&str>,
     request_id: Option<&str>,
     organization_id: Option<&str>,
 ) -> Request {
@@ -6863,9 +6864,17 @@ pub fn get_draft_request(
     if let Some(v) = organization_id {
         hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
     }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = save_key {
+        q.push(("save_key", v.to_string()));
+    }
     Request {
         method: "GET",
-        path: format!("/v1/drafts/{}", encode_component(draft_id)),
+        path: format!(
+            "/v1/drafts/{}{}",
+            encode_component(draft_id),
+            query_string(&q)
+        ),
         headers: hdrs,
         body: None,
         bytes: None,

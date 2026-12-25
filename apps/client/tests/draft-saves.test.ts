@@ -22,7 +22,7 @@ async function setup() {
   const store = await LocalStore.open({ db: await memDb(), profile: { instanceId: 'https://x.example', organizationId: 'o' }, keyStore: new MemoryKeyStore() });
   await store.upsertAccount(account(ACC));
   const calls: { op: string; base?: number; body: string }[] = [];
-  const server = { revision: 0, refuse: null as number | null };
+  const server = { revision: 0, lose: 0, reads: 0, madeBy: '', refuse: null as number | null };
   const answer = () => ({ draft_id: ID, account_id: ACC, revision: server.revision, held: false });
   const refusal = (status: number) => new ApiError({ status, code: status === 409 ? 'conflict' : status === 413 ? 'too_large' : 'bad_request', message: '', retryable: false } as never);
   const api: AutosaveApi = {
@@ -33,11 +33,22 @@ async function setup() {
       server.revision = 1;
       return answer();
     },
-    getDraft: async () => answer(),
-    updateDraft: async ({ body }) => {
+    getDraft: async ({ saveKey }) => {
+      if (server.reads > 0) {
+        server.reads -= 1;
+        throw new TypeError('network');
+      }
+      return { ...answer(), ...(saveKey && saveKey === server.madeBy ? { attachments: [] } : {}) };
+    },
+    updateDraft: async ({ body, idempotencyKey }) => {
       calls.push({ op: 'update', base: body.base_revision, body: body.content.body_text });
       if (body.base_revision !== server.revision) throw refusal(409);
       server.revision += 1;
+      server.madeBy = idempotencyKey;
+      if (server.lose > 0) {
+        server.lose -= 1;
+        throw new TypeError('network');
+      }
       return answer();
     },
   };
@@ -89,6 +100,22 @@ describe('drafts nobody has open (P21.05)', () => {
     await s.run();
     expect(s.calls.map((c) => [c.op, c.base])).toEqual([['create', undefined], ['update', 1]]);
     expect(await s.store.getDraft(ID)).toMatchObject({ body: 'üç', provider: { conflict: true, revision: 1, saved: 1 } });
+  });
+
+  it('an update whose answer was lost is kept with the draft and settled by a later save (P21.15)', async () => {
+    const s = await setup();
+    await s.store.saveDraft(text('bir'));
+    await s.run();
+    s.server.lose = 1;
+    s.server.reads = 1;
+    await s.store.saveDraft(text('iki'));
+    await s.run();
+    expect(await s.store.getDraft(ID)).toMatchObject({ provider: { revision: 1, saved: 1, lostSaves: [{}] } });
+    await s.store.saveDraft(text('üç'));
+    await s.run();
+    const kept = await s.store.getDraft(ID);
+    expect(kept?.provider).toEqual({ revision: 3, saved: 3 });
+    expect(s.calls.at(-1)).toEqual({ op: 'update', base: 2, body: 'üç' });
   });
 
   it('a refused save waits before it is tried again; a changed text is tried at once', async () => {

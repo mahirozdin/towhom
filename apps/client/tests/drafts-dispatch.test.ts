@@ -97,11 +97,13 @@ function backend(opts: {
   onSend?: () => Promise<void>;
   /** A definite refusal of the send request (nothing recorded). */
   refuseSend?: () => Response | undefined;
+  /** Updates that are made while their answers are lost, and reads that get none. */
+  lose?: { updates: number; reads: number };
   /** A refusal of an attachment upload (nothing stored). */
   refuseUpload?: () => Response | undefined;
 } = {}) {
   const calls: Call[] = [];
-  const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown }>();
+  const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown; madeBy?: string | null }>();
   const sends = new Map<string, { op: string; draft: string; revision: number }>();
   let lost = opts.loseFirstSendResponse ?? false;
   const fetchFn = (async (input: string, init: RequestInit) => {
@@ -153,9 +155,19 @@ function backend(opts: {
       if (body.base_revision !== d.revision) return Promise.resolve(err(409, 'conflict'));
       d.revision += 1;
       d.content = body.content;
+      d.madeBy = headers.get('idempotency-key');
+      if (opts.lose?.updates) {
+        opts.lose.updates -= 1;
+        return Promise.reject(new TypeError('connection reset'));
+      }
       return Promise.resolve(json(200, view(id)));
     }
-    return Promise.resolve(json(200, view(id)));
+    if (opts.lose?.reads) {
+      opts.lose.reads -= 1;
+      return Promise.reject(new TypeError('network down'));
+    }
+    const key = url.searchParams.get('save_key');
+    return Promise.resolve(json(200, { ...view(id), ...(key && key === d.madeBy && !d.held ? { attachments: [] } : {}) }));
   }) as unknown as typeof fetch;
   function view(id: string) {
     const d = drafts.get(id);
@@ -504,6 +516,42 @@ describe('a send never writes over a version this device did not save (P21 revie
     expect(b.drafts.get(D1)?.revision).toBe(2);
     expect((await dispatchPendingSends(store, b.api)).at(0)).toMatchObject({ draftId: D1, outcome: 'sent' });
     expect(b.drafts.size).toBe(1);
+  });
+});
+
+describe('a lost answer to the update before a send (P21.15)', () => {
+  const lostUpdate = async (reads: number) => {
+    const lose = { updates: 1, reads };
+    const b = backend({ lose });
+    b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: 'eski' });
+    const q = new Queue([draft(D1, { provider: { revision: 3, saved: 1 }, edit: 2 })]);
+    return { b, q };
+  };
+
+  it('is settled at once: one draft, one send', async () => {
+    const { b, q } = await lostUpdate(0);
+    expect(await dispatchPendingSends(q, b.api)).toMatchObject([{ draftId: D1, outcome: 'sent' }]);
+    expect([...b.drafts.keys()]).toEqual([D1]);
+    expect([...b.sends.values()]).toEqual([{ op: 'op-1', draft: D1, revision: 4 }]);
+  });
+
+  it('is settled by the next run: the send keeps its draft and no copy stays in Drafts', async () => {
+    const { b, q } = await lostUpdate(1);
+    expect(await dispatchPendingSends(q, b.api)).toMatchObject([{ draftId: D1, outcome: 'retry' }]);
+    expect(q.drafts[0]?.provider).toMatchObject({ revision: 3, lostSaves: [{}] });
+    expect(await dispatchPendingSends(q, b.api)).toMatchObject([{ draftId: D1, outcome: 'sent' }]);
+    expect([...b.drafts.keys()]).toEqual([D1]);
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a version another editor saved meanwhile still stays, and the send moves on', async () => {
+    const { b, q } = await lostUpdate(1);
+    await dispatchPendingSends(q, b.api);
+    Object.assign(b.drafts.get(D1) ?? {}, { revision: 5, content: 'başka', madeBy: 'another device' });
+    const [sent] = await dispatchPendingSends(q, b.api);
+    expect(sent).toMatchObject({ outcome: 'sent' });
+    expect(sent?.draftId).not.toBe(D1);
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 5, content: 'başka' });
   });
 });
 

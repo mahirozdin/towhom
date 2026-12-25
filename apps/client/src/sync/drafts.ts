@@ -11,8 +11,8 @@
 //   1. The draft is saved to the provider's Drafts like an autosave (composer/autosave.ts): created under the local draft
 //      ID, or updated from the revision this device saved last (`provider`), and what the save reached is kept with the
 //      local draft, so a run that stopped half way goes on from there. A copy that holds another version (another device,
-//      an agent) or is gone is left alone: the send moves to a new draft ID (moveSend) and is saved there. The revision is
-//      then pinned to the send key in the store (pinSendRevision) before the send request.
+//      an agent) or is gone is left alone: the send moves to a new draft ID (moveSend) and is saved there. An update of
+//      this device whose answer was lost is told from such a version by its key (P21.15). The revision is then pinned to the send key in the store (pinSendRevision) before the send request.
 //   2. sendDraft with the draft's send key as Idempotency-Key and the pinned revision. A retry after a lost response
 //      skips step 1 and replays exactly that request, so the backend returns the first operation (whatever its state
 //      by now) and one Send is one send. A 409 for a pinned revision means the backend never recorded the key with it
@@ -37,7 +37,7 @@
 import { ApiError, type ApiClient, type Operation } from '../generated/api';
 import type { DraftAttachment, DraftProvider, LocalDraft, SendAnswer, SendOutcome } from '../store/drafts';
 import type { AttachmentApi } from '../composer/attachments';
-import { autosaveProviderDraft, providerState } from '../composer/autosave';
+import { autosaveProviderDraft, openSaves, providerState } from '../composer/autosave';
 import type { OpenDrafts } from '../composer/openDrafts';
 
 export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft' | 'sendDraft'> & Partial<AttachmentApi>;
@@ -129,7 +129,7 @@ async function saveDraft(
       const r = await autosaveProviderDraft(api, d, d.provider?.revision ?? null, {
         ...org,
         online: true, // the run just reached the server
-        ...(d.provider?.unresolved ? { unresolved: true, lost: d.provider.lost } : {}),
+        ...openSaves(d.provider),
         onError: (e) => { error = e; },
       });
       if (r.outcome === 'held' && r.revision !== null) return { revision: r.revision, held: true };

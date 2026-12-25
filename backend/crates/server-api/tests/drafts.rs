@@ -277,7 +277,7 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
         1,
         "the old copy is removed"
     );
-    let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
     assert_eq!(
         (r.json()["revision"].as_i64(), r.json()["held"].as_bool()),
         (Some(2), Some(false))
@@ -341,7 +341,7 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
     );
 
     // The held draft is read-only: GET shows it, an edit and a second Send are 409.
-    let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
     assert_eq!(r.json()["held"], true);
     let r = call(
         app,
@@ -408,7 +408,7 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
         (r.status, r.json()["send_state"].as_str()),
         (200, Some("cancelled"))
     );
-    let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
     assert_eq!(r.json()["held"], false);
     let r = call(
         app,
@@ -583,7 +583,12 @@ async fn scopes_and_cross_tenant_negatives() {
             U_READER_A,
         )
         .await,
-        call(app, wire::get_draft_request(D1, None, org), U_READER_A).await,
+        call(
+            app,
+            wire::get_draft_request(D1, None, None, org),
+            U_READER_A,
+        )
+        .await,
         call(
             app,
             wire::update_draft_request(
@@ -665,7 +670,7 @@ async fn scopes_and_cross_tenant_negatives() {
 
     // Another tenant: A's draft and operation answer like unknown ones, in either organization.
     for o in [Some(ORG_B), Some(ORG_A)] {
-        let get = call(app, wire::get_draft_request(D1, None, o), U_OWNER_B).await;
+        let get = call(app, wire::get_draft_request(D1, None, None, o), U_OWNER_B).await;
         assert_eq!(
             (get.status, get.code().as_str()),
             (404, "not_found"),
@@ -757,11 +762,11 @@ async fn scopes_and_cross_tenant_negatives() {
     )
     .await;
     assert_eq!(r.status, 201, "{}", r.show());
-    let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D3, None, None, org), U_OWNER_A).await;
     assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
     // The personal owner and an outsider see nothing of A.
     for user in [U_PERSONAL, U_OUTSIDER] {
-        let r = call(app, wire::get_draft_request(D1, None, None), user).await;
+        let r = call(app, wire::get_draft_request(D1, None, None, None), user).await;
         assert_eq!(r.status, 404, "{user}");
     }
     // A was untouched: still one scheduled send, cancellable by its owner.
@@ -870,7 +875,7 @@ async fn input_checks_provider_failure_and_configuration() {
     assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
     let r = call(
         app,
-        wire::get_draft_request("not-a-uuid", None, org),
+        wire::get_draft_request("not-a-uuid", None, None, org),
         U_OWNER_A,
     )
     .await;
@@ -891,7 +896,7 @@ async fn input_checks_provider_failure_and_configuration() {
         r.show()
     );
     assert_eq!(r.json()["error"]["retryable"], true);
-    let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D3, None, None, org), U_OWNER_A).await;
     assert_eq!(r.status, 404);
 
     // P21.06: a refusal for the size alone is final and has its own code; nothing recorded.
@@ -909,12 +914,17 @@ async fn input_checks_provider_failure_and_configuration() {
         r.show()
     );
     assert_eq!(r.json()["error"]["retryable"], false);
-    let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D3, None, None, org), U_OWNER_A).await;
     assert_eq!(r.status, 404);
 
     // Without the draft configuration every call is 503.
     let bare = router(e.f.service.clone(), InstanceConfig::default());
-    let r = call(&bare, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+    let r = call(
+        &bare,
+        wire::get_draft_request(D1, None, None, org),
+        U_OWNER_A,
+    )
+    .await;
     assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
     let r = call(
         &bare,
@@ -2229,7 +2239,7 @@ async fn a_deleted_draft_goes_to_trash_and_only_its_owner_can_delete_it() {
     )
     .await;
     let agent = grant.json()["token"].as_str().expect("token").to_owned();
-    let read = call_with(app, wire::get_draft_request(D1, None, None), &agent).await;
+    let read = call_with(app, wire::get_draft_request(D1, None, None, None), &agent).await;
     assert_eq!(read.status, 200, "the agent reads it: {}", read.show());
     let r = call_with(
         app,
@@ -2255,7 +2265,7 @@ async fn a_deleted_draft_goes_to_trash_and_only_its_owner_can_delete_it() {
     );
     assert_eq!(places(), (2, 1));
     assert_eq!(delete(D1, U_OWNER_A, org).await, is(404, "not_found"));
-    let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
     assert_eq!((r.status, r.code()), is(404, "not_found"));
     assert_eq!(places(), (2, 1), "a repeat moves nothing");
 
@@ -2286,7 +2296,7 @@ async fn a_deleted_draft_goes_to_trash_and_only_its_owner_can_delete_it() {
         delete(D3, U_OWNER_A, org).await,
         is(503, "provider_unavailable")
     );
-    let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
+    let r = call(app, wire::get_draft_request(D3, None, None, org), U_OWNER_A).await;
     assert_eq!(r.status, 200, "{}", r.show());
 
     // Gone at the provider meanwhile (deleted in another mail program): 404, and no reference is left.
@@ -2354,7 +2364,7 @@ async fn a_draft_delete_the_provider_refuses_for_good_is_not_retryable() {
             (1, 0),
             "{kind:?}"
         );
-        let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+        let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
         assert_eq!(r.status, 200, "{kind:?}: {}", r.show());
     }
     // Once the provider takes it, the same request succeeds.
@@ -2365,4 +2375,194 @@ async fn a_draft_delete_the_provider_refuses_for_good_is_not_retryable() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.show());
+}
+
+fn save(
+    base: i64,
+    body: &str,
+    keep: Option<Vec<wire::DraftAttachmentRef>>,
+) -> wire::UpdateDraftRequest {
+    wire::UpdateDraftRequest {
+        attachments: keep,
+        original_message_id: None,
+        base_revision: base,
+        content: content(&[RECIPIENT], SUBJECT, body),
+    }
+}
+
+/// P21.15: `getDraft` with the key of an update whose answer was lost says whether that update made the current
+/// revision (`attachments` present, the parts of that copy) and never takes another request's, member's or later save
+/// for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_update_answer_is_settled_by_its_key() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let file = b"Canary-Ek-p2115".to_vec();
+    let made = create(D1, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY));
+    let r = call(
+        app,
+        wire::create_draft_request("s-1", None, org, &made),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let up = upload(D1, "s-2", 1, "ek.txt", Some("text/plain"), &file);
+    assert_eq!(call(app, up, U_OWNER_A).await.status, 200);
+    let whose = async |key: &str, user: &str| {
+        let r = call(app, wire::get_draft_request(D1, Some(key), None, org), user).await;
+        assert_eq!(r.status, 200, "{key}: {}", r.show());
+        (
+            r.json()["revision"].as_i64(),
+            r.json().get("attachments").cloned(),
+        )
+    };
+
+    // Before the update runs its key is nobody's, and an upload's key is not an update's.
+    assert_eq!(whose("s-3", U_OWNER_A).await, (Some(2), None));
+    assert_eq!(whose("s-2", U_OWNER_A).await, (Some(2), None));
+
+    // The update commits revision 3; its answer is lost. Its key names it, with the parts of the new copy.
+    let edit = save(2, "ikinci", keep(&[("draft", "2")]));
+    let r = call(
+        app,
+        wire::update_draft_request(D1, "s-3", None, org, &edit),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let committed = e.raw(D1).await;
+    let parts = Some(r.json()["attachments"].clone());
+    assert_eq!(whose("s-3", U_OWNER_A).await, (Some(3), parts));
+    assert_eq!(e.raw(D1).await, committed, "reading writes nothing");
+    assert_eq!(whose("s-4", U_OWNER_A).await, (Some(3), None));
+    assert_eq!(
+        whose("s-3", U_TEAM_A).await,
+        (Some(3), None),
+        "another member's key"
+    );
+    let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
+    assert!(r.json().get("attachments").is_none(), "{}", r.show());
+
+    // The request itself, sent again, stays a conflict: nothing is written twice.
+    let r = call(
+        app,
+        wire::update_draft_request(D1, "s-3", None, org, &edit),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+
+    // A request refused as stale is never the current revision's.
+    assert_eq!(whose("s-3", U_OWNER_A).await.0, Some(3));
+    let stale = save(2, "geç kalan", None);
+    let r = call(
+        app,
+        wire::update_draft_request(D1, "s-5", None, org, &stale),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.show());
+    assert_eq!(whose("s-5", U_OWNER_A).await, (Some(3), None));
+
+    // Another save makes revision 4: the lost update is not the current copy any more.
+    let other = save(3, "başka cihaz", Some(Vec::new()));
+    let r = call(
+        app,
+        wire::update_draft_request(D1, "s-6", None, org, &other),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(whose("s-3", U_OWNER_A).await, (Some(4), None));
+    assert_eq!(
+        whose("s-6", U_OWNER_A).await,
+        (Some(4), Some(serde_json::json!([])))
+    );
+
+    // A key no request can have is refused.
+    let long = "k".repeat(256);
+    let r = call(
+        app,
+        wire::get_draft_request(D1, Some(&long), None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad_request"),
+        "{}",
+        r.show()
+    );
+
+    // A draft a send holds says so, and names no parts.
+    let r = call(
+        app,
+        wire::send_draft_request(D1, "s-7", None, org, &send_body(4, None)),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.show());
+    let r = call(
+        app,
+        wire::get_draft_request(D1, Some("s-6"), None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.json()["held"], true, "{}", r.show());
+    assert!(r.json().get("attachments").is_none(), "{}", r.show());
+}
+
+/// P21.15: a caller whose connection drops during the save does not stop it between the provider and the store, which
+/// would leave the new copy in Drafts beside the one the backend knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_connection_does_not_leave_a_save_half_done() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let made = create(D1, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY));
+    let r = call(
+        app,
+        wire::create_draft_request("d-1", None, org, &made),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+
+    // The store waits after the provider took the new copy; the caller goes away meanwhile.
+    let lock = format!("SELECT 1 FROM provider_drafts WHERE id = '{D1}' FOR UPDATE");
+    let held = e.f.exec_held(&lock).await;
+    let edit = save(1, "kopan bağlantı", Some(Vec::new()));
+    let request = call(
+        app,
+        wire::update_draft_request(D1, "d-2", None, org, &edit),
+        U_OWNER_A,
+    );
+    let gone = tokio::time::timeout(std::time::Duration::from_secs(2), request).await;
+    assert!(gone.is_err(), "the save waited for the store");
+    held.rollback().await.expect("unlock");
+
+    let mut own = serde_json::Value::Null;
+    for _ in 0..100 {
+        let r = call(
+            app,
+            wire::get_draft_request(D1, Some("d-2"), None, org),
+            U_OWNER_A,
+        )
+        .await;
+        own = r.json();
+        if own["revision"] == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(own["revision"], 2, "{own}");
+    assert_eq!(own["attachments"], serde_json::json!([]), "{own}");
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1);
+    assert!(text_of(&e.raw(D1).await).contains("kopan bağlantı"));
 }

@@ -416,7 +416,7 @@ fn request_for(
         "createDraft" => {
             wire::create_draft_request(key, None, org, &create_draft_body(account, NEW_DRAFT))
         }
-        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, org),
+        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, None, org),
         "updateDraft" => wire::update_draft_request(
             EDIT_DRAFT,
             key,

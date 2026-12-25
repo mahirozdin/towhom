@@ -26,6 +26,9 @@
 //     when the user removed the file (or put others before it) meanwhile; the save then drops the file.
 //   * P12.37: an immediate retry the backend answers with an error that settles nothing (429, 5xx) leaves the lost
 //     answer open like a retry with no answer: the draft is read, and the next save continues from the upload's revision.
+//   * P21.15: an update whose answer is lost is told from another editor's save by its key (getDraft `saveKey`): autosave
+//     goes on from the revision it made, at once or at the next save, with the files where that copy holds them. Another
+//     editor's save is a conflict and never written over.
 import { describe, expect, it } from 'vitest';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
 import { ApiError } from '../src/generated/api';
@@ -51,6 +54,7 @@ function fakeApi(opts: { existing?: { revision: number; held: boolean }; updateC
     },
     getDraft: async (arg) => {
       calls.push({ op: 'get', arg: arg as never });
+      if (opts.fail) throw new TypeError('network');
       return { draft_id: D1, account_id: 'acc-1', revision, held: opts.existing?.held ?? false };
     },
     updateDraft: async (arg) => {
@@ -123,7 +127,9 @@ describe('provider draft autosave', () => {
   it('a network failure reports failed and keeps the revision for the next try', async () => {
     const { api } = fakeApi({ fail: true });
     expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'failed', revision: null });
-    expect(await autosaveProviderDraft(api, draft(), 2, { online: true, newKey: keys })).toEqual({ outcome: 'failed', revision: 2 });
+    expect(await autosaveProviderDraft(api, draft(), 2, { online: true, newKey: keys })).toEqual({
+      outcome: 'failed', revision: 2, lostSaves: [{ key: expect.stringContaining(`autosave-${D1}-`) }],
+    });
   });
 
   it('an attachment upload that fails after the save keeps the revision the provider reached (P12.25)', async () => {
@@ -642,5 +648,182 @@ describe('provider draft autosave', () => {
       const first = await autosaveProviderDraft(api, withFile(), 1, { online: true, newKey: keys });
       expect(first.outcome).toBe('held');
     });
+  });
+});
+
+describe('an update whose answer is lost (P21.15)', () => {
+  type Files = NonNullable<DraftInput['attachments']>;
+  const own = (key: string, id: string, revision: number): Files[number] => ({ key, name: `${key}.txt`, type: 'text/plain', size: 2, data: 'aGk=', part: { id, revision } });
+  /** A backend that knows by its key which update made the current revision, and loses answers. */
+  function backend(parts: string[] = []) {
+    const state = { revision: 1, held: false, body: 'eski', parts, mark: '', updates: 0, uploads: 0 };
+    /** What happens to the next updates: `commit` = made, answer lost; `never` = it does not arrive; else the answer. */
+    const updates: ('commit' | 'never' | ApiError)[] = [];
+    const net = { reads: 0 };
+    const answer = (named = true) => ({
+      draft_id: D1, account_id: 'acc-1', revision: state.revision, held: state.held,
+      ...(named ? { attachments: state.parts.map((filename, i) => ({ part_id: String(i + 2), filename, content_type: 'text/plain', size: 2 })) } : {}),
+    }) as never;
+    const api: AutosaveApi = {
+      createDraft: async () => { throw conflictError(); },
+      getDraft: async (a) => {
+        if (net.reads > 0) {
+          net.reads -= 1;
+          throw new TypeError('network');
+        }
+        return answer(!state.held && a.saveKey !== undefined && a.saveKey === state.mark);
+      },
+      updateDraft: async (a) => {
+        state.updates += 1;
+        const fate = updates.shift();
+        if (fate === 'never') throw new TypeError('network');
+        if (a.body.base_revision !== state.revision || state.held) throw conflictError();
+        state.parts = (a.body.attachments ?? []).map((r) => state.parts[Number(r.part_id) - 2] ?? '?');
+        state.body = a.body.content.body_text;
+        state.revision += 1;
+        state.mark = a.idempotencyKey;
+        if (fate === 'commit') throw new TypeError('network');
+        if (fate) throw fate;
+        return answer();
+      },
+      addDraftAttachment: async (a) => {
+        state.uploads += 1;
+        if (a.baseRevision !== state.revision) throw conflictError();
+        state.parts = [...state.parts, a.attachmentName];
+        state.revision += 1;
+        state.mark = '';
+        return answer();
+      },
+    };
+    const elsewhere = () => {
+      state.revision += 1;
+      state.mark = 'another device';
+      state.body = 'başka';
+    };
+    return { api, state, updates, net, elsewhere };
+  }
+  const go = { online: true, newKey: keys };
+
+  it('goes on at once from the revision it made', async () => {
+    const b = backend();
+    b.updates.push('commit');
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, go)).toEqual({ outcome: 'saved', revision: 2 });
+    expect(b.state).toMatchObject({ updates: 1, body: 'yeni' });
+  });
+
+  it.each(['unexpected_response', 'internal'] as const)('an answer that is not the backend\'s word on it (%s) is settled the same way', async (code) => {
+    const b = backend();
+    b.updates.push(new ApiError({ status: 502, code, message: '', retryable: false } as never));
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, go)).toEqual({ outcome: 'saved', revision: 2 });
+  });
+
+  it('is settled by the next save when the connection stays down, also with a newer text', async () => {
+    const b = backend();
+    b.updates.push('commit');
+    b.net.reads = 1;
+    const first = await autosaveProviderDraft(b.api, draft('yeni'), 1, go);
+    expect(first).toMatchObject({ outcome: 'failed', revision: 1, lostSaves: [{}] });
+    // Offline, and a read that fails again: nothing is written and nothing is forgotten.
+    expect(await autosaveProviderDraft(b.api, draft('en yeni'), 1, { online: false, lostSaves: first.lostSaves })).toEqual({ ...first, outcome: 'offline' });
+    b.net.reads = 1;
+    expect(await autosaveProviderDraft(b.api, draft('en yeni'), 1, { ...go, lostSaves: first.lostSaves })).toEqual(first);
+    expect(b.state.updates).toBe(1);
+    expect(await autosaveProviderDraft(b.api, draft('en yeni'), 1, { ...go, lostSaves: first.lostSaves })).toEqual({ outcome: 'saved', revision: 3 });
+    expect(b.state.body).toBe('en yeni');
+  });
+
+  it('one that arrives late, after the read that did not see it, is still known as its own', async () => {
+    const b = backend();
+    b.updates.push('never');
+    const first = await autosaveProviderDraft(b.api, draft('yeni'), 1, go);
+    expect(first).toMatchObject({ outcome: 'failed', revision: 1, lostSaves: [{}] });
+    // A second one is lost too, then the first arrives.
+    b.updates.push('never');
+    const second = await autosaveProviderDraft(b.api, draft('yeni 2'), 1, { ...go, lostSaves: first.lostSaves });
+    expect(second.lostSaves).toHaveLength(2);
+    b.state.revision = 2;
+    b.state.mark = first.lostSaves?.[0]?.key ?? '';
+    expect(await autosaveProviderDraft(b.api, draft('yeni 3'), 1, { ...go, lostSaves: second.lostSaves })).toEqual({ outcome: 'saved', revision: 3 });
+  });
+
+  it("another editor's save is a conflict, never written over: at once and at the next save", async () => {
+    const b = backend();
+    b.updates.push('never');
+    b.net.reads = 1;
+    const first = await autosaveProviderDraft(b.api, draft('yeni'), 1, go);
+    b.elsewhere();
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, { ...go, lostSaves: first.lostSaves })).toEqual({ outcome: 'conflict', revision: 1 });
+    expect(b.state).toMatchObject({ body: 'başka', updates: 1 });
+    const c = backend();
+    c.updates.push('never');
+    c.elsewhere();
+    expect(await autosaveProviderDraft(c.api, draft('yeni'), 1, go)).toEqual({ outcome: 'conflict', revision: 1 });
+    expect(c.state.body).toBe('başka');
+  });
+
+  it('a later save of another editor over the lost one is a conflict too', async () => {
+    const b = backend();
+    b.updates.push('commit');
+    b.net.reads = 1;
+    const first = await autosaveProviderDraft(b.api, draft('yeni'), 1, go);
+    b.elsewhere();
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, { ...go, lostSaves: first.lostSaves })).toEqual({ outcome: 'conflict', revision: 1 });
+    expect(b.state.body).toBe('başka');
+  });
+
+  it('a send that holds the draft keeps the question open until it is over', async () => {
+    const b = backend();
+    b.updates.push('commit');
+    b.net.reads = 1;
+    const first = await autosaveProviderDraft(b.api, draft('yeni'), 1, go);
+    b.state.held = true;
+    const held = await autosaveProviderDraft(b.api, draft('yeni'), 1, { ...go, lostSaves: first.lostSaves });
+    expect(held).toEqual({ ...first, outcome: 'held' });
+    b.state.held = false;
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, { ...go, lostSaves: held.lostSaves })).toEqual({ outcome: 'saved', revision: 3 });
+  });
+
+  it('a refusal by the backend is no lost answer', async () => {
+    const b = backend();
+    b.updates.push('never');
+    b.api.updateDraft = async () => { throw new ApiError({ status: 503, code: 'provider_unavailable', message: '', retryable: true } as never); };
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, go)).toEqual({ outcome: 'failed', revision: 1 });
+  });
+
+  it('files stay where the lost copy holds them: a removed one goes, none is uploaded again', async () => {
+    const b = backend(['a.txt', 'b.txt', 'c.txt']);
+    b.updates.push('commit');
+    b.net.reads = 1;
+    // The lost update dropped a, so b and c moved to other parts.
+    const first = await autosaveProviderDraft(b.api, { ...draft('yeni'), attachments: [own('b', '3', 1), own('c', '4', 1)] }, 1, go);
+    expect(first.lostSaves).toMatchObject([{ kept: ['b', 'c'] }]);
+    const second = await autosaveProviderDraft(b.api, { ...draft('en yeni'), attachments: [own('c', '4', 1)] }, 1, { ...go, lostSaves: first.lostSaves });
+    expect(second).toMatchObject({ outcome: 'saved', revision: 3, attachments: [{ key: 'c', part: { id: '2', revision: 3 } }] });
+    expect(b.state).toMatchObject({ parts: ['c.txt'], uploads: 0 });
+  });
+
+  it('a new file goes up after an update settled at once', async () => {
+    const b = backend(['a.txt']);
+    b.updates.push('commit');
+    const { part: _part, ...fresh } = own('b', '9', 9);
+    void _part;
+    const r = await autosaveProviderDraft(b.api, { ...draft('yeni'), attachments: [own('a', '2', 1), fresh] }, 1, go);
+    expect(r).toMatchObject({ outcome: 'saved', revision: 3 });
+    expect(b.state).toMatchObject({ parts: ['a.txt', 'b.txt'], uploads: 1 });
+  });
+
+  it('the update after a create whose answer was lost is remembered from revision 1', async () => {
+    const b = backend();
+    b.updates.push('commit');
+    let reads = 0;
+    const read = b.api.getDraft;
+    b.api.getDraft = async (a) => {
+      reads += 1;
+      if (reads === 2) throw new TypeError('network');
+      return read(a);
+    };
+    const first = await autosaveProviderDraft(b.api, draft('yeni'), null, go);
+    expect(first).toMatchObject({ outcome: 'failed', revision: 1, lostSaves: [{}] });
+    expect(await autosaveProviderDraft(b.api, draft('yeni'), 1, { ...go, lostSaves: first.lostSaves })).toEqual({ outcome: 'saved', revision: 3 });
   });
 });
