@@ -202,7 +202,7 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     await settle();
     expect(b.drafts.get(DRAFT)).toMatchObject({ account_id: ACC });
     expect(b.sends).toEqual([{ draftId: DRAFT, key, org: ORG }]);
-    expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
+    expect(await dev.client.call('getDraft', DRAFT)).toMatchObject({ status: 'sending' });
     c.online();
     await settle();
     expect(b.sends).toHaveLength(1);
@@ -729,8 +729,9 @@ function backend(seen: Seen[], net: { online: boolean; org?: string }, accounts:
       const body = JSON.parse(String(init?.body)) as { draft_id: string; account_id: string };
       return json({ draft_id: body.draft_id, account_id: body.account_id, revision: 1, held: false });
     }
-    if (path === `/v1/drafts/${DRAFT}/send` && method === 'POST') {
-      return json({ operation_id: 'op-1', status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r', send_state: 'pending_undo' });
+    if ((path === `/v1/drafts/${DRAFT}/send` && method === 'POST') || path === '/v1/operations/op-1') {
+      // The provider has accepted it by the time a run asks (P21.06).
+      return json({ operation_id: 'op-1', status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r', send_state: method === 'POST' ? 'pending_undo' : 'accepted' });
     }
     if (path === '/v1/sessions/current' && method === 'DELETE') return json({ session_id: 's', revoked: true });
     return new Response('{}', { status: 404 });
@@ -1075,7 +1076,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     await x.b.click('Sign out');
     await x.b.settle();
     expect([...(dialog()?.querySelectorAll('[data-unsent]') ?? [])].map((li) => li.textContent)).toEqual([
-      'Drafts: 1', 'Mails waiting to be sent: 1', 'Mail actions not done yet: 1',
+      'Drafts: 1', 'Mails not known to be sent: 1', 'Mail actions not done yet: 1',
     ]);
     expect(document.activeElement?.textContent).toBe('Stay signed in');
     await x.b.click('Stay signed in');

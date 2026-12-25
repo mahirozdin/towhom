@@ -204,6 +204,8 @@ export interface MailboxAccount {
   accountId: string;
   providerPreset: string;
   connectionState: ConnectionState;
+  /** The largest message the mailbox sends (octets, encoded); absent = not known (P21.06). */
+  messageLimitBytes?: number;
 }
 
 // SQL pieces over `messages m LEFT JOIN message_overlay o LEFT JOIN classifications c` (localStore.ts).

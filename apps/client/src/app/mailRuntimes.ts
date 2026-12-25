@@ -44,7 +44,7 @@ import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
 import type { OpenDrafts } from '../composer/openDrafts';
-import { type LocalDraft, providerSaveDue } from '../store/drafts';
+import { isUnsent, type LocalDraft, providerSaveDue } from '../store/drafts';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
@@ -119,7 +119,7 @@ export interface MailRuntimes {
 /** What a wipe of the open store would lose (P20.02): it exists only on this device. */
 export interface UnsentWork {
   drafts: number;
-  /** Mails the user sent that have not left the device. */
+  /** Mails the user sent that no provider is known to have accepted: queued, on their way, not sent or uncertain (P21.06). */
   sends: number;
   /** Mail actions the backend has not accepted yet, the deletion of a draft too (P21.05). */
   actions: number;
@@ -131,7 +131,7 @@ export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
   const count = (status: LocalDraft['status']) => drafts.filter((d) => d.status === status).length;
   return {
     drafts: count('draft'),
-    sends: count('pending_send'),
+    sends: drafts.filter(isUnsent).length,
     actions: count('deleted') + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
   };
 }

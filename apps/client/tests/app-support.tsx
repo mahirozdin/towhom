@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach } from 'vitest';
 import { App } from '../src/app/App';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
-import { API_VERSION, ApiError, type AttachmentPart, type FolderMeta, type MailActionRequest, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
+import { API_VERSION, ApiError, type AccountSummary, type AttachmentPart, type FolderMeta, type MailActionRequest, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
 import type { PlatformAdapter } from '../src/platform/adapter';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { apiMinor } from '../src/session/handshake';
@@ -80,6 +80,8 @@ export interface Route {
 export interface Net {
   online: boolean;
   accounts?: string[] | null;
+  /** What the account list says about the message limit of an account (`message_limit_bytes`). */
+  limits?: Record<string, number>;
   /** The `features` list of the capabilities answer. */
   features?: string[];
   /** The `push` block of the capabilities answer (default: no push). */
@@ -90,6 +92,11 @@ export interface Net {
   feeds?: Map<string, FakeBackend>;
 }
 
+/** An account summary with the message limit the test gave it. */
+const limited = (net: Net, a: AccountSummary): AccountSummary => {
+  const bytes = net.limits?.[a.account_id];
+  return bytes === undefined ? a : { ...a, message_limit_bytes: bytes };
+};
 const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
 /** The answer of a fake mailbox, or its refusal as the server words it. */
 const answered = (run: Promise<unknown>): Promise<Response> => run.then(json, (e: unknown) => {
@@ -136,7 +143,7 @@ export function backend(seen: Seen[], net: Net): typeof fetch {
     if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'en', organization_id: ORG, organizations: [] });
     if (path === '/v1/accounts' && method === 'GET') {
       if (net.accounts === null) return new Response('{}', { status: 503 });
-      return json({ accounts: (net.accounts ?? [ACC]).map((id) => account(id)) });
+      return json({ accounts: (net.accounts ?? [ACC]).map((id) => limited(net, account(id))) });
     }
     if (path === '/v1/accounts' && method === 'POST') {
       net.accounts = [...(net.accounts ?? []), ACC2];
@@ -217,9 +224,10 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
     return { envelopes: known.map((m) => envelopeOf(m, parts)), missing: ids.filter((id) => !mails.has(id)) };
   };
   (net.routes ??= []).push(
-    { method: 'GET', path: `${base}/snapshot`, answer: (s) => {
+    { method: 'GET', path: `${base}/snapshot`, answer: async (s) => {
       const pageToken = query(s).get('page_token');
-      return feed.getAccountSnapshot({ accountId, ...(pageToken === null ? {} : { pageToken }) });
+      const page = await feed.getAccountSnapshot({ accountId, ...(pageToken === null ? {} : { pageToken }) });
+      return { ...page, account: limited(net, page.account) };
     } },
     { method: 'GET', path: `${base}/changes`, answer: (s) => feed.getAccountChanges({ accountId, cursor: query(s).get('cursor') ?? '' }) },
     { method: 'POST', path: `${base}/envelopes`, answer: envelopes },

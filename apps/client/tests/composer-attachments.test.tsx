@@ -314,6 +314,7 @@ describe('attachments reach the provider draft through the backend', () => {
       },
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
+      failSend: async () => undefined,
     };
     const results = await dispatchPendingSends(queue, api);
     expect(results[0]?.outcome).toBe('sent');

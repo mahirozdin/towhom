@@ -5,10 +5,11 @@
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
 // `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
-// (the Library entry Drafts over two drafts); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
+import { OutgoingBar } from '../../src/features/mail/OutgoingBar';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
@@ -77,8 +78,23 @@ async function seedDrafts(): Promise<void> {
   await store.call('saveDraft', { ...draft, draftId: newDraftId(), accountId: 'acc-b', to: [], subject: '' });
 }
 
+async function seedSends(): Promise<void> {
+  const send = async (subject: string) => {
+    const draftId = newDraftId();
+    await store.call('saveDraft', { draftId, accountId: 'acc-a', to: ['can@example.org'], cc: [], subject, body: 'Yarın görüşelim.' });
+    return draftId;
+  };
+  await store.call('queueSend', await send('Bekleyen'), new Date().toISOString(), 30_000);
+  for (const [subject, maybeSent] of [['Teklif — çğış', false], ['Belki giden', true]] as const) {
+    const draftId = await send(subject);
+    const { sendKey } = await store.call('queueSend', draftId);
+    await store.call('failSend', draftId, sendKey as string, 'permission_denied', maybeSent);
+  }
+}
+
+const withSends = new URLSearchParams(globalThis.location.search).get('sends') === '1';
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
-const seeded = seed().then(() => (withDrafts ? seedDrafts() : undefined));
+const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : undefined));
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
@@ -104,6 +120,7 @@ document.documentElement.lang = locale;
 
 function Harness() {
   const [ready, setReady] = useState(false);
+  const [draftId, setDraftId] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     void seeded.then(() => live && setReady(true));
@@ -114,7 +131,8 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})}
+        {ready && withSends ? <OutgoingBar store={store} onOpen={setDraftId} /> : null}
+        {ready ? <MailWorkspace reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})}
           {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
       </I18nProvider>
     </main>

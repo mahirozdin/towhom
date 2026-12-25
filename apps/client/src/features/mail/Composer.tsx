@@ -46,6 +46,8 @@
 // a closed or hidden page), also with an unfinished address; one nobody edited leaves no draft. What is known about the
 // provider's copy is kept with the draft, so a reopened draft that was changed elsewhere is a conflict. While it is open
 // the composer owns its draft; afterwards the mail runtime saves what is still missing at the provider.
+// P21.06: once a send is queued the outgoing bar (OutgoingBar.tsx) says what becomes of it; the workspace closes the composer.
+// A draft in conflict is sent under a new ID (store `queueSend`), which the composer takes over.
 // P20.14: a send is of the draft as it was when Send was pressed, which is what the review lists: the fields are
 // read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
 // send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
@@ -599,7 +601,7 @@ export function Composer({
   const locale = useLocale();
   // A Reply all through `reply` is previewed like one through `replyAllOf` (P12.02 guards).
   const replyAllBase = replyAllOf ?? (reply?.mode === 'replyAll' ? reply.original : undefined);
-  const [draftId] = useState(() => draft?.draftId ?? givenId ?? newId());
+  const [draftId, setDraftId] = useState(() => draft?.draftId ?? givenId ?? newId());
   const [own, setOwn] = useState<readonly string[]>(() => ownProp ?? []);
   const [fields, setFields] = useState<ComposerFields>(() => {
     if (draft) return fieldsOf(draft);
@@ -940,6 +942,18 @@ export function Composer({
     setStatus({ step: 'saving', send: true });
     queueSend(store, draftId, undoS * 1000, sendAt ?? undefined).then((d) => {
       queuedDraft.current = d;
+      if (d.draftId !== draftId) {
+        // This device's version of a draft in conflict went on as a draft of its own: the provider has none of it yet.
+        setDraftId(d.draftId);
+        providerRevision.current = null;
+        providerUnresolved.current = false;
+        providerLost.current = undefined;
+        providerSaved.current = undefined;
+        providerParts.current = new Map();
+        providerStopped.current = false;
+        setAutosaveNote(null);
+      }
+      openDrafts.changed();
       if (d.sendAt) {
         setStatus({ step: 'scheduled', at: Date.parse(d.sendAt) });
         onQueued?.(d);
@@ -1216,12 +1230,14 @@ export function Composer({
       onUndoSend={() => {
         cancelSend(store, draftId).then(() => {
           queuedDraft.current = null;
+          openDrafts.changed();
           setStatus({ step: 'undone' });
         }, fail);
       }}
       onCancelSend={() => {
         cancelSend(store, draftId).then(() => {
           queuedDraft.current = null;
+          openDrafts.changed();
           setStatus({ step: 'editing' });
         }, fail);
       }}

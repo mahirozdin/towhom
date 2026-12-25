@@ -43,7 +43,7 @@ describe('local store migrations (P6.01)', () => {
   it('is idempotent: reopening a current database runs nothing and keeps rows', async () => {
     const db = await memDb();
     migrate(db);
-    db.exec("INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1)");
+    db.exec("INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1)");
     expect(migrate(db)).toEqual({ from: MIGRATIONS.length, to: MIGRATIONS.length });
     expect(db.selectValue('SELECT count(*) FROM accounts')).toBe(1);
   });
@@ -51,7 +51,7 @@ describe('local store migrations (P6.01)', () => {
   it('upgrades an older database step by step and keeps its data', async () => {
     const db = await memDb();
     migrate(db);
-    db.exec("INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 7)");
+    db.exec("INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 7)");
     const next: Migration = { version: MIGRATIONS.length + 1, name: 'test: add column', sql: 'ALTER TABLE accounts ADD COLUMN color TEXT' };
     expect(migrate(db, [...MIGRATIONS, next])).toEqual({ from: MIGRATIONS.length, to: MIGRATIONS.length + 1 });
     expect(db.selectArrays('SELECT account_id, revision, color FROM accounts')).toEqual([['a1', 7, null]]);
@@ -78,7 +78,7 @@ describe('local store migrations (P6.01)', () => {
   it('v13 keeps the envelopes of the previous version complete: nothing is downloaded again (P20.08)', async () => {
     const db = await memDb();
     migrate(db, MIGRATIONS.slice(0, 12));
-    db.exec(`INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1);
+    db.exec(`INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1);
       INSERT INTO threads (thread_id, account_id, last_received_at) VALUES ('t1', 'a1', '2026-12-01T00:00:00Z');`);
     const add = (id: string, envelope: string) => db.exec(`INSERT INTO messages (message_id, account_id, thread_id, received_at, seen, flagged, answered, draft, size, revision, envelope)
       VALUES ('${id}', 'a1', 't1', '2026-12-01T00:00:00Z', 0, 0, 0, 0, 100, 1, ${envelope})`);

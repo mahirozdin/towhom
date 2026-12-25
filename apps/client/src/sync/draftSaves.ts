@@ -84,7 +84,7 @@ export class DraftSaver {
     if (r.outcome === 'failed' || r.outcome === 'held') {
       const before = this.failed.get(d.draftId);
       const times = before?.edit === edit ? before.times + 1 : 1;
-      this.failed.set(d.draftId, { edit, times, notBefore: this.o.now().getTime() + Math.min(RETRY_MS * 2 ** (times - 1), MAX_RETRY_MS) });
+      this.failed.set(d.draftId, { edit, times, notBefore: r.tooLarge ? Infinity : this.o.now().getTime() + Math.min(RETRY_MS * 2 ** (times - 1), MAX_RETRY_MS) });
     } else this.failed.delete(d.draftId);
     await this.o.store.call('recordDraftProvider', d.draftId, providerState(r, edit, d.provider), r.attachments ?? []);
     this.o.open.changed();

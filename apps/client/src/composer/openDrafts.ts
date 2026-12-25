@@ -7,7 +7,10 @@
 // P21.05: a composer that closed may still be saving (`track`), and that save counts too. A draft has one writer at the
 // provider: an open composer owns its draft (`own`), the mail runtimes save only drafts nobody owns, and saves of one
 // draft run one after the other (`exclusive`).
+// P21.06: the runtimes also tell here that the provider accepted a send (`sent`): its local copy is gone by then, so the
+// outgoing bar could not read it from the store.
 import { createContext } from 'react';
+import type { LocalDraft } from '../store/drafts';
 
 export interface OpenDraft {
   /** Saves what the composer holds as a local draft; rejects when that failed. */
@@ -22,6 +25,7 @@ export class OpenDrafts {
   private readonly owners = new Map<string, number>();
   private readonly saving = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<() => void>();
+  private readonly sentListeners = new Set<(draft: LocalDraft) => void>();
 
   /** Registers a composer; returns the unregister function. */
   register(draft: OpenDraft): () => void {
@@ -106,6 +110,16 @@ export class OpenDrafts {
 
   changed(): void {
     for (const fn of [...this.listeners]) fn();
+  }
+
+  /** Told about every send the provider accepted. Returns the unsubscribe function. */
+  onSent(fn: (draft: LocalDraft) => void): () => void {
+    this.sentListeners.add(fn);
+    return () => void this.sentListeners.delete(fn);
+  }
+
+  sent(draft: LocalDraft): void {
+    for (const fn of [...this.sentListeners]) fn(draft);
   }
 }
 

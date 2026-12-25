@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P21.05, P21.04, P21.02, P20.16
+> Last updated: 2026-12-24 — P21.06, P21.05, P21.04, P21.02, P20.16
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -248,9 +248,9 @@ and streamed to the provider draft through the backend; a Forward lists the orig
 first, and the user unticks the ones to leave out (before the preview has arrived they are asked for, and
 without an answer the forward says that they are missing; a new message or another message opened meanwhile stays, and the forward does not open; a Reply carries none; a reopened forward draft lists the original
 attachments it still keeps with its files, each removable, P12.26); attachment sizes count in the size estimate;
-**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit is not in the client API yet
-(`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
-the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
+**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit comes with the account list
+(`message_limit_bytes`, P21.06: the provider's documented limit or what its server announces, whichever is smaller; unknown = only
+our own bounds apply). It is the one of the mailbox the message leaves from, and one exactly at the limit may be sent. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
 store work while typing (tested), the rich editor reports its HTML only after a 150 ms pause, and a jsdom check types
 in the editor with ~860 KB of quoted history outside it (median under 30 ms, `composer-rich.test.tsx`); no
 reference-device measurement in this task.
@@ -266,6 +266,24 @@ format and files. A queued send is not listed, and a draft written in another ma
 folder. **Delete** takes a draft from the list at once and offers Undo for 10 s; then its copy in the mailbox moves to Trash,
 offline as soon as there is a connection. Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
 `features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
+
+**What becomes of a send (P21.06):** after Send the composer closes, what was there before is back, and a line above the
+sections (`features/mail/OutgoingBar.tsx`, in Mail, Custom boxes and Settings alike) says what happens to the message:
+
+| Shown | When | The user can |
+|---|---|---|
+| Will be sent in a moment, with the seconds left | Undo Send runs | Undo: the composer is back with the text |
+| Sending… | the server has it, or takes it now | — |
+| Waiting for the connection | a try did not get through | Undo |
+| Sent. Your provider accepted the message (10 s) | the provider accepted it; never "delivered" | — |
+| Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
+| This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
+
+While a message has not left the device, the line asks to keep the tab open. "Not sent" and "may have been sent" stay until the
+user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the Scheduled tab until its
+time; cancelled there it is a draft again. Signing out, switching the server and disconnecting the mailbox count all of these as
+unsent mail, and the sync health line counts them. The seconds are not announced to screen readers. A bounce that arrives later is
+ordinary mail. Locked by `apps/client/tests/app-send-outcome.test.tsx` and `e2e/a11y.spec.ts`.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

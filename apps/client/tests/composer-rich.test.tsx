@@ -485,6 +485,7 @@ describe('the composer in rich text', () => {
       pinSendRevision: async (_d, _k, r) => r,
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
+      failSend: async () => undefined,
     };
     await dispatchPendingSends(queue, api);
     const content = created[0]?.body.content;

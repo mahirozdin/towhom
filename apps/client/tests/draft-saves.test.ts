@@ -24,7 +24,7 @@ async function setup() {
   const calls: { op: string; base?: number; body: string }[] = [];
   const server = { revision: 0, refuse: null as number | null };
   const answer = () => ({ draft_id: ID, account_id: ACC, revision: server.revision, held: false });
-  const refusal = (status: number) => new ApiError({ status, code: status === 409 ? 'conflict' : 'bad_request', message: '', retryable: false } as never);
+  const refusal = (status: number) => new ApiError({ status, code: status === 409 ? 'conflict' : status === 413 ? 'too_large' : 'bad_request', message: '', retryable: false } as never);
   const api: AutosaveApi = {
     createDraft: async ({ body }) => {
       calls.push({ op: 'create', body: body.content.body_text });
@@ -107,6 +107,20 @@ describe('drafts nobody has open (P21.05)', () => {
     await s.run();
     expect(s.calls.at(-1)).toEqual({ op: 'create', body: 'iki' });
     expect(s.server.revision).toBe(1);
+  });
+
+  it('one too large for the mailbox is not tried again until its text changes (P21.06)', async () => {
+    const s = await setup();
+    s.server.refuse = 413;
+    await s.store.saveDraft(text('büyük'));
+    await s.run();
+    s.later(24 * 60 * 60_000);
+    await s.run();
+    expect(s.calls).toHaveLength(1);
+    s.server.refuse = null;
+    await s.store.saveDraft(text('küçük'));
+    await s.run();
+    expect(s.calls.at(-1)).toEqual({ op: 'create', body: 'küçük' });
   });
 
   it('a cancelled send is edited from the revision its dispatch saved', async () => {

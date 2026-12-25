@@ -35,7 +35,7 @@ import type { MailActionRequest } from '../generated/api';
 import { isDraftId, newDraftId } from '../composer/draftId';
 import {
   checkDraft, checkSendable, claimLive, DELETE_UNDO_MS, DraftError, holdRunning, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
-  type LocalDraft,
+  type LocalDraft, NO_SEND, type SendAnswer, sendOutcome, type SendOutcome,
 } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
@@ -161,6 +161,17 @@ const CANARY_KEY = '_canary';
 /** The surface's default offline scope (P11.09), set by the app when it opens the store. */
 const SCOPE_DEFAULT_KEY = '_offline_default';
 const CANARY = 'towhom-local-canary-v1';
+/** The same message as a draft the backend does not know: a new ID, no provider copy, every file to upload again. */
+function newCopy(d: LocalDraft): LocalDraft {
+  const { provider: _provider, attachments, ...rest } = d;
+  void _provider;
+  const files = attachments?.map(({ part: _part, ...a }) => {
+    void _part;
+    return a;
+  });
+  return { ...rest, draftId: newDraftId(), edit: 1, ...(files ? { attachments: files } : {}) };
+}
+
 /** A UUID of any version (a draft ID the store may have to re-key, P16.25); other local IDs are left alone. */
 const LEGACY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DEFAULT_PAGE = 50;
@@ -317,7 +328,7 @@ export class LocalStore {
   applyAccountList(accounts: readonly AccountSummary[]): Promise<boolean> {
     return this.serial(() => {
       const shown = () => JSON.stringify(this.db.selectArrays(
-        `SELECT account_id, kind, protocol, provider_preset, connection_state FROM accounts
+        `SELECT account_id, kind, protocol, provider_preset, connection_state, message_limit FROM accounts
          WHERE connection_state <> 'disabled' ORDER BY account_id`));
       const before = shown();
       const listed = new Set(accounts.map((a) => a.account_id));
@@ -752,9 +763,10 @@ export class LocalStore {
   /** The mailboxes the Unified Inbox spans (every account except disabled ones), in a stable order. */
   listAccounts(): Promise<MailboxAccount[]> {
     return this.serial(() => this.db.selectArrays(
-      `SELECT account_id, provider_preset, connection_state FROM accounts WHERE connection_state <> 'disabled' ORDER BY account_id`,
-    ).map(([id, preset, state]) => ({
+      `SELECT account_id, provider_preset, connection_state, message_limit FROM accounts WHERE connection_state <> 'disabled' ORDER BY account_id`,
+    ).map(([id, preset, state, limit]) => ({
       accountId: String(id), providerPreset: String(preset), connectionState: String(state) as MailboxAccount['connectionState'],
+      ...(limit === null ? {} : { messageLimitBytes: Number(limit) }),
     })));
   }
 
@@ -1110,6 +1122,8 @@ export class LocalStore {
    * composer, going offline and restarts. `sendAt` (P12.10) schedules the send: the chosen time is stored with the
    * queued draft and sent as `send_at`; a scheduled send has no Undo Send hold (it waits for its time, cancellable).
    * A `sendAt` that is not a date is refused (`bad_send_time`), never turned into an immediate send.
+   * P21.06: a draft whose provider copy was changed elsewhere is queued under a new draft ID (see the result): this
+   * device's text is sent and the other version stays in the provider's Drafts.
    */
   queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0, sendAt: string | null = null): Promise<LocalDraft> {
     return this.serial(async () => {
@@ -1117,15 +1131,17 @@ export class LocalStore {
       if (!prev) throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send') return prev;
       if (prev.status === 'deleted') throw new DraftError('unknown_draft');
+      if (prev.status !== 'draft') throw new DraftError('not_editable');
       checkSendable(prev);
       if (sendAt !== null && !Number.isFinite(Date.parse(sendAt))) throw new DraftError('bad_send_time');
       const at = sendAt === null ? null : new Date(Date.parse(sendAt)).toISOString();
       const hold = at === null && Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
       const sendAfter = hold > 0 ? new Date(Date.parse(now) + hold).toISOString() : null;
       const queued: LocalDraft = {
-        ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter, sendAt: at,
+        ...(prev.provider?.conflict ? newCopy(prev) : prev), ...NO_SEND,
+        status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter, sendAt: at,
       };
-      await this.writeDraft(queued);
+      await this.replaceDraft(prev.draftId, queued);
       return queued;
     });
   }
@@ -1141,13 +1157,11 @@ export class LocalStore {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status === 'deleted') throw new DraftError('unknown_draft');
+      if (prev.status !== 'draft' && prev.status !== 'pending_send') throw new DraftError('not_editable');
       if (prev.status === 'pending_send' && (claimLive(prev, now) || typeof prev.sendRevision === 'number')) {
         throw new DraftError('not_editable');
       }
-      const draft: LocalDraft = {
-        ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null, sendAfter: null,
-        sendAt: null,
-      };
+      const draft: LocalDraft = { ...prev, ...NO_SEND, status: 'draft', updatedAt: now };
       await this.writeDraft(draft);
       return draft;
     });
@@ -1183,22 +1197,79 @@ export class LocalStore {
     });
   }
 
-  /** Ends a claim without a send (the draft stays queued); `unpin` also forgets the recorded revision. */
+  /** Ends a claim without a send (the draft stays queued, `waiting`); `unpin` also forgets the recorded revision. */
   releaseSend(draftId: string, sendKey: string, unpin = false): Promise<void> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
-      await this.writeDraft({ ...prev, claimedAt: null, ...(unpin ? { sendRevision: null } : {}) });
+      await this.writeDraft({ ...prev, claimedAt: null, waiting: true, ...(unpin ? { sendRevision: null } : {}) });
     });
   }
 
-  /** The backend accepted the send: removes the draft if it is still the one queued under `sendKey`. */
-  finishSend(draftId: string, sendKey: string): Promise<void> {
+  /**
+   * The backend took the send (P21.06): the draft stays as `sending` with its operation, or takes the outcome when the
+   * answer already has one. Null = it is not queued under `sendKey` any more.
+   */
+  finishSend(draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return null;
+      return this.takeOutcome(prev, answer);
+    });
+  }
+
+  /** What became of a send the backend took (P21.06); null = no send on this device waits for that operation. */
+  settleSend(draftId: string, answer: SendAnswer): Promise<SendOutcome | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || (prev.status !== 'sending' && prev.status !== 'unknown') || prev.operationId !== answer.operationId) return null;
+      return this.takeOutcome(prev, answer);
+    });
+  }
+
+  /**
+   * The backend refused a claimed send (P21.06): it is not tried again by itself. `maybeSent`: an earlier request of
+   * this key got no answer, so the refusal does not prove that nothing was sent.
+   */
+  failSend(draftId: string, sendKey: string, code: string, maybeSent = false): Promise<void> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
-      run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+      await this.writeDraft({ ...prev, status: maybeSent ? 'unknown' : 'failed', resultCode: code, claimedAt: null });
     });
+  }
+
+  /**
+   * The user edits a send that failed or is uncertain (P21.06): a new draft with the same recipients, text and files
+   * takes its place, under a new ID, so nothing of the old send can be sent or replayed with it.
+   */
+  reopenSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) throw new DraftError('unknown_draft');
+      if (prev.status !== 'failed' && prev.status !== 'unknown') throw new DraftError('not_editable');
+      const draft: LocalDraft = { ...newCopy(prev), ...NO_SEND, status: 'draft', updatedAt: now };
+      await this.replaceDraft(draftId, draft);
+      return draft;
+    });
+  }
+
+  /** The user gives up a send that failed or is uncertain (P21.06): its text goes from this device. */
+  dismissSend(draftId: string): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (prev?.status === 'failed' || prev?.status === 'unknown') run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+    });
+  }
+
+  private async takeOutcome(d: LocalDraft, answer: SendAnswer): Promise<SendOutcome> {
+    const outcome = sendOutcome(answer);
+    // Only its Sent copy settles an uncertain send.
+    if (d.status === 'unknown' && outcome !== 'sent') return 'unknown';
+    if (outcome === 'sent') run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [d.draftId]);
+    else if (outcome === 'draft') await this.writeDraft({ ...d, ...NO_SEND, status: 'draft' });
+    else await this.writeDraft({ ...d, status: outcome, claimedAt: null, waiting: false, operationId: answer.operationId, resultCode: answer.resultCode });
+    return outcome;
   }
 
   /**
@@ -1547,6 +1618,15 @@ export class LocalStore {
   private async readDraft(draftId: string): Promise<LocalDraft | null> {
     const blob = asBytes(this.db.selectValue('SELECT content FROM local_drafts WHERE draft_id = ?', [draftId]));
     return blob ? unsealJson<LocalDraft>(this.keys, `local_drafts:${draftId}`, blob) : null;
+  }
+
+  /** Writes `d` in the place of the draft `draftId`, which it may continue under a new ID. */
+  private async replaceDraft(draftId: string, d: LocalDraft): Promise<void> {
+    const blob = await sealJson(this.keys, `local_drafts:${d.draftId}`, d);
+    transaction(this.db, () => {
+      run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+      run(this.db, 'INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)', [d.draftId, d.accountId, blob, d.updatedAt]);
+    });
   }
 
   private async writeDraft(d: LocalDraft): Promise<void> {

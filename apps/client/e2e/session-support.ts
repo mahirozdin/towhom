@@ -113,7 +113,8 @@ export async function sendOffline(page: Page, subject: string): Promise<void> {
   await page.locator('#composer-body').fill('Merhaba,\nçevrimdışı yazıldı.');
   await page.locator('#composer-undo').selectOption('5');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(page.locator('form.composer')).toHaveAttribute('data-composer', 'queued', { timeout: 15_000 });
+  // P21.06: the composer closes; the outgoing bar says that the message waits for the connection
+  await expect(page.locator('.outgoing [data-send="waiting"]')).toBeVisible({ timeout: 15_000 });
 }
 
 /** The connection is back, and the page hears it. */

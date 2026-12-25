@@ -299,7 +299,7 @@ describe('the Drafts view (P21.05b)', () => {
     await app.tap(DRAFT_ROW);
     await app.shown('.composer');
     await app.tap('.composer button[type="submit"]');
-    await app.until(() => app.has('[data-composer="holding"]') || app.has('[data-part="review"]'));
+    await app.until(() => app.has('.outgoing [data-send="held"]') || app.has('[data-part="review"]'));
     if (app.has('[data-action="confirm-send"]')) await app.press('[data-action="confirm-send"]');
     await app.until(() => listed(app).length === 0);
     expect(listed(app)).toEqual([]);

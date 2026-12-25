@@ -4,8 +4,39 @@
 // send key (the idempotency key of the later send request), whether or not the device is online. Nothing here talks
 // to the network: the dispatch to `/v1/drafts` + send is `sync/drafts.ts` (P8.16; send state machine P8.09).
 
-/** `deleted` (P21.05): the user deleted it; it waits for the end of Undo and for the provider's copy to go. */
-export type DraftStatus = 'draft' | 'pending_send' | 'deleted';
+import type { SendState } from '../generated/api';
+
+/**
+ * `deleted` (P21.05): the user deleted it; it waits for the end of Undo and for the provider's copy to go. P21.06: a
+ * send the backend took is `sending` until its outcome is known: accepted → the row goes; `failed` = not sent; `unknown`
+ * = it may have been sent, and is never sent again by itself. The text stays here until the provider accepted it.
+ */
+export type DraftStatus = 'draft' | 'pending_send' | 'sending' | 'failed' | 'unknown' | 'deleted';
+
+/** What the backend says about a send (P21.06). */
+export interface SendAnswer {
+  operationId: string;
+  state: SendState;
+  resultCode: string | null;
+}
+
+/** What an answer means for the local draft: `sent` removes it, `draft` makes it editable again. */
+export type SendOutcome = 'sending' | 'sent' | 'failed' | 'unknown' | 'draft';
+
+/** A send the server cancelled by itself; with any other code, or none, the user did. */
+const SERVER_CANCELS: readonly (string | null)[] = ['plan_downgraded', 'credentials_revoked', 'account_disconnected'];
+
+export function sendOutcome(a: Pick<SendAnswer, 'state' | 'resultCode'>): SendOutcome {
+  switch (a.state) {
+    case 'accepted':
+    case 'sent_reconciled': return 'sent';
+    case 'permanent':
+    case 'provider_draft': return 'failed';
+    case 'unknown_outcome': return 'unknown';
+    case 'cancelled': return SERVER_CANCELS.includes(a.resultCode) ? 'failed' : 'draft';
+    default: return 'sending';
+  }
+}
 
 /**
  * One attachment of a local draft (P12.19, docs/architecture/sync.md "Draft attachments"). A file the user attached
@@ -130,6 +161,27 @@ export interface LocalDraft extends DraftInput {
    * the backend as `send_at`; the backend holds the send until then. Absent = send after the Undo Send hold.
    */
   sendAt?: string | null;
+  /** P21.06: the last try to hand this queued send over did not get through; it waits for the connection. */
+  waiting?: boolean;
+  /** P21.06: the backend's operation of a send it took. */
+  operationId?: string | null;
+  /** P21.06: why a send failed or is uncertain (a code of the backend). */
+  resultCode?: string | null;
+}
+
+/** The fields of a send, cleared: the draft is editable again. */
+export const NO_SEND = {
+  sendKey: null, queuedAt: null, claimedAt: null, sendRevision: null, sendAfter: null, sendAt: null, waiting: false, operationId: null, resultCode: null,
+} as const satisfies Partial<LocalDraft>;
+
+/** A send whose text may exist only on this device: queued, on its way, not sent, or uncertain (P21.06). */
+export function isUnsent(d: Pick<LocalDraft, 'status'>): boolean {
+  return d.status === 'pending_send' || d.status === 'sending' || d.status === 'failed' || d.status === 'unknown';
+}
+
+/** An open send scheduled for later: the Scheduled view shows it, and nobody asks for its outcome before its time. */
+export function scheduledLater(d: Pick<LocalDraft, 'status' | 'sendAt'>, now: number): boolean {
+  return (d.status === 'pending_send' || d.status === 'sending') && Boolean(d.sendAt) && Date.parse(d.sendAt as string) > now;
 }
 
 /** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */

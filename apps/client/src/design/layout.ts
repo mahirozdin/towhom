@@ -79,6 +79,11 @@ const rules: [string, string[]][] = [
   ['.draft-list', ['list-style: none;', 'margin: 0;', 'padding: 0;']],
   ['.draft-list > li', ['display: flex;', 'align-items: center;', 'block-size: 64px;']],
   ['.draft-row', ['flex: 1 1 auto;', 'min-inline-size: 0;']],
+  // P21.06 outgoing messages: one line each above the sections.
+  ['.outgoing', ['padding: var(--space-2) var(--density-row-padding-x);', 'border-block-end: 1px solid var(--color-border);', 'font-size: var(--font-size-sm);']],
+  ['.outgoing-list', ['list-style: none;', 'margin: 0;', 'padding: 0;', 'display: grid;', 'row-gap: var(--space-2);']],
+  ['.outgoing-hint', ['margin: 0;']],
+  ['.outgoing-about', ['overflow-wrap: anywhere;']],
   ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;']],
   ['.inbox-sender', ['grid-column: 2;', 'grid-row: 1;']],
   ['.inbox-importance, .inbox-pending', ['grid-column: 3;', 'grid-row: 1;']],

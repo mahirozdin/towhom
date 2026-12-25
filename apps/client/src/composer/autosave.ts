@@ -59,6 +59,8 @@ export interface AutosaveResult {
    * when the user removed the file from the draft meanwhile.
    */
   lost?: LostUpload;
+  /** P21.06: the message is too large for the mailbox: the same content is not worth another try. */
+  tooLarge?: true;
 }
 
 export interface AutosaveOptions {
@@ -262,7 +264,8 @@ export async function autosaveProviderDraft(
       const existing = await api.getDraft({ ...org, draftId: draft.draftId });
       return { outcome: existing.held ? 'held' : 'conflict', revision: reached.revision };
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'too_large') return { ...reached, tooLarge: true };
     return reached;
   }
 }

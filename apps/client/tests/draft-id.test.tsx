@@ -161,7 +161,7 @@ describe('local drafts saved under a version 4 UUID are re-keyed to a UUIDv7 (P1
     expect(out[0]?.draftId).toMatch(V7);
     expect(created).toEqual([out[0]?.draftId]);
     expect(sendKey).toBeTruthy();
-    expect((await store.listDrafts('acc-1')).map((d) => d.subject).sort()).toEqual(['Teklif: çğıöşü', 'Yeni']);
+    expect((await store.listDrafts('acc-1')).filter((d) => d.status === 'draft').map((d) => d.subject).sort()).toEqual(['Teklif: çğıöşü', 'Yeni']);
     await store.close();
   });
 });

@@ -120,6 +120,8 @@ export interface MailWorkspaceProps {
   actionViews?: WorkspaceActionViews;
   /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
   drafts?: ComposerProps['autosave'];
+  /** P21.06: a draft to open in the composer now (Undo or Edit in the outgoing bar); `done` once it was taken. */
+  reopen?: { draftId: string | null; done(): void };
   /** P12.21: the composer's From choices; omitted = From is the account's own address. */
   senders?: ComposerProps['senders'];
   /** P10.11: the Library group's entries: `drafts` is shown here (P21.05), the host opens the others; omitted = no group. */
@@ -213,7 +215,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, reopen, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -464,6 +466,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     setFound(null);
     setDraftsOpen(true);
   }, [hostLibrary, select]);
+  const composeFrom = compose.accountId ?? sendFrom;
+  const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
   const openDraft = (draftId: string) => {
     const turn = ++paneTurn.current;
@@ -481,6 +485,31 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       startComposing({ draftId, accountId: draft.accountId, draft });
       go('reader');
     }, () => undefined);
+  };
+  // P21.06: Undo or Edit in the outgoing bar: its draft opens, and the focus goes with it.
+  const wanted = reopen?.draftId ?? null;
+  const takeWanted = useRef<() => void>(() => undefined);
+  const focusComposer = useRef<string | null>(null);
+  useEffect(() => {
+    takeWanted.current = () => {
+      if (wanted === null) return;
+      focusComposer.current = wanted;
+      openDraft(wanted);
+      reopen?.done();
+    };
+  });
+  useEffect(() => takeWanted.current(), [wanted]);
+  useEffect(() => {
+    if (composedId === null || focusComposer.current !== composedId) return;
+    focusComposer.current = null;
+    document.getElementById('composer-to')?.focus();
+  }, [composedId]);
+  /** Send was pressed (P21.06): the composer closes and what was there before is back. A scheduled send stays shown. */
+  const sendQueued = (d: LocalDraft) => {
+    if (d.sendAt) return;
+    paneTurn.current++;
+    setComposing(false);
+    if (!open) go('list');
   };
   // P21.05: deleted drafts that can still be brought back; each leaves the notice when its own time is over
   const [deleted, setDeleted] = useState<readonly DeletedDraft[]>([]);
@@ -901,14 +930,18 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
               <h2 id="workspace-reader-back" className="pane-title" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2>
             </header>
           ) : null}
-          {composing && (compose.accountId ?? sendFrom) ? (
-            <Composer key={compose.draftId} store={store} draftId={compose.draftId} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
+          {composing && composeFrom ? (
+            <Composer key={compose.draftId} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(compose.draft ? { draft: compose.draft } : {})} {...(drafts ? { autosave: drafts } : {})}
-              {...(senders ? { senders } : {})}
+              {...(senders ? { senders } : {})} {...(composeLimit === undefined ? {} : { messageLimitBytes: composeLimit })}
               {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
-              onHeld={() => kick?.()}
-              onQueued={() => {
+              onHeld={(d) => {
                 kick?.();
+                sendQueued(d);
+              }}
+              onQueued={(d) => {
+                kick?.();
+                sendQueued(d);
                 if (reminders) rem.refresh();
               }} />
           ) : open ? (

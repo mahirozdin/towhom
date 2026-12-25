@@ -32,6 +32,7 @@ import type { AiConsent, ConnectionState, Model } from '../../generated/api';
 import type { ServerIdentity } from '../../session/handshake';
 import { addressText } from '../../session/serverAddress';
 import type { MailboxAccount } from '../../store/importance';
+import { isUnsent } from '../../store/drafts';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { MailboxScope } from '../../store/offlineScope';
@@ -326,7 +327,7 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
     // The composer closed when Settings opened; its last save counts too.
     const count = openDrafts.closed().then(() => store.call('listDrafts', a.accountId)).then((all): MailboxWork => {
       const drafts = all.filter((d) => d.status === 'draft').length;
-      return { drafts, sends: all.filter((d) => d.status === 'pending_send').length };
+      return { drafts, sends: all.filter(isUnsent).length };
     }).catch(() => null);
     const work = await Promise.race([count, new Promise<null>((res) => { late = setTimeout(() => res(null), COUNT_TIMEOUT_MS); })]);
     clearTimeout(late);

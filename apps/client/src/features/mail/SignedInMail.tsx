@@ -6,10 +6,11 @@
 //   - Custom boxes: the smart boxes screen (P10.05, UX-07), also opened from the mail tree's Library group (P10.11);
 //   - Settings (P12.13, ADR-0020): the Settings screen (UX-12) over the same store, with the production sources the
 //     app hands in (`settings`); without them there is no Settings entry.
+// P21.06: above the sections the outgoing bar says what becomes of a send, in every section.
 // The app builds the production sources over the session's backend client, acting in the organization the store was
 // opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
@@ -20,6 +21,7 @@ import type { SenderChoices } from '../settings/senderAliases';
 import type { AttachmentServices } from './attachmentFiles';
 import type { RemoteContentSources } from './MessageReader';
 import type { AttachmentLister } from './replyContext';
+import { OutgoingBar } from './OutgoingBar';
 import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener } from './MailWorkspace';
 
 export interface SignedInMailProps {
@@ -67,6 +69,12 @@ const LIBRARY = ['drafts', 'boxes'] as const;
 export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, drafts, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const openInMail = useCallback((id: string) => {
+    setDraftId(id);
+    setSection('mail');
+  }, []);
+  const reopen = useMemo(() => ({ draftId, done: () => setDraftId(null) }), [draftId]);
   return (
     <div className="signed-in-mail" data-mail-section={section}>
       <nav className="mail-sections" aria-label={t('session.nav.label')}>
@@ -76,6 +84,7 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
           <button type="button" aria-pressed={section === 'settings'} onClick={() => setSection('settings')}>{t('session.nav.settings')}</button>
         ) : null}
       </nav>
+      <OutgoingBar store={store} onOpen={openInMail} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />
       {section === 'mail' ? (
         <MailWorkspace
           store={store}
@@ -89,6 +98,7 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
           {...(drafts ? { drafts } : {})}
+          reopen={reopen}
           {...(refreshKey === undefined ? {} : { refreshKey })}
           {...(kick ? { kick } : {})}
           {...(onVisible ? { onVisible } : {})}

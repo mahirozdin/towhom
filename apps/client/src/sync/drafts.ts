@@ -4,7 +4,7 @@
 // generated client:
 //   0. claimSend: the dispatcher takes the queued draft from the store (null = cancelled, sent or claimed by another
 //      run: skipped). A live claim refuses the user's local cancel, so a cancel can never restore an editable draft
-//      while its send is on the way; the claim ends with finishSend (sent) or releaseSend (kept queued). From the
+//      while its send is on the way; the claim ends with finishSend (taken), failSend (refused) or releaseSend (kept queued). From the
 //      pin on (step 1) the local cancel stays refused even without a claim (a lost answer, a request outlasting the
 //      claim): the backend may hold the send, so undo is a cancel of the backend operation (P8 review r2).
 //   1. createDraft with the local draft ID: the backend composes the plain-text message and saves it to the
@@ -18,10 +18,10 @@
 //      (the draft moved): the pin is dropped and the next run saves again under the same key.
 //      The Undo Send hold on the device is over by then, so the request asks for no second one at the backend
 //      (`undo_window_seconds: 0`, P20.06).
-//   3. Accepted → the local draft is removed (the provider copy and the send operation take over; undo is a cancel
-//      of that operation). Network failures, 429 and retryable errors keep the draft queued for the next run with
-//      the same key; any other refusal keeps it queued too and is reported with its code for the UI (a definite
-//      refusal of the key's first send request also drops the pin: nothing was recorded, so a local cancel is safe).
+//   3. Taken → the local draft stays as `sending` with its operation until the outcome is known (P21.06,
+//      sync/sendOutcomes.ts; undo is a cancel of that operation). Network failures, 401, 429 and retryable errors keep
+//      the draft queued for the next run with the same key; any other refusal makes it `failed` with its code, and no
+//      run tries it again. A refusal of a replayed request proves nothing about the request before it: `unknown`.
 //   4. Schedule send (P12.10): a queued draft with `sendAt` carries it as `send_at`; the backend holds the send until
 //      then. `409 waiting_for_sync` (the provider draft is not there yet) records nothing at the backend: the draft
 //      stays queued with its pin and key and the next run replays the same request, so the UI shows the send as
@@ -33,7 +33,7 @@
 // The production caller is the mail runtime (src/sync/runtime.ts): every run dispatches its account's queued sends
 // after the outbox flush, so a Send pressed offline leaves when the runtime runs again (tick, `online`, kick).
 import { ApiError, type ApiClient, type DraftContent, type Operation } from '../generated/api';
-import type { LocalDraft } from '../store/drafts';
+import type { LocalDraft, SendAnswer, SendOutcome } from '../store/drafts';
 import { type AttachmentApi, attachmentsField, uploadMissing } from '../composer/attachments';
 import { draftContent } from '../composer/content';
 
@@ -44,7 +44,9 @@ export interface DraftQueue {
   claimSend(draftId: string, sendKey: string): Promise<LocalDraft | null>;
   pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null>;
   releaseSend(draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
-  finishSend(draftId: string, sendKey: string): Promise<void>;
+  /** Resolves to what the answer already says about the send. */
+  finishSend(draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null | undefined>;
+  failSend(draftId: string, sendKey: string, code: string, maybeSent?: boolean): Promise<void>;
 }
 
 /** The store Worker calls behind a {@link DraftQueue} (LocalStoreClient.call, or a test double). */
@@ -53,7 +55,8 @@ export interface DraftQueueCaller {
   call(method: 'claimSend', draftId: string, sendKey: string): Promise<LocalDraft | null>;
   call(method: 'pinSendRevision', draftId: string, sendKey: string, revision: number): Promise<number | null>;
   call(method: 'releaseSend', draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
-  call(method: 'finishSend', draftId: string, sendKey: string): Promise<void>;
+  call(method: 'finishSend', draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null>;
+  call(method: 'failSend', draftId: string, sendKey: string, code: string, maybeSent?: boolean): Promise<void>;
 }
 
 /** The local store's send queue over the store Worker protocol. */
@@ -63,7 +66,8 @@ export function storeClientDraftQueue(store: DraftQueueCaller): DraftQueue {
     claimSend: (draftId, sendKey) => store.call('claimSend', draftId, sendKey),
     pinSendRevision: (draftId, sendKey, revision) => store.call('pinSendRevision', draftId, sendKey, revision),
     releaseSend: (draftId, sendKey, unpin) => store.call('releaseSend', draftId, sendKey, unpin),
-    finishSend: (draftId, sendKey) => store.call('finishSend', draftId, sendKey),
+    finishSend: (draftId, sendKey, answer) => store.call('finishSend', draftId, sendKey, answer),
+    failSend: (draftId, sendKey, code, maybeSent) => store.call('failSend', draftId, sendKey, code, maybeSent),
   };
 }
 
@@ -72,6 +76,17 @@ export interface DispatchOptions {
   organizationId?: string;
   /** Only this account's queued drafts. */
   accountId?: string;
+  /** P21.06: a send the provider had accepted by the time the backend answered (a replayed request). */
+  onSent?(draft: LocalDraft): void;
+}
+
+const STATE_OF: Record<Operation['status'], SendAnswer['state']> = {
+  accepted: 'pending_undo', reconciled: 'sent_reconciled', conflict: 'permanent', failed: 'permanent', unknown_outcome: 'unknown_outcome',
+};
+
+/** The send an operation stands for (P21.06). `accepted` as a status means only that the backend took the request. */
+export function sendAnswer(o: Operation): SendAnswer {
+  return { operationId: o.operation_id, state: o.send_state ?? STATE_OF[o.status] ?? 'pending_undo', resultCode: o.result_code ?? null };
 }
 
 export type DispatchResult =
@@ -128,7 +143,8 @@ function waitingForSync(e: unknown): boolean {
 function outcome(draftId: string, e: unknown): DispatchResult {
   if (!(e instanceof ApiError)) return { draftId, outcome: 'retry' };
   if (waitingForSync(e)) return { draftId, outcome: 'retry', code: 'waiting_for_sync' };
-  if (e.retryable || e.status === 429 || e.status >= 500) return { draftId, outcome: 'retry', code: e.code };
+  // 401: the session is over or renewing, which says nothing about this mail.
+  if (e.retryable || e.status === 401 || e.status === 429 || e.status >= 500) return { draftId, outcome: 'retry', code: e.code };
   return { draftId, outcome: 'failed', code: e.code };
 }
 
@@ -155,16 +171,17 @@ export async function dispatchPendingSends(
         idempotencyKey: sendKey,
         body: { draft_revision: revision, ...(d.sendAt ? { send_at: d.sendAt } : { undo_window_seconds: 0 }) },
       });
-      await store.finishSend(d.draftId, sendKey);
+      if (await store.finishSend(d.draftId, sendKey, sendAnswer(operation)) === 'sent') o.onSent?.(d);
       results.push({ draftId: d.draftId, outcome: 'sent', operation });
     } catch (e) {
       const result = outcome(d.draftId, e);
       // The pin stays (and refuses a local cancel) while the backend may hold the send: it is dropped only when the
-      // backend definitely did not record it — a 409 for a replayed pinned request, or a definite refusal of this
-      // key's first send request (a replay could have been recorded earlier, so its refusal proves nothing).
+      // backend definitely did not record it: a 409 for a replayed pinned request.
       const stale = pinned !== null && conflict(e);
-      const unpin = stale || (pinned === null && result.outcome === 'failed');
-      await store.releaseSend(d.draftId, sendKey, unpin).catch(() => undefined);
+      const end = result.outcome === 'failed' && !stale
+        ? store.failSend(d.draftId, sendKey, result.code, pinned !== null)
+        : store.releaseSend(d.draftId, sendKey, stale);
+      await end.catch(() => undefined);
       results.push(stale ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : result);
     }
   }

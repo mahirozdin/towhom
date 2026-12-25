@@ -89,12 +89,13 @@ export function markResync(db: SqlDb, accountId: string, updatedAt: string): voi
 }
 
 export function writeAccount(db: SqlDb, a: AccountSummary): void {
-  run(db, `INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision)
-    VALUES (?, ?, ?, ?, ?, ?)
+  run(db, `INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision, message_limit)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (account_id) DO UPDATE SET kind = excluded.kind, protocol = excluded.protocol,
-      provider_preset = excluded.provider_preset, connection_state = excluded.connection_state, revision = excluded.revision
+      provider_preset = excluded.provider_preset, connection_state = excluded.connection_state, revision = excluded.revision,
+      message_limit = excluded.message_limit
     WHERE excluded.revision >= accounts.revision`,
-  [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision]);
+  [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision, a.message_limit_bytes ?? null]);
 }
 
 /** One folder with its already sealed name. `gen` (a snapshot generation) marks it as seen by that snapshot. */

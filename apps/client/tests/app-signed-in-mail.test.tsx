@@ -171,9 +171,10 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     await b.settle();
     b.seen.length = 0;
     await b.press('.composer button[type="submit"]');
-    await b.until(() => b.el.querySelector('.composer')?.getAttribute('data-composer') === 'holding');
+    await b.until(() => b.el.querySelector('.outgoing [data-send="held"]') !== null);
     await b.until(() => b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC}/`)));
-    expect(b.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('holding');
+    expect(b.el.querySelector('.outgoing [data-send="held"]')).not.toBeNull();
+    expect(b.el.querySelector('.composer')).toBeNull();
     expect(b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC}/`))).toBe(true);
   });
 });

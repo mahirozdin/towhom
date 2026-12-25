@@ -19,7 +19,7 @@ import { ApiError } from '../src/generated/api';
 import type {
   EnvelopeList, GetMessageEnvelopesOptions,
   CreateActionOptions, CreateDraftOptions, Draft, GetAccountChangesOptions, GetAccountSnapshotOptions, GetDraftOptions,
-  GetOperationOptions, Operation, SendDraftOptions, UpdateDraftOptions,
+  GetOperationOptions, Operation, SendDraftOptions, SendState, UpdateDraftOptions,
 } from '../src/generated/api';
 import { memDb, wrapDb, type MemDb } from './store-support';
 import { FakeBackend, rng } from './sync-support';
@@ -39,6 +39,8 @@ function network() {
     net.requests++;
     if (!net.online) throw new TypeError('Failed to fetch');
   };
+  /** What became of the sends the backend took (P21.06). */
+  const sendState: { now: SendState } = { now: 'pending_undo' };
   // Draft and send endpoints (P8.16): drafts the backend holds, and the send requests it recorded per key.
   const drafts = new Map<string, Draft>();
   const sends: { draftId: string; key: string; revision: number }[] = [];
@@ -69,7 +71,11 @@ function network() {
     },
     getAccountSnapshot: async (o: GetAccountSnapshotOptions) => (gate(), b.getAccountSnapshot(o)),
     getAccountChanges: async (o: GetAccountChangesOptions) => (gate(), b.getAccountChanges(o)),
-    getOperation: async (o: GetOperationOptions) => (gate(), b.getOperation(o)),
+    getOperation: async (o: GetOperationOptions) => {
+      gate();
+      if (!/^op-\d+$/.test(o.operationId) || Number(o.operationId.slice(3)) > sends.length) return b.getOperation(o);
+      return { operation_id: o.operationId, status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'req-1', send_state: sendState.now } as Operation;
+    },
     createAction: async (o: CreateActionOptions) => {
       gate();
       const op = await b.createAction(o);
@@ -80,7 +86,7 @@ function network() {
       return op;
     },
   };
-  return { b, api, net, inbox, archive, ms, drafts, sends };
+  return { b, api, net, inbox, archive, ms, drafts, sends, sendState };
 }
 
 /** A store Worker (host ↔ client) over one in-memory database that outlives each "process". */
@@ -241,7 +247,7 @@ describe('mail runtime: offline round trip (P6.10, E04)', () => {
   });
 
   it('a Send pressed offline is dispatched by the first run with a connection (P8 review r1)', async () => {
-    const { api, net, drafts, sends } = network();
+    const { api, net, drafts, sends, sendState } = network();
     const dev = await device();
     const client = await dev.start();
     const clock = { t: Date.parse('2026-12-09T10:00:00Z') };
@@ -270,10 +276,15 @@ describe('mail runtime: offline round trip (P6.10, E04)', () => {
     expect(back).toMatchObject({ online: true, dispatched: 1 });
     expect(drafts.get(draftId)).toMatchObject({ account_id: ACC, held: true });
     expect(sends).toEqual([{ draftId, key: queued.sendKey, revision: 1 }]);
-    expect(await client.call('getDraft', draftId)).toBeNull();
+    // P21.06: it stays until the provider accepted it.
+    expect(await client.call('getDraft', draftId)).toMatchObject({ status: 'sending' });
     expect(r.onChange).toHaveBeenCalled();
     clock.t += 60_000;
-    await r.rt.kick();
+    r.onChange.mockClear();
+    sendState.now = 'accepted';
+    expect(await r.rt.kick()).toMatchObject({ dispatched: 0, settled: 1 });
+    expect(await client.call('getDraft', draftId)).toBeNull();
+    expect(r.onChange).toHaveBeenCalled();
     expect(sends).toHaveLength(1);
   });
 });
@@ -386,7 +397,13 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
     vi.advanceTimersByTime(1);
     await until(() => x.sends.length === 1);
     await turns();
+    // P21.06: a fresh send is asked for its outcome after a few seconds, and then nothing is left to wait for.
+    x.sendState.now = 'accepted';
+    vi.advanceTimersByTime(5000);
+    await until(async () => (await x.client.call('getDraft', DRAFT)) === null);
+    await turns();
     expect(vi.getTimerCount()).toBe(0);
+    expect(x.sends).toHaveLength(1);
     x.rt.stop();
   });
 

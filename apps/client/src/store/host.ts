@@ -13,7 +13,7 @@ export const STORE_METHODS = [
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
-  'saveDraft', 'recordDraftProvider', 'queueSend', 'cancelSend', 'claimSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'getDraft',
+  'saveDraft', 'recordDraftProvider', 'queueSend', 'cancelSend', 'claimSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'settleSend', 'failSend', 'reopenSend', 'dismissSend', 'getDraft',
   'listDrafts', 'deleteDraft', 'discardDraft', 'restoreDraft', 'claimDelete', 'settleDelete', 'ownAddresses',
   'listAccounts', 'listInbox', 'inboxCounts', 'boxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail',
   'listAttachments', 'listContacts', 'contactHistory',

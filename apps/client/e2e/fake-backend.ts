@@ -56,7 +56,10 @@ export class E2EBackend {
         return reply(200, await this.b.getAccountChanges({ accountId: decodeURIComponent(m[1] as string), cursor: q('cursor') ?? '', ...num('limit') }));
       }
       if (req.method() === 'GET' && (m = /^\/v1\/operations\/([^/]+)$/.exec(path))) {
-        return reply(200, await this.b.getOperation({ operationId: decodeURIComponent(m[1] as string) }));
+        const operationId = decodeURIComponent(m[1] as string);
+        // P21.06: the provider has accepted a send by the time the client asks for it
+        if (this.sends.some((x) => x.operation === operationId)) return reply(200, { ...sendOp(operationId), send_state: 'accepted' });
+        return reply(200, await this.b.getOperation({ operationId }));
       }
       if (req.method() === 'GET' && (m = /^\/v1\/accounts\/([^/]+)\/messages\/([^/]+)\/(stream-grant|body)$/.exec(path))) {
         const id = decodeURIComponent(m[2] as string);

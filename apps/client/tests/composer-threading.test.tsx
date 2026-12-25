@@ -157,6 +157,7 @@ describe('the original reaches the backend', () => {
       pinSendRevision: async (_id, _key, revision) => revision,
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
+      failSend: async () => undefined,
     };
     const bodies: unknown[] = [];
     const api: DraftApi = {

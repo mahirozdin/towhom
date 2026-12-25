@@ -10,13 +10,16 @@
 //   - P12.10: a send scheduled in the composer waits on this device until the backend takes it (offline, or the
 //     backend answered `waiting_for_sync`): the Scheduled tab lists it first as waiting for sync, cancellable here
 //     (the local queue) until the dispatcher pinned it; the workspace's composer gets the working hours (`hours`).
+//   - P21.06: a scheduled send the backend took stays in the store as `sending`. Until its time this list owns it: what the
+//     list says about it (the user cancelled it, the server did) is taken over, so its text is a draft again or a failed send.
 //   - `WorkingHoursEditor`: days and a daily window in a time zone (UX-12 setting; the backend pushes due reminders
 //     only inside them, and the presets start at the next working start).
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
-import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useId, useState } from 'react';
 import { trapTab } from '../../design/focusTrap';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
+import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
 import { type MailStoreCaller, cancelSend as cancelLocalSend } from '../../store/mailbox';
 import type {
@@ -99,6 +102,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   const [tick, setTick] = useState(0);
   const [failed, setFailed] = useState(false);
 
+  const openDrafts = useContext(OpenDraftsContext);
   const reload = useCallback(() => {
     if (!config) return Promise.resolve();
     const local = localScheduled(store);
@@ -109,11 +113,14 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
       setWaiting((await local).filter((w) => !held.has(w.draftId)));
       setHours(h);
       setLoad('ready');
+      const settled = await Promise.all(s.filter((x) => x.state === 'cancelled' || x.state === 'provider_draft')
+        .map((x) => store.call('settleSend', x.draftId, { operationId: x.operationId, state: x.state, resultCode: x.resultCode }).catch(() => null)));
+      if (settled.some((x) => x !== null)) openDrafts.changed();
     }, async () => {
       setWaiting(await local);
       setLoad('failed');
     });
-  }, [config, store]);
+  }, [config, store, openDrafts]);
   useEffect(() => {
     void reload();
   }, [reload, refreshKey]);

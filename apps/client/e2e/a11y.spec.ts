@@ -103,6 +103,33 @@ for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
   });
 }
 
+for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
+  test(`axe and keyboard: outgoing messages${query}, Dismiss, Edit and Undo (P21.06)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    await expect(page.locator('.outgoing [data-send]')).toHaveCount(3);
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-send="unknown"] [data-action="dismiss-send"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-action="dismiss-send-cancel"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-send="unknown"]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeFocused();
+    await page.locator('[data-send="failed"] [data-action="edit-send"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-subject')).toHaveValue('Teklif — çğış');
+    await expect(page.locator('#composer-to')).toBeFocused();
+    await page.locator('[data-send="held"] [data-action="undo-send"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-subject')).toHaveValue('Bekleyen');
+    await expect(page.locator('.outgoing')).toHaveCount(0);
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
   test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
     const context = await browser.newContext({ locale: browserLocale });

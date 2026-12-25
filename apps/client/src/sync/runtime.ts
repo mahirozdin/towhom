@@ -16,6 +16,8 @@
 // messages the store holds without one are filled (src/sync/envelopes.ts): headers first, then previews, the rows the
 // list says are on screen (`showing`) before the others (P20.08).
 // P21.05: a run that reached the server also saves the drafts that no composer holds (src/sync/draftSaves.ts).
+// P21.06: a queued send the backend refused is `failed`, one it took stays as `sending`; every run then asks what became
+// of the sends (src/sync/sendOutcomes.ts), a fresh one again after a few seconds.
 // P20.13 (ADR-0033): while the mailbox is `auth_required` the lane asks for nothing; it goes on once the state changed.
 // P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
 // a 503 there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
@@ -29,13 +31,15 @@ import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type 
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
 import type { MailboxAccount } from '../store/importance';
 import type { OpenDrafts } from '../composer/openDrafts';
+import { type LocalDraft, scheduledLater } from '../store/drafts';
 import { type DraftDeleteCaller, dispatchDraftDeletes } from './draftDeletes';
 import { type DraftSaveCaller, DraftSaver } from './draftSaves';
+import { followSends, type SendOutcomeCaller } from './sendOutcomes';
 import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
-export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & DraftSaveCaller & DraftDeleteCaller & EnvelopeStoreCaller & {
+export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & DraftSaveCaller & DraftDeleteCaller & SendOutcomeCaller & EnvelopeStoreCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
@@ -76,9 +80,9 @@ export interface RunReport {
   applied: number;
   /** Snapshot pages applied (bootstrap, reset, resync): each one replaces what the user sees. */
   snapshotPages: number;
-  /** Accepted actions whose operation settled (reconciled, conflict, failed). */
+  /** Accepted actions whose operation settled (reconciled, conflict, failed), and sends whose outcome became known. */
   settled: number;
-  /** Queued sends the backend accepted in this run (the local draft left the queue). */
+  /** Queued sends the backend took in this run (the local draft left the queue). */
   dispatched: number;
 }
 
@@ -86,7 +90,7 @@ const emptyReport = (): RunReport =>
   ({ online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 });
 
 /** What the outbox and the queued sends did: the part of a run the user waits for. */
-type UserWork = Pick<RunReport, 'sent' | 'accepted' | 'retrying' | 'rolledBack' | 'dispatched'>;
+type UserWork = Pick<RunReport, 'sent' | 'accepted' | 'retrying' | 'rolledBack' | 'dispatched' | 'settled'>;
 
 function add(into: RunReport, r: Partial<RunReport>): void {
   for (const k of ['sent', 'accepted', 'retrying', 'rolledBack', 'applied', 'snapshotPages', 'settled', 'dispatched'] as const) into[k] += r[k] ?? 0;
@@ -124,6 +128,9 @@ export interface MailRuntimeOptions {
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
+/** A send is asked for its outcome this often while it is fresh; afterwards with the runs. */
+const OUTCOME_POLL_MS = 5000;
+const FRESH_SEND_MS = 2 * 60_000;
 /** Pause of the envelope fill after a 429 or 503 that names none. */
 const FILL_PAUSE_S = 30;
 /** Longest delay `setTimeout` takes; a longer one would fire at once. */
@@ -276,15 +283,22 @@ export class MailRuntime {
     const flushed = await this.outbox.flush();
     const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
     const since = Date.now();
-    this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, { ...org, accountId: this.opts.accountId });
+    const o = { ...org, accountId: this.opts.accountId, onSent: (d: LocalDraft) => this.opts.openDrafts?.sent(d) };
+    this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, o);
+    const refused = this.sends.filter((x) => x.outcome === 'failed').length;
+    const known = await followSends(this.opts.store, this.opts.api, {
+      ...o, except: new Set(this.sends.filter((x) => x.outcome === 'sent').map((x) => x.draftId)),
+    });
     const deleteDraft = this.opts.api.deleteDraft?.bind(this.opts.api);
     if (deleteDraft) {
       await dispatchDraftDeletes(this.opts.store, { deleteDraft }, {
         ...org, accountId: this.opts.accountId, ...(this.opts.openDrafts ? { open: this.opts.openDrafts } : {}),
       });
     }
+    // One that waits for the connection changes no list, only what is said about it.
+    if (this.sends.some((x) => x.outcome === 'retry')) this.opts.openDrafts?.changed();
     await this.armSendTimer(since).catch(() => undefined);
-    return { ...flushed, dispatched: this.sends.filter((x) => x.outcome === 'sent').length };
+    return { ...flushed, dispatched: this.sends.filter((x) => x.outcome === 'sent').length, settled: refused + known };
   }
 
   /** User work beside a run that reads the feed; single-flight, with one more pass for a call during it. */
@@ -304,15 +318,22 @@ export class MailRuntime {
   }
 
   /**
-   * One timer for the earliest queued send or draft deletion (P21.05) that a dispatch begun at `since` had to leave for later. A send already due
-   * then waits for the tick or a hint (it failed, or another run holds it), so this never spins.
+   * One timer for the earliest queued send or draft deletion (P21.05) that a dispatch begun at `since` had to leave for later, or
+   * for the outcome of a fresh send (P21.06). A send already due then waits for the tick or a hint (it did not get
+   * through, or another run holds it), so this never spins.
    */
   private async armSendTimer(since: number): Promise<void> {
     const drafts = await this.opts.store.call('listDrafts', this.opts.accountId);
     clearTimeout(this.sendTimer);
     if (this.stopped) return;
-    const due = drafts.filter((d) => d.status !== 'draft')
-      .map((d) => Date.parse((d.status === 'deleted' ? d.deleteAfter : d.sendAfter ?? d.sendAt) ?? '')).filter((t) => t > since);
+    const next = (d: LocalDraft): number => {
+      if (d.status === 'deleted') return Date.parse(d.deleteAfter ?? '');
+      if (d.status === 'pending_send') return Date.parse(d.sendAfter ?? d.sendAt ?? '');
+      if (d.status !== 'sending') return NaN;
+      if (scheduledLater(d, since)) return Date.parse(d.sendAt ?? '');
+      return since - Date.parse(d.sendAt ?? d.queuedAt ?? '') < FRESH_SEND_MS ? since + OUTCOME_POLL_MS : NaN;
+    };
+    const due = drafts.map(next).filter((t) => t > since);
     if (due.length === 0) return;
     this.sendTimer = setTimeout(() => void this.kick(), Math.min(Math.max(Math.min(...due) - Date.now(), 0), MAX_TIMEOUT_MS));
   }
@@ -366,7 +387,7 @@ export class MailRuntime {
       const s = await this.engine.sync(this.opts.accountId);
       r.applied = s.applied;
       r.snapshotPages = s.snapshotPages;
-      r.settled = await this.outbox.poll();
+      r.settled += await this.outbox.poll();
       r.online = true;
     } catch (e) {
       // No connection (or the backend is unavailable): everything stays in the local store for the next run.

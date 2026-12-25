@@ -234,6 +234,17 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await app.type('#composer-body', 'Kendiliğinden kaydedilir');
     expect((await sent(app, 'POST', /^\/v1\/drafts$/)).body).toMatchObject({ account_id: ACC, content: { body_text: 'Kendiliğinden kaydedilir' } });
   } },
+  // Undo in the outgoing bar (P21.06) opens the draft again
+  reopen: { async probe(app) {
+    await tap(app, '[data-action="compose"]');
+    await app.type('#composer-to', 'can@acme.com.tr');
+    await app.type('#composer-body', 'Geri gelsin');
+    await app.settle();
+    await tap(app, '.composer button[type="submit"]');
+    await tap(app, '.outgoing [data-action="undo-send"]');
+    await need(app, '.composer[data-composer="editing"]');
+    expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Geri gelsin');
+  } },
   commands: { notWired: 'no shortcut and no command palette', until: 'P21.10' },
   ai: { notWired: 'no server offers AI until a BYOK provider adapter exists', until: 'P13.14' },
 };

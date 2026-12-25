@@ -343,6 +343,12 @@ ALTER TABLE messages ADD COLUMN envelope_state INTEGER NOT NULL DEFAULT 0;
 UPDATE messages SET envelope_state = 2 WHERE envelope IS NOT NULL;
 CREATE INDEX messages_preview_pending_idx ON messages (account_id, received_at DESC, id DESC) WHERE envelope_state = 1;`,
   },
+  {
+    version: 14,
+    name: 'message size limit per mailbox (P21.06)',
+    // The largest message the mailbox sends (octets, encoded) as the account list says; NULL = not known.
+    sql: 'ALTER TABLE accounts ADD COLUMN message_limit INTEGER;',
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

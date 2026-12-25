@@ -5,11 +5,11 @@
 // send key as Idempotency-Key and the revision the backend returned; a draft the backend already holds (an earlier
 // dispatch got that far) is read back and brought up to date unless a send holds it; a lost send response replays
 // under the same key and the revision first sent (one send at the backend, P8 review r1); a cancel cannot race a
-// dispatch in flight; accepted removes the local draft; network failures and retryable
-// errors keep it queued with the same key; other refusals keep it queued and report the code; plain drafts and
+// dispatch in flight; the local draft goes once the provider accepted the send (P21.06); network failures and retryable
+// errors keep it queued with the same key; other refusals make it a failed send and report the code; plain drafts and
 // other accounts are never sent (I-08).
 import { describe, expect, it } from 'vitest';
-import { createApiClient } from '../src/generated/api';
+import { createApiClient, type SendState } from '../src/generated/api';
 import type { LocalDraft } from '../src/store/drafts';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
@@ -62,6 +62,10 @@ class Queue {
   }
   finishSend(id: string, key: string) {
     if (this.find(id, key)) this.drafts = this.drafts.filter((d) => d.draftId !== id);
+    return Promise.resolve(undefined);
+  }
+  failSend(id: string, key: string, code: string, maybeSent = false) {
+    Object.assign(this.find(id, key) ?? {}, { status: maybeSent ? 'unknown' : 'failed', resultCode: code });
     return Promise.resolve();
   }
 }
@@ -288,7 +292,7 @@ describe('dispatchPendingSends against the local store (cancel races, P8 review 
     expect(cancel).toBe('draft: not_editable');
     expect(out).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     expect(b.sends.size).toBe(1);
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending', operationId: 'op-1' });
   });
 
   it('after a failed dispatch the claim is released and the user can cancel again', async () => {
@@ -325,15 +329,87 @@ describe('a send request that may have reached the backend cannot be cancelled l
     const out = await dispatchPendingSends(store, b.api);
     expect(cancel).toBe('draft: not_editable');
     expect(out.at(0)?.outcome).toBe('sent');
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending', operationId: 'op-1' });
   });
 
-  it('a definite refusal of the send request lets the user cancel again', async () => {
+  it('a definite refusal of the send request is a failed send the user can edit as a new draft (P21.06)', async () => {
     const store = await realStore([D1]);
     const b = backend({ refuseSend: () => err(403, 'scope_required') });
     expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'failed', code: 'scope_required' }]);
-    expect(await store.cancelSend(D1)).toMatchObject({ status: 'draft', sendKey: null });
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'failed', resultCode: 'scope_required' });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([]);
+    const again = await store.reopenSend(D1);
+    expect(again).toMatchObject({ status: 'draft', sendKey: null, subject: 'Toplantı', body: 'Yarın 10:00' });
+    expect(again.draftId).not.toBe(D1);
+    expect(await store.getDraft(D1)).toBeNull();
     expect(b.sends.size).toBe(0);
+  });
+});
+
+describe('what became of a send (P21.06)', () => {
+  const answer = (state: SendState, resultCode: string | null = null, operationId = 'op-1') => ({ operationId, state, resultCode });
+  /** The local draft after the backend took the send and then said this. */
+  async function after(...answers: ReturnType<typeof answer>[]) {
+    const store = await realStore([D1]);
+    await dispatchPendingSends(store, backend().api);
+    for (const a of answers) await store.settleSend(D1, a);
+    return store.getDraft(D1);
+  }
+
+  it.each<[SendState, string | null, string | null]>([
+    ['scheduled', null, 'sending'], ['pending_undo', null, 'sending'], ['submitting', null, 'sending'], ['retry_wait', 'transient', 'sending'],
+    ['accepted', null, null], ['sent_reconciled', null, null],
+    ['permanent', 'permission_denied', 'failed'], ['provider_draft', 'draft_changed', 'failed'], ['unknown_outcome', 'ambiguous_submission', 'unknown'],
+    ['cancelled', 'plan_downgraded', 'failed'], ['cancelled', 'credentials_revoked', 'failed'], ['cancelled', 'account_disconnected', 'failed'],
+    ['cancelled', null, 'draft'], ['cancelled', 'transient', 'draft'],
+  ])('%s (%s) → %s', async (state, code, status) => {
+    const d = await after(answer(state, code));
+    expect(d?.status ?? null).toBe(status);
+    if (status === 'failed' || status === 'unknown') expect(d?.resultCode).toBe(code);
+    if (status === 'draft') expect(d).toMatchObject({ sendKey: null, operationId: null, sendRevision: null, body: 'Yarın 10:00' });
+  });
+
+  it('only its Sent copy settles an uncertain send, and another operation settles nothing', async () => {
+    expect(await after(answer('unknown_outcome'), answer('permanent'), answer('cancelled'))).toMatchObject({ status: 'unknown' });
+    expect(await after(answer('unknown_outcome'), answer('sent_reconciled'))).toBeNull();
+    expect(await after(answer('accepted', null, 'op-9'))).toMatchObject({ status: 'sending' });
+  });
+
+  it('a refusal of a replayed request leaves the send uncertain, never failed', async () => {
+    const store = await realStore([D1]);
+    let refuse = false;
+    const b = backend({ loseFirstSendResponse: true, refuseSend: () => (refuse ? err(403, 'scope_required') : undefined) });
+    await dispatchPendingSends(store, b.api);
+    refuse = true;
+    await dispatchPendingSends(store, b.api);
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'unknown', resultCode: 'scope_required' });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([]);
+  });
+
+  it('a session that is over keeps the send queued', async () => {
+    const store = await realStore([D1]);
+    await dispatchPendingSends(store, backend({ failCreate: () => err(401, 'unauthorized') }).api);
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'pending_send', waiting: true });
+  });
+
+  it('a new draft from a failed send uploads its files again; a send in any other state is not reopened or dismissed', async () => {
+    const store = await realStore([]);
+    const file = { key: 'k1', name: 'rapor.pdf', type: 'application/pdf', size: 3, data: 'YWJj', part: { id: '2', revision: 2 } };
+    await store.saveDraft({ draftId: D1, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Rapor', body: 'Ekte', attachments: [file] });
+    const { sendKey } = await store.queueSend(D1);
+    await expect(store.reopenSend(D1)).rejects.toThrow('draft: not_editable');
+    await store.dismissSend(D1);
+    expect(await store.getDraft(D1)).not.toBeNull();
+    await store.claimSend(D1, sendKey as string);
+    await store.failSend(D1, sendKey as string, 'bad_request');
+    await expect(store.cancelSend(D1)).rejects.toThrow('draft: not_editable');
+    await expect(store.queueSend(D1)).rejects.toThrow('draft: not_editable');
+    const again = await store.reopenSend(D1);
+    const { part: _part, ...bytes } = file;
+    void _part;
+    expect(again.attachments).toEqual([bytes]);
+    expect(again.provider).toBeUndefined();
+    expect((await store.queueSend(again.draftId)).sendKey).not.toBe(sendKey);
   });
 });
 
@@ -359,7 +435,7 @@ describe('a claim left by a closed or crashed app does not hold the queued send 
     expect(out).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     expect(b.calls.filter((c) => c.key === sendKey)).toHaveLength(1);
     expect(b.sends.size).toBe(1);
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending', operationId: 'op-1' });
   });
 
   it('a send that may have left before the crash stays uncancellable and is replayed with its pinned revision', async () => {

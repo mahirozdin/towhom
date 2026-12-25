@@ -248,6 +248,15 @@ describe('sync health view model (P11.09, UX-13)', () => {
     expect(v.rolledBack.map((a) => a.state)).toEqual(['FAILED']);
   });
 
+  it('a mail that was not sent, or may have been, needs attention; one on its way waits; one held for later does not (P21.06)', () => {
+    const health = (...drafts: LocalDraft[]) => buildSyncHealth({
+      runtimes: [rt('a', 'online')], accounts: [acct('a')], records: [rec('a', '2026-12-09T10:00:00Z')], actions: [], drafts,
+    });
+    expect(health(draft('a', 'failed'), draft('a', 'unknown'))).toMatchObject({ level: 'attention', failedSends: 2, queuedSends: 0 });
+    expect(health(draft('a', 'sending'))).toMatchObject({ level: 'ok', failedSends: 0, queuedSends: 1 });
+    expect(health({ ...draft('a', 'sending'), sendAt: '2999-01-01T00:00:00Z' })).toMatchObject({ level: 'ok', queuedSends: 0 });
+  });
+
   it('a stored problem shows after a restart until the runtime has run; then the runtime decides', () => {
     const accounts = [acct('a')];
     const records = [rec('a', '2026-12-09T10:00:00Z', 'server_unavailable')];
