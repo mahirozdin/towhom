@@ -938,6 +938,12 @@ impl<R: Resolve + 'static> ProviderAdapter for JmapAdapter<R> {
         self.do_submit(draft).await
     }
 
+    /// P21.06: a draft is uploaded as one blob, so the announced `maxSizeUpload` bounds the whole message.
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        self.check(account)?;
+        Ok(self.client.session.announced_upload)
+    }
+
     async fn find_by_message_id(
         &self,
         account: &AccountRef,

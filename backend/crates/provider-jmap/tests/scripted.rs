@@ -883,6 +883,41 @@ async fn a_newly_opened_event_source_is_a_change_notice() {
     assert_eq!(server.to("/jmap/eventsource/").len(), 1);
 }
 
+/// P21.06: the limit known before Send is the `maxSizeUpload` the server announces; the engine's fallback for a server
+/// that announces none is not passed off as its limit.
+#[tokio::test(flavor = "current_thread")]
+async fn the_message_limit_is_the_announced_upload_limit() {
+    use provider_core::{AccountRef, ProviderAdapter, ProviderErrorKind};
+
+    let account = |id: &str| {
+        AccountRef::new(
+            "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+            id.parse().unwrap(),
+        )
+    };
+    let own = account("01900000-0000-7000-8000-0000000000a1");
+    let another = account("01900000-0000-7000-8000-0000000000a2");
+    for (announced, expected) in [
+        (json!(50_000_000), Some(50_000_000)),
+        (json!(1), Some(1)),
+        (json!(0), None),
+        (json!(null), None),
+        (json!("50000000"), None),
+    ] {
+        let core = json!({"maxSizeUpload": announced});
+        let server = jmap_server(cert(), core, |_| Reply::empty(404)).await;
+        let adapter =
+            provider_jmap::JmapAdapter::new(own, connect(&server, Limits::default()).await);
+        assert_eq!(
+            adapter.message_limit(&own).await.expect("limit"),
+            expected,
+            "maxSizeUpload {announced}"
+        );
+        let other = adapter.message_limit(&another).await.unwrap_err();
+        assert_eq!(other.kind(), ProviderErrorKind::NotFound, "another account");
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn blobs_stream_with_bounds_and_uploads_respect_max_size() {
     let cert = cert();

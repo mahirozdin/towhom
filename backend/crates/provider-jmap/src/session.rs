@@ -159,6 +159,8 @@ pub struct JmapSession {
     pub(crate) mail_account: String,
     pub(crate) submission_account: Option<String>,
     pub(crate) limits: CoreLimits,
+    /// `maxSizeUpload` only when the server announced a usable one (`limits` holds a fallback otherwise).
+    pub(crate) announced_upload: Option<u64>,
     pub(crate) mailboxes_per_email: Option<u64>,
     pub(crate) attachment_limit: Option<u64>,
     pub(crate) scheduled_send: bool,
@@ -240,6 +242,10 @@ impl JmapSession {
             mail_account,
             submission_account,
             limits: CoreLimits::parse(core),
+            announced_upload: core
+                .get("maxSizeUpload")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0),
             mailboxes_per_email: mail_caps
                 .and_then(|c| c.get("maxMailboxesPerEmail"))
                 .and_then(Value::as_u64),

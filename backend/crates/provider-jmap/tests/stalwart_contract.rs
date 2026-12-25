@@ -613,6 +613,8 @@ async fn stalwart_worker_adapter() {
     let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
     let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
     let adapter = JmapAdapter::new(acct, client(&stalwart, &cert).await).with_page_size(2);
+    let limit = adapter.message_limit(&acct).await.expect("limit");
+    assert!(limit.is_some_and(|n| n > 0), "Stalwart announces one");
     let listed = adapter.list_folders(&acct).await.expect("list");
     let map: Vec<(String, FolderId)> = listed
         .iter()
