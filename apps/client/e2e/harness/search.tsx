@@ -70,8 +70,8 @@ async function seed(): Promise<void> {
   for (const [id, sender, subject, snippet, hasAttachments, parts] of ENVELOPES) {
     await store.call('putEnvelope', id, { sender, subject, snippet, hasAttachments }, parts);
   }
-  await store.call('putBody', 't1', 'Çağrı merkezi İSTANBUL şubesi', '2026-11-03T10:00:00Z');
-  await store.call('putBody', 't3', 'istanbul deposundan', '2026-11-20T10:00:00Z');
+  await store.call('putBody', 't1', { kind: 'text', text: 'Çağrı merkezi İSTANBUL şubesi' }, '2026-11-03T10:00:00Z');
+  await store.call('putBody', 't3', { kind: 'text', text: 'istanbul deposundan' }, '2026-11-20T10:00:00Z');
   for (const a of ['acc-tr', 'acc-jp', 'acc-off']) await store.call('setCursor', a, 'c-1', '2026-12-09T00:00:00Z');
 }
 
@@ -82,7 +82,14 @@ const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 document.documentElement.lang = locale;
-const SEARCH = { server: params.get('server') === 'none' ? unavailableServerSearch : fakeServer };
+const SEARCH = {
+  server: params.get('server') === 'none' ? unavailableServerSearch : fakeServer,
+  // the headers of the message this device does not have
+  envelope: () => Promise.resolve({
+    envelope: { sender: '"Arşiv Ekibi" <arsiv@ornek.com.tr>', subject: 'Eski ışık faturası', snippet: '', attachments: [] },
+    participants: [{ role: 'from' as const, address: '"Arşiv Ekibi" <arsiv@ornek.com.tr>' }],
+  }),
+};
 
 function Harness() {
   const [ready, setReady] = useState(false);
@@ -96,7 +103,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} search={SEARCH} width={1280} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={unavailableBodySource} search={SEARCH} width={1280} /> : null}
       </I18nProvider>
     </main>
   );

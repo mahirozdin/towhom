@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-17 — P16.10, P14.05, P16.02, P16.07
+> Last updated: 2026-12-25 — P20.19, P20.18, P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -73,6 +73,11 @@ Tests: `backend/crates/egress/tests/guard.rs`.
 - Data-encryption keys are wrapped by a KMS/secret-store key that never enters the database.
 - Decryption happens only in connection-manager workers and only in memory.
 - Disconnecting a mailbox deletes its secret immediately.
+- A refused password is presented once: the account becomes `auth_required` and neither the worker nor the API process
+  signs in again until it is renewed, so ToWhom causes no provider lockout ([ADR-0033](../adr/0033-mailbox-credential-renewal.md),
+  P20.13). `PUT /v1/accounts/{id}/credential` replaces it: `manage` grant, recent sign-in, never an agent, every outcome
+  on an account the caller can see audited with the account ID only (a `404` leaves no row, P20.19); the secret goes one way and no answer, log, change or key record holds it. Whoever
+  holds a live session cannot swap a mailbox credential without that recent sign-in.
 - Backups copy vault rows as ciphertext (never opened) inside an encrypted backup file; a restore deletes every
   credential and BYOK key a newer replay set no longer lists, so a deleted secret never comes back (P16.02,
   [deployment → backup and restore](../self-hosting/deployment.md#backup-and-restore)).
@@ -159,8 +164,33 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   detection.
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
-  redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; a custom server is never
+  redirect URI, constant-time `state`), keeps the access token in memory only and serializes refreshes; every retry of a
+  refresh carries the same token and `Idempotency-Key`, only a `400` or `401` ends the session, and no authenticated
+  request leaves without a token (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)). Only the user's
+  decision deletes the local store (P20.02): `session_revoked`, a sign-out here (confirmed when unsent work would be
+  lost) or an account deletion. After an expired session or a lockout at the app lock the store stays, closed until the
+  same user signs in; it is not protected from someone who controls the browser profile, and the sign-in screen offers
+  to delete it. A wipe that failed or was cut off stays marked on the device and is finished at the next start, before that
+  profile can be opened again; "removed" is said only when it is true (P20.18). A remote sign-out takes effect when the device next reaches the backend. A custom server is never
   shown as official ([client → sign-in](../architecture/client.md#client-rules)).
+- **Session at rest on the device (P20.03, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** the rotating
+  refresh token, its pending `Idempotency-Key`, the server identity and the organization ID are stored in one IndexedDB
+  record per server, sealed with AES-GCM and bound to that server; the key is separate from the mail key, non-extractable
+  in the page and wrapped by the OS where the surface offers it. No token is ever written in the clear, a record is read
+  only for the configured server (**I-12**), and a public computer stores nothing. The record is deleted with the session.
+  A restored session starts behind the app lock, agent access requests included, and wrong passcodes are counted across
+  reloads. A lock record that cannot be read keeps a restored session locked, with only the sign-out (P20.18); this covers
+  accidents, not someone who can delete the record, which turns the lock off. **Not covered:** code running in the page can use the key (the CSP and the sandboxed reader are the defence,
+  DPoP is a follow-up), and a copied browser profile carries record and key; the sign-in screen says so. Between tabs only a
+  random tab ID and the mailbox-connect redirect URL (no token, no code) are exchanged, on a same-origin channel. Tests:
+  `apps/client/tests/session-record.test.tsx`, `apps/client/tests/session-tabs.test.tsx`.
+- **Known limits (review of 2026-12-24, no task):**
+  - The session record is bound to the server's TLS origin, not to an installation ID.
+  - A tab takeover during a refresh recovers with the stored key, for 300 s.
+  - The Message-ID of a mail shows when Send was pressed.
+  - Each API process may try a refused mailbox password once per 5 minutes.
+  - The vault commits before the account row; a retry heals a failure in between.
+  - A changed JMAP account ID is not compared.
 - **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
   reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
   provider's token endpoint and JWKS only over HTTPS with verified certificates, and returns to the client's exact
@@ -168,9 +198,16 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   redeems and rotates ([REST → product sign-in](../api/rest.md#product-sign-in)). Pending logins are held in the
   API process (sticky routing with several replicas).
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
-  sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
+  sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject. Over HTTP
+  the user signs in again instead: `GET /v1/auth/authorize?prompt=login` asks for the same and refuses an older or a missing
+  `auth_time`. The issue time of an ID token never counts as an authentication: an ordinary sign-in without `auth_time`
+  opens a session whose authentication time is unknown (epoch 0), which passes no step-up (P20.15).
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
-  revoked session's tokens fail at once. Another user's session is never visible (404).
+  revoked session's tokens fail at once. Another user's session is never visible (404). Only the holder of the
+  session's newest refresh token learns that the user ended it (`401 session_revoked`, P20.02), also when it retries that
+  token's rotation with the same key, however late (P20.17; no token is issued); an older or stolen rotated token, reuse
+  and expiry answer `unauthorized`. The same-key retry window of a live session stays 300 s: the security review of
+  2026-12-24 rejected the 24 h proposed in [ADR-0029](../adr/0029-product-session-persists-sealed.md).
 - **Storage:** tokens and codes are 256-bit random secrets, redacted in `Debug`, zeroized on drop and stored only
   as SHA-256 hashes; see [Auth sessions](../architecture/data-model.md#auth-sessions) for RLS and roles.
 

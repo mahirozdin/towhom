@@ -59,6 +59,8 @@ export const DEFAULT_IDLE_MINUTES: IdleMinutes = 5;
 export const PBKDF2_ITERATIONS = 600_000;
 
 const LOCK_KEY_PREFIX = 'towhom.appLock.';
+/** Beside the record: wrong codes since the last right one (P20.03), so a reload never gives new tries. */
+const WRONG_KEY_PREFIX = 'towhom.appLockWrong.';
 
 /** What this device keeps for the app lock of one server: a salted hash, never the passcode. */
 export interface AppLockRecord {
@@ -68,6 +70,11 @@ export interface AppLockRecord {
   readonly iterations: number;
   readonly idleMinutes: IdleMinutes;
 }
+
+/** P20.18: `unreadable` is a record that is there (or may be) but cannot be used; it never counts as no lock. */
+export type AppLockState = 'off' | 'on' | 'unreadable';
+
+const HASH_BYTES = 32;
 
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -86,6 +93,15 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+/** The bytes of a stored value; none when it is not base64. */
+function decoded(v: unknown): Uint8Array {
+  try {
+    return typeof v === 'string' ? unb64(v) : new Uint8Array(0);
+  } catch {
+    return new Uint8Array(0);
+  }
+}
+
 function isIdle(v: unknown): v is IdleMinutes {
   return (IDLE_CHOICES as readonly unknown[]).includes(v);
 }
@@ -102,6 +118,7 @@ export function passcodeProblem(passcode: string, repeat: string): PasscodeProbl
 /** The app lock settings of one server on this device (`instanceId` keeps servers apart, ADR-0002). */
 export class AppLockStore {
   private readonly key: string;
+  private readonly wrongKey: string;
 
   constructor(
     private readonly storage: KeyValueStorage | undefined,
@@ -109,32 +126,38 @@ export class AppLockStore {
     private readonly iterations: number = PBKDF2_ITERATIONS,
   ) {
     this.key = LOCK_KEY_PREFIX + instanceId;
+    this.wrongKey = WRONG_KEY_PREFIX + instanceId;
   }
 
-  /** The stored record; anything unreadable counts as no lock. */
-  load(): AppLockRecord | null {
-    let raw: string | null;
+  private read(): AppLockRecord | 'off' | 'unreadable' {
     try {
-      raw = this.storage?.getItem(this.key) ?? null;
-    } catch {
-      return null;
-    }
-    if (!raw) return null;
-    try {
+      const raw = this.storage?.getItem(this.key) ?? null;
+      if (raw === null) return 'off';
       const r = JSON.parse(raw) as Partial<AppLockRecord>;
-      if (r.v !== 1 || typeof r.salt !== 'string' || typeof r.hash !== 'string' || !Number.isInteger(r.iterations)
-        || (r.iterations ?? 0) < 1 || !isIdle(r.idleMinutes)) return null;
+      if (r.v !== 1 || decoded(r.salt).length === 0 || decoded(r.hash).length !== HASH_BYTES || !Number.isInteger(r.iterations)
+        || (r.iterations ?? 0) < 1 || !isIdle(r.idleMinutes)) return 'unreadable';
       return r as AppLockRecord;
     } catch {
-      return null;
+      return 'unreadable';
     }
+  }
+
+  /** The stored record; null without a usable one (`state` says which: no lock, or one that cannot be read). */
+  load(): AppLockRecord | null {
+    const r = this.read();
+    return typeof r === 'string' ? null : r;
+  }
+
+  state(): AppLockState {
+    const r = this.read();
+    return typeof r === 'string' ? r : 'on';
   }
 
   enabled(): boolean {
-    return this.load() !== null;
+    return this.state() === 'on';
   }
 
-  /** Turns the lock on (or changes the passcode); false when this device cannot keep it (blocked storage). */
+  /** Turns the lock on (or changes the passcode, or replaces an unreadable record); false when this device cannot keep it (blocked storage). */
   async enable(passcode: string, idleMinutes: IdleMinutes = DEFAULT_IDLE_MINUTES): Promise<boolean> {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const hash = await derive(passcode, salt, this.iterations);
@@ -144,6 +167,7 @@ export class AppLockStore {
     } catch {
       return false;
     }
+    this.clearWrong();
     return this.storage !== undefined;
   }
 
@@ -163,6 +187,36 @@ export class AppLockStore {
       this.storage?.removeItem(this.key);
     } catch {
       // Blocked storage held nothing to remove.
+    }
+    this.clearWrong();
+  }
+
+  /** Wrong codes since the last right one, a sign-in or a change of the lock. */
+  wrongCodes(): number {
+    try {
+      const n = Number(this.storage?.getItem(this.wrongKey) ?? 0);
+      return Number.isInteger(n) && n > 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Uses up one try and returns how many are used; counted before the check, so closing the page saves none. */
+  countWrong(): number {
+    const n = this.wrongCodes() + 1;
+    try {
+      this.storage?.setItem(this.wrongKey, String(n));
+    } catch {
+      // Blocked storage: the lock screen counts in memory.
+    }
+    return n;
+  }
+
+  clearWrong(): void {
+    try {
+      this.storage?.removeItem(this.wrongKey);
+    } catch {
+      // Blocked storage held no count.
     }
   }
 

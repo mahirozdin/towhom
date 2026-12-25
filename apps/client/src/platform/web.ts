@@ -4,6 +4,7 @@
 // detected once from the injected scope (globalThis by default), so tests run the same code with fakes. The service
 // worker script itself (versioned offline assets) is registered by URL; this module only wraps the browser APIs.
 import { IndexedDbKeyStore, MemoryKeyStore, type KeyStore } from '../store/keyStore';
+import { ActiveTab, type ChannelLike, type LocksLike } from './activeTab';
 import type {
   DevicePlatform,
   OpenFileOptions,
@@ -25,10 +26,16 @@ interface PushManagerLike {
 }
 interface RegistrationLike {
   pushManager?: PushManagerLike;
+  showNotification?(title: string, options?: { body?: string; tag?: string }): Promise<void>;
 }
 interface WritableLike {
   write(data: Blob): Promise<void>;
   close(): Promise<void>;
+}
+interface ShownNotification {
+  onclick?: (() => void) | null;
+  onclose?: (() => void) | null;
+  close?(): void;
 }
 interface PickerTypes {
   types?: { accept: Record<string, string[]> }[];
@@ -37,6 +44,7 @@ interface PickerTypes {
 /** The subset of the browser global scope this adapter uses; every member may be missing. */
 export interface WebScope {
   navigator?: {
+    platform?: string;
     serviceWorker?: {
       register(url: string, o: { scope: string; type: 'module' }): Promise<unknown>;
       getRegistration(): Promise<RegistrationLike | undefined>;
@@ -48,12 +56,13 @@ export interface WebScope {
       persisted?(): Promise<boolean>;
       estimate?(): Promise<{ quota?: number; usage?: number }>;
     } | undefined;
+    locks?: LocksLike | undefined;
   } | undefined;
   PushManager?: unknown;
   Notification?: {
     permission: string;
     requestPermission(): Promise<string>;
-    new (title: string, options?: { body?: string; tag?: string }): unknown;
+    new (title: string, options?: { body?: string; tag?: string }): ShownNotification;
   } | undefined;
   crypto?: Pick<Crypto, 'subtle'> | undefined;
   indexedDB?: IDBFactory | undefined;
@@ -64,10 +73,15 @@ export interface WebScope {
   location?: { origin: string; assign(url: string): void; pathname?: string; href?: string } | undefined;
   history?: { replaceState(data: unknown, unused: string, url?: string): void } | undefined;
   open?(url: string, target: string, features: string): unknown;
+  focus?(): void;
+  BroadcastChannel?: (new (name: string) => ChannelLike) | undefined;
 }
 
 /** Path of the web sign-in redirect URI (registered exactly on the backend). */
 export const WEB_AUTH_CALLBACK_PATH = '/auth/callback';
+
+/** How long a download link stays readable: the browser fetches it after the click (P21.04). */
+const DOWNLOAD_URL_MS = 30_000;
 
 const isAbort = (e: unknown) => e instanceof Error && e.name === 'AbortError';
 
@@ -94,6 +108,13 @@ export function webCapabilities(scope: WebScope): PlatformCapabilities {
 export function createWebAdapter(scope: WebScope = globalThis as unknown as WebScope): PlatformAdapter {
   const capabilities = webCapabilities(scope);
   const nav = scope.navigator ?? {};
+  const storageSpace = async (): Promise<Omit<StorageStatus, 'persisted'>> => {
+    const est = await nav.storage?.estimate?.();
+    return {
+      ...(est?.quota !== undefined && { quota: est.quota }),
+      ...(est?.usage !== undefined && { usage: est.usage }),
+    };
+  };
   // The sign-in redirect lands on the callback path with the one-time code in the query: keep the URL for the
   // first listener, and take the code out of the address bar and history right away (P6 review r1).
   let authCallback: string | null = null;
@@ -106,6 +127,12 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
     }
   }
 
+  const { locks } = nav;
+  const Channel = scope.BroadcastChannel;
+
+  /** Notifications whose click is still waited for: a browser may collect one that nothing holds, and its handler. */
+  const clickable = new Set<ShownNotification>();
+
   const pushManager = async (): Promise<PushManagerLike | null> => {
     if (!capabilities.webPush) return null;
     const reg = await nav.serviceWorker?.getRegistration();
@@ -116,6 +143,10 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
 
   return {
     capabilities,
+
+    activeTab: typeof locks?.request === 'function'
+      ? (handlers) => new ActiveTab(locks, Channel ? (name) => new Channel(name) : null, handlers)
+      : null,
 
     async registerServiceWorker(url) {
       if (!capabilities.serviceWorker || !nav.serviceWorker) return 'unsupported';
@@ -141,12 +172,32 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       return sub ? sub.unsubscribe() : false;
     },
 
-    async notify({ title, body, tag }) {
+    async notify({ title, body, tag, background, onClick }) {
       const N = scope.Notification;
       if (!capabilities.notifications || !N) return false;
-      if (N.permission === 'default') await N.requestPermission();
+      if (N.permission === 'default' && !background) await N.requestPermission();
       if (N.permission !== 'granted') return false;
-      new N(title, { ...(body !== undefined && { body }), ...(tag !== undefined && { tag }) });
+      const options = { ...(body !== undefined && { body }), ...(tag !== undefined && { tag }) };
+      let shown: ShownNotification;
+      try {
+        shown = new N(title, options);
+      } catch {
+        // Chrome on Android shows them only through a service worker; its click brings the app forward (sw.ts).
+        const reg = await nav.serviceWorker?.getRegistration();
+        if (!reg?.showNotification) return false;
+        await reg.showNotification(title, options);
+        return true;
+      }
+      if (onClick) {
+        clickable.add(shown);
+        shown.onclose = () => clickable.delete(shown);
+        shown.onclick = () => {
+          clickable.delete(shown);
+          shown.close?.();
+          scope.focus?.();
+          onClick();
+        };
+      }
       return true;
     },
 
@@ -157,26 +208,27 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
 
     async saveFile(suggestedName, data): Promise<SaveOutcome> {
       if (capabilities.fileSystemAccess && scope.showSaveFilePicker) {
-        try {
-          const handle = await scope.showSaveFilePicker({ suggestedName });
+        // The dialog opens after the bytes arrived, so the browser may refuse it (the click is too old, a name it does
+        // not take): the download link below needs neither. Only the user's own cancel ends here (P21.04).
+        const handle = await scope.showSaveFilePicker({ suggestedName }).catch((e: unknown) => (isAbort(e) ? 'cancelled' : 'refused'));
+        if (handle === 'cancelled') return 'cancelled';
+        if (typeof handle !== 'string') {
           const w = await handle.createWritable();
           await w.write(data);
           await w.close();
           return 'saved';
-        } catch (e) {
-          if (isAbort(e)) return 'cancelled';
-          throw e;
         }
       }
       if (!scope.document || !scope.URL) return 'unsupported';
-      const url = scope.URL.createObjectURL(data);
+      const { URL: urls } = scope;
+      const url = urls.createObjectURL(data);
       try {
         const a = scope.document.createElement('a') as HTMLAnchorElement;
         a.href = url;
         a.download = suggestedName;
         a.click();
       } finally {
-        scope.URL.revokeObjectURL(url);
+        setTimeout(() => urls.revokeObjectURL(url), DOWNLOAD_URL_MS);
       }
       return 'downloaded';
     },
@@ -208,12 +260,11 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       const storage = nav.storage;
       if (!capabilities.persistentStorage || !storage?.persist) return { persisted: false };
       const persisted = (await storage.persisted?.()) || (await storage.persist());
-      const est = await storage.estimate?.();
-      return {
-        persisted,
-        ...(est?.quota !== undefined && { quota: est.quota }),
-        ...(est?.usage !== undefined && { usage: est.usage }),
-      };
+      return { persisted, ...(await storageSpace()) };
+    },
+
+    async storageStatus(): Promise<StorageStatus> {
+      return { persisted: (await nav.storage?.persisted?.()) ?? false, ...(await storageSpace()) };
     },
 
     async admitBackend() {
@@ -265,6 +316,8 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
     devicePlatform(): DevicePlatform {
       return 'web';
     },
+
+    appleBrowser: () => /^(Mac|iPhone|iPad|iPod)/.test(nav.platform ?? ''),
 
     onPushWakeUp(listener) {
       // The service worker (src/sw.ts) posts `{type: WAKE_UP_MESSAGE, payload}` for every push it received.

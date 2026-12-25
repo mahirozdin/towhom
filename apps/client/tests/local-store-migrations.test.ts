@@ -3,7 +3,10 @@
 // upgrade keeps data, a failing step rolls back whole, a newer database is refused, the list must be contiguous.
 import { describe, expect, it } from 'vitest';
 import { MIGRATIONS, migrate, schemaVersion, StoreSchemaTooNewError, type Migration } from '../src/store/migrations';
-import { memDb } from './store-support';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore } from '../src/store/localStore';
+import { type MailStoreCaller, cachedBody, fetchBody } from '../src/store/mailbox';
+import { account, memDb, message } from './store-support';
 
 // docs/architecture/data-model.md#client-sqlite-schema (blueprint §9.5)
 const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', 'threads', 'participants', 'body_cache',
@@ -43,7 +46,7 @@ describe('local store migrations (P6.01)', () => {
   it('is idempotent: reopening a current database runs nothing and keeps rows', async () => {
     const db = await memDb();
     migrate(db);
-    db.exec("INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1)");
+    db.exec("INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1)");
     expect(migrate(db)).toEqual({ from: MIGRATIONS.length, to: MIGRATIONS.length });
     expect(db.selectValue('SELECT count(*) FROM accounts')).toBe(1);
   });
@@ -51,7 +54,7 @@ describe('local store migrations (P6.01)', () => {
   it('upgrades an older database step by step and keeps its data', async () => {
     const db = await memDb();
     migrate(db);
-    db.exec("INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 7)");
+    db.exec("INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 7)");
     const next: Migration = { version: MIGRATIONS.length + 1, name: 'test: add column', sql: 'ALTER TABLE accounts ADD COLUMN color TEXT' };
     expect(migrate(db, [...MIGRATIONS, next])).toEqual({ from: MIGRATIONS.length, to: MIGRATIONS.length + 1 });
     expect(db.selectArrays('SELECT account_id, revision, color FROM accounts')).toEqual([['a1', 7, null]]);
@@ -73,6 +76,73 @@ describe('local store migrations (P6.01)', () => {
     const db = await memDb();
     db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 3}`);
     expect(() => migrate(db)).toThrow(StoreSchemaTooNewError);
+  });
+
+  it('v13 keeps the envelopes of the previous version complete: nothing is downloaded again (P20.08)', async () => {
+    const db = await memDb();
+    migrate(db, MIGRATIONS.slice(0, 12));
+    db.exec(`INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1);
+      INSERT INTO threads (thread_id, account_id, last_received_at) VALUES ('t1', 'a1', '2026-12-01T00:00:00Z');`);
+    const add = (id: string, envelope: string) => db.exec(`INSERT INTO messages (message_id, account_id, thread_id, received_at, seen, flagged, answered, draft, size, revision, envelope)
+      VALUES ('${id}', 'a1', 't1', '2026-12-01T00:00:00Z', 0, 0, 0, 0, 100, 1, ${envelope})`);
+    add('full', "X'0102'");
+    add('none', 'NULL');
+    expect(migrate(db)).toEqual({ from: 12, to: MIGRATIONS.length });
+    // 0 none, 1 headers, 2 complete, 3 preview unavailable
+    expect(db.selectArrays('SELECT message_id, envelope_state FROM messages ORDER BY message_id')).toEqual([['full', 2], ['none', 0]]);
+    expect(db.selectValue("SELECT hex(envelope) FROM messages WHERE message_id = 'full'")).toBe('0102');
+  });
+
+  it('v15 opens the bodies of the previous version as text of an unknown kind; one fetch replaces them (P21.08)', async () => {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+    const before = await LocalStore.open({ db, profile, keyStore });
+    await before.upsertAccount(account('a1'));
+    await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
+    await before.putBody('m1', { kind: 'text', text: 'Fatura ₺120' }, '2026-12-01T11:00:00Z');
+    // back to the schema of v14
+    for (const c of ['kind', 'html', 'parts', 'headers']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
+    db.exec('ALTER TABLE sync_cursors DROP COLUMN notify_since');
+    db.exec('PRAGMA user_version = 14');
+    const store = await LocalStore.open({ db, profile, keyStore });
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    expect(await store.getBody('m1')).toEqual({ kind: null, text: 'Fatura ₺120' });
+    const caller = { call: (method: string, ...args: never[]) => (store as unknown as Record<string, (...a: never[]) => Promise<unknown>>)[method]?.(...args) } as unknown as MailStoreCaller;
+    expect(await cachedBody(caller, 'm1')).toEqual({ body: { kind: 'text', content: 'Fatura ₺120' }, textOnly: 'unknown' });
+    const html = '<table><tr><td>Fatura</td></tr></table>';
+    await fetchBody(caller, async () => ({ kind: 'html', content: html }), { accountId: 'a1', messageId: 'm1' });
+    expect(await cachedBody(caller, 'm1')).toEqual({ body: { kind: 'html', content: html }, textOnly: null });
+  });
+
+  it('v16: a mailbox that was complete starts to announce new mail now, one in its first snapshot not yet (P21.09)', async () => {
+    const db = await memDb();
+    migrate(db, MIGRATIONS.slice(0, 15));
+    db.exec(`INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES
+      ('live', 'personal', 'imap', 'generic', 'connected', 1), ('first', 'personal', 'imap', 'generic', 'connected', 1),
+      ('again', 'personal', 'imap', 'generic', 'connected', 1)`);
+    db.exec(`INSERT INTO sync_cursors (account_id, cursor, updated_at, phase, snapshot_gen) VALUES
+      ('live', 'c', '2026-12-01T10:00:00Z', 'live', 1), ('first', 'c', '2026-12-01T10:00:00Z', 'snapshot', 1),
+      ('again', 'c', '2026-12-01T10:00:00Z', 'snapshot', 2)`);
+    migrate(db);
+    const since = Object.fromEntries(db.selectArrays('SELECT account_id, notify_since FROM sync_cursors'));
+    expect(since['first']).toBeNull();
+    for (const id of ['live', 'again']) expect(Math.abs(Date.parse(String(since[id])) - Date.now())).toBeLessThan(60_000);
+  });
+
+  it('v17: a body kept before header fields were opens without them (P21.12)', async () => {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+    const before = await LocalStore.open({ db, profile, keyStore });
+    await before.upsertAccount(account('a1'));
+    await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
+    await before.putBody('m1', { kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' }, '2026-12-01T11:00:00Z');
+    db.exec('ALTER TABLE body_cache DROP COLUMN headers');
+    db.exec('PRAGMA user_version = 16');
+    const store = await LocalStore.open({ db, profile, keyStore });
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    expect(await store.getBody('m1')).toEqual({ kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' });
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

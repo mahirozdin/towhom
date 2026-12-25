@@ -91,7 +91,7 @@ function unplaced(a: DraftAttachment): DraftAttachment {
 }
 
 /** `list` with the provider parts of `saved` given to the local keys `held` (in the copy's order). */
-function located(list: readonly DraftAttachment[], held: readonly string[], saved: Draft): DraftAttachment[] {
+export function located(list: readonly DraftAttachment[], held: readonly string[], saved: Draft): DraftAttachment[] {
   const parts = saved.attachments;
   if (!parts || parts.length !== held.length) return list.map(unplaced);
   const at = new Map(held.map((k, i) => [k, parts[i]?.part_id] as const));

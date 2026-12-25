@@ -26,6 +26,8 @@ export interface DeviceSecurityProps {
   appLock?: AppLockStore | undefined;
   /** This sign-in is in "public computer" mode. */
   publicComputer?: boolean;
+  /** Asked before this device's session is ended from the list (P20.02: unsent work); false = nothing happens. */
+  confirmSignOutHere?(): Promise<boolean>;
   /** This device's session ended at the backend (revoked here): drop it locally. */
   onSignedOut(): void;
   /** Called after the app lock was turned on, changed or off. */
@@ -48,7 +50,7 @@ function SessionRow({ s, onRevoke, busy }: { s: DeviceSession; onRevoke(): void;
   );
 }
 
-function Sessions({ sessions, onSignedOut }: Pick<DeviceSecurityProps, 'sessions' | 'onSignedOut'>) {
+function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecurityProps, 'sessions' | 'confirmSignOutHere' | 'onSignedOut'>) {
   const t = useT();
   const [list, setList] = useState<DeviceSession[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -64,7 +66,8 @@ function Sessions({ sessions, onSignedOut }: Pick<DeviceSecurityProps, 'sessions
     return () => ctrl.abort();
   }, [sessions, round]);
 
-  const revoke = (s: DeviceSession) => {
+  const revoke = async (s: DeviceSession) => {
+    if (s.current && confirmSignOutHere && !(await confirmSignOutHere())) return;
     setBusy(s.session_id);
     setRevokeFailed(false);
     const id = s.current ? 'current' : s.session_id;
@@ -93,7 +96,7 @@ function Sessions({ sessions, onSignedOut }: Pick<DeviceSecurityProps, 'sessions
         <p>{t('security.sessions.loading')}</p>
       ) : (
         <ul aria-label={t('security.sessions.title')}>
-          {list.map((s) => <SessionRow key={s.session_id} s={s} busy={busy !== null} onRevoke={() => revoke(s)} />)}
+          {list.map((s) => <SessionRow key={s.session_id} s={s} busy={busy !== null} onRevoke={() => void revoke(s)} />)}
         </ul>
       )}
       {revokeFailed && <p role="alert">{t('security.sessions.revokeFailed')}</p>}
@@ -110,7 +113,8 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   const [idle, setIdle] = useState<IdleMinutes>(record?.idleMinutes ?? DEFAULT_IDLE_MINUTES);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [saving, setSaving] = useState(false);
-  const changed = () => { setRecord(store.load()); onLockChanged?.(); };
+  const [state, setState] = useState(() => store.state());
+  const changed = () => { setRecord(store.load()); setState(store.state()); onLockChanged?.(); };
 
   const save = (e: FormEvent) => {
     e.preventDefault();
@@ -126,7 +130,7 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   };
 
   return (
-    <div data-security="app-lock" data-lock={record ? 'on' : 'off'}>
+    <div data-security="app-lock" data-lock={state}>
       <h3>{t('security.lock.title')}</h3>
       <p>{t('security.lock.body')}</p>
       <label>
@@ -139,9 +143,9 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
           {IDLE_CHOICES.map((m) => <option key={m} value={m}>{t('security.lock.minutes', { count: m })}</option>)}
         </select>
       </label>
-      {record && !editing ? (
+      {state !== 'off' && !editing ? (
         <p>
-          {t('security.lock.on')}{' '}
+          {t(state === 'on' ? 'security.lock.on' : 'security.lock.unreadable')}{' '}
           <button type="button" onClick={() => setEditing(true)}>{t('security.lock.change')}</button>{' '}
           <button type="button" onClick={() => { store.disable(); changed(); }}>{t('security.lock.turnOff')}</button>
         </p>
@@ -168,13 +172,13 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   );
 }
 
-export function DeviceSecurity({ sessions, appLock, publicComputer, onSignedOut, onLockChanged }: DeviceSecurityProps) {
+export function DeviceSecurity({ sessions, appLock, publicComputer, confirmSignOutHere, onSignedOut, onLockChanged }: DeviceSecurityProps) {
   const t = useT();
   return (
     <section className="device-security" aria-labelledby="device-security-title" data-public-computer={!!publicComputer}>
       <h2 id="device-security-title">{t('security.title')}</h2>
       {publicComputer && <p role="note" data-security="public-computer">{t('security.public.active')}</p>}
-      <Sessions sessions={sessions} onSignedOut={onSignedOut} />
+      <Sessions sessions={sessions} {...(confirmSignOutHere ? { confirmSignOutHere } : {})} onSignedOut={onSignedOut} />
       {publicComputer ? (
         <p data-security="app-lock" data-lock="unavailable">{t('security.lock.unavailablePublic')}</p>
       ) : appLock ? (
@@ -187,10 +191,14 @@ export function DeviceSecurity({ sessions, appLock, publicComputer, onSignedOut,
 export interface AppLockGateProps {
   /** The app lock of this server; omitted or off = never locks. */
   store?: AppLockStore | undefined;
-  /** Wrong passcode MAX_UNLOCK_ATTEMPTS times: sign out instead. */
+  /** Wrong passcode MAX_UNLOCK_ATTEMPTS times, or signing out from the lock screen: end the session, keep its data. */
   onLockout(): void;
   /** Bumped by the caller after the lock settings changed (re-reads the record). */
   revision?: number;
+  /** Start locked when a lock is set, or its record cannot be read (P20.03, P20.18: a session restored after a reload). */
+  startLocked?: boolean;
+  /** The right code was entered. */
+  onUnlocked?(): void;
   now?: () => number;
   /** How often idleness is checked (ms). */
   tickMs?: number;
@@ -199,13 +207,14 @@ export interface AppLockGateProps {
 
 /**
  * Shows `children` until the member has been idle for the chosen time (no pointer or key input, also while the
- * app is hidden), then the lock screen instead: the signed-in content is unmounted, not just covered.
+ * app is hidden), then the lock screen instead: the signed-in content is unmounted, not just covered. A lock record that
+ * cannot be read (P20.18) leaves no passcode to check: the lock screen then offers only the sign-out, which keeps the data.
  */
-export function AppLockGate({ store, onLockout, revision = 0, now = Date.now, tickMs = 15_000, children }: AppLockGateProps) {
+export function AppLockGate({ store, onLockout, revision = 0, startLocked = false, onUnlocked, now = Date.now, tickMs = 15_000, children }: AppLockGateProps) {
   const t = useT();
-  const [locked, setLocked] = useState(false);
+  const [locked, setLocked] = useState(() => startLocked && store !== undefined && store.state() !== 'off');
   const [code, setCode] = useState('');
-  const [wrong, setWrong] = useState(0);
+  const [wrong, setWrong] = useState(() => store?.wrongCodes() ?? 0);
   const [checking, setChecking] = useState(false);
   const last = useRef(now());
   const record = store?.load() ?? null;
@@ -232,16 +241,25 @@ export function AppLockGate({ store, onLockout, revision = 0, now = Date.now, ti
     };
   }, [idle, now, tickMs, check, revision]);
 
-  if (!locked || !store || idle === null) return <>{children}</>;
+  // The page was closed on the last try (P20.03): the session ends now.
+  const [spent] = useState(() => locked && wrong >= MAX_UNLOCK_ATTEMPTS);
+  const lockout = useRef(onLockout);
+  useEffect(() => {
+    if (spent) lockout.current();
+  }, [spent]);
+
+  const state = store?.state() ?? 'off';
+  if (!locked || !store || state === 'off') return <>{children}</>;
 
   const unlock = (e: FormEvent) => {
     e.preventDefault();
     setChecking(true);
+    const used = store.countWrong();
     void store.verify(code).then((ok) => {
       setChecking(false);
       setCode('');
-      if (ok) { setWrong(0); last.current = now(); setLocked(false); return; }
-      const n = wrong + 1;
+      if (ok) { store.clearWrong(); setWrong(0); last.current = now(); setLocked(false); onUnlocked?.(); return; }
+      const n = Math.max(wrong + 1, used);
       setWrong(n);
       if (n >= MAX_UNLOCK_ATTEMPTS) onLockout();
     });
@@ -251,6 +269,13 @@ export function AppLockGate({ store, onLockout, revision = 0, now = Date.now, ti
     <section className="app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title" data-app-lock="locked"
       onKeyDown={(e) => trapTab(e, e.currentTarget)}>
       <h1 id="app-lock-title">{t('security.lock.lockedTitle')}</h1>
+      {state === 'unreadable' ? (
+        <p>
+          {t('security.lock.lockedUnreadable')}{' '}
+          <button type="button" autoFocus onClick={onLockout}>{t('security.lock.signOut')}</button>
+        </p>
+      ) : (
+      <>
       <form onSubmit={unlock}>
         <label>
           {t('security.lock.passcode')}{' '}
@@ -265,6 +290,8 @@ export function AppLockGate({ store, onLockout, revision = 0, now = Date.now, ti
         {t('security.lock.forgot')}{' '}
         <button type="button" onClick={onLockout}>{t('security.lock.signOut')}</button>
       </p>
+      </>
+      )}
     </section>
   );
 }

@@ -7,6 +7,8 @@
 //     single-key chords stay off while the focus is in a text field, and every key goes to the palette or the shortcut
 //     dialog while one is open; any other open modal dialog (aria-modal, e.g. the reminder picker or the app lock)
 //     keeps every key too, so a shortcut never moves the focus out of its trap (P17.16).
+//   - Send in the composer (P21.10) is taken before the focused field or the rich editor sees the key, and only there. Any
+//     other key the editor handles itself (`defaultPrevented`) is the editor's.
 //   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox; entries carry the
 //     other language's label as a keyword, so either word finds them.
 //   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
@@ -41,6 +43,8 @@ export interface CommandContext {
   config: WorkspaceCommands | undefined;
   /** Commands available right now (palette.open and shortcuts.open are the layer's own). */
   handlers: Partial<Record<CommandId, () => void>>;
+  /** Commands this server has no use for (ADR-0030): also not listed among the shortcuts, and their keys are free. */
+  absent?: readonly CommandId[];
   /** Active mailboxes for "Switch to …" (only offered with more than one). */
   accounts: readonly { accountId: string; label: string }[];
   onAccount(accountId: string): void;
@@ -62,7 +66,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, accounts, onAccount, onGesture }: CommandContext): { overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null } {
+export function useWorkspaceCommands({ store, config, handlers, absent, accounts, onAccount, onGesture }: CommandContext): { overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null } {
   const t = useT();
   const locale = useLocale();
   const env = useMemo(() => shortcutEnv(config?.device ?? 'web', config?.web), [config?.device, config?.web]);
@@ -105,13 +109,27 @@ export function useWorkspaceCommands({ store, config, handlers, accounts, onAcco
       if (chord === null) return;
       if (isSingleKey(chord) && isTypingTarget(e.target as HTMLElement | null)) return;
       const command = commandFor(bindings, chord);
-      const run = command === undefined ? undefined : latest.current[command];
+      const run = command === undefined || command === 'compose.send' ? undefined : latest.current[command];
       if (!run) return;
       e.preventDefault();
       run();
     };
+    const onSendKey = (e: KeyboardEvent) => {
+      const at = e.target instanceof HTMLElement ? e.target : null;
+      const run = latest.current['compose.send'];
+      if (!run || !at?.closest('form.composer') || modalOpen()) return;
+      const chord = chordFromEvent(e, env.keys);
+      if (chord === null || commandFor(bindings, chord) !== 'compose.send' || (isSingleKey(chord) && isTypingTarget(at))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      run();
+    };
+    document.addEventListener('keydown', onSendKey, true);
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onSendKey, true);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [enabled, overlay, bindings, env.keys]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
@@ -167,7 +185,7 @@ export function useWorkspaceCommands({ store, config, handlers, accounts, onAcco
   const node = !enabled ? null : overlay === 'palette' ? (
     <CommandPalette commands={commands} bindings={bindings} keys={env.keys} onClose={() => setOverlay(null)} />
   ) : overlay === 'shortcuts' ? (
-    <ShortcutSettings bindings={bindings} env={env} onChange={changeBindings} onClose={() => setOverlay(null)} />
+    <ShortcutSettings bindings={bindings} env={env} {...(absent ? { absent } : {})} onChange={changeBindings} onClose={() => setOverlay(null)} />
   ) : null;
   return { overlay: node, gestures, openPalette: enabled ? all['palette.open'] ?? null : null };
 }

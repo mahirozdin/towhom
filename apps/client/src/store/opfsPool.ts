@@ -28,3 +28,23 @@ export function installOpfsPool(sqlite3: Sqlite3): Promise<OpfsPool> {
   };
   return sqlite3.installOpfsSAHPoolVfs(options);
 }
+
+/**
+ * The pool as the Worker uses it (P20.03): `get` returns it ready, taking its file handles back when they were let go;
+ * `release` lets them go while no database is open, so another tab of the origin can open the store. The handles are
+ * exclusive, and closing a database does not free them.
+ */
+export function releasablePool(install: () => Promise<OpfsPool>): { get(): Promise<OpfsPool>; release(): Promise<void> } {
+  let pool: OpfsPool | null = null;
+  return {
+    async get() {
+      const p = await install();
+      pool = p;
+      if (p.isPaused()) await p.unpauseVfs();
+      return p;
+    },
+    async release() {
+      if (pool && !pool.isPaused()) pool.pauseVfs();
+    },
+  };
+}

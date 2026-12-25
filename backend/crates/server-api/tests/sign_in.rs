@@ -31,7 +31,7 @@ use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use server_api::generated as wire;
 use server_api::http::{InstanceConfig, router};
-use service::harness::ApiFixture;
+use service::harness::{ACCT_A, ApiFixture, ORG_A, U_OWNER_A};
 use service::signin::{ClientSecret, HttpsIdentityProvider, SignInConfig};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_rustls::TlsAcceptor;
@@ -250,7 +250,7 @@ impl MockIdp {
         }
     }
 
-    /// An ID token for `subject` with `claims` merged over the valid defaults.
+    /// An ID token for `subject` with `claims` merged over the valid defaults; `null` leaves a claim out.
     fn id_token(&self, nonce: &str, subject: &str, extra: &[(&str, serde_json::Value)]) -> String {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -261,7 +261,11 @@ impl MockIdp {
             "auth_time": now, "nonce": nonce,
         });
         for (k, v) in extra {
-            claims[*k] = v.clone();
+            if v.is_null() {
+                claims.as_object_mut().expect("claims").remove(*k);
+            } else {
+                claims[*k] = v.clone();
+            }
         }
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"k1","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
@@ -354,6 +358,7 @@ fn authorize(redirect: &str, challenge: &str, method: &str) -> wire::Request {
         CLIENT_STATE,
         "device-1",
         "web",
+        None,
         None,
         None,
     )
@@ -809,6 +814,48 @@ async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
     assert_eq!(thief.status, 401);
     assert_eq!(me(b.access_token.clone()).await, 401);
 
+    // P20.02: a session the user ended answers its own refresh token `session_revoked` (401), not `unauthorized`.
+    let idp_url = start_login(&app).await;
+    let q = query(&idp_url);
+    idp.approve(
+        &idp_url,
+        "idp-code-u",
+        idp.id_token(&q["nonce"], "rita", &[]),
+    );
+    let cb = callback(&app, &idp_url, Some("idp-code-u"), Some(&idp.issuer), None).await;
+    let bq = query(&cb.location.expect("Location"));
+    let a = tokens(
+        &send(
+            &app,
+            code_grant(&bq["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    let ended = send(
+        &app,
+        wire::revoke_session_request("current", &fresh_key(), None, None),
+        Some(&a.access_token),
+    )
+    .await;
+    assert_eq!(ended.status, 200);
+    let refused = send(&app, refresh_grant(&a.refresh_token), None).await;
+    assert_eq!(
+        (refused.status, refused.error_code().as_str()),
+        (401, "session_revoked")
+    );
+    let resource = send(
+        &app,
+        wire::get_me_request(None, None),
+        Some(&a.access_token),
+    )
+    .await;
+    assert_eq!(
+        (resource.status, resource.error_code().as_str()),
+        (401, "unauthorized"),
+        "only the token endpoint tells"
+    );
+
     // No key text is stored, only its hash.
     let stored = f
         .count(
@@ -855,6 +902,7 @@ async fn bad_requests_and_refused_logins_create_nothing() {
                 "web",
                 None,
                 None,
+                None,
             ),
             "implicit flow",
         ),
@@ -867,6 +915,7 @@ async fn bad_requests_and_refused_logins_create_nothing() {
                 CLIENT_STATE,
                 "d",
                 "amiga",
+                None,
                 None,
                 None,
             ),
@@ -1095,6 +1144,7 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
                 "web",
                 code,
                 None,
+                None,
             );
             let r = send(&app, req, None).await;
             assert_eq!(r.status, 302, "{}", String::from_utf8_lossy(&r.body));
@@ -1144,6 +1194,7 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
             "web",
             Some(long),
             None,
+            None,
         ),
         None,
     )
@@ -1174,4 +1225,202 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
         f.count("SELECT count(*) FROM users").await,
         users_before + 2
     );
+}
+
+/// P20 review r1: "Sign in again" for a step-up (`prompt=login`) asks the identity provider to authenticate the user now
+/// and refuses an old authentication, which would leave the new session as unfit for the action as the old one. An
+/// ordinary sign-in still accepts the provider's open session.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_asks_for_a_fresh_authentication() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let idp = MockIdp::start().await;
+    let service = f
+        .service
+        .clone()
+        .with_sign_in(idp.config(true), Arc::new(idp.transport()));
+    let app = router(service, InstanceConfig::default());
+    let begin = |prompt: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let req = wire::authorize_sign_in_request(
+                "code",
+                CLIENT_REDIRECT,
+                &challenge(),
+                "S256",
+                CLIENT_STATE,
+                "device-1",
+                "web",
+                None,
+                prompt,
+                None,
+            );
+            send(&app, req, None).await
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    let old = ("auth_time", serde_json::json!(now - 3_600));
+
+    for (n, prompt, claims, signed_in) in [
+        (1, None, vec![old.clone()], true),
+        (2, Some("login"), vec![old], false),
+        (3, Some("login"), vec![], true),
+        // P20.15: no authentication time is not a fresh one.
+        (
+            4,
+            Some("login"),
+            vec![("auth_time", serde_json::Value::Null)],
+            false,
+        ),
+        (5, None, vec![("auth_time", serde_json::Value::Null)], true),
+    ] {
+        let users = f.count("SELECT count(*) FROM users").await;
+        let r = begin(prompt).await;
+        assert_eq!(r.status, 302, "{}", String::from_utf8_lossy(&r.body));
+        let idp_url = r.location.expect("Location");
+        let q = query(&idp_url);
+        let asked = (
+            q.get("prompt").map(String::as_str),
+            q.get("max_age").map(String::as_str),
+        );
+        assert_eq!(asked, (prompt, prompt.map(|_| "0")), "case {n}");
+        let code = format!("idp-code-{n}");
+        let who = format!("user-{n}");
+        idp.approve(&idp_url, &code, idp.id_token(&q["nonce"], &who, &claims));
+        let cb = callback(&app, &idp_url, Some(&code), Some(&idp.issuer), None).await;
+        let back = query(&cb.location.expect("Location"));
+        assert_eq!(back.contains_key("code"), signed_in, "case {n}: {back:?}");
+        assert_eq!(back["state"], CLIENT_STATE);
+        if !signed_in {
+            assert_eq!(back["error"], "access_denied");
+        }
+        assert_eq!(
+            f.count("SELECT count(*) FROM users").await,
+            users + i64::from(signed_in),
+            "case {n}"
+        );
+    }
+
+    let bad = begin(Some("none")).await;
+    assert_eq!(
+        (bad.status, bad.error_code().as_str()),
+        (400, "bad_request")
+    );
+}
+
+/// P20.15: an identity provider that names no `auth_time` signs users in, but never confirms a recent authentication:
+/// replacing a mailbox password, disconnecting a mailbox and requesting account deletion stay refused, "Sign in again"
+/// is refused too, and neither ends the session. The device list shows when the session started, not 1970.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_without_an_authentication_time_never_confirms_a_recent_sign_in() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let idp = MockIdp::start().await;
+    let service = f
+        .service
+        .clone()
+        .with_sign_in(idp.config(true), Arc::new(idp.transport()));
+    let app = router(service, InstanceConfig::default());
+    // The owner of ACCT_A signs in with this provider; the mailbox waits for a new password.
+    f.exec(&format!(
+        "UPDATE users SET identity_issuer = '{}', identity_subject = 'owner' WHERE id = '{U_OWNER_A}';
+         UPDATE mailbox_accounts SET provider_preset = 'icloud', protocol = 'imap',
+                connection_state = 'auth_required' WHERE id = '{ACCT_A}'",
+        idp.issuer
+    ))
+    .await;
+    let login =
+        |n: u32, prompt: Option<&'static str>, claims: Vec<(&'static str, serde_json::Value)>| {
+            let (app, idp) = (&app, &idp);
+            async move {
+                let req = wire::authorize_sign_in_request(
+                    "code",
+                    CLIENT_REDIRECT,
+                    &challenge(),
+                    "S256",
+                    CLIENT_STATE,
+                    "device-1",
+                    "web",
+                    None,
+                    prompt,
+                    None,
+                );
+                let idp_url = send(app, req, None).await.location.expect("Location");
+                let code = format!("idp-code-{n}");
+                let id_token = idp.id_token(&query(&idp_url)["nonce"], "owner", &claims);
+                idp.approve(&idp_url, &code, id_token);
+                let cb = callback(app, &idp_url, Some(&code), Some(&idp.issuer), None).await;
+                query(&cb.location.expect("Location"))
+            }
+        };
+    let high_risk = |n: u32| {
+        let body = wire::RenewAccountCredentialRequest {
+            auth_method: wire::CredentialMethod::AppPassword,
+            secret: "abcdefghijklmnop".to_owned(),
+        };
+        let (renew, disconnect, delete) = (
+            format!("renew-{n}"),
+            format!("disconnect-{n}"),
+            format!("delete-{n}"),
+        );
+        [
+            wire::renew_account_credential_request(ACCT_A, &renew, None, Some(ORG_A), &body),
+            wire::disconnect_account_request(ACCT_A, &disconnect, None, Some(ORG_A)),
+            wire::request_account_deletion_request(&delete, None, Some(ORG_A)),
+        ]
+    };
+    let unnamed = || vec![("auth_time", serde_json::Value::Null)];
+
+    let back = login(1, None, unnamed()).await;
+    let session = tokens(
+        &send(
+            &app,
+            code_grant(&back["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    let bearer = Some(session.access_token.as_str());
+    for req in high_risk(1) {
+        let what = req.path.clone();
+        let r = send(&app, req, bearer).await;
+        assert_eq!(
+            (r.status, r.error_code().as_str()),
+            (401, "step_up_required"),
+            "{what}"
+        );
+    }
+
+    let back = login(2, Some("login"), unnamed()).await;
+    assert_eq!(back["error"], "access_denied");
+    assert!(!back.contains_key("code"), "{back:?}");
+    let list = send(&app, wire::list_sessions_request(None, Some(ORG_A)), bearer).await;
+    assert_eq!(list.status, 200, "the old session is still valid");
+    let list: serde_json::Value = serde_json::from_slice(&list.body).expect("json");
+    let current = list["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .find(|s| s["current"] == true)
+        .expect("this session");
+    let shown = current["authenticated_at"].as_str().expect("time");
+    assert!(!shown.starts_with("1970"), "{shown}");
+
+    // The same provider naming the time: "Sign in again" opens a session that may do it.
+    let back = login(3, Some("login"), vec![]).await;
+    let session = tokens(
+        &send(
+            &app,
+            code_grant(&back["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    let [renew, disconnect, _] = high_risk(2);
+    for req in [renew, disconnect] {
+        let what = req.path.clone();
+        let r = send(&app, req, Some(&session.access_token)).await;
+        assert_eq!(r.status, 200, "{what} {}", String::from_utf8_lossy(&r.body));
+    }
 }

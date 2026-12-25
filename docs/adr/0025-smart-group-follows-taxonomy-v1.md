@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
+- **See also:** [ADR-0030](0030-start-view-without-decision-model.md) (2026-12-24): without the `classification` flag no Smart box, Important or review view is shown
 - **Sources:** blueprint §4.1 (box groups), §4.2 (taxonomy), §10.3; owner decision KR41 (P10.11); `TODO.md` P10.11
 - **Invariants:** I-05, I-07, I-16, I-17
 

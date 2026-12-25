@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-19 — P16.22 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-24 — P20.00, P16.22 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -123,6 +123,12 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0026](docs/adr/0026-membership-invitations-by-product-user-id.md) | Membership invitations by product user ID | Accepted |
 | [0027](docs/adr/0027-from-aliases-store-and-verification.md) | From aliases: JMAP identities live, IMAP/SMTP aliases verified once | Accepted |
 | [0028](docs/adr/0028-message-envelopes-transient-fetch.md) | Message envelopes fetched transiently through the backend, sealed on the client | Accepted |
+| [0029](docs/adr/0029-product-session-persists-sealed.md) | The product session persists sealed on the device; only a decision by the user wipes local work | Accepted |
+| [0030](docs/adr/0030-start-view-without-decision-model.md) | Without a decision model the app opens All Inbox and shows only what works | Accepted |
+| [0031](docs/adr/0031-gmail-one-message-one-row.md) | Gmail: one message is one row, archive is a move out of INBOX, a sent mail has its own Message-ID | Accepted |
+| [0032](docs/adr/0032-envelopes-two-steps-and-user-work-first.md) | Envelopes arrive in two steps, and the user's work never waits for background sync | Accepted |
+| [0033](docs/adr/0033-mailbox-credential-renewal.md) | Mailbox credential renewal: a refused sign-in stops the account, a new password resumes it | Accepted |
+| [0034](docs/adr/0034-client-caches-sanitized-html.md) | The client caches server-sanitized HTML, sealed | Accepted |
 
 ## Deferred decisions
 

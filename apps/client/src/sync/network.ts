@@ -4,7 +4,7 @@
 // to any other host — a mail provider included — is refused before it reaches fetch/WebSocket, and the page CSP
 // (`connect-src`, csp.ts) refuses it again in the browser. Plain http/ws is accepted only on a loopback host
 // (development, verify:smoke). The client lint keeps fetch/WebSocket/EventSource/XMLHttpRequest inside src/sync.
-import { type ApiClient, createApiClient } from '../generated/api';
+import { ApiError, type ApiClient, createApiClient } from '../generated/api';
 import { isLoopbackHost } from './csp';
 
 /** A request to a host other than the configured backend was refused (I-03). */
@@ -92,9 +92,27 @@ export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch):
   };
 }
 
+/**
+ * The session has no usable access token now (its refresh is waiting for the connection or the server), so the
+ * request was not sent. Not an ApiError: no server answered, and the request may be repeated later (P20.01).
+ */
+export class SessionUnavailableError extends Error {
+  constructor() {
+    super('no access token available: the request was not sent');
+    this.name = 'SessionUnavailableError';
+  }
+}
+
+/** True when no server answered: the connection is down, or the request was never sent (as `classifySyncError`). */
+export function noAnswer(e: unknown): boolean {
+  return !(e instanceof ApiError) && !(e instanceof NetworkBoundaryError) && !(e instanceof Error && e.name === 'AbortError');
+}
+
 /** A signed-in session's access token, refreshed before expiry (SessionTokens). */
 export interface AccessTokenSource {
   accessToken(): Promise<string | undefined>;
+  /** A token to use instead of `refused`, which a resource answered with `401 unauthorized`. */
+  renew?(refused: string): Promise<string | undefined>;
 }
 
 export interface BackendClientOptions {
@@ -112,14 +130,36 @@ export interface BackendClientOptions {
 /** Placeholder the generated client writes for an authenticated call; replaced before the request is sent. */
 const SESSION_TOKEN_MARK = 'towhom-session-token';
 
+/** `401 unauthorized`; not `step_up_required`, whose token is fine. */
+async function tokenRefused(res: Response): Promise<boolean> {
+  if (res.status !== 401) return false;
+  try {
+    const body = (await res.clone().json()) as { error?: { code?: unknown } } | null;
+    return body?.error?.code === 'unauthorized';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends a marked call with the session's token; without one nothing is sent. A refused token may have been rotated
+ * while the request was on its way: the same request (headers, Idempotency-Key and body) is replayed once with a
+ * renewed token, and its answer is final.
+ */
 function withSessionToken(session: AccessTokenSource, inner: typeof fetch): typeof fetch {
   return async (input, init) => {
     const headers = new Headers(init?.headers);
     if (headers.get('Authorization') !== `Bearer ${SESSION_TOKEN_MARK}`) return inner(input, init);
     const token = await session.accessToken();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    else headers.delete('Authorization');
-    return inner(input, { ...init, headers });
+    if (!token) throw new SessionUnavailableError();
+    headers.set('Authorization', `Bearer ${token}`);
+    const res = await inner(input, { ...init, headers });
+    if (!session.renew || !(await tokenRefused(res))) return res;
+    const renewed = await session.renew(token);
+    if (!renewed) throw new SessionUnavailableError();
+    const again = new Headers(headers);
+    again.set('Authorization', `Bearer ${renewed}`);
+    return inner(input, { ...init, headers: again });
   };
 }
 

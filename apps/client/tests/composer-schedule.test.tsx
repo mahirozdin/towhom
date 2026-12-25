@@ -201,7 +201,7 @@ describe('dispatching a scheduled send', () => {
     b.state.providerReady = true;
     const second = await dispatchPendingSends(queue, b.api, { accountId: ACC });
     expect(second.map((r) => r.outcome)).toEqual(['sent']);
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending' });
     const sends = b.calls.filter((c) => c.path.endsWith('/send'));
     expect(sends).toHaveLength(2);
     for (const s of sends) {

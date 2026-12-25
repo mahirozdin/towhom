@@ -422,7 +422,7 @@ impl PgSendStore {
         .bind(send_state_code(change.to))
         .bind(op_state(change.to))
         .bind(change.due_at.map(|t| t.0 as f64))
-        .bind(i32::from(change.count_attempt))
+        .bind(change.attempts())
         .bind(change.result_code)
         .bind(&from)
         .bind(change.due_by.map(|t| t.0 as f64))
@@ -452,6 +452,7 @@ impl PgSendStore {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> Result<DraftRecord, SendStoreError> {
         if key.account() != account.account() {
             return Err(SendStoreError::NotFound);
@@ -474,12 +475,52 @@ impl PgSendStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+        if let Some(mark) = mark {
+            sqlx::query(
+                "INSERT INTO draft_upload_marks (id, organization_id, upload_digest, upload_revision)
+                 VALUES ($1::uuid, $2::uuid, $3, $4)
+                 ON CONFLICT (id) DO UPDATE SET upload_digest = EXCLUDED.upload_digest,
+                                                upload_revision = EXCLUDED.upload_revision",
+            )
+            .bind(id.to_string())
+            .bind(account.organization().to_string())
+            .bind(mark.as_slice())
+            .bind(revision)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(DraftRecord {
             key: key.clone(),
             revision,
             ..current
         })
+    }
+
+    /// The ended sends and the approval requests of the draft go with it (`ON DELETE CASCADE`).
+    async fn do_delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> Result<(), SendStoreError> {
+        let mut tx = self.scoped(account).await?;
+        let current = Self::load_draft(&mut tx, account, id, true)
+            .await?
+            .ok_or(SendStoreError::NotFound)?;
+        if current.revision != expected {
+            return Err(SendStoreError::Conflict);
+        }
+        if Self::held_in(&mut tx, id).await? {
+            return Err(SendStoreError::Busy);
+        }
+        sqlx::query("DELETE FROM provider_drafts WHERE id = $1::uuid")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
     }
 
     async fn do_insert_draft(&self, record: &DraftRecord) -> Result<DraftRecord, SendStoreError> {
@@ -585,8 +626,18 @@ impl SendStore for PgSendStore {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send {
-        self.do_replace_draft_key(account, id, expected, key)
+        self.do_replace_draft_key(account, id, expected, key, mark)
+    }
+
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = Result<(), SendStoreError>> + Send {
+        self.do_delete_draft(account, id, expected)
     }
 
     fn insert_send(

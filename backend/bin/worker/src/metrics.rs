@@ -70,6 +70,8 @@ fn error_code(e: WorkerError) -> String {
     match e {
         WorkerError::LeaseLost => "lease_lost".to_owned(),
         WorkerError::Provider(kind) => format!("provider_{}", kind.as_str()),
+        WorkerError::Vault => "vault".to_owned(),
+        WorkerError::Revoked => "revoked".to_owned(),
         WorkerError::Database => "database".to_owned(),
         WorkerError::Keys => "keys".to_owned(),
         WorkerError::Invalid => "invalid".to_owned(),
@@ -171,10 +173,23 @@ impl WorkerMetrics {
 
     /// How an account task ended.
     pub fn record_ended(&self, ended: &Ended) {
-        let Ended::Failed(e) = ended else {
-            return;
-        };
         let r = self.observability.recorder();
+        let e = match ended {
+            Ended::Failed(e) => e,
+            Ended::Stalled => {
+                r.add(
+                    Metric::Errors,
+                    &[
+                        (Label::Operation, code("worker.account")),
+                        (Label::Outcome, code("stalled")),
+                    ],
+                    1,
+                );
+                return;
+            }
+            Ended::SignInRefused => &WorkerError::Provider(ProviderErrorKind::Unauthorized),
+            Ended::Shutdown | Ended::LeaseLost | Ended::Revoked => return,
+        };
         r.add(
             Metric::Errors,
             &[

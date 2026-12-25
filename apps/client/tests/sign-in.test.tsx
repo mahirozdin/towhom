@@ -9,12 +9,13 @@
 //   a custom server claiming to be the official cloud is not shown as official;
 // * own profile: a different server address is a different local profile (E03);
 // * OIDC in the system browser: PKCE S256 + state, exact redirect URI, single-use and expiring pending login,
-//   code redeemed with the verifier; refresh is single-flight and a refused refresh signs out;
+//   code redeemed with the verifier; refresh is single-flight and a refused refresh signs out, while any other
+//   refresh failure keeps the session and is retried with the same Idempotency-Key (P20.01, ADR-0029);
 // * the screen never renders a password field (no embedded credential collector).
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignInView, type SignInState, errorMessage } from '../src/features/signin/SignInScreen';
-import { API_VERSION } from '../src/generated/api';
+import { API_VERSION, ApiError } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import { createWebAdapter } from '../src/platform/web';
@@ -30,14 +31,19 @@ import {
 import {
   PENDING_KEY,
   PENDING_TTL_MS,
+  REFRESH_TIMEOUT_MS,
   SessionTokens,
   SignInError,
   type TokenEndpoint,
+  type SessionEnd,
   type TokenResponse,
   beginSignIn,
   completeSignIn,
   pkceChallenge,
+  wipesStore,
 } from '../src/session/signIn';
+import { createTokenEndpoint } from '../src/session/tokenEndpoint';
+import { createBackendClient, resolveBackend } from '../src/sync/network';
 import { profileKey } from '../src/store/profile';
 
 const PAGE = 'https://app.towhom.example';
@@ -256,6 +262,7 @@ describe('OIDC sign-in in the system browser', () => {
     expect(stored.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get('code_challenge')).toBe(await pkceChallenge(stored.verifier));
     expect(url.searchParams.has('client_secret')).toBe(false);
+    expect(url.searchParams.has('prompt')).toBe(false); // an ordinary sign-in may use the provider's open session
   });
 
   it('forwards a fresh server\'s setup code to the authorize URL only, never storing it (P16.10)', async () => {
@@ -315,6 +322,9 @@ describe('OIDC sign-in in the system browser', () => {
   });
 });
 
+const refusal = (status: number, code: ApiError['code']) =>
+  new ApiError({ status, code, message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined });
+
 describe('session tokens', () => {
   it('serves a fresh access token without refreshing', async () => {
     const ep = endpoint();
@@ -332,17 +342,17 @@ describe('session tokens', () => {
     const got = await Promise.all([s.accessToken(), s.accessToken(), s.accessToken()]);
     expect(got).toEqual(['at-2', 'at-2', 'at-2']);
     expect(ep.refresh).toHaveBeenCalledTimes(1);
-    expect(ep.refresh).toHaveBeenCalledWith('rt-1');
+    expect(ep.refresh).toHaveBeenCalledWith('rt-1', expect.anything());
     now += 600_000 - 10_000;
     await s.accessToken();
-    expect(ep.refresh).toHaveBeenLastCalledWith('rt-2');
+    expect(ep.refresh).toHaveBeenLastCalledWith('rt-2', expect.anything());
   });
 
   it('signs out when the refresh is refused (revoked or reused session)', async () => {
     let now = 0;
     const out = vi.fn();
     const ep = endpoint();
-    ep.refresh.mockRejectedValueOnce(new Error('401'));
+    ep.refresh.mockRejectedValueOnce(refusal(401, 'unauthorized'));
     const s = new SessionTokens(ep, tokens(1), () => now, out);
     now = 700_000;
     expect(await s.accessToken()).toBeUndefined();
@@ -350,6 +360,31 @@ describe('session tokens', () => {
     expect(out).toHaveBeenCalledTimes(1);
     expect(await s.accessToken()).toBeUndefined();
     expect(ep.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells why the session ended: only a 401 session_revoked is a revocation (P20.02, ADR-0029)', async () => {
+    const cases: [number, ApiError['code'], string][] = [
+      [401, 'session_revoked', 'revoked'],
+      [401, 'unauthorized', 'expired'],
+      [400, 'bad_request', 'expired'],
+      [400, 'session_revoked', 'expired'], // not the contract's answer: keep the data
+      [401, 'some_future_code' as ApiError['code'], 'expired'],
+    ];
+    for (const [status, code, end] of cases) {
+      const out = vi.fn();
+      const ep = endpoint();
+      ep.refresh.mockRejectedValueOnce(refusal(status, code));
+      let now = 0;
+      const s = new SessionTokens(ep, tokens(1), () => now, out);
+      now = 700_000;
+      expect(await s.accessToken()).toBeUndefined();
+      expect(out.mock.calls, `${status} ${code}`).toEqual([[end]]);
+    }
+    const out = vi.fn();
+    new SessionTokens(endpoint(), tokens(1), () => 0, out).signOut('lockout');
+    expect(out.mock.calls).toEqual([['lockout']]);
+    expect(['revoked', 'user', 'account_deleted', 'expired', 'lockout', 'replaced'].filter((e) => wipesStore(e as SessionEnd)))
+      .toEqual(['revoked', 'user', 'account_deleted']);
   });
 
   it('a refresh still in flight at sign-out does not bring the session back (P6 review r1)', async () => {
@@ -382,9 +417,202 @@ describe('session tokens', () => {
     now = 700_000;
     const pending = s.refreshNow();
     s.signOut();
-    refuse(new Error('401'));
+    refuse(refusal(401, 'unauthorized'));
     expect(await pending).toBeUndefined();
     expect(out).toHaveBeenCalledTimes(1);
+  });
+});
+
+// P20.01 (ADR-0029): only a 400 or 401 of the token endpoint ends a session.
+describe('a failed token refresh never ends the session (P20.01)', () => {
+  const T0 = Date.parse('2026-12-24T10:00:00Z');
+  type Reply = () => Response | Promise<Response>;
+  const wire = (n: number) => ({ ...tokens(n), token_type: 'Bearer' });
+  const good = (n: number): Reply => () => new Response(JSON.stringify(wire(n)), { status: 200 });
+  const typed = (status: number, code: string, headers: Record<string, string> = {}): Reply => () =>
+    new Response(JSON.stringify({ error: { code, message: 'x', retryable: false, request_id: 'req_1' } }), { status, headers });
+  const lost: Reply = () => Promise.reject(new TypeError('Failed to fetch'));
+  const silent: Reply = () => new Promise<Response>(() => undefined);
+
+  /** The production token endpoint over a scripted backend; tokens(1) are the session's first pair (600 s). */
+  function session(replies: Reply[]) {
+    const seen: { at: number; token: unknown; key: string | null }[] = [];
+    const fetchFn = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { refresh_token: string };
+      seen.push({ at: Date.now() - T0, token: body.refresh_token, key: new Headers(init?.headers).get('Idempotency-Key') });
+      const reply = replies.shift();
+      if (!reply) throw new Error('unexpected refresh');
+      return Promise.resolve(reply());
+    }) as typeof fetch;
+    const hints = new Set<() => void>();
+    const connectivity = {
+      addEventListener: (_t: 'online', fn: () => void) => void hints.add(fn),
+      removeEventListener: (_t: 'online', fn: () => void) => void hints.delete(fn),
+    };
+    const out = vi.fn();
+    const client = createBackendClient(resolveBackend('https://mail.example.org', PAGE), { fetch: fetchFn });
+    const s = new SessionTokens(createTokenEndpoint(client), tokens(1), () => Date.now(), out, { connectivity, random: () => 1 });
+    return { s, seen, out, hints, online: () => [...hints].forEach((f) => f()) };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: T0 });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each<[string, Reply]>([
+    ['a rejected fetch', lost],
+    ['403', typed(403, 'scope_required')],
+    ['404', typed(404, 'not_found')],
+    ['409', typed(409, 'conflict')],
+    ['429', typed(429, 'rate_limited')],
+    ['500', typed(500, 'internal')],
+    ['502 with HTML', () => new Response('<html>Bad Gateway</html>', { status: 502 })],
+    ['503', typed(503, 'provider_unavailable')],
+    ['200 that is not JSON', () => new Response('<html>', { status: 200 })],
+    ['200 without the contract shape', () => new Response('{"access_token":""}', { status: 200 })],
+  ])('%s keeps the session and the next refresh succeeds', async (_l, reply) => {
+    const { s, seen, out } = session([reply, good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    expect(await s.accessToken()).toBeUndefined();
+    expect(s.signedIn).toBe(true);
+    expect(out).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await s.accessToken()).toBe('at-2');
+    expect(seen).toHaveLength(2);
+    expect(out).not.toHaveBeenCalled();
+  });
+
+  it.each([[400, 'bad_request'], [401, 'unauthorized']])('%i is a definite refusal: the session ends once, nothing is retried', async (status, code) => {
+    const { s, seen, out, hints } = session([typed(status, code)]);
+    vi.setSystemTime(T0 + 700_000);
+    expect(await s.accessToken()).toBeUndefined();
+    expect(s.signedIn).toBe(false);
+    expect(out).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(seen).toHaveLength(1);
+    expect(hints.size).toBe(0);
+  });
+
+  it('a lost answer is retried with the same token and key; the next rotation has a new key', async () => {
+    const { s, seen } = session([lost, lost, good(2), good(3)]);
+    vi.setSystemTime(T0 + 700_000);
+    const before = s.credentials;
+    expect(await s.accessToken()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await s.accessToken()).toBe('at-2');
+    expect(seen.map((x) => x.token)).toEqual(['rt-1', 'rt-1', 'rt-1']);
+    expect(new Set(seen.map((x) => x.key))).toEqual(new Set([before?.idempotencyKey]));
+    vi.setSystemTime(Date.now() + 700_000);
+    expect(await s.accessToken()).toBe('at-3');
+    expect(seen[3]?.token).toBe('rt-2');
+    expect(seen[3]?.key).toMatch(/.+/);
+    expect(seen[3]?.key).not.toBe(before?.idempotencyKey);
+  });
+
+  it('a refresh that never answers is given up after 15 s, releases every caller and is retried', async () => {
+    const { s, seen, out } = session([silent, good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    const got: unknown[] = [];
+    for (let i = 0; i < 3; i++) void s.accessToken().then((t) => got.push(t));
+    expect(REFRESH_TIMEOUT_MS).toBe(15_000);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(got).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(got).toEqual([undefined, undefined, undefined]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await s.accessToken()).toBe('at-2');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]?.key).toBe(seen[0]?.key);
+    expect(out).not.toHaveBeenCalled();
+  });
+
+  it('a failure 20 s before expiry still serves the valid token, and nothing after its expiry', async () => {
+    const { s } = session([lost, lost, lost, lost, lost, lost, lost]);
+    vi.setSystemTime(T0 + 580_000);
+    expect(await s.accessToken()).toBe('at-1');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await s.accessToken()).toBeUndefined();
+    expect(s.signedIn).toBe(true);
+  });
+
+  it('retries with pauses doubling from 1 s to 60 s; callers in between start no request', async () => {
+    const { s, seen } = session(Array.from({ length: 9 }, () => lost));
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    for (let i = 0; i < 200; i++) {
+      await s.accessToken();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    const at = seen.map((x) => x.at - 700_000);
+    expect(at.slice(1).map((x, i) => x - (at[i] ?? 0))).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]);
+  });
+
+  it('never retries earlier than Retry-After, not even on an online event', async () => {
+    const { s, seen, online } = session([typed(429, 'rate_limited', { 'Retry-After': '90' }), good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    online();
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(seen).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen).toHaveLength(2);
+    expect(await s.accessToken()).toBe('at-2');
+  });
+
+  it('an online event shortens a longer pause to Retry-After', async () => {
+    const { s, seen, online } = session([lost, lost, lost, typed(503, 'provider_unavailable', { 'Retry-After': '2' }), good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(seen).toHaveLength(4); // the next pause is 8 s
+    online();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(seen).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen).toHaveLength(5);
+  });
+
+  it('an online event retries at once, also when it comes during the failing attempt', async () => {
+    const { s, seen, online } = session([lost, lost, lost, silent, good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(seen).toHaveLength(3); // the next pause is 4 s
+    online();
+    expect(seen).toHaveLength(4);
+    online(); // this attempt hangs on the old connection
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(seen).toHaveLength(5);
+    expect(await s.accessToken()).toBe('at-2');
+  });
+
+  it('sign-out during the pause stops the retries and the listener', async () => {
+    const { s, seen, hints } = session([lost]);
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    s.signOut();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(seen).toHaveLength(1);
+    expect(hints.size).toBe(0);
+    expect(s.credentials).toBeUndefined();
+  });
+
+  it('renew() replaces a refused access token once; a token already replaced is not refreshed again', async () => {
+    const { s, seen } = session([good(2)]);
+    expect(await Promise.all([s.renew('at-1'), s.renew('at-1')])).toEqual(['at-2', 'at-2']);
+    expect(await s.renew('at-1')).toBe('at-2');
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a refused access token is not served again while its refresh fails', async () => {
+    const { s } = session([lost, good(2)]);
+    expect(await s.renew('at-1')).toBeUndefined();
+    expect(await s.accessToken()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await s.accessToken()).toBe('at-2');
   });
 });
 

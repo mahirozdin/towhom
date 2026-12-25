@@ -97,7 +97,7 @@ function Harness() {
     <main id="app-root" data-seeded={ready} data-opened={opened ?? 'none'}>
       <I18nProvider locale={locale}>
         {ready ? (
-          <MailWorkspace store={store} bodySource={unavailableBodySource} width={1280} refreshKey={refresh}
+          <MailWorkspace classification store={store} bodySource={unavailableBodySource} width={1280} refreshKey={refresh}
             actionViews={{ correct: () => Promise.reject(new Error('not in this harness')) }}
             library={{ entries: ['boxes'], open: (e) => setOpened(e) }} />
         ) : null}

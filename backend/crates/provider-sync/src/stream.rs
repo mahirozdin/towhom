@@ -36,6 +36,8 @@ pub const MAC_CONTEXT: &[u8] = b"towhom.stream-grant.v1";
 pub const DEFAULT_GRANT_TTL_MS: i64 = 60_000;
 /// Longest grant lifetime the keyring issues or accepts.
 pub const MAX_GRANT_TTL_MS: i64 = 300_000;
+/// Longest header block handed on with a body.
+pub const MAX_HEADER_BLOCK_BYTES: usize = 256 * 1024;
 /// Longest attachment part id accepted (IMAP section numbers such as `2.1.3`).
 pub const MAX_PART_ID_CHARS: usize = 64;
 
@@ -53,6 +55,8 @@ pub enum StreamTarget {
     Body,
     /// One attachment part, by IMAP section number.
     Attachment(String),
+    /// The raw message (its source).
+    Raw,
 }
 
 impl StreamTarget {
@@ -237,6 +241,7 @@ impl StreamKeyring {
                 bytes.push(part.len() as u8);
                 bytes.extend_from_slice(part.as_bytes());
             }
+            StreamTarget::Raw => bytes.extend_from_slice(&[2, 0]),
         }
         let tag = self.current.mac(&bytes).finalize().into_bytes();
         bytes.extend_from_slice(&tag);
@@ -275,6 +280,7 @@ impl StreamKeyring {
         let expires = i64::from_be_bytes(body[66..74].try_into().expect("8 bytes"));
         let target = match (body[74], body[75] as usize, &body[FIXED_LEN..]) {
             (0, 0, []) => StreamTarget::Body,
+            (2, 0, []) => StreamTarget::Raw,
             (1, n, part) if n == part.len() => std::str::from_utf8(part)
                 .ok()
                 .and_then(StreamTarget::attachment)
@@ -417,6 +423,20 @@ pub struct BodyStream {
     pub remote_images: usize,
     /// Inline parts (`cid:` targets), descriptors only; each streams through its own attachment grant.
     pub inline: Vec<AttachmentDescriptor>,
+    /// The top-level header block as the provider holds it, at most [`MAX_HEADER_BLOCK_BYTES`] (P21.12).
+    pub header_block: Vec<u8>,
+}
+
+/// The bytes up to the first empty line, cut at [`MAX_HEADER_BLOCK_BYTES`].
+fn header_block(raw: &[u8]) -> Vec<u8> {
+    let mut end = 0;
+    for line in raw.split_inclusive(|&b| b == b'\n') {
+        if line == b"\r\n" || line == b"\n" || end >= MAX_HEADER_BLOCK_BYTES {
+            break;
+        }
+        end += line.len();
+    }
+    raw[..end.min(MAX_HEADER_BLOCK_BYTES)].to_vec()
 }
 
 impl fmt::Debug for BodyStream {
@@ -446,6 +466,7 @@ pub async fn open_body<A: ProviderAdapter>(
         },
         mime::MimeError::NotAMessage => StreamError::NotFound,
     })?;
+    let header_block = header_block(&raw);
     drop(raw);
     let inline = canonical
         .attachments
@@ -469,6 +490,7 @@ pub async fn open_body<A: ProviderAdapter>(
                     simplified: false,
                     remote_images: pass.remote_images.len(),
                     inline,
+                    header_block,
                 },
                 None => BodyStream {
                     kind: BodyKind::Text,
@@ -476,6 +498,7 @@ pub async fn open_body<A: ProviderAdapter>(
                     simplified: true,
                     remote_images: 0,
                     inline,
+                    header_block,
                 },
             });
         }
@@ -489,6 +512,7 @@ pub async fn open_body<A: ProviderAdapter>(
         simplified: false,
         remote_images: 0,
         inline,
+        header_block,
     })
 }
 
@@ -788,23 +812,33 @@ impl AttachmentStream {
     /// Response headers: download disposition with the sanitized name (RFC 6266 / 5987), no sniffing, no
     /// caching, no script, no referrer.
     pub fn response_headers(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("Content-Type", self.content_type.clone()),
-            ("Content-Length", self.bytes.len().to_string()),
-            (
-                "Content-Disposition",
-                content_disposition(self.filename.as_deref()),
-            ),
-            ("X-Content-Type-Options", "nosniff".to_owned()),
-            ("Cache-Control", "no-store".to_owned()),
-            (
-                "Content-Security-Policy",
-                "default-src 'none'; sandbox".to_owned(),
-            ),
-            ("Referrer-Policy", "no-referrer".to_owned()),
-            ("Cross-Origin-Resource-Policy", "same-origin".to_owned()),
-        ]
+        download_headers(
+            &self.content_type,
+            self.bytes.len(),
+            self.filename.as_deref(),
+        )
     }
+}
+
+/// The headers of every byte stream of a message: a download that is never sniffed, cached, framed or run.
+pub fn download_headers(
+    content_type: &str,
+    len: usize,
+    filename: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("Content-Type", content_type.to_owned()),
+        ("Content-Length", len.to_string()),
+        ("Content-Disposition", content_disposition(filename)),
+        ("X-Content-Type-Options", "nosniff".to_owned()),
+        ("Cache-Control", "no-store".to_owned()),
+        (
+            "Content-Security-Policy",
+            "default-src 'none'; sandbox".to_owned(),
+        ),
+        ("Referrer-Policy", "no-referrer".to_owned()),
+        ("Cross-Origin-Resource-Policy", "same-origin".to_owned()),
+    ]
 }
 
 /// `attachment; filename="<ASCII fallback>"; filename*=UTF-8''<percent-encoded>` (always `attachment`:

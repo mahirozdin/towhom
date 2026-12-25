@@ -67,6 +67,23 @@ test('create → load returns the same 64 bytes; the file holds them only wrappe
   }
 });
 
+test('the session key name (P20.03: p- + 32 hex of SHA-256 over session|<length>:<instanceId>) is accepted beside a profile', async () => {
+  const dir = tmp();
+  try {
+    const v = vaultIn(dir);
+    const instance = 'https://mail.example.org';
+    const name = `p-${crypto.createHash('sha256').update(`session|${instance.length}:${instance}`).digest('hex').slice(0, 32)}`;
+    const session = await v.create(name);
+    const profile = await v.create(PROFILE);
+    assert.deepEqual(await v.load(name), session);
+    await v.drop(name);
+    assert.equal(await v.load(name), null);
+    assert.deepEqual(await v.load(PROFILE), profile, 'the mail profile keeps its key');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('drop is a crypto-erase: the material is gone; dropping twice is fine', async () => {
   const dir = tmp();
   try {

@@ -52,6 +52,7 @@ fn every_p5_13_operation_needs_a_member() {
         "getOperation",
         "connectAccount",
         "disconnectAccount",
+        "renewAccountCredential",
         "authorizeAccountOAuth",
     ] {
         let op = OPERATIONS.iter().find(|o| o.id == id).expect(id);

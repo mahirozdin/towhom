@@ -70,10 +70,12 @@ impl ImapCapabilities {
     /// Presets (P8.02) may refine what a server cannot advertise (who saves sent mail, send-as).
     pub fn to_domain(&self, mailboxes: Option<&[Mailbox]>) -> Capabilities {
         let gmail = self.gmail();
-        let archive_folder = mailboxes.is_some_and(|m| {
-            m.iter()
-                .any(|b| b.selectable() && b.special_use() == Some(SpecialUse::Archive))
-        });
+        let visible = |wanted: SpecialUse| {
+            mailboxes.is_some_and(|m| {
+                m.iter()
+                    .any(|b| b.selectable() && b.special_use() == Some(wanted))
+            })
+        };
         Capabilities {
             mailbox_model: if gmail {
                 MailboxModel::Labels
@@ -103,9 +105,10 @@ impl ImapCapabilities {
             atomic_move: self.has("MOVE"),
             uidplus: self.has("UIDPLUS"),
             attachment_size_limit: self.append_limit(),
-            archive: if gmail {
+            // Gmail: a `UID MOVE` out of INBOX to a visible `\All` folder, nothing else (ADR-0031).
+            archive: if gmail && self.has("MOVE") && visible(SpecialUse::All) {
                 ArchiveSemantics::RemoveInboxLabel
-            } else if archive_folder {
+            } else if !gmail && visible(SpecialUse::Archive) {
                 ArchiveSemantics::ArchiveFolder
             } else {
                 ArchiveSemantics::None

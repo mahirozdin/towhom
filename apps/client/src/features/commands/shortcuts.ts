@@ -7,6 +7,9 @@
 //   - A chord is a canonical string: modifiers in the order Mod, Alt, Shift, then the key ("Mod+K", "Shift+I", "E").
 //   - Letters and digits come from the physical key (`code`), so a Turkish layout (ı/İ), Alt on macOS (which changes
 //     `key`) and Caps Lock give the same chord; other keys use `key`.
+//   - A symbol (P21.10) is the character typed, without the Shift, AltGr (Ctrl+Alt on Windows) or Option that typed it:
+//     "/" is Shift+7 and "#" AltGr+3 on Turkish Q. With Mod held nothing changes, so the reserved chords still match.
+//   - The defaults are Gmail's keys (P21.10). `ALIASES` holds the one second key: Delete beside "#".
 //   - A key event with the platform's other modifier (Ctrl on macOS, the Windows/Super key elsewhere), a repeat, an IME
 //     composition or a bare modifier is no chord.
 //   - A chord without Mod/Alt ("single key") never fires while the focus is in a text field, so typing is never eaten.
@@ -26,26 +29,43 @@ export function shortcutEnv(device: DevicePlatform, web: boolean = device === 'w
 
 /** Every command of the palette that can carry a shortcut (UX-06: switch account, search, compose, archive, snooze, filter, navigate). */
 export const COMMAND_IDS = [
-  'palette.open', 'compose.new', 'search.focus', 'mail.archive', 'mail.toggleRead', 'mail.snooze',
-  'nav.next', 'nav.previous', 'nav.important', 'nav.review', 'nav.all', 'filter.allAccounts', 'shortcuts.open',
+  'palette.open', 'compose.new', 'compose.send', 'search.focus',
+  'mail.archive', 'mail.trash', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
+  'mail.markRead', 'mail.markUnread', 'mail.toggleRead', 'mail.snooze', 'mail.undo',
+  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.important', 'nav.review', 'nav.all', 'filter.allAccounts', 'shortcuts.open',
 ] as const;
 export type CommandId = (typeof COMMAND_IDS)[number];
 
 export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'palette.open': 'Mod+K',
   'compose.new': 'C',
+  'compose.send': 'Mod+Enter',
   'search.focus': '/',
   'mail.archive': 'E',
-  'mail.toggleRead': 'U',
-  'mail.snooze': 'H',
+  'mail.trash': '#',
+  'mail.reply': 'R',
+  'mail.replyAll': 'A',
+  'mail.forward': 'F',
+  'mail.star': 'S',
+  'mail.select': 'X',
+  'mail.markRead': 'Shift+I',
+  'mail.markUnread': 'Shift+U',
+  'mail.toggleRead': null,
+  'mail.snooze': 'B',
+  'mail.undo': 'Z',
   'nav.next': 'J',
   'nav.previous': 'K',
-  'nav.important': 'Shift+I',
+  'nav.open': 'O',
+  'nav.back': 'U',
+  'nav.important': null,
   'nav.review': 'Shift+R',
-  'nav.all': 'Shift+A',
+  'nav.all': null,
   'filter.allAccounts': null,
-  'shortcuts.open': null,
+  'shortcuts.open': '?',
 };
+
+/** A fixed second key of a command. It counts while the command has a shortcut and no other command holds the key. */
+const ALIASES: Readonly<Record<string, CommandId>> = { Delete: 'mail.trash' };
 
 /** The device setting holding the user's remaps: `{ [CommandId]: chord | null }` (null = no shortcut). */
 export const SHORTCUTS_SETTING = 'commands.shortcuts';
@@ -81,12 +101,19 @@ function keyName(e: KeyLike): string | null {
   return named;
 }
 
+/** One character that is no letter, digit or space: what the user means is the character, not the key it is on. */
+const SYMBOL = /^[^\p{L}\p{M}\p{N}\p{Z}\p{C}]$/u;
+
 /** The chord of a key event, or null when it is none (see the module comment). */
 export function chordFromEvent(e: KeyLike, keys: KeyPlatform): string | null {
   if (e.repeat || e.isComposing) return null;
   const mod = keys === 'mac' ? e.metaKey : e.ctrlKey;
   const foreign = keys === 'mac' ? e.ctrlKey : e.metaKey;
   if (foreign) return null;
+  const altGr = e.altKey && (keys === 'mac' || e.ctrlKey);
+  if (SYMBOL.test(e.key) && !/^Key[A-Z]$/.test(e.code ?? '') && (!mod || (keys === 'other' && altGr))) {
+    return e.altKey && !altGr ? `Alt+${e.key}` : e.key;
+  }
   const name = keyName(e);
   if (name === null) return null;
   return [mod ? 'Mod' : null, e.altKey ? 'Alt' : null, e.shiftKey ? 'Shift' : null, name].filter(Boolean).join('+');
@@ -163,7 +190,8 @@ export function checkBinding(bindings: Bindings, command: CommandId, chord: stri
   const c = normalizeChord(chord);
   if (c === null) return { ok: false, reason: 'invalid' };
   if (reservedChords(env).has(c)) return { ok: false, reason: 'reserved' };
-  const other = COMMAND_IDS.find((id) => id !== command && bindings[id] === c);
+  const holder = commandFor(bindings, c);
+  const other = holder === command ? COMMAND_IDS.find((id) => id !== command && bindings[id] === c) : holder;
   return other === undefined ? { ok: true } : { ok: false, reason: 'conflict', with: other };
 }
 
@@ -222,9 +250,15 @@ export function remapsToStore(bindings: Bindings): Partial<Record<CommandId, str
   return out;
 }
 
-/** The command bound to `chord`, if any. */
+/** The command `chord` runs, if any: the one bound to it, else the one it is a second key of. */
 export function commandFor(bindings: Bindings, chord: string): CommandId | undefined {
-  return COMMAND_IDS.find((id) => bindings[id] === chord);
+  const alias = ALIASES[chord];
+  return COMMAND_IDS.find((id) => bindings[id] === chord) ?? (alias !== undefined && bindings[alias] !== null ? alias : undefined);
+}
+
+/** The fixed second key of `command`, when it works now and is not its shortcut already. */
+export function aliasOf(bindings: Bindings, command: CommandId): string | null {
+  return Object.keys(ALIASES).find((k) => ALIASES[k] === command && bindings[command] !== k && commandFor(bindings, k) === command) ?? null;
 }
 
 export interface TargetLike {

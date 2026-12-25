@@ -48,6 +48,8 @@ export interface ChangePageResult {
   skipped: number;
   /** The account needs a snapshot before it is current again. */
   resync: boolean;
+  /** New mail (P21.09): inserted by this page, received since the mailbox was first complete here, unread, in an inbox. */
+  arrived?: string[];
 }
 
 export interface SnapshotPageResult {
@@ -89,12 +91,13 @@ export function markResync(db: SqlDb, accountId: string, updatedAt: string): voi
 }
 
 export function writeAccount(db: SqlDb, a: AccountSummary): void {
-  run(db, `INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision)
-    VALUES (?, ?, ?, ?, ?, ?)
+  run(db, `INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision, message_limit)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (account_id) DO UPDATE SET kind = excluded.kind, protocol = excluded.protocol,
-      provider_preset = excluded.provider_preset, connection_state = excluded.connection_state, revision = excluded.revision
+      provider_preset = excluded.provider_preset, connection_state = excluded.connection_state, revision = excluded.revision,
+      message_limit = excluded.message_limit
     WHERE excluded.revision >= accounts.revision`,
-  [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision]);
+  [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision, a.message_limit_bytes ?? null]);
 }
 
 /** One folder with its already sealed name. `gen` (a snapshot generation) marks it as seen by that snapshot. */
@@ -334,7 +337,9 @@ export function applySnapshotPageTx(
   run(db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ? AND snapshot_gen < ?)', [accountId, gen]);
   run(db, 'DELETE FROM messages WHERE account_id = ? AND snapshot_gen < ?', [accountId, gen]);
   run(db, `DELETE FROM threads WHERE account_id = ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.thread_id)`, [accountId]);
-  run(db, `UPDATE sync_cursors SET phase = 'live', snapshot_token = NULL, updated_at = ? WHERE account_id = ?`, [updatedAt, accountId]);
+  // The first complete snapshot sets the point new mail is announced from; a later one keeps it (P21.09).
+  run(db, `UPDATE sync_cursors SET phase = 'live', snapshot_token = NULL, updated_at = ?, notify_since = coalesce(notify_since, ?)
+    WHERE account_id = ?`, [updatedAt, updatedAt, accountId]);
   return { done: true };
 }
 
@@ -376,7 +381,8 @@ export function receivedAtFromMs(ms: number): string {
   return new Date(ms).toISOString().replace('.000Z', 'Z');
 }
 
-type Outcome = 'applied' | 'ignored' | 'resync';
+/** `inserted`: applied, and the message was not here before. */
+type Outcome = 'applied' | 'inserted' | 'ignored' | 'resync';
 
 function folderSetOf(db: SqlDb, accountId: string, f: Fields): string[] | null | 'invalid' {
   const count = f.counts.get('folder_count');
@@ -408,7 +414,7 @@ function applyMessageChange(db: SqlDb, accountId: string, c: Change, f: Fields, 
       message_id: c.entity_id, thread_id: thread, received_at: receivedAt, size, revision: c.entity_revision, folder_ids: folders,
       flags: { seen: flagOf('seen') ?? false, flagged: flagOf('flagged') ?? false, answered: flagOf('answered') ?? false, draft: flagOf('draft') ?? false },
     }, null);
-    return 'applied';
+    return 'inserted';
   }
   const id = Number(cur[0]);
   const sets: string[] = ['revision = ?'];
@@ -462,6 +468,23 @@ function applyChange(db: SqlDb, accountId: string, c: Change, deletedLater: Read
 }
 
 /**
+ * The messages of `inserted` that are new mail (P21.09, ADR-0030) as the page left them. A history backfill inserts old
+ * messages the same way, so one received before the mailbox was first complete here is not new. `received_at` counts
+ * whole seconds: the second of that moment belongs to the new mail.
+ */
+function newMail(db: SqlDb, accountId: string, inserted: readonly string[]): string[] {
+  if (inserted.length === 0) return [];
+  const since = Date.parse(String(db.selectValue('SELECT notify_since FROM sync_cursors WHERE account_id = ?', [accountId]) ?? ''));
+  if (Number.isNaN(since)) return [];
+  const from = Math.floor(since / 1000) * 1000;
+  return inserted.filter((id) => {
+    const at = db.selectValue(`SELECT received_at FROM messages m WHERE m.message_id = ? AND m.seen = 0 AND m.draft = 0 AND EXISTS (
+      SELECT 1 FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'inbox')`, [id]);
+    return typeof at === 'string' && Date.parse(at) >= from;
+  });
+}
+
+/**
  * Applies one change page in order of `seq` and moves the account to `next_cursor`. Gaps in seq are normal; a change
  * at or below the applied position, or whose event ID was already applied, is skipped (duplicate delivery).
  */
@@ -473,6 +496,7 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
   let resync = st.phase === 'resync';
   let applied = 0;
   let skipped = 0;
+  const inserted: string[] = [];
   const sorted = [...page.changes].sort((a, b) => a.seq - b.seq);
   const deletedLater = new Set(sorted.filter((c) => c.kind === 'message.deleted').map((c) => c.entity_id));
   for (const c of sorted) {
@@ -481,7 +505,8 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
       || db.selectValue('SELECT 1 FROM sync_events WHERE account_id = ? AND event_id = ?', [accountId, c.event_id]) !== undefined;
     if (dup) { skipped++; continue; }
     const outcome = applyChange(db, accountId, c, deletedLater, updatedAt);
-    if (outcome === 'applied') applied++;
+    if (outcome === 'inserted') inserted.push(c.entity_id);
+    if (outcome === 'applied' || outcome === 'inserted') applied++;
     else skipped++;
     if (outcome === 'resync') resync = true;
     run(db, 'INSERT OR IGNORE INTO sync_events (account_id, event_id, seq) VALUES (?, ?, ?)', [accountId, c.event_id, c.seq]);
@@ -491,5 +516,6 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
     [page.next_cursor, lastSeq, resync ? 'resync' : 'live', updatedAt, accountId]);
   run(db, `DELETE FROM sync_events WHERE account_id = ? AND seq <= (
     SELECT seq FROM sync_events WHERE account_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)`, [accountId, accountId, EVENT_MEMORY]);
-  return { applied, skipped, resync };
+  const arrived = newMail(db, accountId, inserted);
+  return { applied, skipped, resync, ...(arrived.length > 0 ? { arrived } : {}) };
 }

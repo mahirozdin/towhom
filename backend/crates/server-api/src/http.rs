@@ -30,7 +30,7 @@
 //!   attachment part; `GET …/body?grant=` answers the sanitized body as JSON and `GET …/attachments/{part}?grant=` the
 //!   decoded bytes with the download-only headers of `provider_sync::stream::AttachmentStream`. Both still need the
 //!   bearer token: the grant is checked against the authenticated caller. Bytes pass through memory only (I-06).
-//! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH /v1/drafts/{id}` (draft content up to
+//! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH`/`DELETE /v1/drafts/{id}` (draft content up to
 //!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/attachments` (P12.19: the
 //!   file as an `application/octet-stream` body, read into memory up to [`MAX_UPLOAD_BODY`] and never written
 //!   anywhere; name and type from `X-Attachment-Name` / `X-Attachment-Type`), `POST /v1/drafts/{id}/send` (optional RFC 3339
@@ -105,6 +105,7 @@ use service::context::{ContextRequest, Representation};
 use service::discovery::{Discovered, DiscoverySource};
 use service::draft_parts::{AttachmentRef, AttachmentSource, NewAttachment};
 use service::drafts::{DraftContent, DraftView, InlinePart, RichBody, parse_rfc3339_ms};
+use service::envelopes::EnvelopeStep;
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
@@ -311,6 +312,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::Internal => wire::ErrorCode::Internal,
         ApiErrorCode::ProviderUnavailable => wire::ErrorCode::ProviderUnavailable,
         ApiErrorCode::StepUpRequired => wire::ErrorCode::StepUpRequired,
+        ApiErrorCode::SessionRevoked => wire::ErrorCode::SessionRevoked,
         ApiErrorCode::TooLarge => wire::ErrorCode::TooLarge,
         ApiErrorCode::WaitingForSync => wire::ErrorCode::WaitingForSync,
         ApiErrorCode::AiUnavailable => wire::ErrorCode::AiUnavailable,
@@ -2208,16 +2210,23 @@ async fn create_draft(
         .map_err(|e| fail(&rid, e))
 }
 
+#[derive(Deserialize)]
+struct DraftQuery {
+    save_key: Option<String>,
+}
+
 async fn get_draft(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    query: Result<Query<DraftQuery>, QueryRejection>,
 ) -> Reply<Json<wire::Draft>> {
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
         let id: DraftId = path_id(&id)?;
-        state.service.get_draft(&c, id).await
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        state.service.get_draft(&c, id, q.save_key.as_deref()).await
     };
     run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
 }
@@ -2249,6 +2258,25 @@ async fn update_draft(
             .await
     };
     run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/drafts/{draft_id}` (P21.05).
+async fn delete_draft(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::DraftDeleted>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: DraftId = path_id(&id)?;
+        state.service.delete_draft(&c, &key, id).await?;
+        Ok::<_, ServiceError>(wire::DraftDeleted {
+            draft_id: id.to_string(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 #[derive(Deserialize)]
@@ -2335,7 +2363,15 @@ async fn send_draft(
             .transpose()?;
         state
             .service
-            .send_draft(&c, &key, id, body.draft_revision, send_at, approval)
+            .send_draft(
+                &c,
+                &key,
+                id,
+                body.draft_revision,
+                send_at,
+                body.undo_window_seconds,
+                approval,
+            )
             .await
     };
     run.await
@@ -2429,6 +2465,7 @@ fn search_request(body: wire::SearchRequest) -> Result<SearchRequest, ServiceErr
         before: body.before,
         has_attachment: body.has_attachment == Some(true),
         unread: body.unread == Some(true),
+        exclude_junk_trash: body.exclude_junk_trash == Some(true),
         limit: body
             .limit
             .map(|l| u32::try_from(l).map_err(|_| bad("limit must be 1 to 500")))
@@ -2698,6 +2735,7 @@ fn account_summary(a: service::sync::AccountSummary) -> Result<wire::AccountSumm
         provider_preset: a.provider_preset,
         connection_state: wire_enum(&a.connection_state)?,
         revision: a.revision,
+        message_limit_bytes: a.message_limit_bytes,
     })
 }
 
@@ -2771,6 +2809,14 @@ async fn list_accounts(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn credential_method(m: wire::CredentialMethod) -> CredentialMethod {
+    match m {
+        wire::CredentialMethod::Password => CredentialMethod::Password,
+        wire::CredentialMethod::AppPassword => CredentialMethod::AppPassword,
+        wire::CredentialMethod::Oauth2 => CredentialMethod::OAuth2,
+    }
+}
+
 async fn connect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -2786,11 +2832,7 @@ async fn connect_account(
             protocol: body.protocol.as_str().to_owned(),
             kind: body.kind.map(|k| k.as_str().to_owned()),
             email: body.email,
-            method: match body.auth_method {
-                wire::CredentialMethod::Password => CredentialMethod::Password,
-                wire::CredentialMethod::AppPassword => CredentialMethod::AppPassword,
-                wire::CredentialMethod::Oauth2 => CredentialMethod::OAuth2,
-            },
+            method: credential_method(body.auth_method),
             // Moved, not copied: the only copy of the credential is the zeroizing buffer.
             secret: body.secret.map(|s| SecretBytes::new(s.into_bytes())),
             servers: body.servers.map(account_servers).transpose()?,
@@ -2910,6 +2952,40 @@ async fn discover_account_settings(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `PUT /v1/accounts/{account_id}/credential` (P20.13).
+async fn renew_account_credential(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::RenewAccountCredentialRequest>, JsonRejection>,
+) -> Reply<Json<wire::AccountCredentialStored>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        // Moved, not copied: the only copy of the credential is the zeroizing buffer.
+        let secret = SecretBytes::new(body.secret.into_bytes());
+        state
+            .service
+            .renew_credential(
+                &c,
+                &key,
+                account,
+                credential_method(body.auth_method),
+                &secret,
+                Some(&rid.0),
+            )
+            .await?;
+        Ok::<_, ServiceError>(wire::AccountCredentialStored {
+            account_id: account.to_string(),
+            connection_state: wire::ConnectionState::Pending,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn disconnect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -2971,6 +3047,28 @@ async fn list_sender_addresses(
             declarable,
             addresses: list.into_iter().map(sender_address_wire).collect(),
         })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/accounts/{account_id}/sender-name` (P21.07).
+async fn set_sender_name(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::SetSenderNameRequest>, JsonRejection>,
+) -> Reply<Json<wire::SenderAddress>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let v = state
+            .service
+            .set_sender_name(&c, &key, account, &body.name, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(sender_address_wire(v))
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -3068,6 +3166,7 @@ struct AuthorizeQuery {
     device_id: Option<String>,
     platform: Option<String>,
     bootstrap_code: Option<String>,
+    prompt: Option<String>,
 }
 
 /// A `302 Found` to `location`.
@@ -3094,6 +3193,7 @@ async fn authorize(
             device_id: q.device_id.unwrap_or_default(),
             platform: q.platform.unwrap_or_default(),
             bootstrap_code: q.bootstrap_code.map(service::signin::BootstrapCode::new),
+            prompt: q.prompt,
         })?;
         redirect(&url)
     };
@@ -3255,8 +3355,9 @@ async fn get_stream_grant(
         let message: MessageId = path_id(&message)?;
         let target = match (q.target.as_deref(), q.part_id) {
             (Some("body"), None) => GrantTarget::Body,
+            (Some("raw"), None) => GrantTarget::Raw,
             (Some("attachment"), Some(part)) => GrantTarget::Attachment(part),
-            (Some("body"), Some(_)) => {
+            (Some("body" | "raw"), Some(_)) => {
                 return Err(ServiceError::BadRequest(
                     "part_id is only for target=attachment",
                 ));
@@ -3266,7 +3367,7 @@ async fn get_stream_grant(
             }
             _ => {
                 return Err(ServiceError::BadRequest(
-                    "target must be body or attachment",
+                    "target must be body, attachment or raw",
                 ));
             }
         };
@@ -3334,9 +3435,57 @@ async fn message_body(
                     filename: p.filename,
                 })
                 .collect(),
+            headers: Some(
+                b.headers
+                    .into_iter()
+                    .map(|h| wire::MessageHeaderField {
+                        name: h.name,
+                        value: h.value,
+                    })
+                    .collect(),
+            ),
+            headers_truncated: Some(b.headers_truncated),
+            authentication_results: b.authentication_results,
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// The answer of a byte stream: the bytes under exactly the headers the service named.
+fn download_response(
+    download: service::streams::AttachmentDownload,
+) -> Result<Response, ServiceError> {
+    let mut res = download.bytes.into_response();
+    for (name, value) in download.headers {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| ServiceError::Internal("response_header"))?;
+        let value =
+            HeaderValue::from_str(&value).map_err(|_| ServiceError::Internal("response_header"))?;
+        res.headers_mut().insert(name, value);
+    }
+    Ok(res)
+}
+
+/// `GET …/source?grant=` (`getMessageSource`, P21.12).
+async fn message_source(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+    query: Result<Query<StreamQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let grant = stream_grant_param(query)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let source = state
+            .service
+            .stream_source(&c, account, message, &grant)
+            .await?;
+        download_response(source)
+    };
+    run.await.map_err(|e| fail(&rid, e))
 }
 
 /// `GET …/attachments/{part_id}?grant=` (`getAttachment`).
@@ -3356,15 +3505,7 @@ async fn get_attachment(
             .service
             .stream_attachment(&c, account, message, &part, &grant)
             .await?;
-        let mut res = download.bytes.into_response();
-        for (name, value) in download.headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| ServiceError::Internal("response_header"))?;
-            let value = HeaderValue::from_str(&value)
-                .map_err(|_| ServiceError::Internal("response_header"))?;
-            res.headers_mut().insert(name, value);
-        }
-        Ok::<_, ServiceError>(res)
+        download_response(download)
     };
     run.await.map_err(|e| fail(&rid, e))
 }
@@ -3418,9 +3559,13 @@ async fn message_envelopes(
                     .map_err(|_| ServiceError::BadRequest("message_ids must hold IDs"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let step = match body.parts {
+            Some(wire::EnvelopeParts::Headers) => EnvelopeStep::Headers,
+            Some(wire::EnvelopeParts::Preview) | None => EnvelopeStep::Full,
+        };
         let found = state
             .service
-            .message_envelopes(&c, account, &messages)
+            .message_envelopes(&c, account, &messages, step)
             .await?;
         let people = |list: Vec<service::envelopes::EnvelopeAddress>| {
             list.into_iter()
@@ -4830,6 +4975,14 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts/discovery", post(discover_account_settings))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route(
+            "/v1/accounts/{account_id}/credential",
+            put(renew_account_credential),
+        )
+        .route(
+            "/v1/accounts/{account_id}/sender-name",
+            put(set_sender_name),
+        )
+        .route(
             "/v1/accounts/{account_id}/sender-addresses",
             get(list_sender_addresses).post(add_sender_alias),
         )
@@ -4865,6 +5018,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/body",
             get(message_body),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/source",
+            get(message_source),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
@@ -5026,7 +5183,9 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route(
             "/v1/drafts/{draft_id}",
-            get(get_draft).merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
+            get(get_draft)
+                .delete(delete_draft)
+                .merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
         )
         .route(
             "/v1/drafts/{draft_id}/attachments",

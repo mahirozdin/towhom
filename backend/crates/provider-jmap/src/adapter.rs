@@ -69,6 +69,8 @@ struct State {
     /// `Mailbox` id → (ToWhom folder, role).
     folders: BTreeMap<String, (FolderId, Option<String>)>,
     roles: BTreeMap<String, String>,
+    /// The mailboxes of the last list, with their roles.
+    listed: BTreeMap<String, Option<String>>,
 }
 
 /// One JMAP account.
@@ -268,6 +270,7 @@ impl<R: Resolve> JmapAdapter<R> {
         self.check(account)?;
         let (_, boxes) = self.client.mailboxes().await?;
         let mut roles = BTreeMap::new();
+        let mut listed = BTreeMap::new();
         let mut out = Vec::new();
         for m in boxes {
             let Ok(id) = OpaqueId::new(m.id.clone()) else {
@@ -277,13 +280,23 @@ impl<R: Resolve> JmapAdapter<R> {
             if let Some(r) = &role {
                 roles.entry(r.clone()).or_insert_with(|| m.id.clone());
             }
+            listed.insert(m.id.clone(), role.clone());
             out.push(ListedMailbox {
                 id,
                 name: m.name,
                 role,
             });
         }
-        self.state().roles = roles;
+        // A mailbox missing from one of two lists in a row keeps its role (P20.12).
+        let mut st = self.state();
+        for (id, role) in std::mem::take(&mut st.listed) {
+            if let Some(role) = role.filter(|_| !listed.contains_key(&id)) {
+                roles.entry(role).or_insert(id);
+            }
+        }
+        st.listed = listed;
+        st.roles = roles;
+        drop(st);
         Ok(out)
     }
 
@@ -301,9 +314,25 @@ impl<R: Resolve> JmapAdapter<R> {
             .collect();
     }
 
-    /// Waits at most `max` for an EventSource `StateChange`. `false` on timeout, without EventSource (after
-    /// waiting `max`) and on a failure (the stream is dropped and opened again next time).
-    pub async fn wait_for_change(&self, max: Duration) -> bool {
+    /// The folder map while the enumeration fails (P20.06): `roles` (role → `Mailbox` id, as last stored) stand in for
+    /// the ones [`Self::list_folders`] would have read.
+    pub fn use_stored_folders<'a>(
+        &self,
+        map: impl IntoIterator<Item = (&'a str, FolderId)>,
+        roles: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        self.state().roles = roles
+            .into_iter()
+            .map(|(role, id)| (role.to_owned(), id.to_owned()))
+            .collect();
+        self.use_folder_map(map);
+    }
+
+    /// Waits at most `max` for an EventSource `StateChange`. Opening the stream is a notice itself: the server does not
+    /// repeat what changed between the last delta and the open. `false` on timeout, without EventSource (after
+    /// waiting `max`) and on a failure (the stream is dropped and opened again next time). `Err` only for a refused
+    /// sign-in, at once: waiting does not heal it.
+    pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         let deadline = tokio::time::Instant::now() + max;
         let mut guard = self.events.lock().await;
         if guard.is_none() {
@@ -312,32 +341,37 @@ impl<R: Resolve> JmapAdapter<R> {
                 .event_source(&[DataType::Email, DataType::Mailbox], 30)
                 .await
             {
-                Ok(es) => *guard = Some(es),
+                Ok(es) => {
+                    *guard = Some(es);
+                    return Ok(true);
+                }
+                Err(JmapError::Unauthorized) => return Err(JmapError::Unauthorized.into()),
                 Err(_) => {
                     drop(guard);
                     tokio::time::sleep_until(deadline).await;
-                    return false;
+                    return Ok(false);
                 }
             }
         }
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
-                return false;
+                return Ok(false);
             }
             let Some(es) = guard.as_mut() else {
-                return false;
+                return Ok(false);
             };
             match tokio::time::timeout(left, es.next(left)).await {
-                Ok(Ok(PushEvent::StateChange(_))) => return true,
+                Ok(Ok(PushEvent::StateChange(_))) => return Ok(true),
                 Ok(Ok(PushEvent::Ping)) => continue,
                 // The wait ran out with the stream still open.
-                Err(_) | Ok(Err(JmapError::Timeout)) => return false,
+                Err(_) | Ok(Err(JmapError::Timeout)) => return Ok(false),
+                Ok(Err(JmapError::Unauthorized)) => return Err(JmapError::Unauthorized.into()),
                 Ok(Err(_)) => {
                     *guard = None;
                     drop(guard);
                     tokio::time::sleep_until(deadline).await;
-                    return false;
+                    return Ok(false);
                 }
             }
         }
@@ -457,11 +491,13 @@ impl<R: Resolve> JmapAdapter<R> {
                 messages,
                 next_page: Some(text_cursor("jmapsnap1", &[&hex(&state), &hex(last)])?),
                 delta_cursor: None,
+                unreadable: Vec::new(),
             }),
             _ => Ok(SnapshotPage {
                 messages,
                 next_page: None,
                 delta_cursor: Some(text_cursor("jmap1", &[&hex(&state)])?),
+                unreadable: Vec::new(),
             }),
         }
     }
@@ -499,6 +535,7 @@ impl<R: Resolve> JmapAdapter<R> {
             changes: out,
             cursor: text_cursor("jmap1", &[&hex(&changes.new_state)])?,
             more: changes.has_more,
+            unreadable: Vec::new(),
         })
     }
 
@@ -652,7 +689,11 @@ impl<R: Resolve> JmapAdapter<R> {
                 bytes::Bytes::copy_from_slice(draft.raw()),
                 replaces,
             )
-            .await?;
+            .await
+            .map_err(|e| match e {
+                JmapError::RequestTooLarge => err(ProviderErrorKind::MessageTooLarge),
+                e => e.into(),
+            })?;
         self.key(&saved.email_id)
             .ok_or(err(ProviderErrorKind::Permanent))
     }
@@ -772,8 +813,10 @@ impl<R: Resolve> JmapAdapter<R> {
             "forbiddenFrom" | "forbiddenToSend" | "forbidden" => {
                 ProviderErrorKind::PermissionDenied
             }
-            "tooManyRecipients" | "noRecipients" | "invalidRecipients" | "tooLarge"
-            | "invalidEmail" => ProviderErrorKind::Permanent,
+            "tooLarge" => ProviderErrorKind::MessageTooLarge,
+            "tooManyRecipients" | "noRecipients" | "invalidRecipients" | "invalidEmail" => {
+                ProviderErrorKind::Permanent
+            }
             // No definite answer about the submission.
             _ => ProviderErrorKind::AmbiguousSubmission,
         }))
@@ -893,6 +936,12 @@ impl<R: Resolve + 'static> ProviderAdapter for JmapAdapter<R> {
         _key: OperationId,
     ) -> provider_core::Result<SubmissionOutcome> {
         self.do_submit(draft).await
+    }
+
+    /// P21.06: a draft is uploaded as one blob, so the announced `maxSizeUpload` bounds the whole message.
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        self.check(account)?;
+        Ok(self.client.session.announced_upload)
     }
 
     async fn find_by_message_id(

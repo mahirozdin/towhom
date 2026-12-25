@@ -131,6 +131,7 @@ fn send_now() -> wire::SendDraftRequest {
     wire::SendDraftRequest {
         draft_revision: 1,
         send_at: None,
+        undo_window_seconds: None,
         approval_id: None,
     }
 }

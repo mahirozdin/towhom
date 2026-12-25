@@ -38,7 +38,10 @@ use provider_core::{
     Result, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
 };
 use provider_sync::memory::{EventKind, Fault, MemoryStore};
-use provider_sync::{BodySink, InitialSync, NoBodies, Stage, StoreError, SyncConfig, SyncError};
+use provider_sync::{
+    BodySink, Checkpoint, InitialSync, NoBodies, Stage, StoreError, SyncConfig, SyncError,
+    SyncStore,
+};
 
 const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
 const ORG_B: &str = "01900000-0000-7000-8000-0000000000b0";
@@ -571,6 +574,40 @@ fn bodies_are_fetched_only_for_the_prefetch_scope_and_never_stored() {
 }
 
 #[test]
+fn a_sink_that_wants_no_bodies_costs_no_fetch() {
+    // P20.07c: the worker drops every body, so none is downloaded; a real sink still gets the newest 50.
+    let p = provider(50, 60);
+    let c = counting(&p);
+    let store = MemoryStore::new();
+    let mut e = run(InitialSync::resume(
+        &c,
+        &store,
+        &NoBodies,
+        account(),
+        SyncConfig::default(),
+    ))
+    .expect("resume");
+    to_caught_up(&mut e, 20);
+    assert_eq!(c.fetches.load(Ordering::SeqCst), 0);
+    assert_eq!(store.messages(&account()), provider_state(&p));
+
+    let c = counting(&p);
+    let sink = Sink::default();
+    let store = MemoryStore::new();
+    let mut e = run(InitialSync::resume(
+        &c,
+        &store,
+        &sink,
+        account(),
+        SyncConfig::default(),
+    ))
+    .expect("resume");
+    to_caught_up(&mut e, 20);
+    assert_eq!(c.fetches.load(Ordering::SeqCst), 50);
+    assert_eq!(sink.keys.lock().expect("lock").len(), 50);
+}
+
+#[test]
 fn a_failed_body_fetch_never_blocks_the_metadata() {
     let p = provider(50, 60);
     p.script(
@@ -767,4 +804,32 @@ fn random_histories_with_crashes_and_faults_converge() {
             }
         }
     }
+}
+
+/// P20.12: the reference store keeps what is in a folder that could not be read, as the PostgreSQL one does
+/// (`pg_store.rs`).
+#[test]
+fn an_unreadable_folder_keeps_its_rows_and_locations() {
+    let (store, at) = (MemoryStore::new(), account());
+    let (inbox, work) = (folder(INBOX), folder(TRASH));
+    let place = |n: u32, folders: &[FolderId]| RemoteMessage {
+        locations: folders.to_vec(),
+        ..msg(n)
+    };
+    let [first, second, third] = [1, 2, 3].map(Checkpoint::snapshot);
+    let all = [
+        place(1, &[work]),
+        place(2, &[work, inbox]),
+        place(3, &[inbox]),
+    ];
+    run(store.commit_snapshot_page(&at, None, &all, &[], &first, true)).expect("first");
+    let seen = [place(2, &[inbox])];
+    let done =
+        run(store.commit_snapshot_page(&at, Some(&first), &seen, &[work], &second, true)).unwrap();
+    assert_eq!((done.updated, done.unchanged, done.removed), (0, 1, 1));
+    assert_eq!(store.messages(&at), all[..2]);
+    let done =
+        run(store.commit_snapshot_page(&at, Some(&second), &seen, &[], &third, true)).unwrap();
+    assert_eq!((done.updated, done.removed), (1, 1));
+    assert_eq!(store.messages(&at), seen);
 }

@@ -21,6 +21,7 @@ import {
   OFFLINE_SCOPES, defaultOfflineScope, isNarrower, scopeCutoff, type SyncHealthRecord,
 } from '../src/store/offlineScope';
 import type { LocalAction, LocalActionState } from '../src/store/outboxApply';
+import { SessionUnavailableError } from '../src/sync/network';
 import { MailRuntime, classifySyncError, type RuntimeHealth, type RuntimeStoreCaller } from '../src/sync/runtime';
 import { account, folder, memDb, message } from './store-support';
 import { FakeBackend, rng } from './sync-support';
@@ -65,24 +66,24 @@ describe('offline cache scope (P11.09, §6.4)', () => {
     expect((await store.listOfflineScopes()).map((s) => s.scope)).toEqual(['full', 'full']);
     await store.setOfflineScopeDefault(30);
     expect((await store.listOfflineScopes()).map((s) => s.scope)).toEqual([30, 30]);
-    expect(await store.putBody('a45', 'eski', NOW)).toBe(false);
+    expect(await store.putBody('a45', { kind: 'text', text: 'eski' }, NOW)).toBe(false);
     expect(await store.getBody('a45')).toBeNull();
     await store.setOfflineScopeDefault('full');
-    for (const id of ['a2', 'a20', 'a45', 'a200', 'a400', 'b100']) expect(await store.putBody(id, `gövde ${id} kırmızı`, NOW)).toBe(true);
+    for (const id of ['a2', 'a20', 'a45', 'a200', 'a400', 'b100']) expect(await store.putBody(id, { kind: 'text', text: `gövde ${id} kırmızı` }, NOW)).toBe(true);
     expect(await store.listOfflineScopes()).toEqual([
       expect.objectContaining({ accountId: 'acc-a', scope: 'full', explicit: false, cachedBodies: 5 }),
       expect.objectContaining({ accountId: 'acc-b', scope: 'full', explicit: false, cachedBodies: 1 }),
     ]);
     await store.setOfflineScopeDefault(90);
     // the default moved to 90 days: a new body of a 200-day-old message is shown but not kept
-    expect(await store.putBody('a200', 'yeni gövde', NOW)).toBe(false);
-    expect(await store.getBody('a200')).toBe('gövde a200 kırmızı'); // the earlier copy stays until the scope is enforced
+    expect(await store.putBody('a200', { kind: 'text', text: 'yeni gövde' }, NOW)).toBe(false);
+    expect((await store.getBody('a200'))?.text).toBe('gövde a200 kırmızı'); // the earlier copy stays until the scope is enforced
   });
 
   it('narrowing purges local bodies and their search text only; metadata stays and nothing is queued', async () => {
     const store = await open();
     await store.setOfflineScopeDefault('full');
-    for (const id of ['a2', 'a20', 'a45', 'a200', 'a400', 'b100']) await store.putBody(id, `gövde ${id} kırmızı`, NOW);
+    for (const id of ['a2', 'a20', 'a45', 'a200', 'a400', 'b100']) await store.putBody(id, { kind: 'text', text: `gövde ${id} kırmızı` }, NOW);
     const preview = await store.previewOfflineScope('acc-a', 30, NOW);
     expect(preview).toMatchObject({ accountId: 'acc-a', scope: 30, purgedBodies: 3 });
     expect(await store.getBody('a45')).not.toBeNull(); // a preview changes nothing
@@ -91,9 +92,9 @@ describe('offline cache scope (P11.09, §6.4)', () => {
     expect(change).toMatchObject({ accountId: 'acc-a', scope: 30, purgedBodies: 3 });
     expect(change.purgedBytes).toBe(preview.purgedBytes);
     for (const id of ['a45', 'a200', 'a400']) expect(await store.getBody(id)).toBeNull();
-    expect(await store.getBody('a2')).toBe('gövde a2 kırmızı');
-    expect(await store.getBody('a20')).toBe('gövde a20 kırmızı');
-    expect(await store.getBody('b100')).toBe('gövde b100 kırmızı'); // another mailbox is untouched
+    expect((await store.getBody('a2'))?.text).toBe('gövde a2 kırmızı');
+    expect((await store.getBody('a20'))?.text).toBe('gövde a20 kırmızı');
+    expect((await store.getBody('b100'))?.text).toBe('gövde b100 kırmızı'); // another mailbox is untouched
     // the messages are still listed; body words of purged messages are no longer found, metadata still is
     expect(ids(await store.listMessages({ accountId: 'acc-a' }))).toEqual(['a2', 'a20', 'a200', 'a400', 'a45']);
     expect(ids(await store.search('kirmizi'))).toEqual(['a2', 'a20', 'b100']);
@@ -106,7 +107,7 @@ describe('offline cache scope (P11.09, §6.4)', () => {
     ]);
     // widening removes nothing; a body of an old message is kept again under 'full'
     expect(await store.setOfflineScope('acc-a', 'full', NOW)).toMatchObject({ purgedBodies: 0, purgedBytes: 0 });
-    expect(await store.putBody('a400', 'geri geldi', NOW)).toBe(true);
+    expect(await store.putBody('a400', { kind: 'text', text: 'geri geldi' }, NOW)).toBe(true);
     await expect(store.setOfflineScope('acc-x', 7, NOW)).rejects.toThrow(/unknown mailbox/);
     await expect(store.setOfflineScope('acc-a', 14 as never, NOW)).rejects.toThrow(/unknown offline scope/);
   });
@@ -114,14 +115,14 @@ describe('offline cache scope (P11.09, §6.4)', () => {
   it('the window moves with time: enforcing at a later date removes copies that aged out', async () => {
     const store = await open();
     await store.setOfflineScopeDefault('full');
-    await store.putBody('a20', 'gövde', NOW);
-    await store.putBody('a2', 'gövde', NOW);
+    await store.putBody('a20', { kind: 'text', text: 'gövde' }, NOW);
+    await store.putBody('a2', { kind: 'text', text: 'gövde' }, NOW);
     await store.setOfflineScope('acc-a', 30, NOW);
     expect(await store.enforceOfflineScopes(NOW)).toBe(0);
     const later = new Date(Date.parse(NOW) + 15 * 86_400_000).toISOString(); // a20 is now 35 days old
     expect(await store.enforceOfflineScopes(later)).toBe(1);
     expect(await store.getBody('a20')).toBeNull();
-    expect(await store.getBody('a2')).toBe('gövde');
+    expect((await store.getBody('a2'))?.text).toBe('gövde');
   });
 
   it('a mailbox removed takes its scope and health rows with it', async () => {
@@ -140,6 +141,7 @@ describe('sync health records and the runtime (P11.09, UX-13)', () => {
 
   it('classifies a failed run in words the user can act on', () => {
     expect(classifySyncError(new TypeError('Failed to fetch'))).toBe('offline');
+    expect(classifySyncError(new SessionUnavailableError())).toBe('offline'); // P20.01: a waiting session is not signed out
     expect(classifySyncError(err(0, 'unexpected_response'))).toBe('offline');
     expect(classifySyncError(err(503, 'unavailable', true))).toBe('server_unavailable');
     expect(classifySyncError(err(429, 'rate_limited', true))).toBe('server_unavailable');
@@ -244,6 +246,15 @@ describe('sync health view model (P11.09, UX-13)', () => {
     });
     expect(v).toMatchObject({ level: 'offline', lastSyncAt: null, waiting: 2, retrying: 1, confirming: 1, queuedSends: 1 });
     expect(v.rolledBack.map((a) => a.state)).toEqual(['FAILED']);
+  });
+
+  it('a mail that was not sent, or may have been, needs attention; one on its way waits; one held for later does not (P21.06)', () => {
+    const health = (...drafts: LocalDraft[]) => buildSyncHealth({
+      runtimes: [rt('a', 'online')], accounts: [acct('a')], records: [rec('a', '2026-12-09T10:00:00Z')], actions: [], drafts,
+    });
+    expect(health(draft('a', 'failed'), draft('a', 'unknown'))).toMatchObject({ level: 'attention', failedSends: 2, queuedSends: 0 });
+    expect(health(draft('a', 'sending'))).toMatchObject({ level: 'ok', failedSends: 0, queuedSends: 1 });
+    expect(health({ ...draft('a', 'sending'), sendAt: '2999-01-01T00:00:00Z' })).toMatchObject({ level: 'ok', queuedSends: 0 });
   });
 
   it('a stored problem shows after a restart until the runtime has run; then the runtime decides', () => {

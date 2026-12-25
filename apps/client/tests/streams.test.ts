@@ -60,6 +60,36 @@ function bytes(status: number, b: Uint8Array, type: string): Response {
 }
 
 describe('createBodySource', () => {
+  it('hands the header fields on, bounded, and tells when the server cut them (P21.12)', async () => {
+    const answer = { kind: 'text', content: 'x', simplified: false, remote_images: 0, inline: [] };
+    const headers = [{ name: 'X', value: 'ş'.repeat(9000) }, ...Array.from({ length: 300 }, (_, i) => ({ name: `X-${i}`, value: 'v' }))];
+    const { api } = backend({ '/stream-grant': grant, '/body': () => json(200, { ...answer, headers, headers_truncated: true }) });
+    const body = await createBodySource(api)(ACC, MSG);
+    expect([body.headers?.length, body.headers?.[0]?.value.length, body.headersCut]).toEqual([200, 8192, true]);
+    expect(body.checks).toBe(''); // the server vouches for no result (P21.14)
+    const vouched = backend({ '/stream-grant': grant, '/body': () => json(200, { ...answer, headers, authentication_results: 'mx.example; dkim=pass' }) });
+    expect((await createBodySource(vouched.api)(ACC, MSG)).checks).toBe('mx.example; dkim=pass');
+    const old = backend({ '/stream-grant': grant, '/body': () => json(200, answer) });
+    expect(await createBodySource(old.api)(ACC, MSG)).toEqual({ kind: 'text', content: 'x' });
+  });
+
+  it('reads the source through its own grant, as text, at most 1 MiB of it (P21.12)', async () => {
+    const te = new TextEncoder();
+    let raw = te.encode('Subject: Ş\r\n\r\nMerhaba');
+    const { api, seen } = backend({ '/stream-grant': grant, '/source': () => bytes(200, raw, 'application/octet-stream') });
+    const source = createBodySource(api, { organizationId: ORG });
+    expect(await source.source(ACC, MSG)).toEqual({ text: 'Subject: Ş\r\n\r\nMerhaba', cut: false });
+    expect(seen.map((s) => `${s.url.pathname.split('/').pop()}${s.url.search}`)).toEqual(['stream-grant?target=raw', 'source?grant=g-raw-']);
+    raw = new Uint8Array(1024 * 1024 + 1).fill(97);
+    const long = await source.source(ACC, MSG);
+    expect([long.text.length, long.cut]).toEqual([1024 * 1024, true]);
+  });
+
+  it.each([[404, 'not_found'], [413, 'too_large'], [400, 'bad_request']])('a source the server refuses (%i) is not available', async (status, code) => {
+    const { api } = backend({ '/stream-grant': () => error(status, code) });
+    await expect(createBodySource(api).source(ACC, MSG)).rejects.toBeInstanceOf(BodyUnavailableError);
+  });
+
   it('fetches a grant, then the body with the grant and the bearer token, and inlines cid: images', async () => {
     const { api, seen } = backend({
       '/stream-grant': grant,
@@ -79,6 +109,11 @@ describe('createBodySource', () => {
     expect(body.kind).toBe('html');
     expect(body.content).toContain('Merhaba Ayşe');
     expect(body.inline).toEqual({ 'logo@x': `data:image/png;base64,${btoa(String.fromCharCode(...PNG))}` });
+    // P21.08: what to ask with again, without bytes; the SVG is not among it
+    expect(body.parts).toEqual([
+      { contentId: 'logo@x', partId: '2', type: 'image/png', size: PNG.length }, { contentId: 'fake@x', partId: '4', type: 'image/png', size: 5 },
+    ]);
+    expect(await createBodySource(api, { organizationId: ORG }).inline(ACC, MSG, body.parts ?? [])).toEqual(body.inline);
 
     const paths = seen.map((s) => s.url.pathname + s.url.search);
     expect(paths[0]).toBe(`/v1/accounts/${ACC}/messages/${MSG}/stream-grant?target=body`);
@@ -130,7 +165,10 @@ describe('createBodySource', () => {
       }),
       '/attachments/2': () => error(503, 'provider_unavailable'),
     });
-    expect(await createBodySource(api)(ACC, MSG)).toEqual({ kind: 'html', content: '<p>x</p>' });
+    // the part is known (P21.08: it is asked for again when the body opens from the cache), its image is not there
+    const parts = [{ contentId: 'a@x', partId: '2', type: 'image/png', size: 12 }];
+    expect(await createBodySource(api)(ACC, MSG)).toEqual({ kind: 'html', content: '<p>x</p>', parts });
+    expect(await createBodySource(api).inline(ACC, MSG, parts)).toEqual({});
     const ctrl = new AbortController();
     ctrl.abort();
     await expect(createBodySource(api)(ACC, MSG, ctrl.signal)).rejects.toThrow();

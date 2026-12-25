@@ -8,8 +8,9 @@
 //!    `state` are checked (`400`; `503` when mailbox OAuth is not configured).
 //!    The account's preset must sign in with OAuth (else `400`). The vault decides the purpose: no OAuth
 //!    credential yet → **connect** (`next = oauth_authorization` after `POST /v1/accounts`); a credential whose
-//!    `refresh_status` is `revoked` → **reconnect** of the same mailbox (`login_hint`, the signed-in address must
-//!    be the account's); a usable credential → `409`. `auth::mailbox_oauth::begin` makes PKCE S256, `state` and
+//!    `refresh_status` is `revoked`, or any credential of an account in `auth_required` (the mail server refused it,
+//!    ADR-0033) → **reconnect** of the same mailbox (`login_hint`, the signed-in address must be the account's);
+//!    another usable credential → `409`. `auth::mailbox_oauth::begin` makes PKCE S256, `state` and
 //!    `nonce`; the pending authorization is kept in this process (single use, 10 minutes, at most
 //!    [`MAX_PENDING_AUTHORIZATIONS`]) keyed by the SHA-256 of its `state`. The answer is the provider's
 //!    authorization URL for the system browser.
@@ -156,7 +157,7 @@ pub(crate) struct MailboxOAuthState {
 pub enum OAuthPurpose {
     /// First authorization of the account.
     Connect,
-    /// The grant died (`refresh_status = revoked`): sign in the same mailbox again.
+    /// The grant died, or the mail server refuses it: sign in the same mailbox again.
     Reconnect,
 }
 
@@ -282,8 +283,8 @@ impl Service {
         self.abuse_check(&mut auth, crate::abuse::AbuseAction::ConnectMailbox)
             .await?;
         let organization = auth.context.organization;
-        let (preset, email_enc): (String, Vec<u8>) = sqlx::query_as(
-            "SELECT provider_preset, email_enc FROM mailbox_accounts WHERE id = $1::uuid",
+        let (preset, email_enc, state): (String, Vec<u8>, String) = sqlx::query_as(
+            "SELECT provider_preset, email_enc, connection_state FROM mailbox_accounts WHERE id = $1::uuid",
         )
         .bind(account.to_string())
         .fetch_optional(&mut *auth.tx)
@@ -319,7 +320,8 @@ impl Service {
             .map_err(|_| ServiceError::Internal("vault"))?;
         let (purpose, flow) = match status {
             None => (OAuthPurpose::Connect, AuthorizationPurpose::Connect),
-            Some(RefreshStatus::Revoked) => (
+            // The grant died, or (P20.13d) the token endpoint still serves it but the mail server refuses it.
+            Some(status) if status == RefreshStatus::Revoked || state == "auth_required" => (
                 OAuthPurpose::Reconnect,
                 AuthorizationPurpose::Reconnect {
                     mailbox: address.to_string(),
@@ -506,27 +508,16 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, None)
             .await
             .map_err(|_| SERVER)?;
-        let moved = sqlx::query(
-            "UPDATE mailbox_accounts SET connection_state = 'pending'
-              WHERE id = $1::uuid AND connection_state IN ('auth_required', 'degraded')",
+        // P14.13, P20.13: reconnected, sync resumes; announced to the user's clients and webhooks.
+        crate::accounts::set_connection_state(
+            &mut tx,
+            organization,
+            account,
+            &["auth_required", "degraded"],
+            "pending",
         )
-        .bind(account.to_string())
-        .execute(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
-        if moved.rows_affected() == 1 {
-            // P14.13: the account's sync state changed (reconnected, sync resumes).
-            crate::webhooks::emit_data(
-                &mut tx,
-                organization,
-                Some(account),
-                None,
-                "account.sync_state_changed",
-                &storage::webhook_outbox::WebhookData::new().code("state", "pending"),
-            )
-            .await
-            .map_err(|_| SERVER)?;
-        }
         tx.commit().await.map_err(|_| SERVER)?;
         Ok(())
     }

@@ -55,7 +55,8 @@ use domain::error::{ProviderErrorKind, RecoveryPolicy};
 use domain::id::{DraftId, MembershipId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
-    AccountRef, DraftMessage, FetchFields, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
+    AccountRef, DraftMessage, FetchFields, ProviderAction, ProviderAdapter, ProviderCommand,
+    ProviderError, ProviderKey, ProviderRef,
 };
 
 /// The stored code of a send state (`operation_dedupe.send_state`).
@@ -121,6 +122,9 @@ pub struct SendRequest {
     pub digest: [u8; 32],
     /// The member who pressed Send (a human action, I-08).
     pub requested_by: MembershipId,
+    /// Undo window of this send (ms); `None`: [`SendConfig::undo_window_ms`]. Not part of the digest, and a scheduled
+    /// send ignores it (P20.06).
+    pub undo_window_ms: Option<i64>,
 }
 
 /// A recorded send (`operation_dedupe` row of action `send`).
@@ -194,6 +198,8 @@ pub struct SendChange {
     pub due_at: Option<Timestamp>,
     /// Counts one submission attempt.
     pub count_attempt: bool,
+    /// Takes the attempt the claim counted back: nothing was tried (P20.13).
+    pub refund_attempt: bool,
     /// New result code (`None` keeps the old one).
     pub result_code: Option<&'static str>,
 }
@@ -207,8 +213,14 @@ impl SendChange {
             due_by: None,
             due_at: None,
             count_attempt: false,
+            refund_attempt: false,
             result_code: None,
         }
+    }
+
+    /// The change of the attempt count.
+    pub(crate) fn attempts(&self) -> i32 {
+        i32::from(self.count_attempt) - i32::from(self.refund_attempt)
     }
 }
 
@@ -251,14 +263,25 @@ pub trait SendStore {
     ) -> impl Future<Output = Result<bool, SendStoreError>> + Send;
 
     /// Points the draft at its new provider copy if its revision still is `expected` (`Conflict`) and no send
-    /// holds it (`Busy`); returns the record with the next revision.
+    /// holds it (`Busy`); returns the record with the next revision. `mark` (the digest of the request that made the
+    /// copy) is recorded with it in the same commit, so whoever sees the new revision can also see whose it is.
     fn replace_draft_key(
         &self,
         account: &AccountRef,
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send;
+
+    /// Drops the draft with its ended sends if its revision still is `expected` (`Conflict`) and no send holds it
+    /// (`Busy`), P21.05.
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = Result<(), SendStoreError>> + Send;
 
     /// Records a send of the draft's current copy, due at `due_at` — in `pending_undo`, or with `scheduled` in
     /// `scheduled` with `scheduled_for = due_at` — atomically with the dedupe rule: the same key and digest
@@ -316,7 +339,8 @@ pub enum SendError {
     TooLate,
     /// The draft is not at the provider yet: a scheduled send waits until it is (`waiting_for_sync`).
     WaitingForSync,
-    /// The provider refused or failed (draft save).
+    /// The provider refused or failed (draft save), or refused the mailbox sign-in of a submission
+    /// ([`ProviderError::sign_in_refused`]).
     Provider(ProviderError),
     /// The store could not be reached.
     Unavailable,
@@ -356,7 +380,7 @@ impl std::error::Error for SendError {}
 /// Engine settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendConfig {
-    /// Undo window after Send (ms).
+    /// Undo window after Send (ms) when the request names none.
     pub undo_window_ms: i64,
     /// Submission attempts before a retryable failure becomes permanent.
     pub max_attempts: u32,
@@ -398,6 +422,18 @@ const CANCELLABLE: [SendState; 4] = [
     SendState::PendingUndo,
     SendState::RetryWait,
 ];
+
+/// Whether two keys name the same provider copy. The key of a saved Gmail draft does not carry the message's Gmail id, the
+/// sync's key of the same copy does (P20.11).
+fn same_copy(a: &ProviderKey, b: &ProviderKey) -> bool {
+    match (a, b) {
+        (ProviderKey::Imap(a), ProviderKey::Imap(b)) => {
+            (a.account, a.folder, a.uidvalidity, a.uid)
+                == (b.account, b.folder, b.uidvalidity, b.uid)
+        }
+        _ => a == b,
+    }
+}
 
 /// The draft and send engine of one account's worker or request.
 pub struct SendEngine<'a, A, S> {
@@ -453,6 +489,20 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         expected_revision: i64,
         draft: &DraftMessage,
     ) -> Result<DraftRecord, SendError> {
+        self.update_draft_marked(account, id, expected_revision, draft, None)
+            .await
+    }
+
+    /// [`Self::update_draft`], recording `mark` (a digest of the request, never its content) with the new revision,
+    /// so that a request whose answer was lost can be told from another editor's (P12.34, P21.15).
+    pub async fn update_draft_marked(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected_revision: i64,
+        draft: &DraftMessage,
+        mark: Option<&[u8; 32]>,
+    ) -> Result<DraftRecord, SendError> {
         let current = self
             .store
             .draft(account, id)
@@ -472,8 +522,44 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
             .map_err(SendError::Provider)?;
         Ok(self
             .store
-            .replace_draft_key(account, id, expected_revision, &key)
+            .replace_draft_key(account, id, expected_revision, &key, mark)
             .await?)
+    }
+
+    /// Deletes the draft (P21.05, a human's action): its provider copy moves to Trash, then the record goes. A draft held
+    /// by a send is refused before the provider is touched; a send requested in the short window after that check
+    /// finds its copy gone and fails visibly, as in [`Self::update_draft`]. A copy the provider no longer has (deleted
+    /// or edited in another client, or moved by an earlier try whose answer was lost) drops the record and answers
+    /// [`SendError::NotFound`].
+    pub async fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        operation: OperationId,
+    ) -> Result<(), SendError> {
+        let current = self
+            .store
+            .draft(account, id)
+            .await?
+            .ok_or(SendError::NotFound)?;
+        if self.store.draft_held(account, id).await? {
+            return Err(SendError::DraftBusy);
+        }
+        let copy = ProviderRef::new(*account, current.key.clone());
+        let command = ProviderCommand::new(operation, copy, ProviderAction::Trash);
+        let gone = match self.adapter.apply(&command).await {
+            Ok(_) => false,
+            Err(e) if e.kind() == ProviderErrorKind::NotFound => true,
+            Err(e) => return Err(SendError::Provider(e)),
+        };
+        self.store
+            .delete_draft(account, id, current.revision)
+            .await?;
+        if gone {
+            Err(SendError::NotFound)
+        } else {
+            Ok(())
+        }
     }
 
     /// Records a human's Send of the draft (`pending_undo` until the undo window ends). Idempotent per key.
@@ -483,7 +569,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         request: &SendRequest,
         now: Timestamp,
     ) -> Result<SendRecord, SendError> {
-        let due = Timestamp(now.0.saturating_add(self.config.undo_window_ms.max(0)));
+        let window = request.undo_window_ms.unwrap_or(self.config.undo_window_ms);
+        let due = Timestamp(now.0.saturating_add(window.max(0)));
         let (record, _created) = self.store.insert_send(account, request, due, false).await?;
         Ok(record)
     }
@@ -528,7 +615,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                     continue;
                 };
                 if s.scheduled_for.is_some()
-                    && vanished.contains(&s.draft_key)
+                    && vanished.iter().any(|k| same_copy(k, &s.draft_key))
                     && let Some(r) = self.pause(account, op).await?
                 {
                     out.push(r);
@@ -617,6 +704,10 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
     /// Claims the send if it is due and submits it once. A scheduled send — at its time or on a retry — first
     /// checks its provider draft ([`Self::check_scheduled_draft`]). A send that is not due, already claimed or
     /// finished is returned unchanged (nothing is submitted).
+    ///
+    /// A refused mailbox sign-in is [`SendError::Provider`], not a result of the send: it keeps its due time, no attempt
+    /// is charged and it waits for a new credential (P20.13). A refusal by the submission server alone is a failed
+    /// attempt like any other.
     pub async fn submit_one(
         &self,
         account: &AccountRef,
@@ -653,6 +744,15 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         let result = self.adapter.submit(&draft, operation).await;
         let outcome = match result {
             Ok(_) => SendChange::new(&[SendState::Submitting], SendState::Accepted),
+            Err(e) if e.sign_in_refused() => {
+                let waiting = SendChange {
+                    refund_attempt: true,
+                    result_code: Some(e.kind().as_str()),
+                    ..SendChange::new(&[SendState::Submitting], SendState::RetryWait)
+                };
+                self.store.transition(account, operation, &waiting).await?;
+                return Err(SendError::Provider(e));
+            }
             Err(e) => self.failure(&claimed, e, now),
         };
         match self.store.transition(account, operation, &outcome).await? {
@@ -717,7 +817,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
 
     /// A due scheduled send (`scheduled`, or `retry_wait` after a postponement or a failure before anything was
     /// sent): fetch its provider copy transiently (headers only, never stored). Gone → the draft was changed
-    /// externally → paused. Any other fetch failure lets the submission run its normal course.
+    /// externally → paused. A refused mailbox sign-in is reported; any other fetch failure lets the submission run its
+    /// normal course.
     async fn check_scheduled_draft(
         &self,
         account: &AccountRef,
@@ -741,6 +842,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                         .ok_or(SendError::NotFound)?,
                 }))
             }
+            Err(e) if e.sign_in_refused() => Err(SendError::Provider(e)),
             _ => Ok(None),
         }
     }
@@ -818,8 +920,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
 }
 
 /// Whether a provider failure before anything was submitted may heal, so the send waits and retries
-/// (`retry_wait`, bounded attempts): a refusal at login (wait for re-authentication), a transient failure or a
-/// rate limit. Used for a submission that failed before `DATA` and for a failed pre-submission check.
+/// (`retry_wait`, bounded attempts): a refusal by the submission server's login, a transient failure or a rate
+/// limit. Used for a submission that failed before `DATA` and for a failed pre-submission check.
 pub fn retryable_before_submission(e: &ProviderError) -> bool {
     e.kind() == ProviderErrorKind::Unauthorized
         || matches!(
@@ -948,9 +1050,7 @@ impl MemorySendStore {
         if let Some(d) = change.due_at {
             s.due_at = d;
         }
-        if change.count_attempt {
-            s.attempts += 1;
-        }
+        s.attempts = s.attempts.saturating_add_signed(change.attempts());
         if let Some(code) = change.result_code {
             s.result_code = Some(code.to_owned());
         }
@@ -1004,6 +1104,7 @@ impl SendStore for MemorySendStore {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        _mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send {
         let mut st = self.lock();
         let busy = st
@@ -1022,6 +1123,29 @@ impl SendStore for MemorySendStore {
                 }
             },
         )
+    }
+
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = Result<(), SendStoreError>> + Send {
+        let mut st = self.lock();
+        let busy = st
+            .sends
+            .values()
+            .any(|s| s.draft == id && holds_draft(s.state));
+        ready(match st.drafts.get(&id).filter(|d| d.account == *account) {
+            None => Err(SendStoreError::NotFound),
+            Some(d) if d.revision != expected => Err(SendStoreError::Conflict),
+            Some(_) if busy => Err(SendStoreError::Busy),
+            Some(_) => {
+                st.drafts.remove(&id);
+                st.sends.retain(|_, s| s.draft != id);
+                Ok(())
+            }
+        })
     }
 
     fn insert_send(

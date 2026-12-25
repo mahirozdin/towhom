@@ -148,7 +148,7 @@
     },
     "TOWHOM_TRUSTED_AUTHSERV_IDS": {
       "type": "string",
-      "description": "authserv-ids whose topmost Authentication-Results the one-click unsubscribe trusts (spaces or commas); empty = none.",
+      "description": "authserv-ids whose topmost Authentication-Results the one-click unsubscribe and the message details trust (spaces or commas); empty = none.",
       "default": ""
     },
     "TOWHOM_OIDC_ISSUER": {

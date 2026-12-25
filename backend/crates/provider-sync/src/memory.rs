@@ -8,10 +8,11 @@
 //! injected: a commit that fails before it lands, one whose reply is lost after it landed, and a lost
 //! lease. No body is ever accepted: rows are [`RemoteMessage`] metadata (I-06).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::{Future, ready};
 use std::sync::{Mutex, MutexGuard};
 
+use domain::id::FolderId;
 use provider_core::{AccountRef, ProviderKey, RemoteChange, RemoteMessage};
 
 use crate::backfill::{BackfillItem, BackfillSource, Position, StageFilter};
@@ -79,18 +80,35 @@ impl AccountData {
         });
     }
 
-    fn upsert(&mut self, meta: &RemoteMessage, generation: u64, applied: &mut Applied) {
+    fn upsert(
+        &mut self,
+        meta: &RemoteMessage,
+        unreadable: &[FolderId],
+        generation: u64,
+        applied: &mut Applied,
+    ) {
         if let Some(row) = self.rows.get_mut(&meta.key) {
             row.generation = generation;
-            if row.meta == *meta {
+            let mut meta = meta.clone();
+            for f in &row.meta.locations {
+                if unreadable.contains(f) && !meta.locations.contains(f) {
+                    meta.locations.push(*f);
+                }
+            }
+            let places = |m: &RemoteMessage| m.locations.iter().copied().collect::<BTreeSet<_>>();
+            if places(&row.meta) == places(&meta) {
+                meta.locations.clone_from(&row.meta.locations);
+            }
+            if row.meta == meta {
                 applied.unchanged += 1;
                 return;
             }
-            row.meta = meta.clone();
+            let key = meta.key.clone();
+            row.meta = meta;
             row.revision += 1;
             let revision = row.revision;
-            self.revisions.insert(meta.key.clone(), revision);
-            self.event(&meta.key, EventKind::Updated, revision);
+            self.revisions.insert(key.clone(), revision);
+            self.event(&key, EventKind::Updated, revision);
             applied.updated += 1;
         } else {
             let revision = self.revisions.get(&meta.key).copied().unwrap_or(0) + 1;
@@ -210,6 +228,7 @@ impl SyncStore for MemoryStore {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         messages: &[RemoteMessage],
+        unreadable: &[FolderId],
         next: &Checkpoint,
         sweep: bool,
     ) -> impl Future<Output = Result<Applied, StoreError>> + Send {
@@ -217,13 +236,14 @@ impl SyncStore for MemoryStore {
         ready(self.with(account, |a| {
             a.commit(expected, next, |a, applied| {
                 for m in messages {
-                    a.upsert(m, generation, applied);
+                    a.upsert(m, unreadable, generation, applied);
                 }
                 if sweep {
                     let stale: Vec<ProviderKey> = a
                         .rows
                         .iter()
                         .filter(|(_, r)| r.generation < generation)
+                        .filter(|(_, r)| !r.meta.locations.iter().any(|f| unreadable.contains(f)))
                         .map(|(k, _)| k.clone())
                         .collect();
                     for key in stale {
@@ -239,6 +259,7 @@ impl SyncStore for MemoryStore {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         changes: &[RemoteChange],
+        unreadable: &[FolderId],
         next: &Checkpoint,
     ) -> impl Future<Output = Result<Applied, StoreError>> + Send {
         let generation = next.generation;
@@ -246,7 +267,7 @@ impl SyncStore for MemoryStore {
             a.commit(expected, next, |a, applied| {
                 for change in changes {
                     match change {
-                        RemoteChange::Upsert(m) => a.upsert(m, generation, applied),
+                        RemoteChange::Upsert(m) => a.upsert(m, unreadable, generation, applied),
                         RemoteChange::Vanished(key) => a.remove(key, applied),
                     }
                 }

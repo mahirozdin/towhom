@@ -8,7 +8,7 @@ import { createStoreHost, type StoreRequest } from './host';
 import { isKeyReply, RemoteKeyStore, type KeyPort } from './keyChannel';
 import { MemoryKeyStore } from './keyStore';
 import { retryingLazy } from './lazy';
-import { installOpfsPool, type OpfsPool } from './opfsPool';
+import { installOpfsPool, releasablePool } from './opfsPool';
 import type { SqlDb } from './sql';
 
 const sqlite = sqlite3InitModule();
@@ -16,9 +16,10 @@ const sqlite = sqlite3InitModule();
  * The OPFS pool, installed on the first persistent use only: an in-memory ("public computer") profile must open where
  * OPFS sync access handles are unavailable (some WebKit builds, private windows) — P11.06. A failed install (another
  * same-origin tab holds the pool's lock) is not cached, here (P8 review r1) or in SQLite (opfsPool.ts, P8.37): the next
- * persistent use tries again.
+ * persistent use tries again. Closing the store lets its files go (P20.03), so another tab can take over.
  */
-const opfs: () => Promise<OpfsPool> = retryingLazy(() => sqlite.then(installOpfsPool));
+const pool = releasablePool(retryingLazy(() => sqlite.then(installOpfsPool)));
+const opfs = () => pool.get();
 
 const handle = createStoreHost({
   async openDb(file, persistent) {
@@ -34,6 +35,7 @@ const handle = createStoreHost({
   },
   keyStore: new RemoteKeyStore(self as unknown as KeyPort),
   memoryKeyStore: () => new MemoryKeyStore(),
+  release: () => pool.release(),
 });
 
 self.onmessage = async (e: MessageEvent<StoreRequest>) => {

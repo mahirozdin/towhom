@@ -6,7 +6,8 @@
 //!
 //! * [`ProviderAdapter`] — the one canonical contract every adapter implements (`provider-imap`,
 //!   `provider-jmap`, the [`fake`] provider): `capabilities`, `bootstrap`, `changes`, `fetch_message`,
-//!   `search`, `apply`, `save_draft` (P8.09), `submit`.
+//!   `search`, `apply`, `save_draft` (P8.09), `submit`, `outgoing_message_id` and `remove_draft` (P20.04),
+//!   `file_sent_copy` (P20.20).
 //! * [`ProviderError`] — a typed error: one [`ProviderErrorKind`] of the §7.1 taxonomy (with its one
 //!   recovery policy) plus the provider's `Retry-After`. It never carries mail content, provider
 //!   messages or credentials.
@@ -23,6 +24,8 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub use domain::capability::{Capabilities, Capability};
@@ -37,11 +40,43 @@ pub mod fake;
 /// Adapter result.
 pub type Result<T> = std::result::Result<T, ProviderError>;
 
+/// Counts the provider commands an adapter got an answer to (P20.07a), refused ones included. The sync worker
+/// watches it: a long listing whose commands are answered is alive, one that gets no answer hangs. Clones share the
+/// counter; it holds a number only.
+#[derive(Clone, Debug, Default)]
+pub struct Progress(Arc<AtomicU64>);
+
+impl Progress {
+    /// A command was answered.
+    pub fn tick(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The answers so far.
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// A typed provider failure: the taxonomy kind and, for `rate_limited`, the provider's `Retry-After`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProviderError {
     kind: ProviderErrorKind,
     retry_after: Option<Duration>,
+    source: ErrorSource,
+}
+
+/// Where a failure came from (P20.13): only a refusal of the mailbox's own sign-in stops the account (ADR-0033).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ErrorSource {
+    /// The mailbox server (IMAP or JMAP).
+    #[default]
+    Mailbox,
+    /// The submission server alone: reading mail may still work.
+    Submission,
+    /// ToWhom's own store: the vault, the account row or a key. `unauthorized` from here means that the credential is
+    /// gone or its grant was withdrawn; nothing was tried at the provider.
+    Vault,
 }
 
 impl ProviderError {
@@ -50,7 +85,24 @@ impl ProviderError {
         Self {
             kind,
             retry_after: None,
+            source: ErrorSource::Mailbox,
         }
+    }
+
+    /// The same error, reported by `source`.
+    pub fn from_source(self, source: ErrorSource) -> Self {
+        Self { source, ..self }
+    }
+
+    /// Where the failure came from.
+    pub fn source(&self) -> ErrorSource {
+        self.source
+    }
+
+    /// The account cannot sign in to its mailbox until its credential is renewed: the server refused it, or it is
+    /// gone. A refusal by the submission server alone is not one.
+    pub fn sign_in_refused(&self) -> bool {
+        self.kind == ProviderErrorKind::Unauthorized && self.source != ErrorSource::Submission
     }
 
     /// Attaches the provider's `Retry-After`.
@@ -222,6 +274,9 @@ pub struct SnapshotPage {
     /// On the last page only: the delta cursor to continue with `changes`. It is taken before the
     /// first page, so mail that arrives during the snapshot is replayed (duplicates are normal).
     pub delta_cursor: Option<OpaqueCursor>,
+    /// Folders the provider lists but refused to open for this snapshot (P20.12), on every page of it. Nothing is known
+    /// about them: a stored message there is not gone, and a stored location there stays. JMAP: empty.
+    pub unreadable: Vec<FolderId>,
 }
 
 /// One provider-side change.
@@ -252,6 +307,9 @@ pub struct ChangePage {
     pub cursor: OpaqueCursor,
     /// More changes are waiting after `cursor`.
     pub more: bool,
+    /// Folders the provider lists but refused to open for this page (P20.12): a stored location there stays, even when an
+    /// `Upsert` does not name it. JMAP: empty.
+    pub unreadable: Vec<FolderId>,
 }
 
 /// How much of a message to fetch.
@@ -457,7 +515,7 @@ impl ProviderCommand {
 /// Result of [`ProviderAdapter::apply`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CommandOutcome {
-    /// `false` when the message already was in the desired state (nothing changed).
+    /// `false` when the provider said the message already was in the desired state (nothing was written).
     pub applied: bool,
     /// The message's new key when the provider re-keyed it (IMAP move: new folder and UID).
     pub new_key: Option<ProviderKey>,
@@ -505,6 +563,32 @@ pub trait ProviderAdapter {
         fields: FetchFields,
     ) -> impl Future<Output = Result<MessagePayload>> + Send;
 
+    /// The envelope header fields (`From`, `Sender`, `To`, `Cc`, `Bcc`, `Reply-To`, `Subject`, `Date`; more is allowed)
+    /// of `messages` of one account, for transient processing (P20.08, ADR-0032; never persisted, I-06). One entry per
+    /// message, in order: `None` when the provider no longer has it or answers nothing readable for it. Any other
+    /// failure fails the whole call. The default reads one message at a time; an adapter with a bulk read overrides it.
+    fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> impl Future<Output = Result<Vec<Option<MessagePayload>>>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let mut out = Vec::with_capacity(messages.len());
+            for message in messages {
+                out.push(
+                    match self.fetch_message(message, FetchFields::Headers).await {
+                        Ok(payload) => Some(payload),
+                        Err(e) if e.kind() == ProviderErrorKind::NotFound => None,
+                        Err(e) => return Err(e),
+                    },
+                );
+            }
+            Ok(out)
+        }
+    }
+
     /// Server-side search (`unsupported` without the capability).
     fn search(
         &self,
@@ -536,6 +620,58 @@ pub trait ProviderAdapter {
         draft: &ProviderDraftRef,
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send;
+
+    /// The largest message, in octets, the provider says it takes from this account (P21.06): the announced SMTP `SIZE`
+    /// and IMAP `APPENDLIMIT`, or the JMAP upload limit. `None`: it announces none. May open a connection.
+    fn message_limit(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        let _ = account;
+        std::future::ready(Ok(None))
+    }
+
+    /// The `Message-ID` the submission of a draft under `operation` puts on the wire (P20.04, ADR-0031), before
+    /// anything is sent: `draft_headers` is the draft's header block, `draft_id` its own `Message-ID` without angle
+    /// brackets. The same draft and operation always give the same id, so the pre-submission Sent check and every
+    /// retry look for the id [`Self::submit`] uses. The default is the draft's own id: the provider submits the draft
+    /// object itself (JMAP). IMAP/SMTP submits a message with an id of its own.
+    fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> impl Future<Output = Result<String>> + Send {
+        let _ = (account, operation, draft_headers);
+        std::future::ready(Ok(draft_id.to_owned()))
+    }
+
+    /// Removes the provider draft of a send whose copy is confirmed in Sent (P20.04, ADR-0031): exactly the message
+    /// `draft` names, only inside the account's Drafts and only while its own `Message-ID` still is `message_id`. A
+    /// draft that is already gone, or a key that now names something else, is `Ok` and changes nothing. The default
+    /// does nothing: submitting moved the draft object out of Drafts (JMAP).
+    fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (draft, message_id);
+        std::future::ready(Ok(()))
+    }
+
+    /// Files the sender's copy of the mail that [`Self::submit`] sent for `draft` under `operation`, when that call could
+    /// not (P20.20): the same bytes with the same `Message-ID`, into Sent, and only while Sent holds no message with that
+    /// id. Never submits. Call only for a definitely accepted send. A draft that is gone is `not_found`. The default does
+    /// nothing: the provider keeps the copy itself.
+    fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (draft, operation);
+        std::future::ready(Ok(()))
+    }
 
     /// Keys of the messages `folder` holds now whose own `Message-ID` header equals `message_id` (the header's
     /// canonical id — comments and folding whitespace dropped, the parse `mime::message_id` does — compared as

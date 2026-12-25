@@ -31,6 +31,18 @@ describe('store: listThread', () => {
     expect(await store.listThread('acc-1', 't-none')).toEqual([]);
   });
 
+  it('shows a Gmail message with four labels once (P20.11)', async () => {
+    const store = await LocalStore.open({ db: await memDb(), profile: P, keyStore: new MemoryKeyStore() });
+    await store.upsertAccount(account('acc-1'));
+    await store.upsertFolders('acc-1', [
+      folder('in', 'INBOX', 'inbox'), folder('all', 'All Mail', 'all'), folder('imp', 'Important', 'important'), folder('l', 'İş'),
+    ]);
+    await store.upsertMessages('acc-1', [
+      message('g1', at(0), ['in', 'all', 'imp', 'l'], { thread_id: 't-1' }), message('g2', at(5), ['all'], { thread_id: 't-1' }),
+    ]);
+    expect((await store.listThread('acc-1', 't-1')).map((m) => m.messageId)).toEqual(['g1', 'g2']);
+  });
+
   it(`keeps the newest ${MAX_THREAD} messages of a very long thread, oldest first`, async () => {
     const store = await LocalStore.open({ db: await memDb(), profile: P, keyStore: new MemoryKeyStore() });
     await store.upsertAccount(account('acc-1'));

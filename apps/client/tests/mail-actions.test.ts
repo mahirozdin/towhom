@@ -6,7 +6,12 @@
 //   * undo of an action still on the device removes it from the outbox and the projection returns to the base;
 //   * undo of an action already sent (in flight, accepted) or already reconciled cannot recall it: new desired-state
 //     actions restore exactly the state the user saw before (read/star value, previous inbox folder);
-//   * undo of a rolled-back action only dismisses it;
+//   * undo of a rolled-back action the backend never took only dismisses it;
+//   * P20.21: an action the backend took and then failed may be done for some of its messages (the worker keeps what the
+//     provider applied): its undo brings every message back, one action each, and is never "undone" at once;
+//   * P20.09b (docs/development/live-mvp/p20-trust.md, ADR-0031): the undo result counts only messages that were
+//     cancelled or restored; the others are counted as not undone, per mailbox, and one failed chunk hides nothing;
+//     a move that was already sent is only on its way back (`movingBack`);
 //   * a batch over several mailboxes becomes one action per mailbox and ≤ 100 messages per action;
 //   * a message removed by sync meanwhile fails alone: the rest of its chunk still commits (partial success);
 //   * a move only applies to the mailbox that owns the folder; the others are reported, not moved elsewhere;
@@ -14,7 +19,8 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageFlags } from '../src/generated/api';
 import {
-  type BatchResult, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, runBatch, splitBatch, undoBatch,
+  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, runBatch, splitBatch,
+  spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
 import type { MailStoreCaller } from '../src/store/mailbox';
@@ -81,7 +87,7 @@ describe('undo (P11.06)', () => {
     const msgs = [await get(store, 'a1'), await get(store, 'a3')];
     const r = await runBatch(caller, { kind: 'archive' }, msgs, ids);
     expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-ar', 'a-imp'], pending: true });
-    expect(await undoBatch(caller, r)).toBe(2);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 0, left: [] });
     expect(await store.listActions()).toEqual([]);
     expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-imp', 'a-in'], pending: false });
     expect(await state(store, 'a3')).toEqual({ seen: false, flagged: false, folders: ['a-in'], pending: false });
@@ -132,6 +138,57 @@ describe('undo (P11.06)', () => {
     expect(out.actions.map((a) => [a.targetFolderId, a.messageIds])).toEqual([['a-user', ['a4']]]);
   });
 
+  it('does not count a message that the sync gave a new row in Trash (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a3')], ids);
+    await sendAll(store);
+    await store.removeMessages(['a3']);
+    await store.upsertMessages('acc-a', [message('a3-new', iso(1), ['a-tr'])]);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 0, notUndone: 1, movingBack: 0, left: [{ accountId: 'acc-a', count: 1 }] });
+    expect((await state(store, 'a3-new')).folders).toEqual(['a-tr']);
+    expect(await store.listActions()).toEqual([]);
+  });
+
+  it('reports a sent move as on its way back, not as done; a flag moves nothing (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    for (const request of [{ kind: 'trash' }, { kind: 'archive' }, { kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' }] as const) {
+      const r = await runBatch(caller, request, [await get(store, 'a3')], ids);
+      await sendAll(store); // the provider has it; no sync yet
+      expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 0, movingBack: 1, left: [] });
+      await sendAll(store);
+    }
+    const r = await runBatch(caller, { kind: 'set_flagged', value: true }, [await get(store, 'a1')], ids);
+    await sendAll(store);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 0, movingBack: 0, left: [] });
+  });
+
+  it('counts the restored part of a batch: 3 messages, 1 of them gone (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a1'), await get(store, 'a2'), await get(store, 'a3')], ids);
+    await sendAll(store);
+    await store.removeMessages(['a2']);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 1, movingBack: 2, left: [{ accountId: 'acc-a', count: 1 }] });
+  });
+
+  it('a store error for one chunk does not hide the others (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a1'), await get(store, 'a3'), await get(store, 'b1')], ids);
+    const failing: MailStoreCaller = {
+      call: (method, ...args) => (method === 'undoAction' && (args[0] as { accountId: string }).accountId === 'acc-b'
+        ? Promise.reject(new Error('disk full')) : caller.call(method, ...args)),
+    };
+    expect(await undoBatch(failing, r)).toEqual({ undone: 2, notUndone: 1, movingBack: 0, left: [{ accountId: 'acc-b', count: 1 }] });
+    expect((await state(store, 'a1')).folders).toEqual(['a-imp', 'a-in']);
+  });
+
+  it('counts a rolled-back action that is dismissed as undone (P20.09)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a1')], ids);
+    await store.claimNextActions(NOW);
+    await store.settleAction(first(r).actionId, { type: 'failed', code: 'failed' }, NOW);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 0, movingBack: 0, left: [] });
+  });
+
   it('only dismisses a rolled-back action (its projection is already gone)', async () => {
     const { store, caller } = await fixture();
     const r = await runBatch(caller, { kind: 'set_flagged', value: true }, [await get(store, 'a1')], ids);
@@ -142,6 +199,65 @@ describe('undo (P11.06)', () => {
     expect(out).toEqual({ outcome: 'dismissed', actions: [] });
     expect(await store.listActions()).toEqual([]);
     expect((await state(store, 'a1')).flagged).toBe(false);
+  });
+
+  /** The backend took the action, then its operation failed: some of its messages may have moved. */
+  async function failAtProvider(store: LocalStore, actionId: string) {
+    await sendAll(store);
+    await store.settleAction(actionId, {
+      type: 'operation',
+      operation: { operation_id: actionId, status: 'failed', provider_confirmed: false, revision: 2, request_id: 'r' },
+    }, NOW);
+  }
+  const queue = async (store: LocalStore) => (await store.listActions('acc-a')).map((a) => [a.kind, a.targetFolderId, a.messageIds, a.state]);
+
+  it('a delete that failed for one message moves the others back, before and after the sync saw it (P20.21)', async () => {
+    for (const synced of [false, true]) {
+      const { store, caller } = await fixture();
+      const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+      await failAtProvider(store, first(r).actionId);
+      expect((await store.listActions()).map((a) => a.state)).toEqual(['FAILED']);
+      // the provider moved a2 and refused a3
+      if (synced) await store.upsertMessages('acc-a', [message('a2', iso(2), ['a-tr'], { revision: 2, flags: flags({ seen: true, flagged: true }) })]);
+      expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 2, left: [] });
+      // one action each: a message the backend no longer has must not refuse the way back of the others
+      expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED'], ['move', 'a-in', ['a3'], 'QUEUED']]);
+      expect((await state(store, 'a2')).folders).toEqual(['a-in']);
+      expect((await state(store, 'a3')).folders).toEqual(['a-in']);
+    }
+  });
+
+  it('a message that is gone after a partly failed delete is counted as not undone (P20.21)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+    await failAtProvider(store, first(r).actionId);
+    await store.removeMessages(['a3']);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 1, movingBack: 1, left: [{ accountId: 'acc-a', count: 1 }] });
+    expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED']]);
+  });
+
+  it('a partly failed flag change goes back to each previous value (P20.21)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'set_flagged', value: true }, [await get(store, 'a1'), await get(store, 'a2')], ids);
+    await failAtProvider(store, first(r).actionId);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 0, left: [] });
+    expect((await store.listActions()).map((a) => [a.kind, a.value, a.messageIds]))
+      .toEqual([['set_flagged', false, ['a1']], ['set_flagged', true, ['a2']]]);
+  });
+
+  it('a partly failed delete that was retried is not simply cancelled or dismissed (P20.21)', async () => {
+    for (const refused of [false, true]) {
+      const { store, caller } = await fixture();
+      const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+      await failAtProvider(store, first(r).actionId);
+      await store.retryAction(first(r).actionId, NOW);
+      if (refused) {
+        await store.claimNextActions(NOW);
+        await store.settleAction(first(r).actionId, { type: 'conflict', code: 'not_found' }, NOW);
+      }
+      expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 2, left: [] });
+      expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED'], ['move', 'a-in', ['a3'], 'QUEUED']]);
+    }
   });
 
   it('refuses an undo that names another mailbox than the action', async () => {
@@ -204,11 +320,60 @@ describe('batch actions (P11.06)', () => {
 
   it('rows leave the list for archive, delete and a move elsewhere; never for flag changes', () => {
     expect(leavesList({ kind: 'archive' }, null)).toBe(true);
-    expect(leavesList({ kind: 'trash' }, 'a-in')).toBe(true);
-    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, 'a-in')).toBe(true);
-    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, 'a-user')).toBe(false);
+    const list = (folderId: string) => ({ accountId: 'acc-a', folderId });
+    expect(leavesList({ kind: 'trash' }, list('a-in'))).toBe(true);
+    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, list('a-in'))).toBe(true);
+    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, list('a-user'))).toBe(false);
     expect(leavesList({ kind: 'set_read', value: true }, null)).toBe(false);
-    expect(leavesList({ kind: 'set_flagged', value: false }, 'a-in')).toBe(false);
+    expect(leavesList({ kind: 'set_flagged', value: false }, list('a-in'))).toBe(false);
+  });
+
+  // P20.11 (ADR-0031): on Gmail one message is in several folders; a row leaves the list only with its label.
+  const plain = (['inbox', 'all', 'trash', 'junk', null, 'sent'] as const).map((role) => (
+    { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0 }));
+  const gmail = plain.map((f) => ({ ...f, labels: true as const }));
+  const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds }) as unknown as StoredMessage;
+
+  it('on Gmail a row stays in a label list that its message stays in', () => {
+    const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, gmail);
+    const toLabel = { kind: 'move', targetFolderId: 'g-label' } as const;
+    const toInbox = { kind: 'move', targetFolderId: 'g-inbox' } as const;
+    expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'archive' }, f))).toEqual([true, false, false]);
+    expect(['g-inbox', 'g-label', 'g-sent', 'g-all', 'g-junk'].map((f) => leaves(toLabel, f))).toEqual([true, false, false, false, true]);
+    expect(['g-label', 'g-trash'].map((f) => leaves(toInbox, f))).toEqual([false, true]);
+    expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'trash' }, f))).toEqual([true, true, true]);
+    expect(leaves({ kind: 'move', targetFolderId: 'g-junk' }, 'g-label')).toBe(true);
+    expect(leavesList({ kind: 'archive' }, null, gmail)).toBe(true);
+  });
+
+  it('outside Gmail an All Mail folder does not keep a row in the list, and archive is not said to go there (P20.23)', () => {
+    const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, plain);
+    expect(['g-label', 'g-all', 'g-sent'].map((f) => leaves({ kind: 'move', targetFolderId: 'g-inbox' }, f))).toEqual([true, true, true]);
+    expect(leaves({ kind: 'move', targetFolderId: 'g-label' }, 'g-label')).toBe(false);
+    expect(moveTargets([at('g-label')], plain).map((f) => f.folderId)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk', 'g-sent']);
+    expect(destinationFolder({ kind: 'archive' }, 'acc-g', plain)).toBeUndefined();
+    expect(destinationFolder({ kind: 'archive' }, 'acc-g', gmail)?.folderId).toBe('g-all');
+  });
+
+  it('offers only moves that change something', () => {
+    const ids = (...m: StoredMessage[]) => moveTargets(m, gmail).map((f) => f.folderId);
+    expect(ids(at('g-all', 'g-inbox'))).toEqual(['g-all', 'g-trash', 'g-junk', 'g-label', 'g-sent']);
+    expect(ids(at('g-all', 'g-label'))).toEqual(['g-inbox', 'g-trash', 'g-junk', 'g-sent']);
+    expect(ids(at('g-all', 'g-inbox'), at('g-all'))).toContain('g-inbox');
+    expect(ids(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toEqual([]);
+  });
+
+  it('spam (P21.02): outside Spam it reports, all in Spam takes back, a mixed or cross-mailbox selection offers neither', () => {
+    const offers = (...m: StoredMessage[]) => {
+      const r = spamRequest(m, gmail);
+      return r && [r.targetFolderId, r.spam];
+    };
+    expect(offers(at('g-all', 'g-inbox'), at('g-all'))).toEqual(['g-junk', true]);
+    expect(offers(at('g-junk'), at('g-junk'))).toEqual(['g-inbox', false]);
+    expect(offers(at('g-junk'), at('g-all'))).toBeNull();
+    expect(offers(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toBeNull();
+    expect(offers()).toBeNull();
+    expect(spamRequest([at('g-all')], gmail.filter((f) => f.role !== 'junk'))).toBeNull();
   });
 });
 

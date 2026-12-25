@@ -5,6 +5,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { App } from '../src/app/App';
+import { createWebAdapter } from '../src/platform/web';
 import { checkBackend, checkConfiguredBackend } from '../src/app/backendStatus';
 import { createBackendClient, resolveBackend } from '../src/sync/network';
 
@@ -46,7 +47,8 @@ describe('App start page (P4.05)', () => {
   // P6.07: the root now mounts the app shell; without a session that is the sign-in screen, whose text comes from
   // the EN/TR catalogues (I-14). The backend check state stays on #app-root for verify:smoke.
   it('starts in the checking state and mounts the sign-in screen without a session', () => {
-    const html = renderToStaticMarkup(<App />);
+    // A surface with nowhere to keep a session (P20.03: others start neutral until the stored one was looked for).
+    const html = renderToStaticMarkup(<App adapter={createWebAdapter({})} />);
     expect(html).toMatch(/^<main id="app-root" data-backend="checking">/);
     expect(html).toContain('data-signin="idle"');
     expect(html).not.toContain('type="password"');

@@ -670,3 +670,139 @@ Composer latency with huge quotes.
 
 ### Handoff
 P13 adds AI; P16 packages.
+
+## P7 — Providers: MIME + IMAP/SMTP
+
+- **ID:** P7
+- **Durum:** DONE
+- **Bağımlılık:** P5
+- **Amaç:** RAM-only MIME and TLS-only IMAP/SMTP pass the Stalwart suite and fuzzing.
+- **Blueprint:** P2 Providers · docs: [providers](docs/architecture/providers.md), [ADR-0006](docs/adr/0006-canonical-ids-threading-sync-protocol.md)
+
+### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P7.01 — MIME parse and canonicalize.**
+- [x] **P7.02 — Server sanitizer and text extraction.**
+- [x] **P7.03 — MIME/HTML fuzzing.**
+- [x] **P7.04 — SSRF egress guard.**
+- [x] **P7.05 — IMAP connect and IDs.**
+- [x] **P7.06 — IMAP delta and IDLE.**
+- [x] **P7.07 — IMAP mutations and search.**
+- [x] **P7.08 — SMTP submission.**
+- [x] **P7.09 — Hide explicit zero values in CSS hiding check.**
+- [x] **P7.10 — De-duplicate LIST mailboxes with a hash set.**
+- [x] **P7.11 — Let a later CSS declaration override an earlier zero.**
+- [x] **P7.12 — Treat type-invalid function values as non-overriding in the CSS hiding check.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P7 faz review.
+- [x] **P7.13 — Tokenise quoted strings and parentheses when splitting style declarations.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P7.14 — Evaluate zero for mixed-unit math functions in the CSS hiding check.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P7.15 — Do not treat verifiable-by-browser later declarations as invalid in the CSS hiding check.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P7 faz review.
+- [x] **P7.16 — Treat a negative literal opacity as zero in the CSS hiding check.** `backend/crates/mime/src/css.rs:653`: `opacity:-1` classifies NonZero (`is_zero_number("-1")` false) so the element is not hidden and `opacity:0;opacity:-1` wrongly overrides the zero; browsers clamp to 0 and `calc(-1)` already hides. Kaynak: P7 faz review.
+
+### Kabul kriterleri
+- Stalwart IMAP/SMTP contract suite + fuzz smoke green; no plaintext fallback; I-04 and leak scan green.
+
+### Doğrulama
+```bash
+cargo test -p mime -p provider-imap
+npm run verify:batch
+```
+
+### Artifact'ler
+`backend/crates/{mime,provider-imap}`, `tests/provider-contracts/`.
+
+### Riskler
+Quirks beyond Stalwart → scrubbed fixtures.
+
+### Handoff
+P8 adds JMAP, presets, sync.
+
+## P14 — Agents: REST, MCP, webhooks, approvals
+
+- **ID:** P14
+- **Durum:** DONE
+- **Bağımlılık:** P13, P10
+- **Amaç:** Agents reach mail only through ToWhom's own REST/MCP/webhooks, scoped and approved.
+- **Blueprint:** P5 AI + agents · docs: [REST](docs/api/rest.md), [MCP](docs/api/mcp.md)
+
+### Alt işler
+- [x] **P14.01 — REST surface.** Memberships + invitations (KR40, ADR-0026) and audit trail in OpenAPI + clients; rest split to P14.18. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1401). Kritik yol.
+- [x] **P14.02 — Scopes, grants, limits.**
+- [x] **P14.03 — Approval queue (UX-16).**
+- [x] **P14.04 — MCP server and tools.** HTTP transport, per-call authz, read-only profile, 11 tools; rest split to P14.12. Kritik yol.
+- [x] **P14.05 — Webhooks.**
+- [x] **P14.06 — Developer settings (UX-15).**
+- [x] **P14.07 — Draft-only test (I-08, E15).**
+- [x] **P14.08 — One-gateway test (I-11, E16).** UI/REST/MCP share service layer, authz, quotas; all plans within limits; replay works; a bypassing handler fails. Kritik yol.
+- [x] **P14.09 — Tenancy acceptance (E17).**
+- [x] **P14.10 — Automation policies (draft-only).**
+- [x] **P14.11 — Audit agent calls as the agent.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
+- [x] **P14.12 — MCP OAuth, stdio, 2 tools.** OAuth code flow + consent REST, `mcp-stdio`, `mail.accounts.list`/`.webhooks.create`; UI → P14.19, 6 tools → P14.20. Kritik yol.
+- [x] **P14.13 — Wire webhook delivery and the remaining emitters.** Composition root (webhook root key file, guarded transport, delivery loop) and `message.*`/`thread.*`/`account.*`/`box.updated` events via `webhooks::emit_event`, with tests. Kaynak: P14.05. Kritik yol.
+- [x] **P14.14 — Enforce body/raw scopes for agent context and AI.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P14.15 — Gate agent trash/move behind `mail:delete` or approval.**
+- [x] **P14.16 — Key the approval recipients and payload hashes.**
+- [x] **P14.17 — Isolate webhook delivery failures per row.**
+- [x] **P14.18 — REST surface: mail, events.** Folders, messages, threads, events; tenancy → P14.25. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1418). Kaynak: P14.01. Kritik yol.
+- [x] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
+- [x] **P14.20 — Remaining MCP tools.** `mail.messages.list`/`.get`, `mail.threads.get`, `mail.events.list` over P14.18 REST, `mail.attachments.get`, `mail.messages.reply` (threaded reply draft + approval); cross-tenant tests. Kaynak: P14.12. Bağımlılık: P14.18. Kritik yol.
+- [x] **P14.21 — Revoke a removed member's grants, agent tokens and webhook endpoints.** Kaynak: P14 faz review (P14-R1-1).
+- [x] **P14.22 — Stop webhook_events growth for tenants without endpoints.** Kaynak: P14 faz review (P14-R1-2).
+- [x] **P14.23 — Bound unauthenticated /oauth/authorize pending store abuse.** Kaynak: P14 faz review (P14-R1-3).
+- [x] **P14.24 — Keep the MCP pending request on a recoverable grant failure.** Kaynak: P14 faz review (P14-R1-4).
+- [x] **P14.25 — REST surface: organizations, teams, mailbox grants, policies.**
+- [x] **P14.26 — Replay events that commit out of sequence order.**
+- [x] **P14.27 — Make a retried MCP reply recoverable.**
+- [x] **P14.28 — Let the MCP consent screen authorize a team mailbox.**
+- [x] **P14.29 — Let event replay return retained events without an active reader.**
+- [x] **P14.30 — Make a delayed grant-creation retry unable to restore revoked access.** `organizations.rs:871` only validates the idempotency key format, so a retry after another admin revoked the grant inserts a fresh grant; replay the original result or refuse, with a test. Kaynak: P14 faz review.
+- [x] **P14.31 — Make push delivery honor user-scoped `notification_previews` policies.** `organizations.rs:1019` accepts a user-scoped preview ban that the push worker ignores (it reads organization-scoped ones only), so sender and subject are still sent; evaluate or refuse that scope, with a test. Kaynak: P14 faz review.
+- [x] **P14.32 — Keep MCP consent usable when one organization's mailbox lookup fails.** `McpConsent.tsx:45` `Promise.all` rejects on a 404 from a revoked company membership, blocking personal grants and deny; tolerate per-organization failure, with a component test. Kaynak: P14 faz review.
+
+### Kabul kriterleri
+- Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.
+
+### Doğrulama
+```bash
+cargo test -p agent-api -p events
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`backend/crates/agent-api`, `contracts/{mcp,event-schemas,policy-schema}`.
+
+### Riskler
+Agent overreach.
+
+### Handoff
+P16 ships these when self-hosted.
+
+## P10, P15, P16, P17 — closed task detail moved from TODO.md (size budget, 2026-12-24)
+
+- [x] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
+- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** `backend/bin/worker/src/decide.rs:691`: `wait == config.wait` skips cancellation, so a ticket that times out still queued at the deadline runs for nobody and is resubmitted next pass; cancel on every timeout (P10-R2-1, minor). Kaynak: P10 faz review.
+- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** `backend/bin/worker/tests/decide.rs:1088`: the closed gate does not prove the first request was dequeued, so the queue-depth-zero assertion can fail on a delayed thread; wait until it is dequeued before the deferred wait (P10-R2-2, minor). Kaynak: P10 faz review.
+- [x] **P10.23 — The serving regression test must not hang after its timeout.** `backend/crates/decision-engine/tests/serving.rs:386`: on a panic with the gate closed, `ModelPool::drop` joins a worker blocked on the gate; open the gate in a drop guard (P10-R2-3, minor). Kaynak: P10 faz review.
+- [x] **P15.08 — Wire the free-tier abuse controls.** `billing::abuse::AbuseGuard` in front of mailbox connect and send (official cloud only): account verification and risk-hold signals, the operator's abuse configuration variable, `429`/`403` mapping; amounts stay [TBD]. Kritik yol.
+- [x] **P16.29 — Smoke teardown only removes what this run started.** `infra/compose/e2e/run.sh:94`: two runs on the default project name both pass the probes; the second's EXIT trap `down -v` deletes the first run's containers and Postgres volume; reserve the project name or tie cleanup to ownership, with a test. Kaynak: P16 faz review (P16-R3-1, blocker).
+- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** `server-api/src/cors.rs:81`: `TOWHOM_CORS_ORIGINS` takes only HTTP(S) and `app://towhom`, so the shipped iOS WebView cannot pass the custom-server check; allow it in the API and the config checker, with a test. Kaynak: P16 faz review (P16-R3-3, major).
+- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** `provider-jmap/src/blob.rs:125`: `download_blob_head` returns ResponseTooLarge past MAX_HEADER_BYTES (1 MiB), so one such message fails the whole envelope batch (and search, drafts, send header reads); degrade per message instead, with a test. Kaynak: P16 faz review (P16-R1-1, minor).
+- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** `provider-jmap/src/blob.rs:147`: a header block ending just past 1 MiB is returned whole (Subject included) when its terminating blank line arrives in the chunk that crosses the bound, but truncated when it does not; apply the bound identically regardless of chunking, with a test. Kaynak: P16 faz review.
+- [x] **P17.26 — Phase gate within 15 minutes.** 73 gate runs of 8–22 December: median 27 min; Rust checks and tests take about 17.5 of the 18 min batch, smoke 20–25 min. Measure the slowest Rust steps and smoke scenarios, then cut them (parallel lanes, reused builds, smoke only for touched surfaces) without dropping a test. Done when three gate runs in a row have a median ≤ 15 min. Measured 2026-12-24: 12.3, 12.3 and 12.5 min, all green: [verification.md](docs/development/verification.md#k2-time-budget).
+- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** The older script's failed verification deletes the shared final file between the new script's rename and copy (`tools/model-fetch/model_fetch.py:155`). Kaynak: P17 faz review.
+- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** With `FORCE_COLOR=1` the ANSI prefix hides the failure header from `infra/smoke/run.sh:105`. Kaynak: P17 faz review.
+- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); cause: Chromium drops the OPFS directory of an in-memory profile after about ten minutes, and the bench waited longer for its turn. Kaynak: P17 faz review.
+- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** With `..` through a removed directory in `ELECTRON_OVERRIDE_DIST_PATH` the `-x` check of `infra/smoke/run.sh:100` fails and an offline smoke stops in `install-electron`. Kaynak: P17 faz review.
+
+## Closed task details of the open phase P20
+
+Moved from [TODO.md](../../TODO.md) for its size budget.
+
+- P20.21: Undo of a group with one failed move still moves the others back (`apps/client/src/features/mail/mailActions.ts:159`).
+- P20.22: A tab closed during the takeover save must not leave the mail closed (`apps/client/src/platform/activeTab.ts:276`).
+- P20.23: An IMAP account with `\All` but no Gmail extensions gets no All membership (`apps/client/src/store/outboxApply.ts:121`).
+
+## P21 — closed task detail moved from TODO.md (size budget)
+
+- [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.** Without a Trash folder the copy stays and delete is retried (`backend/crates/service/src/drafts.rs:1166`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.14 — Message details show authentication results only from a trusted server.** A sender-forged header can appear as the result (`apps/client/src/features/mail/MessageReader.tsx:175`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.** The dispatcher takes its own revision for another editor's (`apps/client/src/sync/drafts.ts:138`). Kaynak: P21 faz review. Kritik yol.

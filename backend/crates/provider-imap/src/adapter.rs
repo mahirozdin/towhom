@@ -13,22 +13,33 @@
 //!   flags, size, internal date; threading header fields read with `BODY.PEEK`), all messages are ordered newest
 //!   first and served in pages. The per-folder cursors and the known UIDs are taken with the listing, so the
 //!   delta cursor of the last page covers mail that arrived during the snapshot (a duplicate is harmless).
+//!   The connection is given away after every command group of the listing (at most 500 messages, P20.06), so an
+//!   action or a submission never waits for the whole of it; each group opens its mailbox again when needed.
+//! * **User work during a listing or delta** ([`ImapAdapter::note_write`], P20.06): what this adapter changed since a
+//!   folder was read is corrected in the pages not served yet: a message moved away is dropped, a flag is as written.
 //! * **Delta** ([`ProviderAdapter::changes`]): QRESYNC / CONDSTORE / full compare per folder ([`ImapSession::delta`])
 //!   against the known UIDs. Per-folder cursors and known UIDs live in this adapter's memory only: the opaque
 //!   account cursor names this adapter instance and its generation, so a cursor of another process, of an older
 //!   generation (a page the store did not commit) or a UIDVALIDITY change is `cursor_invalid`, and the sync
 //!   layer takes a controlled snapshot (the worker also takes one whenever it takes the account).
+//! * **A folder that refuses to open** (P20.12) is unreadable, not empty, while the server still lists it: the page names
+//!   it, what is known of it stays, and the next run reads it (after a snapshot as a whole). The other folders go on. The
+//!   run fails as `transient` when that folder is Gmail's `\All` or no folder could be read.
 //! * **Actions:** desired-state flags, move (`UID MOVE` or copy + safe delete), archive per [`archive_target`],
-//!   trash; label membership is `unsupported` here.
-//! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, submits it over SMTP
+//!   trash; label membership is `unsupported` here. On Gmail (ADR-0031) archive moves the message's INBOX copy
+//!   whatever copy the key names, and back to INBOX is a copy from `\All` (a move only from Trash and Spam).
+//! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, gives it a `Message-ID` of
+//!   its own (derived from the operation, P20.04: Gmail files no Sent copy of a mail that shares its draft's id;
+//!   every other byte stays), submits it over SMTP
 //!   (587 STARTTLS / 465 TLS through the SSRF guard), appends the sender's copy to Sent exactly once when the
 //!   provider keeps none, and removes the draft only once a Sent copy is confirmed (appended, already there, or
-//!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy. A lost
-//!   final SMTP reply is `ambiguous_submission`.
+//!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy, until
+//!   the sync finds the Sent copy and the worker calls [`ProviderAdapter::remove_draft`]. A copy that could not be
+//!   appended then is appended later by [`ProviderAdapter::file_sent_copy`] (P20.20). A lost final SMTP reply is `ambiguous_submission`.
 //!
 //! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -36,28 +47,37 @@ use std::time::Duration;
 
 use domain::capability::SentCopy;
 use domain::id::{FolderId, OperationId};
-use domain::mail::{MessageFlags, Timestamp};
+use domain::mail::{MessageFlags, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueId};
 use egress::{EgressGuard, Resolve};
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
-    MessagePayload, OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand,
+    MessagePayload, OpaqueCursor, Progress, ProviderAction, ProviderAdapter, ProviderCommand,
     ProviderDraftRef, ProviderError, ProviderErrorKind, ProviderKey, ProviderQuery, ProviderRef,
     RemoteChange, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
 };
 use tokio::sync::Mutex;
 
-use crate::delta::{DeltaOutcome, DeltaStrategy, FolderCursor, FolderTarget, KnownMessages};
+use crate::delta::{
+    DeltaOutcome, DeltaStrategy, FolderCursor, FolderTarget, KnownMessages, ListingItems,
+};
 use crate::error::ImapError;
 use crate::fetch::RawSection;
+use crate::gmail::{
+    GmailCopy, Known, KnownCopies, copies, draft_out_of_sight, holds_alone, label, outdated, rank,
+    read_turn,
+};
 use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
-use crate::mutate::{ArchiveTarget, SystemFlag, archive_target};
+use crate::mutate::{ArchiveTarget, DeleteOutcome, MoveOutcome, SystemFlag, archive_target};
 use crate::search::SearchQuery;
+use crate::sent::MessageIdScans;
 use crate::session::{Credentials, ImapServer, ImapSession, OAuthBearer};
 use crate::smtp::{
     Envelope, OutgoingMessage, SmtpConfig, SmtpError, SmtpServer, SmtpSession, SmtpStage,
+    outgoing_message_id, with_message_id,
 };
 use crate::tls::TlsTrust;
+use crate::uidset::UidSet;
 use crate::wire::Limits;
 
 /// How the account signs in, asked for every new connection and dropped after the login.
@@ -114,28 +134,57 @@ impl AdapterConfig {
     }
 }
 
-/// What the adapter remembers of one message (metadata only).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Known {
-    flags: MessageFlags,
-    size: u64,
-    received_at: Timestamp,
-    gm_msgid: Option<u64>,
-    gm_thrid: Option<u64>,
-}
-
 /// One mapped folder.
 #[derive(Clone, Debug)]
-struct Folder {
-    name: MailboxName,
-    special: Option<SpecialUse>,
-    cursor: Option<FolderCursor>,
-    known: BTreeMap<NonZeroU32, Known>,
+pub(crate) struct Folder {
+    pub(crate) name: MailboxName,
+    pub(crate) special: Option<SpecialUse>,
+    pub(crate) cursor: Option<FolderCursor>,
+    pub(crate) known: KnownCopies,
+    /// The last snapshot could not read this folder (P20.12), so the store may lack what `known` holds: the next run
+    /// that reads it reports every message, or asks for a snapshot when this instance never read the folder.
+    pub(crate) behind: bool,
+    /// Copies in `known` that this adapter took away after the folder was read. They count as there no more when the
+    /// folder then refuses to open (P20.12).
+    pub(crate) left: BTreeSet<NonZeroU32>,
+}
+
+impl Folder {
+    /// Whether `key` names a message of this folder (`id`) in its epoch.
+    fn names(&self, id: FolderId, key: &ImapKey) -> bool {
+        key.folder == id && self.cursor.is_none_or(|c| c.uidvalidity == key.uidvalidity)
+    }
+
+    /// The cached flags follow a write: of the message `key` names, when this is its folder (`id`) and epoch, and on
+    /// Gmail of its copy here (all copies share their flags).
+    fn note(&mut self, id: FolderId, key: &ImapKey, write: Write) {
+        let named = self.names(id, key).then_some(key.uid);
+        let Some(uid) = key.gm_msgid.and_then(|gm| self.known.uid_of(gm)).or(named) else {
+            return;
+        };
+        if let Some(known) = self.known.get_mut(uid) {
+            write.correct(&mut known.flags);
+        }
+    }
+
+    /// The copy in this folder (`id`) that `write` to `key` took away, when the folder was read before it.
+    fn lost(&self, id: FolderId, key: &ImapKey, write: Write) -> Option<NonZeroU32> {
+        let named = self.names(id, key).then_some(key.uid);
+        match write {
+            Write::Gone => named,
+            Write::GoneBut(to) if to != Some(id) => {
+                key.gm_msgid.and_then(|gm| self.known.uid_of(gm)).or(named)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct State {
+    /// The last list, and the one before it: a mailbox missing from one of them keeps its special use (P20.12).
     mailboxes: Vec<Mailbox>,
+    mailboxes_before: Vec<Mailbox>,
     folders: BTreeMap<FolderId, Folder>,
     /// Bumped with every snapshot and committed change page; the account cursor names it.
     generation: u64,
@@ -143,12 +192,97 @@ struct State {
     synced: bool,
     snapshot: Option<Snapshot>,
     next_snapshot: u64,
+    /// While a listing or a delta reads the folders: what this adapter changed meanwhile, in order.
+    writes: Option<Vec<(ImapKey, Write)>>,
+    /// Where this adapter's last moves put a message, by the key the command named, oldest first. The worker
+    /// stores the new key with the action's result (P20.10), except when another row holds it: then the stored key stays
+    /// the old one until the next sync, and an undo may come before it (P20.09).
+    moved: VecDeque<(ImapKey, ImapKey)>,
+}
+
+/// How many moves [`State::moved`] remembers. An older one is not followed: its undo fails visibly.
+const MOVES_KEPT: usize = 4096;
+
+/// How many matches a search reads of a folder that may hold the canonical copy of a Gmail hit. Beyond it a hit can carry
+/// the key of another copy: the service finds no row for that key and says that the result is not complete.
+const CANONICAL_LOOKUP: usize = 500;
+
+/// A change this adapter made at the provider (P20.06).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Write {
+    /// The message left its folder (moved, archived, deleted).
+    Gone,
+    /// The message left every folder except this one: on Gmail a move to Trash or Spam and a removed draft take the
+    /// other copies along.
+    GoneBut(Option<FolderId>),
+    /// `\Seen` as written.
+    Seen(bool),
+    /// `\Flagged` as written.
+    Flagged(bool),
+}
+
+impl Write {
+    fn correct(self, flags: &mut MessageFlags) {
+        match self {
+            Self::Gone | Self::GoneBut(_) => {}
+            Self::Seen(v) => flags.seen = v,
+            Self::Flagged(v) => flags.flagged = v,
+        }
+    }
+}
+
+/// A message's identity in its folder.
+fn place(key: &ImapKey) -> (FolderId, NonZeroU32, NonZeroU32) {
+    (key.folder, key.uidvalidity, key.uid)
+}
+
+fn is_at(key: &ProviderKey, at: &ImapKey) -> bool {
+    matches!(key, ProviderKey::Imap(k) if place(k) == place(at))
 }
 
 #[derive(Debug)]
 struct Snapshot {
     id: u64,
     messages: Vec<RemoteMessage>,
+    /// Folders that refused to open for it.
+    unreadable: Vec<FolderId>,
+    /// Listed messages that left their folder since; left out when their page is served. They keep their place in
+    /// `messages`, because a page token is an offset.
+    gone: BTreeSet<(FolderId, NonZeroU32, NonZeroU32)>,
+}
+
+impl Snapshot {
+    fn note(&mut self, key: &ImapKey, write: Write) {
+        let same = |m: &RemoteMessage| match &m.key {
+            ProviderKey::Imap(k) => {
+                place(k) == place(key) || (k.gm_msgid.is_some() && k.gm_msgid == key.gm_msgid)
+            }
+            ProviderKey::Jmap(_) => false,
+        };
+        let Some(m) = self.messages.iter_mut().find(|m| same(m)) else {
+            return;
+        };
+        let ProviderKey::Imap(served) = &m.key else {
+            return;
+        };
+        match write {
+            Write::Gone if place(served) != place(key) => m.locations.retain(|f| *f != key.folder),
+            Write::Gone | Write::GoneBut(_) => {
+                self.gone.insert(place(served));
+            }
+            _ => write.correct(&mut m.flags),
+        }
+    }
+
+    fn page(&self, from: usize, to: usize) -> Vec<RemoteMessage> {
+        self.messages
+            .get(from..to)
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| !matches!(&m.key, ProviderKey::Imap(k) if self.gone.contains(&place(k))))
+            .cloned()
+            .collect()
+    }
 }
 
 /// One IMAP + SMTP account.
@@ -161,6 +295,11 @@ pub struct ImapAdapter<R, L> {
     session: Mutex<Option<ImapSession>>,
     idle: Mutex<Option<ImapSession>>,
     state: StdMutex<State>,
+    progress: Progress,
+    /// What the Message-ID lookups read so far; survives a lost connection.
+    scans: MessageIdScans,
+    /// The server refused the sign-in: no connection of this adapter presents the credential again (P20.13).
+    refused: Mutex<bool>,
 }
 
 impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
@@ -190,6 +329,23 @@ fn broken(e: &ImapError) -> bool {
             | ImapError::ResponseTooLarge
             | ImapError::TlsHandshake
     )
+}
+
+/// Tells a server that refuses to open one mailbox (the inner error) from a failure of the connection or the account.
+fn opened<T>(r: Result<T, ImapError>) -> Result<Result<T, ImapError>, ImapError> {
+    match r {
+        Err(e @ (ImapError::MailboxUnavailable | ImapError::PermissionDenied)) => Ok(Err(e)),
+        r => r.map(Ok),
+    }
+}
+
+/// The folders one run could not open (P20.12).
+#[derive(Default)]
+struct Refused {
+    folders: BTreeSet<FolderId>,
+    first: Option<ImapError>,
+    /// The mailboxes as the server lists them now, asked at the first refusal.
+    listed: Option<Vec<Mailbox>>,
 }
 
 /// A process-unique instance number (time and address mixed), so a cursor of another process never matches.
@@ -297,6 +453,18 @@ pub fn draft_envelope(raw: &[u8]) -> Result<Envelope, ProviderError> {
     Envelope::new(from, recipients).map_err(ProviderError::from)
 }
 
+/// The mail that goes out for the draft `raw` under `operation`, and its `Message-ID` (P20.04, ADR-0031): it carries an
+/// id of its own, on the wire and in its Sent copy; every other byte stays.
+fn mail_of_draft(raw: &[u8], operation: OperationId) -> Result<(Vec<u8>, String), ProviderError> {
+    let head = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(raw, |i| &raw[..i + 4]);
+    let draft_id = mime::message_id(head).ok_or(err(ProviderErrorKind::Permanent))?;
+    let id = outgoing_message_id(operation, head, &draft_id)?;
+    Ok((with_message_id(raw, &id)?, id))
+}
+
 /// P12.21: the kind of a failed sender check. A 5xx refusal of `MAIL FROM` or of the message itself is the provider
 /// refusing this sender (`permission_denied`); the rest keeps its taxonomy kind.
 fn sender_check_error(e: SmtpError) -> ProviderError {
@@ -306,6 +474,73 @@ fn sender_check_error(e: SmtpError) -> ProviderError {
             code: 500..=599,
         } => err(ProviderErrorKind::PermissionDenied),
         other => ProviderError::from(other),
+    }
+}
+
+/// The Gmail id of the message `key` names in `folder`, read from the server when the key does not carry it.
+async fn gmail_id(
+    s: &mut ImapSession,
+    folder: &MailboxName,
+    key: &ImapKey,
+) -> Result<u64, ImapError> {
+    if let Some(id) = key.gm_msgid {
+        return Ok(id);
+    }
+    if s.examine(folder).await?.uidvalidity != key.uidvalidity {
+        return Err(ImapError::UidValidityMismatch);
+    }
+    let ids = s.fetch_gm_msgids(&[key.uid]).await?;
+    ids.get(&key.uid).copied().ok_or(ImapError::NoSuchMailbox)
+}
+
+/// The one message that `copies` (the canonical one first) are; `None` without a copy.
+fn merged(copies: &[GmailCopy], headers: ThreadHeaders) -> Option<RemoteMessage> {
+    let first = copies.first()?;
+    let locations: BTreeSet<FolderId> = copies.iter().map(|c| c.key.folder).collect();
+    Some(RemoteMessage {
+        locations: locations.into_iter().collect(),
+        ..remote(first.key, &first.known, headers)
+    })
+}
+
+/// Moves (`copy`: copies) the Gmail message `id` from `source` to `dest`: at `first` (epoch and UID) when that still
+/// names it, else where the server finds it. Returns the epoch, the UID it had and the answer; `None`: it is not in
+/// `source`, nothing was sent for it.
+async fn transfer_gmail(
+    s: &mut ImapSession,
+    source: &MailboxName,
+    first: Option<(NonZeroU32, NonZeroU32)>,
+    id: u64,
+    dest: &MailboxName,
+    copy: bool,
+) -> Result<Option<(NonZeroU32, NonZeroU32, MoveOutcome)>, ImapError> {
+    let epoch = s.select(source).await?.uidvalidity;
+    let mut tried = None;
+    if let Some((_, uid)) = first.filter(|(e, _)| *e == epoch) {
+        let done = if copy {
+            s.copy(epoch, &[uid], dest).await?
+        } else {
+            s.move_messages(epoch, &[uid], dest).await?
+        };
+        if !done.mapping.is_empty() {
+            return Ok(Some((epoch, uid, done)));
+        }
+        tried = Some((uid, done));
+    }
+    // `OK` without `COPYUID` is also the answer for a UID that is gone: the folder itself is asked.
+    let Some(uid) = s.find_gmail_message(id).await? else {
+        return Ok(None);
+    };
+    match tried {
+        Some((at, done)) if at == uid && copy => Ok(Some((epoch, uid, done))),
+        // Still there: never reported as done.
+        Some((at, _)) if at == uid => Err(ImapError::CommandRefused),
+        _ if copy => Ok(Some((epoch, uid, s.copy(epoch, &[uid], dest).await?))),
+        _ => Ok(Some((
+            epoch,
+            uid,
+            s.move_messages(epoch, &[uid], dest).await?,
+        ))),
     }
 }
 
@@ -339,7 +574,15 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             session: Mutex::new(None),
             idle: Mutex::new(None),
             state: StdMutex::new(State::default()),
+            progress: Progress::default(),
+            scans: MessageIdScans::default(),
+            refused: Mutex::new(false),
         }
+    }
+
+    /// Ticks once per IMAP command the server answered, on every connection of this adapter.
+    pub fn progress(&self) -> Progress {
+        self.progress.clone()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -361,8 +604,12 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
     }
 
-    /// Opens and authenticates a new connection.
+    /// Opens and authenticates a new connection. A refused sign-in is final for this adapter: its command and IDLE
+    /// connections present a refused credential once between them (ADR-0033).
     async fn open(&self) -> Result<ImapSession, ProviderError> {
+        if *self.refused.lock().await {
+            return Err(err(ProviderErrorKind::Unauthorized));
+        }
         let mut s = ImapSession::connect(
             &self.guard,
             &self.config.imap,
@@ -370,10 +617,21 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             self.config.limits,
         )
         .await?;
-        match self.login.login().await? {
-            Login::Password(c) => s.login(&c).await?,
-            Login::XOAuth2(b) => s.login_xoauth2(&b).await?,
+        s.progress = self.progress.clone();
+        s.scans = self.scans.clone();
+        let mut refused = self.refused.lock().await;
+        if *refused {
+            return Err(err(ProviderErrorKind::Unauthorized));
         }
+        let signed_in = match self.login.login().await? {
+            Login::Password(c) => s.login(&c).await,
+            Login::XOAuth2(b) => s.login_xoauth2(&b).await,
+        };
+        *refused = signed_in
+            .as_ref()
+            .is_err_and(|e| e.kind() == ProviderErrorKind::Unauthorized);
+        signed_in?;
+        drop(refused);
         Ok(s)
     }
 
@@ -384,12 +642,12 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     ) -> Result<T, ProviderError> {
         let mut guard = self.session.lock().await;
         if guard.is_none() {
-            *guard = Some(self.open().await?);
+            *guard = Some(Box::pin(self.open()).await?);
         }
         let Some(session) = guard.as_mut() else {
             return Err(err(ProviderErrorKind::Transient));
         };
-        match f(session).await {
+        match Box::pin(f(session)).await {
             Ok(v) => Ok(v),
             Err(e) => {
                 if broken(&e) {
@@ -408,9 +666,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     ) -> Result<Vec<(OpaqueId, String, Option<SpecialUse>, Option<NonZeroU32>)>, ProviderError>
     {
         self.check(account)?;
-        let boxes = self
-            .with_session(async |s| s.list_mailboxes().await)
-            .await?;
+        let boxes = self.mailboxes().await?;
         let mut out = Vec::new();
         for m in boxes.iter().filter(|m| m.selectable()) {
             let Ok(name) = std::str::from_utf8(m.name().as_bytes()) else {
@@ -421,22 +677,86 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             };
             out.push((id, m.display_name(), m.special_use(), None));
         }
-        self.state().mailboxes = boxes;
+        let mut st = self.state();
+        st.mailboxes_before = std::mem::replace(&mut st.mailboxes, boxes);
+        drop(st);
         Ok(out)
+    }
+
+    /// What the server lists. An answer without INBOX, whose name is reserved (RFC 3501 §5.1), is not the whole list
+    /// (P20.12): a temporary error.
+    async fn mailboxes(&self) -> Result<Vec<Mailbox>, ProviderError> {
+        let boxes = self
+            .with_session(async |s| s.list_mailboxes().await)
+            .await?;
+        if boxes.iter().any(|m| m.name().is_inbox()) {
+            Ok(boxes)
+        } else {
+            Err(err(ProviderErrorKind::Transient))
+        }
+    }
+
+    /// The server refused to open `folder` (P20.12): `true` and noted when it still lists the folder, `false` when the
+    /// folder is gone. `Err` when the folder is Gmail's `\All`: without it every key would change (ADR-0031), so the run
+    /// is tried again as a whole.
+    async fn refused(
+        &self,
+        run: &mut Refused,
+        (id, folder): (FolderId, &Folder),
+        gmail: bool,
+        e: ImapError,
+    ) -> Result<bool, ProviderError> {
+        if gmail && folder.special == Some(SpecialUse::All) {
+            return Err(err(ProviderErrorKind::Transient));
+        }
+        let listed = match &mut run.listed {
+            Some(l) => l,
+            none => none.insert(self.mailboxes().await?),
+        };
+        let there = listed
+            .iter()
+            .any(|m| m.selectable() && *m.name() == folder.name);
+        if there {
+            run.folders.insert(id);
+            run.first.get_or_insert(e);
+        }
+        Ok(there)
     }
 
     /// The folder map after enumeration: provider mailbox name → ToWhom folder. A changed map invalidates the
     /// in-memory delta state (the next delta is a controlled snapshot).
     pub fn use_folder_map<'a>(&self, map: impl IntoIterator<Item = (&'a str, FolderId)>) {
+        let mailboxes: Vec<Mailbox> = {
+            let st = self.state();
+            let both = st.mailboxes.iter().chain(&st.mailboxes_before);
+            both.cloned().collect()
+        };
+        self.set_folders(map.into_iter().map(|(name, folder)| {
+            let special = mailboxes
+                .iter()
+                .find(|m| m.name().as_bytes() == name.as_bytes())
+                .and_then(Mailbox::special_use);
+            (name, folder, special)
+        }));
+    }
+
+    /// The folder map while the enumeration fails (P20.06): the special uses are the stored ones, so Drafts, Sent and
+    /// Trash are found although nothing was listed on this connection.
+    pub fn use_stored_folders<'a>(
+        &self,
+        map: impl IntoIterator<Item = (&'a str, FolderId, Option<SpecialUse>)>,
+    ) {
+        self.set_folders(map);
+    }
+
+    fn set_folders<'a>(
+        &self,
+        map: impl IntoIterator<Item = (&'a str, FolderId, Option<SpecialUse>)>,
+    ) {
         let mut st = self.state();
         let mut folders = BTreeMap::new();
-        for (name, folder) in map {
+        for (name, folder, special) in map {
             let name = MailboxName::new(name.as_bytes().to_vec());
-            let special = st
-                .mailboxes
-                .iter()
-                .find(|m| m.name() == &name)
-                .and_then(Mailbox::special_use);
             let previous = st.folders.get(&folder).filter(|f| f.name == name);
             folders.insert(
                 folder,
@@ -444,6 +764,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     special,
                     cursor: previous.and_then(|f| f.cursor),
                     known: previous.map(|f| f.known.clone()).unwrap_or_default(),
+                    behind: previous.is_some_and(|f| f.behind),
+                    left: previous.map(|f| f.left.clone()).unwrap_or_default(),
                     name,
                 },
             );
@@ -459,42 +781,51 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         st.folders = folders;
     }
 
-    /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). `false` on timeout, on a
-    /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped).
-    pub async fn wait_for_change(&self, max: Duration) -> bool {
+    /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). Opening that connection is a notice
+    /// itself: the server does not repeat what changed between the last delta and the open. `false` on timeout, on a
+    /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped). `Err`
+    /// only for a refused sign-in, at once: waiting does not heal it.
+    pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         let mut guard = self.idle.lock().await;
         if guard.is_none() {
             let opened = async {
-                let mut s = self.open().await.ok()?;
-                s.examine(&MailboxName::new(b"INBOX".to_vec())).await.ok()?;
-                Some(s)
+                let mut s = self.open().await?;
+                s.examine(&MailboxName::new(b"INBOX".to_vec())).await?;
+                Ok::<_, ProviderError>(s)
             }
             .await;
             match opened {
-                Some(s) => *guard = Some(s),
-                None => {
+                Ok(s) => {
+                    let idles = s.supports_idle();
+                    *guard = Some(s);
+                    if idles {
+                        return Ok(true);
+                    }
+                }
+                Err(e) if e.sign_in_refused() => return Err(e),
+                Err(_) => {
                     drop(guard);
                     tokio::time::sleep(max).await;
-                    return false;
+                    return Ok(false);
                 }
             }
         }
         let Some(s) = guard.as_mut() else {
-            return false;
+            return Ok(false);
         };
         if !s.supports_idle() {
             drop(guard);
             tokio::time::sleep(max).await;
-            return false;
+            return Ok(false);
         }
         match s.idle(max).await {
-            Ok(crate::idle::IdleEvent::Changed) => true,
-            Ok(crate::idle::IdleEvent::Timeout) => false,
+            Ok(crate::idle::IdleEvent::Changed) => Ok(true),
+            Ok(crate::idle::IdleEvent::Timeout) => Ok(false),
             Err(_) => {
                 *guard = None;
                 drop(guard);
                 tokio::time::sleep(max).await;
-                false
+                Ok(false)
             }
         }
     }
@@ -523,76 +854,242 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .map(|(id, _)| *id)
     }
 
-    /// Lists every mapped folder for a snapshot; commits the cursors and known UIDs.
-    async fn take_snapshot(&self) -> Result<Snapshot, ProviderError> {
-        let folders: Vec<(FolderId, Folder)> = self
+    /// Starts recording the writes of this adapter, for [`State::writes`].
+    fn record_writes(&self) {
+        self.state().writes = Some(Vec::new());
+    }
+
+    /// How many writes were recorded so far: the ones after it happened while or after a folder was read.
+    fn writes_so_far(&self) -> usize {
+        self.state().writes.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Whether the account's server is Gmail.
+    async fn gmail(&self) -> Result<bool, ProviderError> {
+        self.with_session(async |s| Ok(s.capabilities().gmail()))
+            .await
+    }
+
+    /// Remembers a write the provider accepted, so that a page read before it does not undo it. Only the same epoch's
+    /// cache entry is touched. A message that left its folder stays known: the next delta reports it
+    /// as vanished.
+    fn note_write(&self, mut key: ImapKey, write: Write) {
+        let mut st = self.state();
+        if key.gm_msgid.is_none() {
+            // The key of a saved draft does not carry the id.
+            key.gm_msgid = st
+                .folders
+                .get(&key.folder)
+                .filter(|f| f.cursor.is_some_and(|c| c.uidvalidity == key.uidvalidity))
+                .and_then(|f| f.known.get(key.uid)?.gm_msgid);
+        }
+        if let Some(writes) = st.writes.as_mut() {
+            writes.push((key, write));
+        }
+        if let Some(snapshot) = st.snapshot.as_mut() {
+            snapshot.note(&key, write);
+        }
+        for (id, folder) in &mut st.folders {
+            folder.note(*id, &key, write);
+            if let Some(uid) = folder.lost(*id, &key, write) {
+                folder.left.insert(uid);
+            }
+        }
+    }
+
+    /// The threading header blocks of `uids`, one command per turn on the connection.
+    async fn thread_header_blocks(
+        &self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+        uids: &UidSet,
+    ) -> Result<BTreeMap<NonZeroU32, Vec<u8>>, ProviderError> {
+        let mut out = BTreeMap::new();
+        for chunk in uids.fetch_chunks() {
+            out.extend(
+                self.with_session(async |s| {
+                    s.reopen(mailbox, uidvalidity).await?;
+                    s.thread_header_chunk(&chunk, uids).await
+                })
+                .await?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// Every message of `mailbox`, one command group per turn on the connection (P20.06). The inner error: see [`opened`].
+    async fn list_folder(
+        &self,
+        mailbox: &MailboxName,
+    ) -> Result<Result<(FolderCursor, KnownCopies), ImapError>, ProviderError> {
+        let (cursor, uids) = match self
+            .with_session(async |s| opened(s.begin_listing(mailbox).await))
+            .await?
+        {
+            Ok(begun) => begun,
+            Err(e) => return Ok(Err(e)),
+        };
+        let epoch = cursor.uidvalidity;
+        let mut flags = BTreeMap::new();
+        for chunk in uids.fetch_chunks() {
+            let data = self
+                .with_session(async |s| {
+                    s.listing_chunk(mailbox, epoch, &chunk, ListingItems::Flags)
+                        .await
+                })
+                .await?;
+            for d in data {
+                if let Some(uid) = d.uid.filter(|u| uids.contains(*u)) {
+                    let f = d.flags.ok_or(ImapError::Protocol)?;
+                    flags.insert(uid, (f, d.gm_msgid));
+                }
+            }
+        }
+        let mut known = KnownCopies::default();
+        for chunk in UidSet::from_uids(flags.keys().copied()).fetch_chunks() {
+            let data = self
+                .with_session(async |s| {
+                    s.listing_chunk(mailbox, epoch, &chunk, ListingItems::Metadata)
+                        .await
+                })
+                .await?;
+            for d in data {
+                // Expunged between the two commands: absent here, so it is left out.
+                let (Some(uid), Some(size), Some(received_at)) = (d.uid, d.size, d.received_at)
+                else {
+                    continue;
+                };
+                let Some((flags, gm_msgid)) = flags.get(&uid).copied() else {
+                    continue;
+                };
+                known.insert(
+                    uid,
+                    Known {
+                        flags,
+                        size,
+                        received_at,
+                        gm_msgid: gm_msgid.or(d.gm_msgid),
+                        gm_thrid: d.gm_thrid,
+                    },
+                );
+            }
+        }
+        Ok(Ok((cursor, known)))
+    }
+
+    /// The mapped folders in the order one run reads them (on Gmail see [`read_turn`]).
+    fn folders_to_read(&self, gmail: bool) -> Vec<(FolderId, Folder)> {
+        let mut folders: Vec<(FolderId, Folder)> = self
             .state()
             .folders
             .iter()
             .map(|(id, f)| (*id, f.clone()))
             .collect();
+        if gmail {
+            folders.sort_by_key(|(_, f)| read_turn(f));
+        }
+        folders
+    }
+
+    /// The threading headers of Gmail messages, read once per message from the copy `keys` name.
+    async fn gmail_headers(
+        &self,
+        keys: &[ImapKey],
+    ) -> Result<BTreeMap<u64, ThreadHeaders>, ProviderError> {
+        let mut by_folder: BTreeMap<(FolderId, NonZeroU32), BTreeMap<NonZeroU32, u64>> =
+            BTreeMap::new();
+        for key in keys {
+            if let Some(gm) = key.gm_msgid {
+                by_folder
+                    .entry((key.folder, key.uidvalidity))
+                    .or_default()
+                    .insert(key.uid, gm);
+            }
+        }
+        let mut out = BTreeMap::new();
+        for ((folder, uidvalidity), wanted) in by_folder {
+            let name = self.folder(folder)?.name;
+            let uids = UidSet::from_uids(wanted.keys().copied());
+            let blocks = self.thread_header_blocks(&name, uidvalidity, &uids).await?;
+            out.extend(
+                blocks
+                    .iter()
+                    .filter_map(|(uid, b)| Some((*wanted.get(uid)?, thread_headers(b)))),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Lists every mapped folder for a snapshot; commits the cursors and known UIDs.
+    async fn take_snapshot(&self) -> Result<Snapshot, ProviderError> {
+        let gmail = self.gmail().await?;
         let account = self.account.account();
-        let mut listed: Vec<(FolderId, Folder)> = Vec::new();
+        // What was known before, and each folder read with the number of writes made before that.
+        let mut old: BTreeMap<FolderId, Folder> = BTreeMap::new();
+        let mut before: BTreeMap<FolderId, usize> = BTreeMap::new();
+        let mut listed: BTreeMap<FolderId, Folder> = BTreeMap::new();
         let mut messages: Vec<RemoteMessage> = Vec::new();
-        for (id, folder) in folders {
-            let target = FolderTarget {
-                account,
-                folder: id,
-                mailbox: folder.name.clone(),
-            };
-            let previous = folder.known.clone();
-            let outcome = self
-                .with_session(async |s| {
-                    s.delta(&target, None, &KnownMessages::new(), DeltaStrategy::Auto)
-                        .await
-                })
-                .await;
-            let delta = match outcome {
-                Ok(DeltaOutcome::Delta(d)) => d,
+        let mut refused = Refused::default();
+        self.record_writes();
+        for (id, folder) in self.folders_to_read(gmail) {
+            let writes = self.writes_so_far();
+            let (cursor, known) = match self.list_folder(&folder.name).await {
+                Ok(Ok(l)) => l,
+                Ok(Err(e)) => {
+                    if self.refused(&mut refused, (id, &folder), gmail, e).await? {
+                        // What was known stays, or a deletion would be missed; the epoch stays with it.
+                        let unread = Folder {
+                            cursor: folder.cursor.map(|c| FolderCursor {
+                                highest_modseq: None,
+                                uidnext: None,
+                                ..c
+                            }),
+                            behind: true,
+                            ..folder.clone()
+                        };
+                        // Its state was copied before the first write of this run.
+                        before.insert(id, 0);
+                        listed.insert(id, unread);
+                        old.insert(id, folder);
+                    }
+                    continue;
+                }
+                // Without All Mail every key would change (ADR-0031): the run is tried again as a whole.
+                Err(e)
+                    if e.kind() == ProviderErrorKind::NotFound
+                        && gmail
+                        && folder.special == Some(SpecialUse::All) =>
+                {
+                    return Err(err(ProviderErrorKind::Transient));
+                }
                 // A folder that went away since the enumeration: the next enumeration tombstones it.
                 Err(e) if e.kind() == ProviderErrorKind::NotFound => continue,
-                Ok(DeltaOutcome::UidValidityChanged { .. }) => return Err(invalid()),
                 Err(e) => return Err(e),
             };
-            let mut known = BTreeMap::new();
-            for c in &delta.changes {
-                let Some(new) = c.new else {
-                    continue;
-                };
-                known.insert(
-                    c.key.uid,
-                    Known {
-                        flags: c.flags,
-                        size: new.size,
-                        received_at: new.received_at,
-                        gm_msgid: c.key.gm_msgid,
-                        gm_thrid: new.gm_thrid,
-                    },
-                );
-            }
-            // Threading headers: only for UIDs this instance has not read before in the same epoch.
-            let same_epoch = folder
-                .cursor
-                .is_some_and(|c| c.uidvalidity == delta.cursor.uidvalidity);
-            let wanted: Vec<NonZeroU32> = known
-                .keys()
-                .filter(|u| !(same_epoch && previous.contains_key(u)))
-                .copied()
+            let uidvalidity = cursor.uidvalidity;
+            // Threading headers: only for UIDs this instance has not read before in the same epoch. Those of a Gmail
+            // message are read once, below.
+            let same_epoch = folder.cursor.is_some_and(|c| c.uidvalidity == uidvalidity);
+            let own: Vec<(NonZeroU32, Known)> = known
+                .iter()
+                .filter(|(_, k)| k.gm_msgid.is_none())
+                .map(|(uid, k)| (uid, *k))
                 .collect();
-            let uidvalidity = delta.cursor.uidvalidity;
+            let wanted = UidSet::from_uids(
+                own.iter()
+                    .map(|(uid, _)| *uid)
+                    .filter(|u| !(same_epoch && folder.known.get(*u).is_some())),
+            );
             let blocks = self
-                .with_session(async |s| {
-                    s.fetch_thread_headers(&target.mailbox, uidvalidity, &wanted)
-                        .await
-                })
+                .thread_header_blocks(&folder.name, uidvalidity, &wanted)
                 .await?;
-            for (uid, k) in &known {
+            for (uid, k) in &own {
                 let key = ImapKey {
                     account,
                     folder: id,
                     uidvalidity,
                     uid: *uid,
-                    gm_msgid: k.gm_msgid,
+                    gm_msgid: None,
                 };
                 let headers = blocks
                     .get(uid)
@@ -600,33 +1097,83 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     .unwrap_or_default();
                 messages.push(remote(key, k, headers));
             }
-            listed.push((
+            before.insert(id, writes);
+            listed.insert(
                 id,
                 Folder {
-                    cursor: Some(delta.cursor),
+                    cursor: Some(cursor),
                     known,
-                    ..folder
+                    behind: false,
+                    left: BTreeSet::new(),
+                    ..folder.clone()
                 },
-            ));
+            );
+            old.insert(id, folder);
         }
-        messages.sort_by(|a, b| {
+        if let Some(e) = refused.first
+            && refused.folders.len() == listed.len()
+        {
+            return Err(e.into());
+        }
+        // A message remembered only from a folder that could not be read is not reported: its row stays as it is.
+        let ids: BTreeSet<u64> = listed
+            .iter()
+            .filter(|(id, _)| !refused.folders.contains(id))
+            .flat_map(|(_, f)| f.known.gmail_ids())
+            .collect();
+        let none = BTreeSet::new();
+        let unread: Vec<ImapKey> = ids
+            .iter()
+            .filter_map(|id| {
+                let key = copies(account, &listed, &none, *id).first()?.key;
+                let was = copies(account, &old, &none, *id);
+                (was.first().map(|c| c.key) != Some(key)).then_some(key)
+            })
+            .collect();
+        let mut headers = self.gmail_headers(&unread).await?;
+
+        let mut st = self.state();
+        st.next_snapshot += 1;
+        let mut snapshot = Snapshot {
+            id: st.next_snapshot,
+            messages,
+            unreadable: refused.folders.iter().copied().collect(),
+            gone: BTreeSet::new(),
+        };
+        let writes = st.writes.take().unwrap_or_default();
+        let mut gone = BTreeSet::new();
+        for (id, folder) in &mut listed {
+            for (key, write) in writes.iter().skip(before[id]) {
+                folder.left.extend(folder.lost(*id, key, *write));
+                folder.note(*id, key, *write);
+                if key.folder == *id {
+                    snapshot.note(key, *write);
+                }
+            }
+            gone.extend(folder.left.iter().map(|uid| (*id, *uid)));
+        }
+        // The Gmail messages come after the writes: a copy that left meanwhile is no location any more.
+        for id in &ids {
+            gone.extend(outdated(&listed, &refused.folders, *id));
+            let found = copies(account, &listed, &gone, *id);
+            if !draft_out_of_sight(&listed, &refused.folders, &found) {
+                let headers = headers.remove(id).unwrap_or_default();
+                snapshot.messages.extend(merged(&found, headers));
+            }
+        }
+        snapshot.messages.sort_by(|a, b| {
             b.received_at
                 .cmp(&a.received_at)
                 .then_with(|| a.key.cmp(&b.key))
         });
-        let mut st = self.state();
-        for (id, f) in listed {
+        for (id, folder) in listed {
             if let Some(slot) = st.folders.get_mut(&id) {
-                *slot = f;
+                *slot = folder;
             }
         }
         st.generation += 1;
         st.synced = true;
-        st.next_snapshot += 1;
-        Ok(Snapshot {
-            id: st.next_snapshot,
-            messages,
-        })
+        Ok(snapshot)
     }
 
     async fn do_bootstrap(
@@ -635,7 +1182,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     ) -> Result<SnapshotPage, ProviderError> {
         let offset = match &page {
             None => {
-                let snap = self.take_snapshot().await?;
+                let snap = Box::pin(self.take_snapshot()).await?;
                 self.state().snapshot = Some(snap);
                 0
             }
@@ -654,13 +1201,15 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let end = offset
             .saturating_add(self.config.page_size.max(1))
             .min(snap.messages.len());
-        let messages = snap.messages.get(offset..end).unwrap_or_default().to_vec();
+        let messages = snap.page(offset, end);
         let id = snap.id;
+        let unreadable = snap.unreadable.clone();
         if end < snap.messages.len() {
             Ok(SnapshotPage {
                 messages,
                 next_page: Some(page_text(self.instance, id, end)),
                 delta_cursor: None,
+                unreadable,
             })
         } else {
             st.snapshot = None;
@@ -668,34 +1217,43 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 messages,
                 next_page: None,
                 delta_cursor: Some(cursor_text(self.instance, generation)),
+                unreadable,
             })
         }
     }
 
     async fn do_changes(&self, cursor: OpaqueCursor) -> Result<ChangePage, ProviderError> {
         let (instance, generation) = parse_cursor(&cursor).ok_or_else(invalid)?;
-        let folders: Vec<(FolderId, Folder)> = {
-            let st = self.state();
-            if instance != self.instance || generation != st.generation || !st.synced {
-                return Err(invalid());
-            }
-            st.folders.iter().map(|(id, f)| (*id, f.clone())).collect()
-        };
+        let current =
+            |st: &State| instance == self.instance && generation == st.generation && st.synced;
+        if !current(&self.state()) {
+            return Err(invalid());
+        }
+        let gmail = self.gmail().await?;
         let account = self.account.account();
         let mut changes = Vec::new();
-        let mut updated: Vec<(FolderId, Folder)> = Vec::new();
-        for (id, folder) in folders {
+        // The Gmail messages with a change in any folder: reported once each, after every folder was read.
+        let mut touched: BTreeSet<u64> = BTreeSet::new();
+        let mut old: BTreeMap<FolderId, Folder> = BTreeMap::new();
+        let mut before: BTreeMap<FolderId, usize> = BTreeMap::new();
+        let mut updated: BTreeMap<FolderId, Folder> = BTreeMap::new();
+        let mut refused = Refused::default();
+        self.record_writes();
+        for (id, folder) in self.folders_to_read(gmail) {
+            let writes = self.writes_so_far();
             let target = FolderTarget {
                 account,
                 folder: id,
                 mailbox: folder.name.clone(),
             };
+            // Of a folder that the last snapshot could not read, every message is reported.
             let known: KnownMessages = folder
                 .known
                 .iter()
+                .filter(|_| !folder.behind)
                 .map(|(uid, k)| {
                     (
-                        *uid,
+                        uid,
                         crate::delta::KnownMessage {
                             flags: k.flags,
                             gm_msgid: k.gm_msgid,
@@ -704,16 +1262,34 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 })
                 .collect();
             let cursor = folder.cursor;
+            // The store kept its rows and locations here when the snapshot could not read the folder, and this instance
+            // never read it: only a snapshot takes back those that left meanwhile.
+            let unknown = folder.behind && cursor.is_none();
             let outcome = self
                 .with_session(async |s| {
-                    s.delta(&target, cursor.as_ref(), &known, DeltaStrategy::Auto)
-                        .await
+                    if unknown {
+                        return Ok(opened(s.examine(&target.mailbox).await)?.map(|_| None));
+                    }
+                    let delta = s.delta(&target, cursor.as_ref(), &known, DeltaStrategy::Auto);
+                    Ok(opened(delta.await)?.map(Some))
                 })
                 .await;
-            let delta = match outcome {
-                Ok(DeltaOutcome::Delta(d)) => d,
-                // UIDVALIDITY changed or the folder is gone: a controlled snapshot (and a new enumeration).
-                Ok(DeltaOutcome::UidValidityChanged { .. }) => {
+            let mut delta = match outcome {
+                Ok(Ok(Some(DeltaOutcome::Delta(d)))) => d,
+                Ok(Err(e)) => {
+                    if !self.refused(&mut refused, (id, &folder), gmail, e).await? {
+                        self.state().synced = false;
+                        return Err(invalid());
+                    }
+                    // Skipped: its cursor and what is known of it stay for the next run.
+                    before.insert(id, 0);
+                    updated.insert(id, folder.clone());
+                    old.insert(id, folder);
+                    continue;
+                }
+                // Readable again (see above), UIDVALIDITY changed or the folder is gone: a controlled snapshot (and a new
+                // enumeration).
+                Ok(Ok(None | Some(DeltaOutcome::UidValidityChanged { .. }))) => {
                     self.state().synced = false;
                     return Err(invalid());
                 }
@@ -725,20 +1301,29 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             };
             let mut next = folder.known.clone();
             let uidvalidity = delta.cursor.uidvalidity;
-            let new_uids: Vec<NonZeroU32> = delta
-                .changes
-                .iter()
-                .filter(|c| c.new.is_some())
-                .map(|c| c.key.uid)
-                .collect();
+            if folder.behind {
+                let there: BTreeSet<NonZeroU32> = delta.changes.iter().map(|c| c.key.uid).collect();
+                let gone = folder.known.iter().filter(|(uid, _)| !there.contains(uid));
+                delta.vanished.extend(gone.map(|(uid, k)| ImapKey {
+                    account,
+                    folder: id,
+                    uidvalidity,
+                    uid,
+                    gm_msgid: k.gm_msgid,
+                }));
+            }
+            let new_uids = UidSet::from_uids(
+                delta
+                    .changes
+                    .iter()
+                    .filter(|c| c.new.is_some() && c.key.gm_msgid.is_none())
+                    .map(|c| c.key.uid),
+            );
             let blocks = self
-                .with_session(async |s| {
-                    s.fetch_thread_headers(&target.mailbox, uidvalidity, &new_uids)
-                        .await
-                })
+                .thread_header_blocks(&target.mailbox, uidvalidity, &new_uids)
                 .await?;
             for c in &delta.changes {
-                let k = match (c.new, next.get(&c.key.uid)) {
+                let k = match (c.new, next.get(c.key.uid)) {
                     (Some(n), _) => Known {
                         flags: c.flags,
                         size: n.size,
@@ -757,6 +1342,10 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     }
                 };
                 next.insert(c.key.uid, k);
+                if let Some(gm) = c.key.gm_msgid {
+                    touched.insert(gm);
+                    continue;
+                }
                 let headers = blocks
                     .get(&c.key.uid)
                     .map(|b| thread_headers(b))
@@ -764,25 +1353,86 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 changes.push(RemoteChange::Upsert(remote(c.key, &k, headers)));
             }
             for v in &delta.vanished {
-                next.remove(&v.uid);
-                changes.push(RemoteChange::Vanished(ProviderKey::Imap(*v)));
+                next.remove(v.uid);
+                match v.gm_msgid {
+                    Some(gm) => {
+                        touched.insert(gm);
+                    }
+                    None => changes.push(RemoteChange::Vanished(ProviderKey::Imap(*v))),
+                }
             }
-            updated.push((
+            before.insert(id, writes);
+            updated.insert(
                 id,
                 Folder {
                     cursor: Some(delta.cursor),
                     known: next,
-                    ..folder
+                    behind: false,
+                    left: BTreeSet::new(),
+                    ..folder.clone()
                 },
-            ));
+            );
+            old.insert(id, folder);
         }
+        if let Some(e) = refused.first
+            && refused.folders.len() == updated.len()
+        {
+            return Err(e.into());
+        }
+        let none = BTreeSet::new();
+        // The canonical key each changed Gmail message had until now.
+        let was: BTreeMap<u64, ImapKey> = touched
+            .iter()
+            .filter_map(|id| Some((*id, copies(account, &old, &none, *id).first()?.key)))
+            .collect();
+        let unread: Vec<ImapKey> = touched
+            .iter()
+            .filter_map(|id| Some(copies(account, &updated, &none, *id).first()?.key))
+            .filter(|key| key.gm_msgid.and_then(|id| was.get(&id)) != Some(key))
+            .collect();
+        let mut headers = self.gmail_headers(&unread).await?;
+
         let mut st = self.state();
         if st.generation != generation {
             return Err(invalid());
         }
-        for (id, f) in updated {
+        let writes = st.writes.take().unwrap_or_default();
+        let mut gone = BTreeSet::new();
+        for (id, folder) in &mut updated {
+            for (key, write) in writes.iter().skip(before[id]) {
+                folder.left.extend(folder.lost(*id, key, *write));
+                folder.note(*id, key, *write);
+                if key.folder != *id {
+                    continue;
+                }
+                changes.retain_mut(|c| match c {
+                    RemoteChange::Upsert(m) if is_at(&m.key, key) => {
+                        write.correct(&mut m.flags);
+                        !matches!(write, Write::Gone | Write::GoneBut(_))
+                    }
+                    _ => true,
+                });
+            }
+            gone.extend(folder.left.iter().map(|uid| (*id, *uid)));
+        }
+        for id in touched {
+            gone.extend(outdated(&updated, &refused.folders, id));
+            let found = copies(account, &updated, &gone, id);
+            if draft_out_of_sight(&updated, &refused.folders, &found) {
+                continue;
+            }
+            let now = merged(&found, headers.remove(&id).unwrap_or_default());
+            // The old key goes first: a message never has two live rows.
+            if let Some(key) = was.get(&id).map(|k| ProviderKey::Imap(*k))
+                && now.as_ref().is_none_or(|m| m.key != key)
+            {
+                changes.push(RemoteChange::Vanished(key));
+            }
+            changes.extend(now.map(RemoteChange::Upsert));
+        }
+        for (id, folder) in updated {
             if let Some(slot) = st.folders.get_mut(&id) {
-                *slot = f;
+                *slot = folder;
             }
         }
         st.generation += 1;
@@ -790,6 +1440,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             changes,
             cursor: cursor_text(self.instance, st.generation),
             more: false,
+            unreadable: refused.folders.into_iter().collect(),
         })
     }
 
@@ -815,108 +1466,279 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(MessagePayload::new(message.key().clone(), flags, raw))
     }
 
-    /// Server search, INBOX first, then the other folders in folder order, each newest UID first. A page that
-    /// fills before every match was returned carries a `next_page` naming the folder and the UID it stopped
-    /// at, so no match is dropped while the page claims to be the last (P8.30).
-    async fn do_search(&self, query: ProviderQuery) -> Result<SearchPage, ProviderError> {
-        let mut folders: Vec<(FolderId, MailboxName)> = {
-            let st = self.state();
-            let mut v: Vec<(FolderId, &Folder)> = st
-                .folders
-                .iter()
-                .filter(|(id, _)| query.folder.is_none_or(|f| f == **id))
-                .map(|(id, f)| (*id, f))
-                .collect();
-            // INBOX first, then the rest in folder order.
-            v.sort_by_key(|(_, f)| !f.name.is_inbox());
-            v.into_iter().map(|(id, f)| (id, f.name.clone())).collect()
-        };
-        if query.folder.is_some() && folders.is_empty() {
-            return Err(err(ProviderErrorKind::NotFound));
+    /// The envelope headers of `messages` (P20.08b): grouped by folder and epoch, one turn on the connection per group,
+    /// so user work gets in between.
+    async fn do_fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> Result<Vec<Option<MessagePayload>>, ProviderError> {
+        let mut groups: BTreeMap<(FolderId, NonZeroU32), Vec<(usize, NonZeroU32)>> =
+            BTreeMap::new();
+        for (i, message) in messages.iter().enumerate() {
+            self.check(message.account())?;
+            if let Ok(key) = self.imap_key(message.key()) {
+                let group = groups.entry((key.folder, key.uidvalidity)).or_default();
+                group.push((i, key.uid));
+            }
         }
+        let mut out: Vec<Option<MessagePayload>> = messages.iter().map(|_| None).collect();
+        for ((folder, uidvalidity), wanted) in groups {
+            let Ok(folder) = self.folder(folder) else {
+                continue;
+            };
+            let uids: Vec<NonZeroU32> = wanted.iter().map(|(_, uid)| *uid).collect();
+            let found = self
+                .with_session(async |s| {
+                    s.fetch_envelope_headers(&folder.name, uidvalidity, &uids)
+                        .await
+                })
+                .await?;
+            for (i, uid) in wanted {
+                out[i] = found.get(&uid).map(|(flags, raw)| {
+                    MessagePayload::new(messages[i].key().clone(), *flags, raw.clone())
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The folders a search reads, in page order, each with the label its messages must carry.
+    ///
+    /// On Gmail (P20.11) no label is searched on its own: All Mail holds every message once, only Drafts, Trash and Spam
+    /// are searched beside it, and a folder filter is a label condition there. With `\All` hidden from IMAP the folders
+    /// are searched in the order of the canonical copy. Elsewhere INBOX comes first, then the folders in folder order.
+    #[allow(clippy::type_complexity)]
+    fn search_folders(
+        &self,
+        filter: Option<FolderId>,
+        gmail: bool,
+    ) -> Result<Vec<(FolderId, MailboxName, Option<Vec<u8>>)>, ProviderError> {
+        let st = self.state();
+        let wanted = match filter {
+            Some(id) => Some((
+                id,
+                st.folders
+                    .get(&id)
+                    .ok_or(err(ProviderErrorKind::NotFound))?,
+            )),
+            None => None,
+        };
+        let all = st
+            .folders
+            .iter()
+            .find(|(_, f)| gmail && f.special == Some(SpecialUse::All));
+        if let (Some((id, all)), Some((_, folder))) = (all, wanted)
+            && rank(folder) > rank(all)
+            && !holds_alone(folder.special)
+        {
+            return Ok(vec![(*id, all.name.clone(), Some(label(folder)))]);
+        }
+        let mut v: Vec<(FolderId, &Folder)> = st
+            .folders
+            .iter()
+            .filter(|(id, f)| match filter {
+                Some(wanted) => wanted == **id,
+                None => all.is_none() || rank(f) <= 2,
+            })
+            .map(|(id, f)| (*id, f))
+            .collect();
+        if gmail {
+            v.sort_by_key(|(_, f)| rank(f));
+        } else {
+            v.sort_by_key(|(_, f)| !f.name.is_inbox());
+        }
+        Ok(v.into_iter()
+            .map(|(id, f)| (id, f.name.clone(), None))
+            .collect())
+    }
+
+    /// The folders whose copy of a Gmail message found in `folder` would be the canonical one, best first: Drafts for All Mail, none
+    /// for the others while All Mail is visible, else every folder that ranks before it.
+    fn better_folders(&self, folder: FolderId) -> Vec<(FolderId, MailboxName)> {
+        let st = self.state();
+        let Some(own) = st.folders.get(&folder) else {
+            return Vec::new();
+        };
+        let all = st
+            .folders
+            .values()
+            .any(|f| f.special == Some(SpecialUse::All));
+        if all && own.special != Some(SpecialUse::All) {
+            return Vec::new();
+        }
+        let mut better: Vec<_> = st
+            .folders
+            .iter()
+            .filter(|(id, f)| (rank(f), **id) < (rank(own), folder))
+            .collect();
+        better.sort_by_key(|(_, f)| rank(f));
+        better
+            .into_iter()
+            .map(|(id, f)| (*id, f.name.clone()))
+            .collect()
+    }
+
+    /// One folder's matches, newest last, with their keys: the newest `limit` below `at` (all without it). Gmail keys
+    /// carry `X-GM-MSGID`: taken from this instance's sync state when it knows the message, else read from the server,
+    /// so a hit's key equals the one sync stored even in a process that never synced the account (the API's adapter
+    /// has only the folder map): the service looks hits up by exact key and would drop one without it.
+    async fn search_folder(
+        &self,
+        id: FolderId,
+        name: &MailboxName,
+        query: &SearchQuery,
+        limit: usize,
+        at: Option<(NonZeroU32, NonZeroU32)>,
+    ) -> Result<(Vec<ImapKey>, bool), ProviderError> {
+        let account = self.account.account();
+        let (found, gm) = self
+            .with_session(async |s| {
+                let state = s.examine(name).await?;
+                // The position belongs to its own epoch: after a UIDVALIDITY change the folder is searched from the top.
+                let below = at
+                    .filter(|(uidvalidity, _)| *uidvalidity == state.uidvalidity)
+                    .map(|(_, uid)| uid);
+                let found = s.search_below(query, limit, below).await?;
+                let mut gm: BTreeMap<NonZeroU32, u64> = BTreeMap::new();
+                {
+                    let st = self.state();
+                    // The cache belongs to the epoch sync saw; after a UIDVALIDITY change nothing in it holds.
+                    let cached = st
+                        .folders
+                        .get(&id)
+                        .filter(|f| f.cursor.is_some_and(|c| c.uidvalidity == found.uidvalidity));
+                    if let Some(f) = cached {
+                        gm.extend(
+                            found
+                                .uids
+                                .iter()
+                                .filter_map(|uid| Some((*uid, f.known.get(*uid)?.gm_msgid?))),
+                        );
+                    }
+                }
+                let missing: Vec<NonZeroU32> = found
+                    .uids
+                    .iter()
+                    .filter(|uid| !gm.contains_key(uid))
+                    .copied()
+                    .collect();
+                gm.extend(s.fetch_gm_msgids(&missing).await?);
+                Ok((found, gm))
+            })
+            .await?;
+        let keys = found
+            .uids
+            .iter()
+            .map(|uid| ImapKey {
+                account,
+                folder: id,
+                uidvalidity: found.uidvalidity,
+                uid: *uid,
+                gm_msgid: gm.get(uid).copied(),
+            })
+            .collect();
+        Ok((keys, found.truncated()))
+    }
+
+    /// Server search over [`Self::search_folders`], each newest UID first. A page that fills before every match was
+    /// returned carries a `next_page` naming the folder and the UID it stopped at, so no match is dropped while the
+    /// page claims to be the last (P8.30).
+    ///
+    /// A Gmail message is one hit under its canonical key (P20.11). A hit whose canonical copy is in a better folder
+    /// ([`Self::better_folders`], asked with the same text) is left out, because that folder is searched itself, or
+    /// gets that key when a folder filter keeps it from being searched. A page can therefore hold fewer hits than asked.
+    async fn do_search(&self, query: ProviderQuery) -> Result<SearchPage, ProviderError> {
+        let gmail = self.gmail().await?;
+        let mut folders = self.search_folders(query.folder, gmail)?;
         let resume = match &query.page {
             None => None,
             Some(token) => {
                 let (folder, at) = parse_search_page(token).ok_or_else(invalid)?;
                 let i = folders
                     .iter()
-                    .position(|(id, _)| *id == folder)
+                    .position(|(id, ..)| *id == folder)
                     .ok_or_else(invalid)?;
                 folders.drain(..i);
                 at
             }
         };
         let limit = usize::try_from(query.limit.max(1)).unwrap_or(usize::MAX);
-        let account = self.account.account();
         let text = SearchQuery::Text(query.text.clone());
         let mut hits = Vec::new();
         let mut next_page = None;
-        for (n, (id, name)) in folders.into_iter().enumerate() {
+        // The canonical key of the Gmail messages found so far, and the folders searched for it.
+        let mut canonical: BTreeMap<u64, ImapKey> = BTreeMap::new();
+        let mut searched: BTreeSet<FolderId> = BTreeSet::new();
+        for (n, (id, name, label)) in folders.into_iter().enumerate() {
             if hits.len() >= limit {
                 next_page = Some(search_page_text(id, None));
                 break;
             }
-            // The page token's position applies to its own folder only, and only in the same epoch: after a
-            // UIDVALIDITY change the folder is searched again from the top.
+            // The page token's position applies to its own folder only.
             let at = if n == 0 { resume } else { None };
-            let want = limit - hits.len();
-            // Gmail keys carry `X-GM-MSGID`: taken from this instance's sync state when it knows the message,
-            // else read from the server, so a hit's key equals the one sync stored even in a process that never
-            // synced the account (the API's adapter has only the folder map) — the service looks hits up by
-            // exact key and would drop one without it.
-            let (epoch, cached): (Option<NonZeroU32>, BTreeMap<NonZeroU32, u64>) = self
-                .state()
-                .folders
-                .get(&id)
-                .map(|f| {
-                    let known = f
-                        .known
-                        .iter()
-                        .filter_map(|(uid, k)| k.gm_msgid.map(|g| (*uid, g)))
-                        .collect();
-                    (f.cursor.map(|c| c.uidvalidity), known)
-                })
-                .unwrap_or_default();
-            let (found, gm) = self
-                .with_session(async |s| {
-                    let state = s.examine(&name).await?;
-                    let below = at
-                        .filter(|(uidvalidity, _)| *uidvalidity == state.uidvalidity)
-                        .map(|(_, uid)| uid);
-                    let found = s.search_below(&text, want, below).await?;
-                    // The cache belongs to the epoch sync saw; after a UIDVALIDITY change nothing in it holds.
-                    let fresh = epoch == Some(found.uidvalidity);
-                    let mut gm: BTreeMap<NonZeroU32, u64> = BTreeMap::new();
-                    let mut missing = Vec::new();
-                    for uid in &found.uids {
-                        match cached.get(uid).filter(|_| fresh) {
-                            Some(g) => {
-                                gm.insert(*uid, *g);
+            let criteria = match label {
+                Some(label) => SearchQuery::And(vec![text.clone(), SearchQuery::GmailLabel(label)]),
+                None => text.clone(),
+            };
+            let (found, truncated) = self
+                .search_folder(id, &name, &criteria, limit - hits.len(), at)
+                .await?;
+            if found.iter().any(|k| k.gm_msgid.is_some()) {
+                for (better, name) in self.better_folders(id) {
+                    if searched.insert(better) {
+                        let (keys, _) = self
+                            .search_folder(better, &name, &text, CANONICAL_LOOKUP, None)
+                            .await?;
+                        for key in keys {
+                            if let Some(gm) = key.gm_msgid {
+                                canonical.entry(gm).or_insert(key);
                             }
-                            None => missing.push(*uid),
                         }
                     }
-                    gm.extend(s.fetch_gm_msgids(&missing).await?);
-                    Ok((found, gm))
-                })
-                .await?;
-            for uid in found.uids.iter().rev() {
-                hits.push(ProviderKey::Imap(ImapKey {
-                    account,
-                    folder: id,
-                    uidvalidity: found.uidvalidity,
-                    uid: *uid,
-                    gm_msgid: gm.get(uid).copied(),
-                }));
+                }
             }
-            if found.truncated()
-                && let Some(lowest) = found.uids.first()
-            {
-                next_page = Some(search_page_text(id, Some((found.uidvalidity, *lowest))));
+            if at.is_none() && !truncated && query.folder.is_none() {
+                searched.insert(id);
+            }
+            let lowest = found.first().map(|k| (k.uidvalidity, k.uid));
+            for key in found.into_iter().rev() {
+                match key.gm_msgid.and_then(|gm| canonical.get(&gm)) {
+                    Some(better) if query.folder.is_some() => {
+                        hits.push(ProviderKey::Imap(*better));
+                    }
+                    Some(_) => {}
+                    None => {
+                        if let Some(gm) = key.gm_msgid {
+                            canonical.insert(gm, key);
+                        }
+                        hits.push(ProviderKey::Imap(key));
+                    }
+                }
+            }
+            if truncated && let Some(at) = lowest {
+                next_page = Some(search_page_text(id, Some(at)));
                 break;
             }
         }
         Ok(SearchPage { hits, next_page })
+    }
+
+    /// The key the message has now, when this adapter moved it since the caller read `key`.
+    fn followed(&self, key: ImapKey) -> ImapKey {
+        self.state()
+            .moved
+            .iter()
+            .find(|(from, _)| place(from) == place(&key))
+            .map_or(key, |(_, to)| *to)
+    }
+
+    fn remember_move(&self, from: ImapKey, to: ImapKey) {
+        let mut st = self.state();
+        st.moved.retain(|(k, _)| place(k) != place(&from));
+        if st.moved.len() >= MOVES_KEPT {
+            st.moved.pop_front();
+        }
+        st.moved.push_back((from, to));
     }
 
     async fn do_apply(&self, command: &ProviderCommand) -> Result<CommandOutcome, ProviderError> {
@@ -924,9 +1746,37 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             return Err(err(ProviderErrorKind::NotFound));
         }
         self.check(command.target.account())?;
-        let key = *self.imap_key(command.target.key())?;
+        let named = *self.imap_key(command.target.key())?;
+        let outcome = self.apply_at(self.followed(named), command.action).await?;
+        if let Some(ProviderKey::Imap(to)) = outcome.new_key {
+            self.remember_move(named, to);
+        }
+        Ok(outcome)
+    }
+
+    async fn apply_at(
+        &self,
+        key: ImapKey,
+        action: ProviderAction,
+    ) -> Result<CommandOutcome, ProviderError> {
         let folder = self.folder(key.folder)?;
-        let known = folder.known.get(&key.uid).copied();
+        if let ProviderAction::Move { .. } | ProviderAction::Trash = action {
+            let to = match action {
+                ProviderAction::Move { to } => to,
+                _ => {
+                    self.special(SpecialUse::Trash)
+                        .ok_or(err(ProviderErrorKind::Unsupported))?
+                        .0
+                }
+            };
+            // All Mail holds every message outside Trash and Spam: a key there does not say that INBOX has no copy.
+            let there = to == key.folder && folder.special != Some(SpecialUse::All);
+            if !there && self.gmail().await? {
+                return self.move_gmail(key, &folder, to).await;
+            }
+        }
+        // The desired state is always written: what the last sync read may be older than another client's change, and the
+        // user's work runs before the delta (P20 review r1). A repeated store changes nothing.
         let set_flag = |flag: SystemFlag, value: bool| {
             let name = folder.name.clone();
             async move {
@@ -944,6 +1794,18 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             let name = folder.name.clone();
             async move {
                 if dest == name {
+                    // Already there only when it really is: a message that left since is never reported as moved.
+                    let there = self
+                        .with_session(async |s| {
+                            if s.examine(&name).await?.uidvalidity != key.uidvalidity {
+                                return Err(ImapError::UidValidityMismatch);
+                            }
+                            s.has_message(key.uid).await
+                        })
+                        .await?;
+                    if !there {
+                        return Err(err(ProviderErrorKind::NotFound));
+                    }
                     return Ok(CommandOutcome {
                         applied: false,
                         new_key: None,
@@ -955,33 +1817,25 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         s.move_messages(key.uidvalidity, &[key.uid], &dest).await
                     })
                     .await?;
-                Ok(self.moved_key(key, &dest, &outcome))
+                self.note_write(key, Write::Gone);
+                Ok(CommandOutcome {
+                    applied: true,
+                    new_key: self.arrived(key, &dest, &outcome).map(ProviderKey::Imap),
+                })
             }
         };
-        match command.action {
+        match action {
             ProviderAction::SetSeen(v) => {
-                if known.is_some_and(|k| k.flags.seen == v) {
-                    return Ok(CommandOutcome {
-                        applied: false,
-                        new_key: None,
-                    });
-                }
                 set_flag(SystemFlag::Seen, v).await?;
-                self.remember_flags(key, |f| f.seen = v);
+                self.note_write(key, Write::Seen(v));
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
                 })
             }
             ProviderAction::SetFlagged(v) => {
-                if known.is_some_and(|k| k.flags.flagged == v) {
-                    return Ok(CommandOutcome {
-                        applied: false,
-                        new_key: None,
-                    });
-                }
                 set_flag(SystemFlag::Flagged, v).await?;
-                self.remember_flags(key, |f| f.flagged = v);
+                self.note_write(key, Write::Flagged(v));
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -994,80 +1848,246 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     .ok_or(err(ProviderErrorKind::Unsupported))?;
                 moved(trash).await
             }
-            ProviderAction::Archive => {
-                let name = folder.name.clone();
-                let chosen = self.config.archive.clone();
-                let outcome = self
-                    .with_session(async |s| {
-                        let boxes = s.list_mailboxes().await?;
-                        let target = archive_target(s.capabilities(), &boxes, chosen.as_ref());
-                        if matches!(target, ArchiveTarget::Unavailable) {
-                            return Err(ImapError::Unsupported);
-                        }
-                        s.select(&name).await?;
-                        let moved = s.archive(key.uidvalidity, &[key.uid], &target).await?;
-                        Ok((target, moved))
-                    })
-                    .await?;
-                Ok(match outcome {
-                    (ArchiveTarget::Folder(dest), Some(m)) => self.moved_key(key, &dest, &m),
-                    (_, None) => CommandOutcome {
-                        applied: !matches!(&outcome.0, ArchiveTarget::Folder(d) if *d == folder.name),
-                        new_key: None,
-                    },
-                    _ => CommandOutcome {
-                        applied: true,
-                        new_key: None,
-                    },
-                })
-            }
+            ProviderAction::Archive => self.archive(key, &folder).await,
             ProviderAction::SetLabel { .. } => Err(err(ProviderErrorKind::Unsupported)),
         }
     }
 
-    /// Records a flag write the provider accepted in the known-message cache, so a later action on the same
-    /// message before the next delta compares against the written state (Mark read then Mark unread both
-    /// reach the provider). Only the same epoch's entry is touched; the next delta still reports the
-    /// provider's real flags.
-    fn remember_flags(&self, key: ImapKey, change: impl FnOnce(&mut MessageFlags)) {
-        let mut st = self.state();
-        let Some(folder) = st.folders.get_mut(&key.folder) else {
-            return;
-        };
-        if folder
-            .cursor
-            .is_some_and(|c| c.uidvalidity != key.uidvalidity)
-        {
-            return;
-        }
-        if let Some(known) = folder.known.get_mut(&key.uid) {
-            change(&mut known.flags);
-        }
+    /// Where the last sync saw the copy of the Gmail message `id` in `folder`. It may have left since.
+    fn known_copy(&self, folder: FolderId, id: u64) -> Option<(NonZeroU32, NonZeroU32)> {
+        let st = self.state();
+        let folder = st.folders.get(&folder)?;
+        Some((folder.cursor?.uidvalidity, folder.known.uid_of(id)?))
     }
 
-    fn moved_key(
+    /// Archive in one turn on the connection, so it keeps its place before a waiting listing (P20.06). On Gmail
+    /// (ADR-0031) the INBOX copy moves, whatever copy `key` names, and a message without one is already archived. The
+    /// new key is given only when `key` is the copy that moved.
+    async fn archive(&self, key: ImapKey, named: &Folder) -> Result<CommandOutcome, ProviderError> {
+        let inbox = MailboxName::new("INBOX");
+        let inbox_id = self.folder_of_name(&inbox);
+        let chosen = self.config.archive.as_ref();
+        let (dest, moved) = self
+            .with_session(async |s| {
+                let boxes = s.list_mailboxes().await?;
+                let target = archive_target(s.capabilities(), &boxes, chosen);
+                let dest = match &target {
+                    ArchiveTarget::Unavailable => return Err(ImapError::Unsupported),
+                    ArchiveTarget::Folder(d) | ArchiveTarget::AllMail(d) => d.clone(),
+                };
+                if !s.capabilities().gmail() {
+                    s.select(&named.name).await?;
+                    let moved = s.archive(key.uidvalidity, &[key.uid], &target).await?;
+                    return Ok((dest, moved.map(|m| (key, None, m))));
+                }
+                if dest.is_inbox() {
+                    return Ok((dest, None));
+                }
+                let folder = inbox_id.ok_or(ImapError::NoSuchMailbox)?;
+                let id = gmail_id(s, &named.name, &key).await?;
+                let first = if named.name.is_inbox() {
+                    Some((key.uidvalidity, key.uid))
+                } else {
+                    self.known_copy(folder, id)
+                };
+                let moved = transfer_gmail(s, &inbox, first, id, &dest, false).await?;
+                let moved = moved.map(|(uidvalidity, uid, m)| {
+                    let copy = ImapKey {
+                        folder,
+                        uidvalidity,
+                        uid,
+                        gm_msgid: Some(id),
+                        ..key
+                    };
+                    (copy, Some(id), m)
+                });
+                Ok((dest, moved))
+            })
+            .await?;
+        // A copy named in INBOX is not there any more, whether this call moved it or found it gone.
+        if named.name.is_inbox() && dest != named.name {
+            self.note_write(key, Write::Gone);
+        }
+        let Some((copy, gm, outcome)) = moved else {
+            return Ok(CommandOutcome {
+                applied: false,
+                new_key: None,
+            });
+        };
+        self.note_write(copy, Write::Gone);
+        let arrived = self.arrived(copy, &dest, &outcome);
+        let new_key = match gm {
+            Some(_) if copy.folder != key.folder => None,
+            Some(id) => {
+                self.canonical_after(key, named, id, Some(copy), arrived)
+                    .await
+            }
+            None => arrived,
+        };
+        Ok(CommandOutcome {
+            applied: true,
+            new_key: new_key.map(ProviderKey::Imap),
+        })
+    }
+
+    /// Move, delete and back to INBOX on Gmail (P20.11, ADR-0031), whatever copy `key` names. Out of Trash and Spam the
+    /// message is moved. Trash and Spam get the INBOX copy, else the All Mail one, and Gmail removes the others. INBOX
+    /// gets a copy from All Mail. Another label gets the INBOX copy, else a copy from All Mail: the other labels stay.
+    /// All Mail gets the INBOX copy, also when `key` already names the one there.
+    /// With `\All` hidden from IMAP the copy `key` names stands in for the one in All Mail.
+    ///
+    /// Only `UID MOVE` takes a copy away: what `\Deleted` and `EXPUNGE` do depends on an account setting.
+    async fn move_gmail(
         &self,
         key: ImapKey,
-        dest: &MailboxName,
-        outcome: &crate::mutate::MoveOutcome,
-    ) -> CommandOutcome {
-        let new_key = match (
-            self.folder_of_name(dest),
-            outcome.dest_uidvalidity,
-            outcome.mapping.iter().find(|(src, _)| *src == key.uid),
-        ) {
-            (Some(folder), Some(uidvalidity), Some((_, uid))) => Some(ProviderKey::Imap(ImapKey {
-                folder,
-                uidvalidity,
-                uid: *uid,
-                ..key
-            })),
-            _ => None,
-        };
-        CommandOutcome {
-            applied: true,
-            new_key,
+        named: &Folder,
+        to: FolderId,
+    ) -> Result<CommandOutcome, ProviderError> {
+        let dest = self.folder(to)?;
+        let alone = holds_alone(dest.special);
+        let keeps_key = holds_alone(named.special) || named.special == Some(SpecialUse::Drafts);
+        let (home, home_name) = self
+            .special(SpecialUse::All)
+            .filter(|_| !keeps_key)
+            .unwrap_or_else(|| (key.folder, named.name.clone()));
+        // (folder, name, copy instead of move)
+        let mut sources = Vec::new();
+        if holds_alone(named.special) {
+            sources.push((key.folder, named.name.clone(), false));
+        } else {
+            let inbox = MailboxName::new("INBOX");
+            if !dest.name.is_inbox()
+                && let Some(id) = self.folder_of_name(&inbox)
+            {
+                sources.push((id, inbox, false));
+            }
+            if home != to && sources.iter().all(|(id, ..)| *id != home) {
+                sources.push((home, home_name, !alone));
+            }
         }
+        let (gm, moved) = self
+            .with_session(async |s| {
+                if sources.iter().any(|(.., copy)| !copy) && !s.capabilities().has("MOVE") {
+                    return Err(ImapError::Unsupported);
+                }
+                let gm = gmail_id(s, &named.name, &key).await?;
+                for (folder, name, copy) in &sources {
+                    let first = if *folder == key.folder {
+                        Some((key.uidvalidity, key.uid))
+                    } else {
+                        self.known_copy(*folder, gm)
+                    };
+                    if let Some((uidvalidity, uid, done)) =
+                        transfer_gmail(s, name, first, gm, &dest.name, *copy).await?
+                    {
+                        let source = ImapKey {
+                            folder: *folder,
+                            uidvalidity,
+                            uid,
+                            gm_msgid: Some(gm),
+                            ..key
+                        };
+                        return Ok((gm, Some((source, done, *copy))));
+                    }
+                }
+                // In none of them: done only when it is in the folder it should go to.
+                s.examine(&dest.name).await?;
+                let there = s.find_gmail_message(gm).await?;
+                there.map(|_| (gm, None)).ok_or(ImapError::NoSuchMailbox)
+            })
+            .await?;
+        let key_with_id = ImapKey {
+            gm_msgid: Some(gm),
+            ..key
+        };
+        if alone {
+            self.note_write(key_with_id, Write::GoneBut(Some(to)));
+        } else if let Some((source, _, false)) = &moved {
+            self.note_write(*source, Write::Gone);
+        } else if moved.is_none() && named.name.is_inbox() {
+            self.note_write(key_with_id, Write::Gone);
+        }
+        let Some((source, outcome, copied)) = moved else {
+            return Ok(CommandOutcome {
+                applied: false,
+                new_key: None,
+            });
+        };
+        let arrived = self.arrived(source, &dest.name, &outcome);
+        let left = (!copied).then_some(source);
+        Ok(CommandOutcome {
+            applied: true,
+            new_key: self
+                .canonical_after(key, named, gm, left, arrived)
+                .await
+                .map(ProviderKey::Imap),
+        })
+    }
+
+    /// The canonical key of the Gmail message `id` after the copy `left` became the copy `arrived`; `None` when it still
+    /// is `key`, or when it is not known for sure (the next sync decides then).
+    async fn canonical_after(
+        &self,
+        key: ImapKey,
+        named: &Folder,
+        id: u64,
+        left: Option<ImapKey>,
+        arrived: Option<ImapKey>,
+    ) -> Option<ImapKey> {
+        let arrived = arrived?;
+        let special = self.folder(arrived.folder).ok()?.special;
+        let new = if holds_alone(special) {
+            arrived
+        } else if named.special == Some(SpecialUse::Drafts) {
+            return None;
+        } else if special == Some(SpecialUse::All) {
+            arrived
+        } else if let Some((all, name)) = self.special(SpecialUse::All) {
+            if !holds_alone(named.special) {
+                return None;
+            }
+            // Back from Trash or Spam: its All Mail copy has a new UID. The move is done, so a failure here only
+            // leaves the row to the next sync.
+            let (uidvalidity, uid) = self
+                .with_session(async |s| {
+                    let epoch = s.examine(&name).await?.uidvalidity;
+                    Ok(s.find_gmail_message(id).await?.map(|uid| (epoch, uid)))
+                })
+                .await
+                .ok()??;
+            ImapKey {
+                folder: all,
+                uidvalidity,
+                uid,
+                gm_msgid: Some(id),
+                ..key
+            }
+        } else {
+            // No All Mail: the labels decide, and only a finished listing knows them all.
+            let st = self.state();
+            if !st.synced {
+                return None;
+            }
+            let gone = left.map(|k| (k.folder, k.uid)).into_iter().collect();
+            copies(key.account, &st.folders, &gone, id)
+                .into_iter()
+                .map(|c| c.key)
+                .filter(|k| k.folder != arrived.folder)
+                .chain([arrived])
+                .min_by_key(|k| (st.folders.get(&k.folder).map(rank), k.folder))?
+        };
+        (place(&new) != place(&key)).then_some(new)
+    }
+
+    /// Where the copy `key` names arrived in `dest`, when the server said so (`COPYUID`).
+    fn arrived(&self, key: ImapKey, dest: &MailboxName, outcome: &MoveOutcome) -> Option<ImapKey> {
+        let (_, uid) = outcome.mapping.iter().find(|(src, _)| *src == key.uid)?;
+        Some(ImapKey {
+            folder: self.folder_of_name(dest)?,
+            uidvalidity: outcome.dest_uidvalidity?,
+            uid: *uid,
+            ..key
+        })
     }
 
     async fn do_save_draft(
@@ -1113,7 +2133,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     async fn do_submit(
         &self,
         draft: &ProviderDraftRef,
-        _key: OperationId,
+        operation: OperationId,
     ) -> Result<SubmissionOutcome, ProviderError> {
         if !draft.is_consistent() {
             return Err(err(ProviderErrorKind::NotFound));
@@ -1130,6 +2150,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
         let (fetched, sent_from) = self
             .with_session(async |s| {
+                // What goes out is the draft as it is now, never one an open mailbox still shows after it was removed.
+                s.selected = None;
                 let fetched = s
                     .fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
                     .await?;
@@ -1149,6 +2171,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .await?;
         let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
         let envelope = draft_envelope(&raw)?;
+        let (raw, _) = mail_of_draft(&raw, operation)?;
         let message = OutgoingMessage::prepare(&raw).map_err(ProviderError::from)?;
         let mut smtp_session = SmtpSession::connect(
             &self.guard,
@@ -1167,10 +2190,10 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         // submission itself stands either way. The draft goes only once a Sent copy is confirmed (appended or
         // already there; for a provider that keeps it, found by Message-ID): without one — no mapped Sent, a
         // refused append, a provider copy not (yet) visible — the draft is the only sender-side copy and stays.
-        let _ = self
+        let removed = self
             .with_session(async |s| {
                 let Some((_, sent)) = &sent else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let confirmed = if client_appends {
                     s.append_sent_copy(sent, &raw, &submitted.message_id, None)
@@ -1182,22 +2205,116 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         .is_empty()
                 };
                 if !confirmed {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let state = s.select(&folder.name).await?;
-                if state.uidvalidity == key.uidvalidity {
-                    s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                if state.uidvalidity != key.uidvalidity {
+                    return Ok(false);
                 }
-                Ok(())
+                let done = s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                Ok(done == DeleteOutcome::Expunged)
             })
             .await;
+        if removed == Ok(true) {
+            self.note_write(key, Write::GoneBut(None));
+        }
         Ok(SubmissionOutcome::Accepted)
+    }
+
+    /// P20.20: the Sent copy that [`Self::do_submit`] could not append after the accept: the same bytes, unless Sent
+    /// holds that `Message-ID` by now.
+    async fn do_file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> Result<(), ProviderError> {
+        if !draft.is_consistent() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        if self.config.sent_copy != SentCopy::ClientAppends {
+            return Ok(());
+        }
+        let key = *self.imap_key(draft.key())?;
+        let folder = self.folder(key.folder)?;
+        let (_, sent) = self
+            .special(SpecialUse::Sent)
+            .ok_or(err(ProviderErrorKind::Unsupported))?;
+        let fetched = self
+            .with_session(async |s| {
+                // As in the submission: never a draft that only an open mailbox still shows.
+                s.selected = None;
+                s.fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
+                    .await
+            })
+            .await?;
+        let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
+        let (mail, id) = mail_of_draft(&raw, operation)?;
+        self.with_session(async |s| s.append_sent_copy(&sent, &mail, &id, None).await)
+            .await?;
+        Ok(())
+    }
+
+    /// P20.04: removes the draft of a send whose Sent copy the sync found. Only the mapped Drafts folder, only the
+    /// key's UIDVALIDITY, and only while the message at that UID carries the draft's own `message_id`.
+    async fn do_remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> Result<(), ProviderError> {
+        if !draft.is_consistent() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        let key = *self.imap_key(draft.key())?;
+        let Some((_, drafts)) = self
+            .special(SpecialUse::Drafts)
+            .filter(|(id, _)| *id == key.folder)
+        else {
+            return Ok(());
+        };
+        let removed = self
+            .with_session(async |s| {
+                let found = s
+                    .fetch_raw(&drafts, key.uidvalidity, key.uid, RawSection::Header)
+                    .await?;
+                let own = found.and_then(|(_, head)| mime::message_id(&head));
+                if own
+                    .is_none_or(|id| normalize_message_id(&id) != normalize_message_id(message_id))
+                {
+                    return Ok(false);
+                }
+                let state = s.select(&drafts).await?;
+                if state.uidvalidity != key.uidvalidity {
+                    return Ok(false);
+                }
+                let done = s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                Ok(done == DeleteOutcome::Expunged)
+            })
+            .await?;
+        if removed {
+            self.note_write(key, Write::GoneBut(None));
+        }
+        Ok(())
     }
 
     /// P12.21 (ADR-0027): submits a declared alias's one-time test message through the account's submission server
     /// (envelope sender = its `From`, recipients = its `To`/`Cc`). Nothing is appended to Sent or kept. A refusal of
     /// the sender — `MAIL FROM` or the final reply after the data with a 5xx — is `permission_denied`; every other
     /// failure keeps its taxonomy kind (a lost final reply is `ambiguous_submission`).
+    /// P21.06: what the servers announce, without a sign-in at the submission server.
+    async fn do_message_limit(&self) -> Result<Option<u64>, ProviderError> {
+        let append = self
+            .with_session(async |s| Ok(s.capabilities().append_limit()))
+            .await?;
+        let Some(smtp) = self.config.smtp.clone() else {
+            return Ok(append);
+        };
+        let config = self.config.smtp_config.clone();
+        let session = SmtpSession::connect(&self.guard, &smtp, &self.config.trust, config).await?;
+        let size = session.extensions().size_limit();
+        session.quit().await;
+        Ok([append, size].into_iter().flatten().min())
+    }
+
     async fn do_submit_sender_check(&self, message: &DraftMessage) -> Result<(), ProviderError> {
         let smtp = self
             .config
@@ -1245,7 +2362,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     folder,
                     uidvalidity,
                     uid,
-                    gm_msgid: f.known.get(&uid).and_then(|k| k.gm_msgid),
+                    gm_msgid: f.known.get(uid).and_then(|k| k.gm_msgid),
                 })
             })
             .collect())
@@ -1268,7 +2385,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         self.state()
             .folders
             .get(&folder)
-            .map(|f| f.known.keys().copied().collect())
+            .map(|f| f.known.iter().map(|(uid, _)| uid).collect())
             .unwrap_or_default()
     }
 }
@@ -1285,7 +2402,8 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         page: Option<OpaqueCursor>,
     ) -> provider_core::Result<SnapshotPage> {
         self.check(account)?;
-        self.do_bootstrap(page).await
+        // Boxed, like the other long ones here: the worker nests its futures deep, and they lie on one thread's stack.
+        Box::pin(self.do_bootstrap(page)).await
     }
 
     async fn changes(
@@ -1294,7 +2412,7 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         cursor: OpaqueCursor,
     ) -> provider_core::Result<ChangePage> {
         self.check(account)?;
-        self.do_changes(cursor).await
+        Box::pin(self.do_changes(cursor)).await
     }
 
     async fn fetch_message(
@@ -1305,17 +2423,24 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         self.do_fetch(message, fields).await
     }
 
+    async fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
+        self.do_fetch_headers(messages).await
+    }
+
     async fn search(
         &self,
         account: &AccountRef,
         query: ProviderQuery,
     ) -> provider_core::Result<SearchPage> {
         self.check(account)?;
-        self.do_search(query).await
+        Box::pin(self.do_search(query)).await
     }
 
     async fn apply(&self, command: &ProviderCommand) -> provider_core::Result<CommandOutcome> {
-        self.do_apply(command).await
+        Box::pin(self.do_apply(command)).await
     }
 
     async fn save_draft(
@@ -1334,6 +2459,40 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         key: OperationId,
     ) -> provider_core::Result<SubmissionOutcome> {
         self.do_submit(draft, key).await
+    }
+
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        self.check(account)?;
+        self.do_message_limit().await
+    }
+
+    async fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        self.check(account)?;
+        Ok(outgoing_message_id(operation, draft_headers, draft_id)?)
+    }
+
+    async fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> provider_core::Result<()> {
+        self.check(draft.account())?;
+        self.do_remove_draft(draft, message_id).await
+    }
+
+    async fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> provider_core::Result<()> {
+        self.check(draft.account())?;
+        self.do_file_sent_copy(draft, operation).await
     }
 
     async fn find_by_message_id(

@@ -59,6 +59,11 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P20.13: a live `manage` grant and a recent authentication are checked by the service, as for a disconnect.
+    Declared {
+        id: "renewAccountCredential",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P12.21: the From picker reads an account's sender addresses with a draft grant (service::aliases authorizes
     // MailboxRead, then the grant); declaring, verifying and removing an alias need a manage grant (MailboxModify).
     Declared {
@@ -75,6 +80,11 @@ pub const ROUTES: &[Declared] = &[
     },
     Declared {
         id: "verifySenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    // P21.07: the name recipients see; needs a manage grant, as an alias change.
+    Declared {
+        id: "setSenderName",
         access: Access::Member(Permission::MailboxModify),
     },
     // P12.12: autodiscovery for the "Other" preset needs what connecting needs; it reads nothing of the tenant.
@@ -109,6 +119,11 @@ pub const ROUTES: &[Declared] = &[
     },
     Declared {
         id: "getMessageBody",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P21.12: the message source, a stream like the body with its own grant.
+    Declared {
+        id: "getMessageSource",
         access: Access::Member(Permission::MailboxRead),
     },
     Declared {
@@ -463,6 +478,11 @@ pub const ROUTES: &[Declared] = &[
     },
     Declared {
         id: "updateDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    // P21.05: the provider copy goes to Trash; the service refuses an agent (I-08).
+    Declared {
+        id: "deleteDraft",
         access: Access::Member(Permission::MailboxModify),
     },
     // P12.19: a file streamed into a draft (same grants as updateDraft).

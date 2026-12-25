@@ -19,8 +19,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync' | 'ai_unavailable' | 'consent_required' | 'insufficient_credits' | 'needs_permission' | 'owner_of_team';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 401 session_revoked (token endpoint only: the user ended this session, the client wipes its local data), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'session_revoked' | 'too_large' | 'waiting_for_sync' | 'ai_unavailable' | 'consent_required' | 'insufficient_credits' | 'needs_permission' | 'owner_of_team';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -165,6 +165,8 @@ export interface AccountSummary {
   provider_preset: string;
   connection_state: ConnectionState;
   revision: number;
+  /** The largest message this mailbox sends, in octets of the encoded message (base64 adds about a third to a file), when it is known: the provider's documented limit or the one its server announces, whichever is smaller. */
+  message_limit_bytes?: number;
 }
 
 export interface AccountList {
@@ -332,6 +334,18 @@ export interface ConnectAccountRequest {
   servers?: AccountServers;
 }
 
+export interface RenewAccountCredentialRequest {
+  auth_method: CredentialMethod;
+  /** The new password or app password. Write-only: stored only in the encrypted vault, never returned, logged or echoed. */
+  secret: string;
+}
+
+/** The new credential is stored; the provider has not been asked yet. */
+export interface AccountCredentialStored {
+  account_id: string;
+  connection_state: ConnectionState;
+}
+
 export interface DiscoverAccountRequest {
   /** The login address whose domain is looked up; never stored or logged. */
   email: string;
@@ -449,7 +463,7 @@ export interface DeviceSession {
   device_id: string;
   /** web, windows, macos, linux, ios or android, as reported at sign-in. */
   platform: string;
-  /** Last identity-provider authentication (RFC 3339 UTC). */
+  /** Last identity-provider authentication (RFC 3339 UTC); the creation time of the session when the provider named no authentication time (such a session never passes a step-up, P20.15). */
   authenticated_at: string;
   /** Last token refresh of the session; absent before the first. */
   last_used_at?: string;
@@ -847,6 +861,8 @@ export interface SearchRequest {
   before?: string;
   has_attachment?: boolean;
   unread?: boolean;
+  /** Leave out a message whose folders all have the role `junk` or `trash` (P21.03); one that is also in another folder stays. Without effect when `folder_id` names a folder. Absent or false: every folder is searched. */
+  exclude_junk_trash?: boolean;
   limit?: number;
 }
 
@@ -891,7 +907,7 @@ export interface SenderAddress {
   /** The declared alias (only for source declared). */
   alias_id?: string;
   address: string;
-  /** The display name the provider's identity carries (only for source provider, when set). */
+  /** The name recipients see with this address: the one the provider's identity carries, else the account's (setSenderName, P21.07). Absent = the bare address is sent. */
   name?: string;
   source: SenderAddressSource;
   status: SenderAddressStatus;
@@ -909,6 +925,11 @@ export interface SenderAddressList {
   /** Whether the account takes declared aliases (an IMAP/SMTP account). A JMAP account's aliases are its provider identities: false. */
   declarable: boolean;
   addresses: SenderAddress[];
+}
+
+export interface SetSenderNameRequest {
+  /** The name recipients see; empty removes it. */
+  name: string;
 }
 
 export interface AddSenderAliasRequest {
@@ -969,6 +990,10 @@ export interface DraftAttachment {
   size: number;
 }
 
+export interface DraftDeleted {
+  draft_id: string;
+}
+
 /** The backend's reference to a provider draft (no content). */
 export interface Draft {
   draft_id: string;
@@ -976,7 +1001,7 @@ export interface Draft {
   revision: number;
   /** A send that is live or may have been delivered holds the draft (read-only until cancelled). */
   held: boolean;
-  /** P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe). */
+  /** P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe) unless its `save_key` made the current revision (P21.15). */
   attachments?: DraftAttachment[];
 }
 
@@ -985,6 +1010,8 @@ export interface SendDraftRequest {
   draft_revision: number;
   /** Scheduled send time (RFC 3339); absent = send after the undo window. */
   send_at?: string;
+  /** P20.06: how long the backend holds this send for an undo; absent = the server's window (engine default 10 s). A client whose own undo delay is already over sends 0. With `send_at`, or on an agent send, it is bad_request. A replay under the same Idempotency-Key returns the first operation whatever the value. */
+  undo_window_seconds?: number;
   /** Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A first-party send with it is bad_request. */
   approval_id?: string;
 }
@@ -1190,7 +1217,11 @@ export interface AttachmentPart {
 export interface EnvelopeRequest {
   /** 1 to 50 distinct message IDs of the account. */
   message_ids: string[];
+  parts?: EnvelopeParts;
 }
+
+/** Which step of an envelope is wanted (P20.08). `headers`: addresses, subject and date, read in one batch per folder. `preview`: the full envelope with snippet and attachment descriptors. Absent: like `preview`. */
+export type EnvelopeParts = 'headers' | 'preview';
 
 /** The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted. */
 export interface MessageEnvelope {
@@ -1205,7 +1236,7 @@ export interface MessageEnvelope {
   cc: ContextParticipant[];
   bcc: ContextParticipant[];
   reply_to: ContextParticipant[];
-  /** The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope. */
+  /** The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope (`parts: headers`, or a message over 4 MiB). */
   snippet?: string;
   /** Attachment descriptors (as listAttachments); absent for a header-only envelope (not known). */
   attachments?: AttachmentPart[];
@@ -1245,6 +1276,18 @@ export interface MessageBodyContent {
   /** Remote images left as inert placeholders. */
   remote_images: number;
   inline: InlinePart[];
+  /** The top-level header fields in message order, unfolded, values as sent (untrusted text, encoded words not decoded); at most 200, each value at most 8 KiB, 64 KiB in all. Absent from a server before P21.12. */
+  headers?: MessageHeaderField[];
+  /** Header fields were left out or a value was cut to stay within the bounds. */
+  headers_truncated?: boolean;
+  /** The topmost `Authentication-Results` value of `headers`, only when its authserv-id is one this instance trusts (the list the one-click unsubscribe uses). Absent when none is trusted: the ones in `headers` may have been written by the sender and must not be shown as a result. Also absent from a server before P21.14. */
+  authentication_results?: string;
+}
+
+/** One header field of a message. */
+export interface MessageHeaderField {
+  name: string;
+  value: string;
 }
 
 /** A context representation (blueprint §11.3). */
@@ -1855,6 +1898,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   internal: 500,
   provider_unavailable: 503,
   step_up_required: 401,
+  session_revoked: 401,
   too_large: 413,
   waiting_for_sync: 409,
   ai_unavailable: 403,
@@ -2176,6 +2220,38 @@ export interface DisconnectAccountOptions {
   signal?: AbortSignal;
 }
 
+/** Options of renewAccountCredential. */
+export interface RenewAccountCredentialOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: RenewAccountCredentialRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setSenderName. */
+export interface SetSenderNameOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SetSenderNameRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listSenderAddresses. */
 export interface ListSenderAddressesOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -2370,6 +2446,8 @@ export interface CreateDraftOptions {
 export interface GetDraftOptions {
   /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
   draftId: string;
+  /** The Idempotency-Key of an updateDraft whose answer was lost (P21.15). */
+  saveKey?: string;
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
   requestId?: string;
   /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
@@ -2390,6 +2468,20 @@ export interface UpdateDraftOptions {
   organizationId?: string;
   /** JSON request body. */
   body: UpdateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of deleteDraft. */
+export interface DeleteDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
   /** Aborts the request. */
   signal?: AbortSignal;
 }
@@ -2466,7 +2558,7 @@ export interface GetStreamGrantOptions {
   accountId: string;
   /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
   messageId: string;
-  /** What the grant opens; `attachment` needs `part_id`, `body` must not have one. */
+  /** What the grant opens; `attachment` needs `part_id`, `body` and `raw` (the message source) must not have one. */
   target: string;
   /** Attachment part (section number) for `target=attachment`. */
   partId?: string;
@@ -2480,6 +2572,22 @@ export interface GetStreamGrantOptions {
 
 /** Options of getMessageBody. */
 export interface GetMessageBodyOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMessageSource. */
+export interface GetMessageSourceOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
   accountId: string;
   /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
@@ -2794,6 +2902,8 @@ export interface AuthorizeSignInOptions {
   platform: string;
   /** P16.10. The one-time admin bootstrap code of a fresh self-hosted instance (printed once by towhom-migrate). While the instance is unclaimed every sign-in without the right code ends at the client's redirect URI with error=access_denied and creates nothing; the first sign-in that presents it becomes the instance admin. Ignored once the instance is claimed. Never logged or stored; only its SHA-256 is kept until the claim. */
   bootstrapCode?: string;
+  /** P20.13. `login` when the user signs in again for an action that needs a recent authentication (`step_up_required`): the identity provider is asked to authenticate the user now (`prompt=login`, `max_age=0`) instead of reusing its open session. An answer that names an older authentication, or no authentication time (no `auth_time`, P20.15), ends at the client's redirect URI with error=access_denied and creates nothing. Any other value is refused with 400. */
+  prompt?: string;
 }
 
 /** Options of signInCallback. */
@@ -3663,7 +3773,7 @@ export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallb
 
 /** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
 export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
-  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform], ['bootstrap_code', opts.bootstrapCode]]);
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform], ['bootstrap_code', opts.bootstrapCode], ['prompt', opts.prompt]]);
 }
 
 /** URL of Identity-provider redirect back to the backend. `GET /v1/auth/callback` (opened in the browser, answers 302). */
@@ -3691,6 +3801,10 @@ export interface ApiClient {
   discoverAccountSettings(options: DiscoverAccountSettingsOptions): Promise<AccountDiscovery>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
   disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
+  /** Replace the refused password of a mailbox account that needs a new sign-in (step-up). `PUT /v1/accounts/{account_id}/credential` · scope `accounts:manage`. */
+  renewAccountCredential(options: RenewAccountCredentialOptions): Promise<AccountCredentialStored>;
+  /** Set or remove the name recipients see for mail from this mailbox account. `PUT /v1/accounts/{account_id}/sender-name` · scope `accounts:manage`. */
+  setSenderName(options: SetSenderNameOptions): Promise<SenderAddress>;
   /** The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`. */
   listSenderAddresses(options: ListSenderAddressesOptions): Promise<SenderAddressList>;
   /** Declare a From alias of an IMAP/SMTP account (unverified until checked once). `POST /v1/accounts/{account_id}/sender-addresses` · scope `accounts:manage`. */
@@ -3721,6 +3835,8 @@ export interface ApiClient {
   getDraft(options: GetDraftOptions): Promise<Draft>;
   /** Replace a draft with an edit made from a known revision. `PATCH /v1/drafts/{draft_id}` · scope `mail:draft`. */
   updateDraft(options: UpdateDraftOptions): Promise<Draft>;
+  /** Delete a draft; its provider copy moves to Trash (human action). `DELETE /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  deleteDraft(options: DeleteDraftOptions): Promise<DraftDeleted>;
   /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
   sendDraft(options: SendDraftOptions): Promise<Operation>;
   /** Stream one file into a draft as a new attachment part (next revision). `POST /v1/drafts/{draft_id}/attachments` · scope `mail:draft`. */
@@ -3733,6 +3849,8 @@ export interface ApiClient {
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
+  /** Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:raw`. */
+  getMessageSource(options: GetMessageSourceOptions): Promise<BinaryResponse>;
   /** List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`. */
   listAttachments(options: ListAttachmentsOptions): Promise<AttachmentList>;
   /** The envelopes of up to 50 messages of one account, read transiently from the provider. `POST /v1/accounts/{account_id}/envelopes` · scope `mail:body`. */
@@ -3973,6 +4091,22 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AccountDisconnected>(options, 'DELETE', `/v1/accounts/${encodeURIComponent(opts.accountId)}`, headers, true, opts.signal, undefined);
     },
+    renewAccountCredential(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountCredentialStored>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/credential`, headers, true, opts.signal, opts.body);
+    },
+    setSenderName(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SenderAddress>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/sender-name`, headers, true, opts.signal, opts.body);
+    },
     listSenderAddresses(opts) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
@@ -4077,7 +4211,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
-      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
+      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}` + query([['save_key', opts.saveKey]]), headers, true, opts.signal, undefined);
     },
     updateDraft(opts) {
       const headers: Record<string, string> = {
@@ -4086,6 +4220,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Draft>(options, 'PATCH', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, opts.body);
+    },
+    deleteDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<DraftDeleted>(options, 'DELETE', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
     },
     sendDraft(opts) {
       const headers: Record<string, string> = {
@@ -4134,6 +4276,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<MessageBodyContent>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/body` + query([['grant', opts.grant]]), headers, true, opts.signal, undefined);
+    },
+    getMessageSource(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/source` + query([['grant', opts.grant]]), headers, true, opts.signal);
     },
     listAttachments(opts) {
       const headers: Record<string, string> = {

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-19 — P12.26
+> Last updated: 2026-12-25 — P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -67,10 +67,14 @@ the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a p
 or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
 outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
 found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
-state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
-the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
+state (mail that arrives before the first sync ended reads as arriving, not as signing in; a refused password is
+replaced here, P20.13) and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
+the backfill plan; notifications asked in context (only where the surface can show them; on a server that does not sort mail the text
+promises every new message, only while the app is open, and the button turns on the same switch as in Settings, P21.09); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
-(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
+(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. **What the server lacks is
+not introduced (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** without the `classification`
+flag step 5 introduces All Inbox only, and without the `ai` flag there is no step 6 and the count is "of 5". Locked by
 `apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
 Electron the shipped app runs steps 1–6 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
 P12.09); devices are MV-03; MV-02 usability is still owner-run.
@@ -107,6 +111,17 @@ each marked; the Important tab counts unread Important mail and the review tab i
 not certainties). Results reach the client store through sync (P10.10: snapshot messages and `priority.updated`
 changes carry the user's classification; [classification in sync](../architecture/sync.md#classification-in-sync-p1010)).
 
+**A server without a decision model or AI (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** the
+app follows the server's `features` ([REST](../api/rest.md#endpoint-map)); a missing or unknown flag means "not offered".
+Without `classification` the start and fallback view is All Inbox, and there is no Important, Needs review, action view
+(UX-08) or Smart box, no such command or shortcut row, no row label and no "Why important?", also when an earlier model
+left results on the device. Custom boxes (UX-07) from before can only be deleted (`features/boxes/RemainingBoxes.tsx`);
+the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off. Without `ai` Settings
+says that the server does not offer AI and shows only what the user can take back: a recorded consent and stored keys.
+The plan panel has no row, and agent access no scope, for what is not offered. With a flag the documented screens are
+back without a new client. Locked by `apps/client/tests/app-without-model.test.tsx` and an axe and keyboard case in
+`apps/client/e2e/a11y.spec.ts`.
+
 **UX-07 in code (P10.05):** `apps/client/src/features/boxes/SmartBoxes.tsx` over `/v1/smart-boxes`
 (`apps/client/src/sync/smartBoxes.ts`): create from a name and one sentence, preview on existing mail with coverage
 and per-match "Why here?" (model score as an estimate), explicit "Save box", correction as a new box version,
@@ -115,21 +130,51 @@ order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
 the PlatformAdapter's `devicePlatform()`). The palette (Mod+K or the "Open commands" button) lists only the commands
-available now (compose, search, archive / mark read on the open message or selection, snooze (P12.04),
-next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
-keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
-keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
+available now (those of the key table below, Important / All Inbox, one "Show only <mailbox>" per mailbox, all
+mailboxes) and matches without case or accents, Turkish i forms folded, the other language's label as a
+keyword. Mod = Cmd on macOS/iOS (also in a browser there), Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
 single-key shortcuts never fire in a text field or during IME composition, and no shortcut fires while a modal
 dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus trap keeps every key. Remaps are stored on the device
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
-end), mirrored in RTL; each also has a shortcut, a palette entry and an action-bar button. Locked by
-`apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+end), mirrored in RTL; each also has a shortcut (one per direction of read / unread), a palette entry and an action-bar
+button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+
+**UX-06 in the shipped app (P21.10):** the default keys are Gmail's, each remappable in the list that `?` opens.
+
+| Command | Key |
+|---|---|
+| New message / search | `C` / `/` |
+| Next / previous message | `J` / `K` |
+| Open the current message / back to the list | `O` / `U` |
+| Archive / delete | `E` / `#` (also `Delete`) |
+| Reply / reply all / forward | `R` / `A` / `F` |
+| Star / select | `S` / `X` |
+| Mark as read / unread | `Shift+I` / `Shift+U` |
+| Undo the last action | `Z` |
+| Snooze | `B` |
+| Send, in the composer | `Mod+Enter` |
+| Commands / shortcut list | `Mod+K` / `?` |
+| Needs review (a server that sorts mail) | `Shift+R` |
+| All Inbox, Important, all mailboxes | none, in the palette |
+
+- **Layouts.** A symbol is the character typed, without the Shift, AltGr or Option that typed it, so on Turkish Q `/`
+  (Shift+7), `#` (AltGr+3) and `?` (Shift+*) work. With Mod held the physical key counts.
+- **`Delete`** is a fixed second key: it works while Delete has a shortcut, and no other command can take it then.
+- **The current message** is the row focused or opened last. `U` closes the open message, puts the focus on its row and
+  changes nothing on the server; its button is "Back to the list". The list follows `J` / `K`.
+- **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
+  older is undone.
+- **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; no key
+  changes the message behind it. `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
+- Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
+
+Locked by `apps/client/tests/app-commands.test.tsx` and the P21.10 cases of `apps/client/e2e/a11y.spec.ts`.
 
 **UX-09 in code (P12.04):** `apps/client/src/features/reminders/` wired into the mail workspace (`reminders` prop:
 a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
-and Follow up buttons on the open message (Snooze also from the palette and the H shortcut, on the open message or the
+and Follow up buttons on the open message (Snooze also from the palette and the B shortcut, on the open message or the
 selection) open a picker with Later today (+3 h), Tomorrow and Next week, each moved to the next working start when
 working hours are set, plus a custom time (a past time is refused). A live snooze hides its row; the row comes back by
 itself at its time, also offline. The sidebar panel has three tabs: **Snoozed** (subject, until when, Unsnooze, and
@@ -146,6 +191,29 @@ a scheduled send has no Undo Send hold, and until the backend holds it the compo
 waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
 `apps/client/tests/composer-schedule.test.tsx` and `apps/client/tests/app-signed-in-mail.test.tsx`.
 
+**Sign-in and sign-out (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** signing out deletes the
+mail data on this device. When drafts, mails waiting to be sent or mail actions not done yet would be lost, a dialog names
+their numbers first ("Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
+they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
+session that expired or was left at the lock screen the sign-in screen says that the drafts are still here, and after a
+remote sign-out that the session's data was removed. It says so only once that is true (P20.18): when the data could not be
+removed, after a sign-out here too, it says that and points to "Remove data from this device"; the next start tries again
+by itself. While data of an earlier session is on the device it offers "Remove
+data from this device", confirmed first. In code: `features/signin/SignOutQuestion.tsx`, `features/signin/SignInScreen.tsx`
+(`LeftBehindData`); locked by `apps/client/tests/app-mail-runtimes.test.tsx` and `app-settings.test.tsx`.
+
+**Staying signed in, tabs, public computer (P20.03):** after a reload or restart the mail is there without a sign-in, also
+offline; until the app knows, it shows "Opening ToWhom…", never the sign-in form. With an app lock it opens on the lock
+screen and the tries already used stay used. When the lock's settings on the device cannot be read, the lock screen says so
+and offers only "Sign out", which keeps mail and drafts; after the next sign-in Settings can replace them (P20.18). A cancelled or failed sign-in leaves the session as it was and shows its
+reason, dismissible. When the device's key storage fails, "Try again" and "Sign in instead" are offered. A second tab says
+"ToWhom is open in another tab" and offers "Use here"; the first tab keeps the text being written as a draft, also what
+is typed until it closes, and shows the same screen. When that draft cannot be saved, or not within 10 s, the first tab stays open and in use, its composer says so, and the second
+tab asks the user to finish or copy the message there. When the save ends just as the second tab gives up, or the second tab is closed meanwhile, the first tab
+opens the mail again and the text is in Drafts, on a public computer too. A public computer keeps nothing, so a reload ends at the sign-in form; the choice says that otherwise the user
+stays signed in and that a copied browser profile is not protected. In code: `features/signin/StartScreen.tsx`; locked by
+`apps/client/tests/session-record.test.tsx` and `session-tabs.test.tsx`.
+
 **UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
 area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and
 address with the I-12 note that nothing goes to the official cloud); another address is checked first (the sign-in
@@ -153,12 +221,16 @@ handshake, not remembered) and a verified different server offers "Switch and si
 each server keeps its own local data, ADR-0002). **Mailboxes:** every local mailbox with its connection state;
 Disconnect is confirmed first, then `DELETE /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key) and,
 once the backend no longer holds the mailbox (also `not_found` on a repeat), its copy on this device is purged;
-step-up, missing permission and other errors keep it and say why. **Offline mail:** the per-mailbox scope list
+step-up, missing permission and other errors keep it and say why. A mailbox whose provider refused the sign-in offers
+**Reconnect** (P20.13, below). **Offline mail:** the per-mailbox scope list
 (`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
 only with the member's `notification_previews` opt-in (default off), read and written only through a
 `NotificationPreviewSource` (production: `createNotificationPreviewSource` over `/v1/me/notification-previews`,
 P10.13; without one the section says the server does not offer it); where background push is available a switch turns
-it on or off on this device, the permission prompt coming from that click (P10.13).
+it on or off on this device, the permission prompt coming from that click (P10.13). On a server that does not sort mail,
+"Notify me about new mail while ToWhom is open" announces every new inbox message on this device; its click asks for the
+permission, and the text says that nothing is announced while the app is closed (P21.09,
+[notifications](../architecture/client.md#notifications)).
 **AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
 note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
@@ -170,6 +242,8 @@ field is a password field cleared once stored, and the key is never shown again.
 `towhom-export-<date>.json` and deletes the account: the 30-day rule and its legal exceptions (billing records,
 security log) are stated first, the deletion needs an explicit tick, a stale sign-in asks for a fresh one, and after
 the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests/settings-account-data.test.tsx`.
+**Sender addresses** also has one field per mailbox, "Name shown to recipients" (P21.07): empty until the user writes a name (nothing is
+guessed from the address), with a preview of what recipients see.
 Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). **Mounted (P12.13):** once the
 session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the signed-in app's "Mail sections"
 switch has a Settings entry (`features/mail/SignedInMail.tsx`); `src/app/mailArea.tsx` passes every production source
@@ -203,11 +277,15 @@ composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run 
 duplicates removed; a warning when the user got the original only as Bcc, since replying to all would reveal it);
 an **organization mailbox** (own address not at a public mail service) lists recipients outside its domains; a
 visible list of ≥ 10 recipients across ≥ 3 outside domains suggests Bcc. The review is confirmed with Send or left
-with "Back to editing" (nothing queued). Own addresses: the From addresses of the mailbox's cached Sent mail
+with "Back to editing" (nothing queued). What is sent is the draft as it was when Send was pressed: the fields are
+read-only from then on, and a change that still arrives (a file that was being read, an AI text applied or undone) stops
+the send and returns to editing; if Send is pressed again while the first one still saves, only the later one counts. So
+nobody gets the message who was not in the review (P20.14; locked by `apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
 (store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
 device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
 stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
-the composer and restarts; when it ends the composer kicks the mail runtime. **Size** (`size.ts`): the estimate
+the composer and restarts; when it ends the composer kicks the mail runtime. This hold is the only undo delay: the
+dispatcher asks the backend for none of its own (`undo_window_seconds: 0`, P20.06). **Size** (`size.ts`): the estimate
 counts text as UTF-8 and binary parts base64-encoded; with the mailbox's limit known the composer warns from 90 %
 and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for the rich editor (formatting kept as
 elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,
@@ -219,14 +297,61 @@ Bcc when a draft has it); a reply or forward keeps its original's message ID wit
 `In-Reply-To` / `References` (P12.18); **attachments** (P12.19): "Attach files" adds files (at most 25 MiB each, 35 MiB
 together), each removable while editing, kept sealed in the local draft (offline drafts and queued sends carry them)
 and streamed to the provider draft through the backend; a Forward lists the original's attachments, all kept at
-first, and the user unticks the ones to leave out (a Reply carries none; a reopened forward draft lists the original
+first, and the user unticks the ones to leave out (before the preview has arrived they are asked for, and
+without an answer the forward says that they are missing; a new message or another message opened meanwhile stays, and the forward does not open; a Reply carries none; a reopened forward draft lists the original
 attachments it still keeps with its files, each removable, P12.26); attachment sizes count in the size estimate;
-**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit is not in the client API yet
-(`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
-the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
+**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit comes with the account list
+(`message_limit_bytes`, P21.06: the provider's documented limit or what its server announces, whichever is smaller; unknown = only
+our own bounds apply). It is the one of the mailbox the message leaves from, and one exactly at the limit may be sent. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
 store work while typing (tested), the rich editor reports its HTML only after a 150 ms pause, and a jsdom check types
 in the editor with ~860 KB of quoted history outside it (median under 30 ms, `composer-rich.test.tsx`); no
 reference-device measurement in this task.
+
+**Drafts in the shipped app (P21.05):** what is typed is saved by itself, on this device and in the mailbox's Drafts, also
+when the user opens another message or section, or closes the page; an unfinished address stays as typed and only Send
+refuses it. The composer says where the draft is. One that was changed on another device is not written over: both copies
+stay. A composer left without typing leaves no draft. A public computer keeps no drafts: the composer says so, and the browser asks
+before the page is left while something exists only there ([sync](../architecture/sync.md#drafts)).
+**Drafts** in the Library group, with their count, lists what is unfinished on this device, last changed first: recipients or
+"No recipient", subject, mailbox (with more than one) and time. A click goes on where the user stopped, with the same text, recipients,
+format and files. A queued send is not listed, and a draft written in another mail program is in the provider's own Drafts
+folder. **Delete** takes a draft from the list at once and offers Undo for 10 s; then its copy in the mailbox moves to Trash,
+offline as soon as there is a connection. If the mailbox refuses that (it has no Trash folder), the draft is listed again (P21.13). Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
+`features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
+
+**From (P21.07):** From is always shown and lists the usable addresses of every active mailbox, grouped by mailbox, with the
+name recipients see. A new message starts from the mailbox of the open folder, else of the account filter, else of the open
+message, else the one that sent last on this device, else the first [PROPOSED order]; an answer from the mailbox of its original. Offline the
+mailbox's own address is known from the last time. Choosing another mailbox keeps the text, recipients and files and moves the draft: one
+draft in the new mailbox, the old one and its copy go. A signature the user did not edit becomes the new mailbox's; an edited one stays.
+A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
+says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/app-compose-sender.test.tsx`.
+
+**Recipient suggestions (P21.12):** To, Cc and Bcc are comboboxes over the people of the mail on this device. The part after
+the last comma or semicolon is matched, Turkish letters folded, with the start of a name, an address or a domain; at most 8
+rows [PROPOSED], people the user has written to first, then the latest contact. The arrow keys choose, Enter, Tab or a click
+inserts the address and the focus stays, Escape closes; nothing is inserted by itself. The list is read from the local store
+(`LocalStore.recipientBook`, at most 5000 people [PROPOSED]) when such a field first takes the focus, and no address leaves the
+client for it. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`; locked by
+`apps/client/tests/app-recipient-suggestions.test.tsx` and `e2e/a11y.spec.ts`.
+
+**What becomes of a send (P21.06):** after Send the composer closes, what was there before is back, and a line above the
+sections (`features/mail/OutgoingBar.tsx`, in Mail, Custom boxes and Settings alike) says what happens to the message:
+
+| Shown | When | The user can |
+|---|---|---|
+| Will be sent in a moment, with the seconds left | Undo Send runs | Undo: the composer is back with the text |
+| Sending… | the server has it, or takes it now | — |
+| Waiting for the connection | a try did not get through | Undo |
+| Sent. Your provider accepted the message (10 s) | the provider accepted it; never "delivered" | — |
+| Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
+| This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
+
+While a message has not left the device, the line asks to keep the tab open. "Not sent" and "may have been sent" stay until the
+user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the Scheduled tab until its
+time; cancelled there it is a draft again. Signing out, switching the server and disconnecting the mailbox count all of these as
+unsent mail, and the sync health line counts them. The seconds are not announced to screen readers. A bounce that arrives later is
+ordinary mail. Locked by `apps/client/tests/app-send-outcome.test.tsx` and `e2e/a11y.spec.ts`.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While
@@ -257,7 +382,7 @@ organization. Before the store opens and after sign-out the area is not shown.
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
 All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart
 from **Mailboxes**: one section per active mailbox under its label and connection state, listing the provider's folders
-with the provider's own names (system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
+(system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
 trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
@@ -269,14 +394,30 @@ Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,w
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
 
+**Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
+search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there
+offline; while it is not known the provider preset stands in, numbered when two are the same
+(`features/mailboxes/mailboxAddresses.ts`). A folder with a role has a localized name: Inbox, Sent, Drafts, Trash, Spam,
+Archive, All Mail, Starred, Important. Any other folder has the provider's name without a leading `[Gmail]/` or
+`[Google Mail]/`. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
+the provider's names. This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
+name and the provider do not change (I-07). The consent page asks the server for the addresses of the chosen organization's
+mailboxes and does not wait for them; two that would read the same show the end of the account ID. Locked by
+`apps/client/tests/app-account-labels.test.tsx`.
+
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
 collapsed (sender, time, snippet) until clicked. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
 address always shows next to the display name; a display name showing another address gets a notice, and Reply-To
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
-server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
-bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps body text only). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
+server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Details** (P21.12)
+lists From, To, Cc, Bcc, Reply-To, the date and the authentication results, then every header field, all as text and bounded; a cut list says so. The results row (P21.14) shows only what the backend names in `authentication_results`: the topmost
+`Authentication-Results` of a server in `TOWHOM_TRUSTED_AUTHSERV_IDS`. Without one there is no such row; the header itself stays in the
+list below, where a sender can have written it. **Show source**, below them, asks the
+backend for the raw message on the click only and shows at most 1 MiB [PROPOSED] of it escaped in the sandboxed frame; it is
+never kept. The header fields come with the body and are kept with it
+([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. A
+server that sends none is reported as "not available". Locked by `apps/client/tests/app-message-details.test.tsx`. The message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
@@ -286,8 +427,25 @@ notice says what changed, with **Undo**: an action not yet sent is cancelled; on
 actions back to the previous state (read/star value, previous inbox folder). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
+"Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
+back." instead: the provider still has to do it. So does the undo of an action that failed at the provider: a part of it
+may be done, so every message is sent back (P20.21). Else "2 of 3 undone." or "Could not be undone.", followed by
+where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
+On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
+its other label lists and in All Mail, and the move menu names only folders that would change something. Another provider's
+All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
+Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most
+once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
+**Next message (P21.02):** when the open message leaves the list (archive, delete, move, spam, snooze) the next older row
+of the same list opens, else the newer one, else none; one pane returns to the list. The user did not choose that message, so
+under "Mark it as read" it is marked only after 3 seconds. **Report spam** moves the targets of one mailbox to its Spam
+folder; when all are in it, **Not spam** moves them to its inbox. Without a Spam folder there is no button, and no text
+claims that the provider learns from it.
+**In the shipped app (P21.02):** `mailArea.tsx` hands the workspace its `actions`; a queued action or undo starts the
+outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx` and
+`apps/client/tests/app-triage-flow.test.tsx`.
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
 
 **Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
@@ -303,6 +461,12 @@ server search is unavailable / failed and the results are this device's only. Fi
 attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
 or an invalid date is explained and not run. The backend endpoint is `POST /v1/search` (P8.21); a backend without a
 configured search answers `provider_unavailable` and the line says server search is not available.
+**In the shipped app (P21.03):** every result opens and can be answered. One that is not on this device yet is read from
+the server, says that it can only be read and answered, and has no actions until it arrives by sync; offline it says it
+needs a connection and offers a retry. Mail that is only in Spam or Trash is left out until "Search Spam and Trash too"
+under the results, or a chosen folder. When the server did not search everything, the line names the mailboxes it was
+asked for (the answer does not say which one was cut). Choosing a mailbox, view or folder ends the search. Locked by
+`apps/client/tests/app-search.test.tsx`.
 
 **Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
 reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment
@@ -323,11 +487,29 @@ entry per address, case-insensitive; the last display name seen), most recent co
 searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
 store; the attachment bytes come with the backend stream (P8.15); a refused stream makes preview and save say the file is
-not available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+not available from the server. Search matches whole words, not prefixes. The explorer and Contacts are not mounted in the
+app shell yet (P6.11).
+**In the shipped app (P21.04):** the reader's Save and Preview work: the bytes come through a stream grant and Save hands
+them to the surface's `saveFile`. A dismissed save dialog is no error (Save is there again); a surface that cannot write
+the file says "The file could not be saved." (always so on iOS and Android: their shell has no file plugin yet); without
+a connection both say they need one and a later click tries again.
+
+**Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
+`features/mailboxes/ReconnectMailbox.tsx`, under the mailbox in the mail tree, in Settings → Mailboxes and in onboarding
+step 4, while the state is `auth_required`: one password field with the preset's app-password help (a Microsoft mailbox
+gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
+submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that
+password too, the form is back. Without a recent sign-in the backend answers `step_up_required`: **Sign in again** saves the
+open composers and starts a sign-in that asks the identity provider to authenticate now (`prompt=login`) without ending the
+session, so local work stays, and returns to the form. When a composer cannot be saved it says so and stays on the page.
+When the backend refuses that sign-in (`access_denied`; P20.15: also when the provider names no sign-in time), the app says
+that the server did not confirm it and whom to tell; disconnect and account deletion say the same beside "sign in again".
+`degraded` says that ToWhom keeps trying. Locked by `apps/client/tests/app-connection-state.test.tsx`.
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
 ([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
-`health`. A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
+`health`, which the shipped app passes (P21.02: the session's mail runtimes, also of a mailbox added later, and the
+surface's storage status, which is only read; `apps/client/tests/app-health.test.tsx`). A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
 (the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
 mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
@@ -336,7 +518,7 @@ that nothing is lost. **Retry now** runs every mailbox's sync at once (a change 
 the next run). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
 sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
 reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
-(back in the queue with a new idempotency key) and **Dismiss**; **storage** (what offline mail uses, the quota the
+(back in the queue with a new idempotency key) and **Dismiss**, which the mail list follows; **storage** (what offline mail uses, the quota the
 surface reports and, unless storage is persistent, "This device may clear the offline copy … downloads again"); and
 **Offline mail** per mailbox (Last 7 / 30 / 90 days, Last year, All mail). Narrowing first says how many messages
 (and how much) leave this device and that nothing changes on the server or at the provider; Cancel keeps everything.
@@ -345,13 +527,17 @@ Older mail stays listed and searchable by its metadata and opens online; its bod
 **Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
 chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy
 (`src/reader/remote.ts`; the client never sends or opens the remote URL), and only sniffed PNG/GIF/JPEG/WebP bytes
-up to 1 MiB enter the sandboxed frame as `data:` URLs (the frame CSP is unchanged). Links open only on click and only
+up to 1 MiB enter the sandboxed frame as `data:` URLs (the frame CSP is unchanged). In the shipped app since P21.04:
+every open starts blocked, also in the junk folder; without a connection the notice says so, keeps the images that came
+and the same button asks for the rest. Links open only on click and only
 http(s)/mailto, through the platform's system-browser path. **One-click unsubscribe** (`src/reader/unsubscribe.ts`)
 is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactly one
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
 folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
 account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
-alone. No mailto unsubscribe (it would send mail, I-08). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+alone. No mailto unsubscribe (it would send mail, I-08). Since P21.12 the header fields it needs reach the shipped app, also on
+a cached open; when the server refuses (`409`), the reader says that this sender offers no verified one-click unsubscribe
+(`apps/client/tests/app-unsubscribe.test.tsx`). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
 from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
 referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
 unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
@@ -367,7 +553,7 @@ with `nosniff`, sandbox CSP, `Cross-Origin-Resource-Policy: same-origin`; unknow
 no redirect, is limited to 30 per user and 30 per account per hour (engineering defaults) and audited as
 `mail.unsubscribe` (succeeded/denied/failed). The "trusted `Authentication-Results`" is the topmost one, and only when
 its authserv-id is in the deployment's `trusted_authserv_ids` list; with an empty list nothing qualifies (fail closed),
-and a message that does not qualify is 409 `conflict` (the client shows "not available"). `towhom-api --real-providers` wires
+and a message that does not qualify is 409 `conflict`. `towhom-api --real-providers` wires
 the account adapters and takes the list from `TOWHOM_TRUSTED_AUTHSERV_IDS`; without them the endpoints answer 503.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
@@ -379,14 +565,16 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 ### Opening messages
 
 - Opening a message renders from local cache; mark-read follows user preference. If the body is not cached: skeleton, then fetch through the backend. Opening never waits for a full sync. (I-03)
+- An HTML message looks the same on every opening, online and offline (P21.08). Its embedded images are fetched again, so offline they are missing; remote images are blocked again on each opening. A message too large to keep on the device opens offline as text, with a note that this is a simplified version.
   Basic inbox, reader and plain composer: P6.07 ([client](../architecture/client.md#client-rules)); a body the
   server cannot provide shows "not available" with a retry; a queued send says it stays on the device and is sent
   once when the connection allows.
 
 ### Mail actions and undo
 
-- Archive, delete, move, star and read are optimistic; undo cancels the pending action. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
+- Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
 - Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
+- New mail, an action or an undo never empties the list and never moves the row being read; at the very top of the list new mail is visible at once (P21.08). Another selection or search starts at the top.
 
 ### Compose
 

@@ -825,6 +825,68 @@ fn subject_message(subject_header: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// P20.07b: in a folder of more than 500 messages the changed UIDs are asked first (`UID SEARCH … MODSEQ`), then
+/// fetched in chunks.
+#[tokio::test]
+async fn stalwart_bulk_flag_change() {
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let trust = cert.trust();
+    let mut s = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let mut m = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let name = format!("Bulk-{}", random_hex(4));
+    let mbox = MailboxName::new(name.clone());
+    m.raw_command("CREATE", &[name.as_bytes()])
+        .await
+        .expect("create");
+    for n in 1..=503 {
+        m.append(&mbox, &[], &message(n)).await.expect("append");
+    }
+    let target = FolderTarget {
+        account: account(),
+        folder: folder(),
+        mailbox: mbox,
+    };
+    let first = as_delta(
+        s.delta(&target, None, &KnownMessages::new(), DeltaStrategy::Auto)
+            .await
+            .expect("first delta"),
+    );
+    let all = uids_of(&first);
+    assert_eq!(all.len(), 503);
+    let known: KnownMessages = first
+        .changes
+        .iter()
+        .map(|c| (c.key.uid, KnownMessage::default()))
+        .collect();
+
+    // One message, then every message but the last, marked read by another session.
+    m.raw_command("SELECT", &[name.as_bytes()])
+        .await
+        .expect("select");
+    for changed in [1, 502] {
+        let set = format!("{}:{}", all[0], all[changed - 1]);
+        m.raw_command(&format!("UID STORE {set} +FLAGS.SILENT (\\Seen)"), &[])
+            .await
+            .expect("store");
+        let d = as_delta(
+            s.delta(&target, Some(&first.cursor), &known, DeltaStrategy::Auto)
+                .await
+                .expect("delta"),
+        );
+        assert_eq!(d.mode, DeltaMode::Condstore);
+        assert_eq!(uids_of(&d), all[..changed]);
+        assert!(d.changes.iter().all(|c| c.flags.seen && c.new.is_none()));
+        assert!(d.vanished.is_empty());
+        let next = as_delta(
+            s.delta(&target, Some(&d.cursor), &known, DeltaStrategy::Auto)
+                .await
+                .expect("next delta"),
+        );
+        assert!(next.changes.is_empty(), "nothing changed since the cursor");
+    }
+}
+
 /// Polls a text search until it returns `want` matches (or 30 s pass) and returns the UIDs.
 async fn text_search(s: &mut ImapSession, q: &SearchQuery, want: usize) -> Vec<NonZeroU32> {
     let start = Instant::now();
@@ -1255,6 +1317,12 @@ async fn stalwart_worker_adapter() {
     config.trust = trust.clone();
     config.sent_copy = SentCopy::ClientAppends;
     config.page_size = 2;
+    let archive = MailboxName::new("Kept-P2010");
+    other
+        .raw_command("CREATE", &[b"Kept-P2010"])
+        .await
+        .expect("create");
+    config.archive = Some(archive.clone());
     let login = TestLogin(stalwart.creds(), std::sync::atomic::AtomicUsize::new(0));
     let adapter = ImapAdapter::new(acct, std::sync::Arc::new(loopback_guard()), config, login);
 
@@ -1345,6 +1413,31 @@ async fn stalwart_worker_adapter() {
         .expect("full");
     assert!(full.raw().windows(9).any(|w| w == b"Synthetic") && !full.flags().seen);
 
+    // P20.08: the envelope headers of every message at once; a key that names nothing is `None`.
+    let mut refs: Vec<ProviderRef> = all
+        .iter()
+        .map(|m| ProviderRef::new(acct, m.key.clone()))
+        .collect();
+    refs.push(ProviderRef::new(acct, {
+        let ProviderKey::Imap(k) = all[0].key.clone() else {
+            panic!()
+        };
+        ProviderKey::Imap(domain::provider::ImapKey {
+            uid: NonZeroU32::new(4_000_000).unwrap(),
+            ..k
+        })
+    }));
+    let heads = adapter.fetch_headers(&refs).await.expect("bulk headers");
+    assert_eq!(heads.len(), refs.len());
+    assert!(heads[all.len()].is_none());
+    for h in &heads[..all.len()] {
+        let h = h.as_ref().expect("live message");
+        let parsed = mime::parse(h.raw(), &mime::Limits::default()).expect("header block");
+        assert!(parsed.headers.subject.is_some() && !parsed.headers.from.is_empty());
+        assert!(!h.raw().windows(9).any(|w| w == b"Synthetic"));
+        assert!(!h.flags().seen, "a header read never marks as read");
+    }
+
     // Another client: \Seen on the oldest, a new message, the middle one expunged.
     let ProviderKey::Imap(oldest) = all[2].key.clone() else {
         panic!()
@@ -1390,6 +1483,21 @@ async fn stalwart_worker_adapter() {
     let flag = ProviderCommand::new(op, target.clone(), ProviderAction::SetFlagged(true));
     assert!(adapter.apply(&flag).await.expect("flag").applied);
     let trash = use_of(SpecialUse::Trash);
+    // Undo before the next sync, still with the key from before the move, brings the message back (P20.09).
+    let ProviderKey::Imap(first) = *target.key() else {
+        panic!("an IMAP key")
+    };
+    let back = ProviderAction::Move { to: first.folder };
+    for (action, folder) in [(ProviderAction::Trash, trash), (back, first.folder)] {
+        let done = adapter
+            .apply(&ProviderCommand::new(op, target.clone(), action))
+            .await
+            .expect("there and back");
+        assert!(
+            matches!(done.new_key, Some(ProviderKey::Imap(k)) if k.folder == folder && k.uid != first.uid),
+            "{done:?}"
+        );
+    }
     let moved = adapter
         .apply(&ProviderCommand::new(
             op,
@@ -1415,12 +1523,41 @@ async fn stalwart_worker_adapter() {
     );
     assert!(after.changes.iter().any(|c| matches!(c, RemoteChange::Upsert(m) if m.key == ProviderKey::Imap(in_trash) && m.flags.flagged)));
 
+    // P20.10: archive, delta, back. The delta names the message by the key the archive returned, and that key takes it
+    // back.
+    let name_archived =
+        |key: ProviderKey, action| ProviderCommand::new(op, ProviderRef::new(acct, key), action);
+    let done = adapter
+        .apply(&name_archived(all[2].key.clone(), ProviderAction::Archive))
+        .await
+        .expect("archive");
+    let archived = done.new_key.expect("a new key");
+    let synced = adapter.changes(&acct, after.cursor).await.expect("delta");
+    assert!(
+        synced.changes.iter().any(
+            |c| matches!(c, RemoteChange::Upsert(m) if m.key == archived && m.received_at == all[2].received_at)
+        ) && synced.changes.contains(&RemoteChange::Vanished(all[2].key.clone())),
+        "{:?}",
+        synced.changes
+    );
+    let done = adapter
+        .apply(&name_archived(archived, back))
+        .await
+        .expect("back");
+    assert!(
+        matches!(done.new_key, Some(ProviderKey::Imap(k)) if k.folder == inbox_id),
+        "{done:?}"
+    );
+    for (mailbox, copies) in [(&inbox, 1), (&archive, 0)] {
+        let found = other
+            .find_by_message_id(mailbox, &seeded[0], None)
+            .await
+            .expect("lookup");
+        assert_eq!(found.len(), copies, "{mailbox:?}");
+    }
+
     // Drafts: save, replace (the old copy goes), find by Message-ID, submit.
-    let draft_id = stable_message_id(
-        "01900000-0000-7000-8000-0000000000d9".parse().unwrap(),
-        "towhom.test",
-    )
-    .unwrap();
+    let draft_id = "<p822-draft@towhom.test>".to_owned();
     let draft_raw = |body: &str| {
         format!(
             "From: Alice <{USER}>\r\nTo: Alice <{USER}>\r\nSubject: P8.22 draft\r\nMessage-ID: {draft_id}\r\n\
@@ -1451,6 +1588,9 @@ async fn stalwart_worker_adapter() {
             .is_empty()
     );
     let send_op: domain::id::OperationId = "01900000-0000-7000-8000-0000000000d9".parse().unwrap();
+    // P20.04: the mail and its Sent copy carry the operation's id at the sender's domain, not the draft's.
+    let outgoing_id = stable_message_id(send_op, USER.rsplit_once('@').unwrap().1).unwrap();
+    assert_ne!(outgoing_id, draft_id);
     assert_eq!(
         adapter
             .submit(&ProviderRef::new(acct, second.clone()), send_op)
@@ -1459,13 +1599,13 @@ async fn stalwart_worker_adapter() {
         SubmissionOutcome::Accepted
     );
     assert_eq!(
-        wait_for(&mut other, &inbox, &draft_id, 1).await.len(),
+        wait_for(&mut other, &inbox, &outgoing_id, 1).await.len(),
         1,
         "delivered"
     );
     assert_eq!(
         adapter
-            .find_by_message_id(&acct, sent, &draft_id)
+            .find_by_message_id(&acct, sent, &outgoing_id)
             .await
             .unwrap()
             .len(),
@@ -1480,6 +1620,61 @@ async fn stalwart_worker_adapter() {
             .is_empty(),
         "draft removed"
     );
+    assert!(
+        adapter
+            .find_by_message_id(&acct, sent, &draft_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the draft's id is nowhere in Sent"
+    );
+
+    // P20.04b: a draft removed after the fact: another id at that UID changes nothing, its own id removes it, and a
+    // second call finds it gone.
+    let late = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("late")), None)
+        .await
+        .expect("save draft");
+    let late = ProviderRef::new(acct, late);
+    for (id, left) in [
+        ("other@towhom.test", 1),
+        (draft_id.as_str(), 0),
+        (&draft_id, 0),
+    ] {
+        adapter.remove_draft(&late, id).await.expect("remove draft");
+        assert_eq!(
+            adapter
+                .find_by_message_id(&acct, drafts, &draft_id)
+                .await
+                .unwrap()
+                .len(),
+            left,
+            "{id}"
+        );
+    }
+
+    // P20.20: a missing Sent copy is filed once under the mail's id, without a delivery; a second call adds none.
+    let late = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("filed later")), None)
+        .await
+        .expect("save draft");
+    let late = ProviderRef::new(acct, late);
+    let late_op: domain::id::OperationId = "01900000-0000-7000-8000-0000000000da".parse().unwrap();
+    let late_id = stable_message_id(late_op, USER.rsplit_once('@').unwrap().1).unwrap();
+    for _ in 0..2 {
+        adapter
+            .file_sent_copy(&late, late_op)
+            .await
+            .expect("file the Sent copy");
+        let found = adapter.find_by_message_id(&acct, sent, &late_id).await;
+        assert_eq!(found.unwrap().len(), 1, "one Sent copy");
+    }
+    adapter
+        .remove_draft(&late, &draft_id)
+        .await
+        .expect("remove draft");
+    let gone = adapter.file_sent_copy(&late, late_op).await;
+    assert_eq!(gone.unwrap_err().kind(), ProviderErrorKind::NotFound);
 
     // Search (Stalwart indexes asynchronously).
     let start = Instant::now();
@@ -1503,12 +1698,15 @@ async fn stalwart_worker_adapter() {
     // IDLE: another client's append wakes the wait.
     assert!(adapter.capabilities(&acct).await.expect("caps").drafts);
     let waiter = std::sync::Arc::new(adapter);
+    // The new connection is a notice itself (P20 review r1).
+    let opened = waiter.wait_for_change(Duration::from_secs(20)).await;
+    assert_eq!(opened, Ok(true));
     let w = waiter.clone();
     let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
     tokio::time::sleep(Duration::from_secs(2)).await;
     let (_, raw) = dated_message(5, 5);
     other.append(&inbox, &[], &raw).await.unwrap();
-    assert!(wait.await.unwrap(), "IDLE notice");
+    assert_eq!(wait.await.unwrap(), Ok(true), "IDLE notice");
 
     // P12.21 (ADR-0027): the one-time test submission of a From alias. The account's own address is accepted and
     // delivered once to the To address (nothing else is kept: no Sent copy, no draft); an address the account may

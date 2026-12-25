@@ -613,6 +613,8 @@ async fn stalwart_worker_adapter() {
     let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
     let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
     let adapter = JmapAdapter::new(acct, client(&stalwart, &cert).await).with_page_size(2);
+    let limit = adapter.message_limit(&acct).await.expect("limit");
+    assert!(limit.is_some_and(|n| n > 0), "Stalwart announces one");
     let listed = adapter.list_folders(&acct).await.expect("list");
     let map: Vec<(String, FolderId)> = listed
         .iter()
@@ -723,6 +725,29 @@ async fn stalwart_worker_adapter() {
         .await
         .expect("full");
     assert!(full.raw().windows(9).any(|w| w == b"Synthetic"));
+
+    // P20.08: the envelope headers of every message at once; the message destroyed above (`all[1]`) and a key that
+    // names nothing are `None`.
+    let mut refs: Vec<ProviderRef> = all
+        .iter()
+        .map(|m| ProviderRef::new(acct, m.key.clone()))
+        .collect();
+    refs.push(ProviderRef::new(
+        acct,
+        domain::provider::ProviderKey::Jmap(domain::provider::JmapKey {
+            account: acct.account(),
+            email_id: domain::provider::OpaqueId::new("zzzz").unwrap(),
+        }),
+    ));
+    let heads = adapter.fetch_headers(&refs).await.expect("bulk headers");
+    assert_eq!(heads.len(), refs.len());
+    assert!(heads[1].is_none() && heads[all.len()].is_none());
+    for h in [&heads[0], &heads[2]] {
+        let h = h.as_ref().expect("live message");
+        let parsed = mime::parse(h.raw(), &mime::Limits::default()).expect("header block");
+        assert!(parsed.headers.subject.is_some() && !parsed.headers.from.is_empty());
+        assert!(!h.raw().windows(9).any(|w| w == b"Synthetic"));
+    }
 
     // Desired-state flag (a replay is a no-op) and a move to Trash.
     let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
@@ -853,11 +878,14 @@ async fn stalwart_worker_adapter() {
 
     // EventSource notice.
     let adapter = std::sync::Arc::new(adapter);
+    // The new stream is a notice itself (P20 review r1).
+    let opened = adapter.wait_for_change(Duration::from_secs(20)).await;
+    assert_eq!(opened, Ok(true));
     let w = adapter.clone();
     let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
     tokio::time::sleep(Duration::from_secs(2)).await;
     import(5, 5).await;
-    assert!(wait.await.unwrap(), "EventSource notice");
+    assert_eq!(wait.await.unwrap(), Ok(true), "EventSource notice");
 
     // P12.21 (ADR-0027): the sender identities offered for the From picker, read live: the account's own address
     // is among them; another account of the organization is unknown to this adapter.

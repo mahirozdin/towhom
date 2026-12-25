@@ -56,7 +56,7 @@ function fixture() {
     listMessages: () => ROWS,
     getSetting: () => 'manual',
     setSetting: () => undefined,
-    getBody: () => 'Cached body',
+    getBody: () => ({ kind: 'text', text: 'Cached body' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox' }],
@@ -95,7 +95,7 @@ async function mount() {
   const root = createRoot(host);
   await act(async () => root.render(
     <I18nProvider locale="en">
-      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={{ noticeMs: 0 }} />
+      <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={{ noticeMs: 0 }} />
     </I18nProvider>,
   ));
   await settle();

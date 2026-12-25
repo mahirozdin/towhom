@@ -332,6 +332,50 @@ CREATE INDEX messages_attachment_unknown_idx ON messages (account_id) WHERE has_
     sql: `
 ALTER TABLE classifications ADD COLUMN categories TEXT;`,
   },
+  {
+    version: 13,
+    name: 'envelope steps (P20.08)',
+    // ADR-0032: an envelope arrives in two steps. 0 = none, 1 = headers only (the preview is pending), 2 = complete,
+    // 3 = the backend has no preview for it (header-only for good: attachments stay unknown). Envelopes from before
+    // this version came in one step: complete, so nothing is asked for again.
+    sql: `
+ALTER TABLE messages ADD COLUMN envelope_state INTEGER NOT NULL DEFAULT 0;
+UPDATE messages SET envelope_state = 2 WHERE envelope IS NOT NULL;
+CREATE INDEX messages_preview_pending_idx ON messages (account_id, received_at DESC, id DESC) WHERE envelope_state = 1;`,
+  },
+  {
+    version: 14,
+    name: 'message size limit per mailbox (P21.06)',
+    // The largest message the mailbox sends (octets, encoded) as the account list says; NULL = not known.
+    sql: 'ALTER TABLE accounts ADD COLUMN message_limit INTEGER;',
+  },
+  {
+    version: 15,
+    name: 'HTML in the body cache (P21.08)',
+    // ADR-0034: `body` stays the text; `html` is the backend's sanitized HTML and `parts` the inline part descriptors,
+    // each sealed on its own; `bytes` counts text and HTML. A NULL kind is a row from before this version: it opens as
+    // text and is fetched once more. kind 'html' with a NULL html was over the size limit.
+    sql: `
+ALTER TABLE body_cache ADD COLUMN kind TEXT CHECK (kind IN ('text', 'html'));
+ALTER TABLE body_cache ADD COLUMN html BLOB;
+ALTER TABLE body_cache ADD COLUMN parts BLOB;`,
+  },
+  {
+    version: 16,
+    name: 'new mail is announced from a point in time (P21.09)',
+    // ADR-0030: only a message received after the mailbox was first complete on this device is new. NULL = its first
+    // snapshot is not finished. A mailbox that was complete before this version starts now.
+    sql: `
+ALTER TABLE sync_cursors ADD COLUMN notify_since TEXT;
+UPDATE sync_cursors SET notify_since = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE phase = 'live' OR snapshot_gen > 1;`,
+  },
+  {
+    version: 17,
+    name: 'header fields in the body cache (P21.12)',
+    // ADR-0034: the bounded header fields of the message, sealed on their own, with the lifetime of the body; `bytes`
+    // counts them. NULL = the server sent none, or a row from before this version.
+    sql: 'ALTER TABLE body_cache ADD COLUMN headers BLOB;',
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

@@ -17,13 +17,17 @@
 //! * no IDs, more than 50 or a duplicate, a malformed ID and a missing Idempotency-Key are 400; a provider failure
 //!   is a retryable 503;
 //! * an agent needs `mail:body`;
-//! * nothing of the mail is stored (canary scan).
+//! * nothing of the mail is stored (canary scan);
+//! * `parts` (P20.08, ADR-0032): `headers` answers addresses, subject and date of all messages from one bulk provider
+//!   call, without snippet and attachments; `preview` answers the full envelope, like a request without the field; any
+//!   other value is 400. Every rule above holds for both steps.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
+use domain::log;
 use http_body_util::BodyExt;
 use server_api::generated as wire;
 use server_api::http::{InstanceConfig, router};
@@ -88,6 +92,15 @@ async fn call(app: &Router, req: wire::Request, bearer: &str) -> Reply {
 fn ids(ids: &[&str]) -> wire::EnvelopeRequest {
     wire::EnvelopeRequest {
         message_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
+        parts: None,
+    }
+}
+
+/// The request for one step of the envelopes (P20.08).
+fn step(messages: &[&str], parts: wire::EnvelopeParts) -> wire::EnvelopeRequest {
+    wire::EnvelopeRequest {
+        parts: Some(parts),
+        ..ids(messages)
     }
 }
 
@@ -423,4 +436,164 @@ async fn an_agent_needs_the_body_scope() {
     let body = agent(&app, "g-body", &["mail:body"]).await;
     let r = call(&app, req(), &body).await;
     assert_eq!(r.list().envelopes.len(), 1);
+}
+
+#[tokio::test]
+async fn the_headers_of_fifty_messages_come_from_one_bulk_read() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", reply());
+    // 49 more messages; one of them is over the full-fetch bound, which the header step does not care about.
+    let more: Vec<String> = (1..50)
+        .map(|i| format!("01900000-0000-7000-8000-0000000e{i:04x}"))
+        .collect();
+    for (i, id) in more.iter().enumerate() {
+        f.exec(&format!(
+            "INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at,
+                                   flags, size)
+             SELECT '{id}', organization_id, mailbox_account_id, 'jmap:H{i}', thread_id, received_at, flags, {size}
+               FROM messages WHERE id = '{}'",
+            MSG_A[0],
+            size = if i == 0 { 5 * 1024 * 1024 } else { 100 },
+        ))
+        .await;
+        mail.deliver(ORG_A, ACCT_A, &format!("H{i}"), long());
+    }
+    let app = app_with(&f, &mail);
+    let mut wanted = vec![MSG_A[0]];
+    wanted.extend(more.iter().map(String::as_str));
+    let before = mail.reads(ORG_A, ACCT_A);
+
+    log::start_capture();
+    let r = envelopes(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        ACCT_A,
+        &step(&wanted, wire::EnvelopeParts::Headers),
+    )
+    .await;
+    let lines = log::finish_capture();
+    let list = r.list();
+    let after = mail.reads(ORG_A, ACCT_A);
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 1));
+    assert!(list.missing.is_empty(), "{:?}", list.missing);
+    // In request order.
+    let got: Vec<&str> = list
+        .envelopes
+        .iter()
+        .map(|e| e.message_id.as_str())
+        .collect();
+    assert_eq!(got, wanted);
+    let e = &list.envelopes[0];
+    assert_eq!(e.subject.as_deref(), Some("Re: Yenileme özeti"));
+    assert_eq!(e.sent_at.as_deref(), Some("2026-12-10T07:00:00.000Z"));
+    assert_eq!(
+        names(&e.from),
+        vec![("Ayşe Yılmaz".to_owned(), "ayse@example.test".to_owned())]
+    );
+    assert_eq!(names(&e.reply_to).len(), 1);
+    // Not known yet, never "none".
+    assert!(
+        list.envelopes
+            .iter()
+            .all(|e| e.snippet.is_none() && e.attachments.is_none())
+    );
+    assert!(!String::from_utf8_lossy(&r.body).contains(BODY_CANARY));
+
+    // Nothing of the mail reached the database or a log line (I-06).
+    let canaries = [BODY_CANARY, "Yenileme özeti", "ayse@example.test"];
+    assert_eq!(f.canary_hits(&canaries).await, Vec::<String>::new());
+    assert!(
+        !lines
+            .iter()
+            .any(|l| canaries.iter().any(|c| log::contains_canary(l, c))),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_step_is_the_full_envelope_and_another_value_is_refused() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", reply());
+    mail.deliver(ORG_A, ACCT_A, "M1", long());
+    let app = app_with(&f, &mail);
+    let both = [MSG_A[1], MSG_A[0]];
+    let full = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &ids(&both)).await;
+    let preview = envelopes(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        ACCT_A,
+        &step(&both, wire::EnvelopeParts::Preview),
+    )
+    .await;
+    assert_eq!(preview.list(), full.list());
+    assert!(preview.list().envelopes[1].snippet.is_some());
+
+    for bad in ["\"body\"", "\"\"", "7"] {
+        let mut req =
+            wire::get_message_envelopes_request(ACCT_A, "k", None, Some(ORG_A), &ids(&both));
+        req.body = Some(format!(
+            r#"{{"message_ids":["{}"],"parts":{bad}}}"#,
+            MSG_A[0]
+        ));
+        let r = call(&app, req, &token(U_OWNER_A)).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "bad_request"), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_header_step_keeps_missing_grants_scopes_and_failures() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", reply());
+    // Not a message at all: no header block.
+    mail.deliver(ORG_A, ACCT_A, "M1", Vec::new());
+    mail.deliver(ORG_B, ACCT_B, "B1", reply());
+    let app = app_with(&f, &mail);
+    let headers = |m: &[&str]| step(m, wire::EnvelopeParts::Headers);
+
+    // Another tenant's message, a deleted one, an unparseable one and one gone at the provider are missing.
+    let asked = [MSG_B, MSG_A[0], MSG_A_DELETED, MSG_A[1], MSG_A[2]];
+    let list = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &headers(&asked))
+        .await
+        .list();
+    assert_eq!(list.envelopes.len(), 1);
+    assert_eq!(list.envelopes[0].message_id, MSG_A[0]);
+    let mut missing = list.missing.clone();
+    missing.sort();
+    let mut want = vec![MSG_B, MSG_A_DELETED, MSG_A[1], MSG_A[2]];
+    want.sort_unstable();
+    assert_eq!(missing, want);
+    // Nothing live asked for: nothing is read.
+    let before = mail.reads(ORG_A, ACCT_A);
+    let list = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &headers(&[MSG_B]))
+        .await
+        .list();
+    assert_eq!(list.missing, [MSG_B]);
+    assert_eq!(mail.reads(ORG_A, ACCT_A), before);
+
+    for (user, org) in [(U_NOGRANT_A, ORG_A), (U_OWNER_B, ORG_B)] {
+        let r = envelopes(&app, user, org, ACCT_A, &headers(&[MSG_A[0]])).await;
+        assert_eq!((r.status, r.code().as_str()), (404, "not_found"), "{user}");
+    }
+
+    mail.fail_next_headers(ORG_A, ACCT_A);
+    let r = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &headers(&[MSG_A[0]])).await;
+    assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+    assert_eq!(r.json()["error"]["retryable"].as_bool(), Some(true));
+
+    // The step changes nothing about the agent scope.
+    let meta = agent(&app, "g-meta-h", &["mail:metadata"]).await;
+    let req = wire::get_message_envelopes_request(
+        ACCT_A,
+        "k-agent",
+        None,
+        Some(ORG_A),
+        &headers(&[MSG_A[0]]),
+    );
+    let r = call(&app, req, &meta).await;
+    assert_eq!((r.status, r.code().as_str()), (403, "scope_required"));
 }

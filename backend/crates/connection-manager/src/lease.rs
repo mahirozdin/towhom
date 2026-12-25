@@ -6,7 +6,8 @@
 //! one alive, [`LeaseManager::release`] gives it back. Every provider-facing write runs in the caller's tenant
 //! transaction behind [`fence`] (or [`advance_cursor`], which fences itself): a worker whose lease expired and was
 //! taken over is refused with [`LeaseError::Lost`], so two workers never drive one mailbox. Rows carry IDs, a
-//! worker code and times only (I-06). Migration: `20261209000009_connection_leases`.
+//! worker code and times only (I-06). Migrations: `20261209000009_connection_leases`,
+//! `20261224030000_lease_claim_exclusion`.
 
 use std::fmt;
 
@@ -130,6 +131,18 @@ impl LeaseManager {
         lease_ms: u64,
         now_ms: i64,
     ) -> Result<Vec<AccountLease>, LeaseError> {
+        self.claim_except(limit, lease_ms, now_ms, &[]).await
+    }
+
+    /// [`Self::claim`] without the accounts `driven` (P20.07a: the ones this process still drives), whose lease and
+    /// epoch stay as they are even when expired.
+    pub async fn claim_except(
+        &self,
+        limit: u32,
+        lease_ms: u64,
+        now_ms: i64,
+        driven: &[MailboxAccountId],
+    ) -> Result<Vec<AccountLease>, LeaseError> {
         let secs = lease_seconds(lease_ms)?;
         if !(1..=1_000).contains(&limit) {
             return Err(LeaseError::Invalid);
@@ -137,12 +150,13 @@ impl LeaseManager {
         let rows = sqlx::query(
             "SELECT organization_id::text, mailbox_account_id::text, lease_epoch,
                     (extract(epoch FROM lease_expires_at) * 1000)::bigint
-               FROM towhom_conn_lease_claim($1, $2, $3, to_timestamp($4::float8 / 1000))",
+               FROM towhom_conn_lease_claim($1, $2, $3, to_timestamp($4::float8 / 1000), $5::text[]::uuid[])",
         )
         .bind(&self.owner)
         .bind(limit as i32)
         .bind(secs)
         .bind(now_ms)
+        .bind(driven.iter().map(ToString::to_string).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()

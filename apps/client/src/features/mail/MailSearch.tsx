@@ -58,13 +58,15 @@ export interface SearchFormProps {
   labels: ReadonlyMap<string, string>;
   folders: readonly MailboxFolder[];
   active: boolean;
-  onSearch(query: SearchQuery): void;
+  /** The fields it starts with (the search that is shown). */
+  initial?: SearchFields;
+  onSearch(query: SearchQuery, fields: SearchFields): void;
   onClear(): void;
 }
 
-export function SearchForm({ accounts, labels, folders, active, onSearch, onClear }: SearchFormProps) {
+export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_FIELDS, onSearch, onClear }: SearchFormProps) {
   const t = useT();
-  const [fields, setFields] = useState<SearchFields>(EMPTY_FIELDS);
+  const [fields, setFields] = useState<SearchFields>(initial);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<SearchQueryError | null>(null);
   const set = <K extends keyof SearchFields>(k: K, v: SearchFields[K]) => setFields((f) => ({
@@ -75,7 +77,7 @@ export function SearchForm({ accounts, labels, folders, active, onSearch, onClea
     try {
       const q = fieldsToQuery(fields);
       setError(null);
-      onSearch(q);
+      onSearch(q, fields);
     } catch (err) {
       if (!(err instanceof SearchQueryInvalid)) throw err;
       setError(err.code);
@@ -154,6 +156,9 @@ export function SearchCoverageBar({ view, labels }: SearchCoverageProps) {
   const { coverage } = view;
   const messages = coverage.mailboxes.reduce((n, m) => n + m.messages, 0);
   const bodies = coverage.mailboxes.reduce((n, m) => n + m.bodies, 0);
+  // The server answers for all of them at once: which one it could not finish is not known.
+  const partial = ['done', 'unavailable', 'failed'].includes(view.serverPhase) && !view.serverComplete
+    ? view.serverAccounts.map((id) => labels.get(id) ?? id) : [];
   const syncing = coverage.mailboxes.filter((m) => m.sync !== 'live');
   return (
     <div className="mail-search-coverage" role="status" data-coverage={coverage.complete ? 'complete' : 'partial'} data-server={view.serverPhase}>
@@ -170,6 +175,7 @@ export function SearchCoverageBar({ view, labels }: SearchCoverageProps) {
           ? t(view.serverComplete ? 'mail.search.server.doneComplete' : 'mail.search.server.done', { count: view.server.length })
           : t(`mail.search.server.${view.serverPhase}`)}
       </p>
+      {partial.length > 0 ? <p data-part="partial">{t('mail.search.coverage.partial', { mailboxes: partial.join(', ') })}</p> : null}
     </div>
   );
 }

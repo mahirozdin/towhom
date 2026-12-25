@@ -8,7 +8,9 @@
 //! order, partial success):
 //!
 //! * every item applied or already in state → operation `applied` (`GET /v1/operations` answers `reconciled`);
-//! * an account-level failure (`rate_limited`, `transient`, `unauthorized`) defers the rest → the job retries with
+//! * a refused mailbox sign-in is no result of the action: it is reported up and ends the account's task, and the job
+//!   goes back unrun and uncharged (P20.13);
+//! * another account-level failure (`rate_limited`, `transient`) defers the rest → the job retries with
 //!   the provider's `Retry-After`; the operation stays `pending`. Replaying is safe: actions are desired state. When
 //!   the job has no attempt left it is dead-lettered and the operation becomes `failed` with that code. The dead
 //!   letter and the operation are separate writes, so every claim also settles ([`settle_dead`]) the `pending`
@@ -17,16 +19,27 @@
 //! * otherwise an item failure (a message gone locally or at the provider, a refused action) → operation `failed`
 //!   with the first failing item's error code. Items that did apply stay applied (no rollback, no toggle).
 //!
+//! A message that a move put elsewhere keeps its row (P20.10, ADR-0031): the provider's new key and folder go into the row
+//! ([`PgSyncStore::rekey_moved`]) in the transaction that writes the operation's state, also when only a part of the
+//! batch was done (the retry would otherwise look for a message that is gone). Without a new key, or when it belongs to
+//! another live row, the row stays as it is and the next delta decides; the operation is `applied` either way. A Gmail
+//! message keeps its key when it is archived or gets a label (P20.11): then only the row's folders are rewritten.
+//!
 //! The final state is written behind the account lease fence. Only human actions reach this path (classification,
 //! boxes, Screener and snooze never enqueue it, I-07).
 
+use std::collections::HashSet;
+
 use domain::error::ProviderErrorKind;
 use domain::id::{FolderId, OperationId, Uuid};
-use provider_core::{AccountRef, ProviderAction, ProviderAdapter, ProviderCommand, ProviderRef};
+use provider_core::{
+    AccountRef, ProviderAction, ProviderAdapter, ProviderCommand, ProviderKey, ProviderRef,
+};
 use provider_sync::batch::{ItemOutcome, run_batch};
 use provider_sync::key::parse_key;
+use provider_sync::pg::PgSyncStore;
 use sqlx::Row;
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgConnection, PgPool};
 
 use crate::WorkerError;
 use crate::jobs::{fence, tenant_tx};
@@ -50,6 +63,29 @@ pub enum ActionResult {
     Settled,
 }
 
+/// How [`run_action`] runs one operation.
+#[derive(Clone, Copy, Debug)]
+pub struct ActionRun {
+    /// Provider batch chunk size.
+    pub max_per_chunk: usize,
+    /// The time (Unix ms).
+    pub now_ms: i64,
+    /// The generation the sync engine is writing right now, when the action runs between or during its steps (P20.06).
+    /// The stored checkpoint does not know it before the first page of a snapshot is committed. `None`: no engine is
+    /// running and the stored checkpoint holds.
+    pub generation: Option<u64>,
+}
+
+/// Where [`run_action`] writes down what it moved.
+#[derive(Debug)]
+pub struct MovedRows<'a> {
+    /// The store of the account's message rows.
+    pub store: &'a PgSyncStore,
+    /// Gets the keys the moves replaced. Such a key never names a message again, so a page that was read before the move
+    /// and still reports it must not be stored with it.
+    pub gone: &'a mut HashSet<ProviderKey>,
+}
+
 fn action_for(code: &str, value: Option<bool>, target: Option<FolderId>) -> Option<ProviderAction> {
     Some(match code {
         "set_read" => ProviderAction::SetSeen(value?),
@@ -65,16 +101,22 @@ fn parse_uuid(s: &str) -> Result<Uuid, WorkerError> {
     s.parse().map_err(|_| WorkerError::Database)
 }
 
-/// Runs the `mail.action` operation `operation` of the lease's account through `adapter`.
+/// Runs the `mail.action` operation `operation` of the lease's account through `adapter`. `Err` with
+/// [`WorkerError::sign_in_refused`]: the operation stays `pending` and waits for a new credential.
 pub async fn run_action<A: ProviderAdapter + Sync>(
     pool: &PgPool,
     owner: &str,
     lease: &AccountLease,
     adapter: &A,
+    rows: MovedRows<'_>,
     operation: Uuid,
-    max_per_chunk: usize,
-    now_ms: i64,
+    run: ActionRun,
 ) -> Result<ActionResult, WorkerError> {
+    let ActionRun {
+        max_per_chunk,
+        now_ms,
+        generation,
+    } = run;
     let account = AccountRef::new(lease.organization, lease.account);
     let mut tx = tenant_tx(pool, lease.organization).await?;
     let Some(row) = sqlx::query(
@@ -127,14 +169,52 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
             None => missing = true,
         }
     }
+    let to = match action {
+        ProviderAction::Move { to } => Some(to),
+        _ => None,
+    };
     let report = run_batch(adapter, &commands, max_per_chunk).await;
-    if let Some((cause, retry)) = report.outcomes.iter().find_map(|o| match o {
-        ItemOutcome::Deferred { cause, retry_after } => Some((*cause, *retry_after)),
+    let relocates = matches!(
+        action,
+        ProviderAction::Move { .. } | ProviderAction::Archive
+    );
+    let moved: Vec<(ProviderKey, ProviderKey)> = commands
+        .iter()
+        .zip(&report.outcomes)
+        .filter_map(|(c, o)| {
+            let old = c.target.key();
+            match o {
+                ItemOutcome::Applied { new_key: Some(new) } => Some((old.clone(), new.clone())),
+                // A Gmail message that changed its labels under the same key (P20.11).
+                ItemOutcome::Applied { new_key: None } if relocates => {
+                    Some((old.clone(), old.clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let replaced = moved.iter().filter(|(old, new)| old != new);
+    rows.gone.extend(replaced.map(|(old, _)| old.clone()));
+    if let Some(e) = report.outcomes.iter().find_map(|o| match o {
+        ItemOutcome::Deferred(e) => Some(*e),
         _ => None,
     }) {
+        if !moved.is_empty() {
+            let mut tx = tenant_tx(pool, lease.organization).await?;
+            fence(&mut tx, owner, lease, now_ms).await?;
+            rows.store
+                .rekey_moved(&mut tx, &moved, to, generation)
+                .await?;
+            tx.commit().await?;
+        }
+        if e.sign_in_refused() {
+            return Err(e.into());
+        }
         return Ok(ActionResult::Deferred {
-            code: cause.as_str(),
-            retry_after_ms: retry.map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64),
+            code: e.kind().as_str(),
+            retry_after_ms: e
+                .retry_after()
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64),
         });
     }
     let failed = report
@@ -145,7 +225,14 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
             _ => None,
         })
         .or(missing.then_some(ProviderErrorKind::NotFound.as_str()));
-    finish(pool, owner, lease, operation, failed, now_ms).await
+    let mut tx = tenant_tx(pool, lease.organization).await?;
+    fence(&mut tx, owner, lease, now_ms).await?;
+    rows.store
+        .rekey_moved(&mut tx, &moved, to, generation)
+        .await?;
+    let result = settle(&mut tx, lease, operation, failed).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// The operation's job ran out of attempts on an account-level refusal (`code`): the operation fails with that code
@@ -199,6 +286,18 @@ async fn finish(
 ) -> Result<ActionResult, WorkerError> {
     let mut tx = tenant_tx(pool, lease.organization).await?;
     fence(&mut tx, owner, lease, now_ms).await?;
+    let result = settle(&mut tx, lease, operation, failed).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// [`finish`] inside the caller's fenced transaction.
+async fn settle(
+    conn: &mut PgConnection,
+    lease: &AccountLease,
+    operation: Uuid,
+    failed: Option<&'static str>,
+) -> Result<ActionResult, WorkerError> {
     let done = sqlx::query(
         "UPDATE operation_dedupe SET state = $3, result_code = $4
           WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND state = 'pending'",
@@ -211,9 +310,8 @@ async fn finish(
         "applied"
     })
     .bind(failed)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
     Ok(match (done.rows_affected(), failed) {
         (0, _) => ActionResult::Settled,
         (_, Some(code)) => ActionResult::Failed(code),

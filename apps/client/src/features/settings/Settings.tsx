@@ -4,12 +4,14 @@
 //     one — switching signs out here and signs in there; each server keeps its own local data (ADR-0002, E03);
 //   - mailboxes: every connected mailbox with its state and Disconnect, confirmed first; the backend runs the §9.2
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
+//     the confirmation names the drafts and waiting mails that go with that copy (P21.05);
+//     a mailbox whose provider refused the sign-in offers "Reconnect" (P20.13, features/mailboxes);
 //   - sender addresses (P12.21, SenderAliases.tsx): per mailbox the From addresses — a JMAP mailbox's provider
 //     identities, an IMAP/SMTP mailbox's aliases, added and verified once by a test message (shown with a
 //     SenderAliasSource);
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
 //   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
-//     P16.05, notificationMode.ts), a switch for background push on this device (P10.13: the permission prompt comes
+//     P16.05, notificationMode.ts), new mail while the app is open (P21.09), a switch for background push on this device (P10.13: the permission prompt comes
 //     from that click), and sender and subject on the lock screen only with the member's opt-in (default off);
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
 //     or with the member's own key (BYOK); with a ByokSource the member's own keys (P12.11, AccountData.tsx: added
@@ -22,25 +24,30 @@
 //   - your data (P12.11, AccountData.tsx): download what ToWhom stores about the member, and delete the account
 //     (ADR-0015 retention rule stated, confirmed, step-up protected; this device signs out afterwards);
 //   - plan: the plan and credit panel (P15.06).
+// P21.11 (ADR-0030): a server that does not sort mail, or has no AI, is said so once each. Without AI only what the member
+// gave earlier is here: an AI consent to withdraw, a key to remove.
 // Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AiConsent, ConnectionState, Model } from '../../generated/api';
-import type { ServerIdentity } from '../../session/handshake';
+import { type ServerIdentity, offers } from '../../session/handshake';
 import { addressText } from '../../session/serverAddress';
 import type { MailboxAccount } from '../../store/importance';
+import { isUnsent } from '../../store/drafts';
 import type { MailStoreCaller } from '../../store/mailbox';
+import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { MailboxScope } from '../../store/offlineScope';
 import type { AiSource } from '../ai/aiPanel';
 import { DeveloperSettings } from '../developer/DeveloperSettings';
 import type { DeveloperSource } from '../developer/developerSettings';
+import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { PlanPanel } from '../plan/PlanPanel';
 import type { PlanSource } from '../plan/planPanel';
 import { errorMessage } from '../signin/SignInScreen';
 import type { PlatformCapabilities } from '../../platform/adapter';
-import { notificationMode } from './notificationMode';
+import { type NewMailSwitch, notificationMode } from './notificationMode';
 import { AccountData, ByokKeys } from './AccountData';
 import { SenderAliases } from './SenderAliases';
 import type { SenderAliasSource } from './senderAliases';
@@ -72,6 +79,8 @@ export interface SettingsProps {
   notifications?: NotificationPreviewSource;
   /** Background push on this device (`createPushRegistrar`, P10.13); omitted or unavailable = no switch. */
   push?: Pick<PushRegistrar, 'available' | 'enable' | 'disable'>;
+  /** P21.09: new mail while the app is open; omitted = this surface shows none, or the server sorts mail. */
+  newMail?: NewMailSwitch;
   /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
   ai?: Pick<AiSource, 'consent' | 'setConsent' | 'listModels'>;
   /** Agent access (`createDeveloperSource`, UX-15); omitted = no agent access section. */
@@ -91,6 +100,8 @@ export interface SettingsProps {
   /** The account deletion was requested: every session is revoked, so the app signs out. */
   onAccountDeleted?(result: AccountDeletion): void;
   now?: () => Date;
+  /** P20.13: bumped when a sync changed the store, so a mailbox's state is the current one while Settings is open. */
+  refreshKey?: number;
   /** Called after Settings changed the local store (a mailbox removed, a scope saved). */
   onChanged?(): void;
 }
@@ -106,7 +117,9 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 export function Settings(props: SettingsProps) {
   const t = useT();
-  const { store, labels, onChanged } = props;
+  const { store, labels, onChanged, refreshKey } = props;
+  const classification = offers(props.server, 'classification');
+  const ai = offers(props.server, 'ai');
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [scopes, setScopes] = useState<MailboxScope[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -123,7 +136,7 @@ export function Settings(props: SettingsProps) {
     return () => {
       live = false;
     };
-  }, [store, reload]);
+  }, [store, reload, refreshKey]);
 
   const changed = useCallback(() => {
     setReload((n) => n + 1);
@@ -156,6 +169,7 @@ export function Settings(props: SettingsProps) {
         <ServerSettings server={props.server} checkServer={props.checkServer} onSwitchServer={props.onSwitchServer} />
       </Section>
       <Section id="mailboxes" title={t('settings.mailboxes.title')}>
+        {classification ? null : <p data-classification="off">{t('settings.sorting.off')}</p>}
         {loadFailed ? <p role="alert">{t('settings.loadFailed')}</p> : null}
         {accounts ? (
           <MailboxSettings store={store} accounts={accounts} label={label} disconnect={props.disconnect} onChanged={changed} />
@@ -176,10 +190,11 @@ export function Settings(props: SettingsProps) {
       <Section id="notifications" title={t('settings.notifications.title')}>
         {props.surface ? <NotificationModeNote server={props.server} surface={props.surface} /> : null}
         {props.push?.available ? <PushOnThisDevice push={props.push} /> : null}
+        {props.newMail ? <NewMailSetting source={props.newMail} /> : null}
         <NotificationSettings source={props.notifications} />
       </Section>
       <Section id="ai" title={t('settings.ai.title')}>
-        <AiSettings source={props.ai} byok={props.byok} />
+        {ai ? <AiSettings source={props.ai} byok={props.byok} /> : <AiNotOffered source={props.ai} byok={props.byok} />}
       </Section>
       {props.developer ? (
         <Section id="developer" title={t('settings.developer.title')}>
@@ -192,7 +207,7 @@ export function Settings(props: SettingsProps) {
       <Section id="privacy" title={t('settings.privacy.title')}>
         <p>{t('settings.privacy.remoteImages')}</p>
         <p>{t('settings.privacy.noTraining')}</p>
-        <p>{t('settings.privacy.choices')}</p>
+        <p>{t(ai ? 'settings.privacy.choices' : 'settings.privacy.choicesNoAi')}</p>
         {props.telemetry ? <TelemetrySettings source={props.telemetry} /> : null}
       </Section>
       {props.accountData ? (
@@ -201,7 +216,7 @@ export function Settings(props: SettingsProps) {
             {...(props.onAccountDeleted ? { onDeleted: props.onAccountDeleted } : {})} />
         </Section>
       ) : null}
-      {props.plan ? <PlanPanel source={props.plan} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
+      {props.plan ? <PlanPanel source={props.plan} classification={classification} ai={ai} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
     </div>
   );
 }
@@ -278,9 +293,19 @@ function ServerSettings({ server, checkServer, onSwitchServer }: Pick<SettingsPr
 }
 
 type DisconnectStep =
-  | { readonly step: 'confirm' }
-  | { readonly step: 'working' }
+  /** `work`: what goes with the device's copy; null = it could not be counted, absent = it is being counted. */
+  | { readonly step: 'confirm' | 'working'; readonly work?: MailboxWork | null }
   | { readonly step: 'done'; readonly outcome: Exclude<DisconnectOutcome, 'disconnected'> };
+
+/** What a disconnect deletes from this device besides cached mail (P21.05). */
+interface MailboxWork {
+  drafts: number;
+  /** Mails the user sent that have not left the device. */
+  sends: number;
+}
+
+/** How long the confirmation waits for the count before it says that it could not check. */
+const COUNT_TIMEOUT_MS = 3000;
 
 const STATE_KEYS: Record<ConnectionState, MessageKey> = {
   pending: 'settings.mailboxes.state.pending',
@@ -302,6 +327,21 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
   const [removed, setRemoved] = useState<string | null>(null);
   const setStep = (id: string, s: DisconnectStep | null) =>
     setSteps((m) => (s ? { ...m, [id]: s } : Object.fromEntries(Object.entries(m).filter(([k]) => k !== id))));
+
+  const openDrafts = useContext(OpenDraftsContext);
+  const ask = async (a: MailboxAccount) => {
+    setStep(a.accountId, { step: 'confirm' });
+    let late: ReturnType<typeof setTimeout> | undefined;
+    // The composer closed when Settings opened; its last save counts too.
+    const count = openDrafts.closed().then(() => store.call('listDrafts', a.accountId)).then((all): MailboxWork => {
+      const drafts = all.filter((d) => d.status === 'draft').length;
+      return { drafts, sends: all.filter(isUnsent).length };
+    }).catch(() => null);
+    const work = await Promise.race([count, new Promise<null>((res) => { late = setTimeout(() => res(null), COUNT_TIMEOUT_MS); })]);
+    clearTimeout(late);
+    // answered or cancelled meanwhile: nothing to show any more
+    setSteps((m) => (m[a.accountId]?.step === 'confirm' ? { ...m, [a.accountId]: { step: 'confirm', work } } : m));
+  };
 
   const run = async (a: MailboxAccount) => {
     if (!disconnect) return;
@@ -337,15 +377,26 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
             <li key={a.accountId} data-account-id={a.accountId} data-state={a.connectionState}>
               <span dir="auto">{label(a.accountId)}</span>{' '}
               <span className="mailbox-state">{t(STATE_KEYS[a.connectionState])}</span>
+              <ReconnectMailbox accountId={a.accountId} providerPreset={a.providerPreset} state={a.connectionState} />
               {disconnect && step === undefined ? (
-                <button type="button" data-action="mailbox-disconnect" onClick={() => setStep(a.accountId, { step: 'confirm' })}>
+                <button type="button" data-action="mailbox-disconnect" onClick={() => void ask(a)}>
                   {t('settings.mailboxes.disconnect')}
                 </button>
               ) : null}
               {step?.step === 'confirm' || step?.step === 'working' ? (
                 <div role="alertdialog" aria-label={t('settings.mailboxes.confirmTitle', { mailbox: label(a.accountId) })}>
                   <p>{t('settings.mailboxes.confirm')}</p>
-                  <button type="button" data-action="mailbox-disconnect-confirm" disabled={step.step === 'working'} onClick={() => void run(a)}>
+                  {step.work === null ? <p>{t('settings.mailboxes.confirm.unknown')}</p> : null}
+                  {step.work && step.work.drafts + step.work.sends > 0 ? (
+                    <>
+                      <p>{t('settings.mailboxes.confirm.lost')}</p>
+                      <ul>
+                        {step.work.drafts > 0 ? <li data-unsent="drafts">{t('session.confirm.drafts', { count: step.work.drafts })}</li> : null}
+                        {step.work.sends > 0 ? <li data-unsent="sends">{t('session.confirm.sends', { count: step.work.sends })}</li> : null}
+                      </ul>
+                    </>
+                  ) : null}
+                  <button type="button" data-action="mailbox-disconnect-confirm" disabled={step.step === 'working' || step.work === undefined} onClick={() => void run(a)}>
                     {step.step === 'working' ? t('settings.mailboxes.disconnecting') : t('settings.mailboxes.confirmYes')}
                   </button>
                   <button type="button" data-action="mailbox-disconnect-cancel" disabled={step.step === 'working'} onClick={() => setStep(a.accountId, null)}>
@@ -400,6 +451,40 @@ function PushOnThisDevice({ push }: { push: NonNullable<SettingsProps['push']> }
       {state === 'failed' || state === 'unavailable' || state === 'offFailed'
         ? <p role="alert">{t('settings.notifications.push.failed')}</p> : null}
     </div>
+  );
+}
+
+/** P21.09: the click asks for the permission, as with background push. */
+function NewMailSetting({ source }: { source: NewMailSwitch }) {
+  const t = useT();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [problem, setProblem] = useState<'refused' | 'failed' | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let live = true;
+    source.get().then((v) => live && setOn(v), () => live && setProblem('failed'));
+    return () => {
+      live = false;
+    };
+  }, [source]);
+  const choose = (wanted: boolean) => {
+    setSaving(true);
+    setProblem(null);
+    source.set(wanted).then((v) => {
+      setOn(v);
+      if (wanted && !v) setProblem('refused');
+    }, () => setProblem('failed')).finally(() => setSaving(false));
+  };
+  return (
+    <>
+      <label>
+        <input type="checkbox" name="notify-new-mail" checked={on === true} disabled={on === null || saving}
+          aria-describedby="settings-new-mail-hint" onChange={(e) => choose(e.currentTarget.checked)} />
+        {t('settings.notifications.newMail')}
+      </label>
+      <p id="settings-new-mail-hint">{t('settings.notifications.newMailHint')}</p>
+      {problem ? <p role="alert">{t(`settings.notifications.push.${problem}`)}</p> : null}
+    </>
   );
 }
 
@@ -484,6 +569,43 @@ function TelemetrySettings({ source }: { source: TelemetryConsentSource }) {
       <p id="settings-telemetry-hint">{t('settings.privacy.telemetry.hint')}</p>
       {saveFailed ? <p role="alert">{t('settings.privacy.telemetry.failed')}</p> : null}
     </div>
+  );
+}
+
+/**
+ * A server without AI (P21.11): one look for what the member gave earlier, so that it can be taken back. What cannot be
+ * read is not shown: this server has no use for it, and the next visit asks again.
+ */
+function AiNotOffered({ source, byok }: { source: SettingsProps['ai']; byok: ByokSource | undefined }) {
+  const t = useT();
+  const [consent, setConsent] = useState<'none' | 'granted' | 'saving' | 'failed' | 'withdrawn'>('none');
+  const outcome = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!source) return undefined;
+    const ctl = new AbortController();
+    source.consent(ctl.signal).then((c) => !ctl.signal.aborted && c.granted && setConsent('granted'), () => undefined);
+    return () => ctl.abort();
+  }, [source]);
+  useEffect(() => {
+    if (consent === 'withdrawn') outcome.current?.focus(); // the button is gone
+  }, [consent]);
+  const withdraw = () => {
+    setConsent('saving');
+    source?.setConsent(false).then((c) => setConsent(c.granted ? 'failed' : 'withdrawn'), () => setConsent('failed'));
+  };
+  return (
+    <>
+      <p data-ai="unavailable">{t('settings.ai.unavailable')}</p>
+      {consent === 'withdrawn' ? <p role="status" tabIndex={-1} ref={outcome} data-ai-consent="not_granted">{t('settings.ai.notAllowed')}</p>
+        : consent === 'none' ? null : (
+          <>
+            {consent === 'failed' ? <p role="alert">{t('ai.consent.failed')}</p> : null}
+            <p data-ai-consent="granted">{t('settings.ai.allowed')}</p>
+            <button type="button" data-action="ai-withdraw" disabled={consent === 'saving'} onClick={withdraw}>{t('ai.consent.withdraw')}</button>
+          </>
+        )}
+      {byok ? <ByokKeys source={byok} providers={[]} removeOnly /> : null}
+    </>
   );
 }
 

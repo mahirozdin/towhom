@@ -4,6 +4,8 @@
 // dangerouslySetInnerHTML. Links open only on an explicit click, outside the app (PlatformAdapter.openExternalLink: the
 // system browser on desktop and mobile shells, a new noopener context on web). Remote images appear only after the user
 // loaded them through the backend proxy (P11.04, reader/remote.ts), as data: URLs under the unchanged frame CSP.
+// P21.10: a key pressed while the focus is in the message is dispatched again on the frame element, so the app's
+// shortcuts work there too. The mail cannot send one itself: it has no scripts.
 import { useMemo, useRef } from 'react';
 import { platform } from '../platform';
 import { READER_SANDBOX, externalLinkTarget, readerDocument } from './frame';
@@ -42,6 +44,11 @@ export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized 
       e.preventDefault();
       const url = externalLinkTarget(a.getAttribute('href'));
       if (url) void platform().openExternalLink(url);
+    });
+    doc.addEventListener('keydown', (e) => {
+      const { key, code, ctrlKey, metaKey, altKey, shiftKey, repeat, isComposing } = e;
+      const same = new KeyboardEvent('keydown', { key, code, ctrlKey, metaKey, altKey, shiftKey, repeat, isComposing, bubbles: true, cancelable: true });
+      if (ref.current?.dispatchEvent(same) === false) e.preventDefault();
     });
     onSanitized?.(result);
   };

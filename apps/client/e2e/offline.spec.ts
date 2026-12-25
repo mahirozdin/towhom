@@ -9,6 +9,8 @@
 // applied at the provider exactly once (one resend with the same idempotency key, replayed) and leaves the outbox;
 // the queued send reaches the backend exactly once, under its unchanged send key, and leaves the local queue (the
 // mail runtime dispatches queued sends on every run, P8 review r1).
+// P20.03: the shipped app over the real sign-in (session-support.ts): the restart happens offline, the session goes on
+// from its sealed record, the cached mail is there and the queued send leaves once after the connection returns.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +18,7 @@ import { expect, type ElectronApplication, type Page } from '@playwright/test';
 import { buildHarness, launchShell, shellEnv, virtualDisplay } from './electron-support';
 import { E2EBackend } from './fake-backend';
 import { test } from './network-change';
+import { SessionBackend, offlineRestart } from './session-support';
 
 const ACCOUNT = 'acc-e2e';
 const HARNESS = '/e2e/harness/offline.html';
@@ -38,6 +41,10 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   const errors: string[] = [];
   const watch = (p: Page) => p.on('pageerror', (e) => errors.push(e.message));
   watch(first);
+  let unanswered = 0;
+  first.on('requestfailed', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/v1/actions')) unanswered++;
+  });
 
   // 1. online: the snapshot fills the local store
   await expect(first.locator('#app-root')).toHaveAttribute('data-runtime', 'online', { timeout: 20_000 });
@@ -70,10 +77,10 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   expect(sendKey).toBeTruthy();
   expect(fake.b.received).toHaveLength(0);
   // a long outage: the archive is resent (and fails) more often than the outbox's default budget of 8 sends allows,
-  // yet it stays pending with its key (P6 review r1: an e2e run slower than the harness's short backoff used to
-  // exhaust the retries before the restart, roll the archive back and show the message again)
-  await expect.poll(async () => (await state(first)).actions.map((a) => [a.state, a.idempotencyKey, a.attempts > 8]),
-    { timeout: 20_000 }).toEqual([['RETRY_WAIT', key, true]]);
+  // yet it stays pending with its key (P6 review r1); a send nothing answered uses up no attempt (P20.01)
+  await expect.poll(() => unanswered, { timeout: 20_000 }).toBeGreaterThan(8);
+  await expect.poll(async () => (await state(first)).actions.map((a) => [a.state, a.idempotencyKey, a.attempts]),
+    { timeout: 10_000 }).toEqual([['RETRY_WAIT', key, 0]]);
   expect(fake.b.received).toHaveLength(0);
 
   // 3. restart while still offline: both are still pending, once, with the same keys
@@ -122,6 +129,17 @@ test('web: offline archive and send survive a reload and reconcile exactly once'
   });
 });
 
+test('web: the shipped app signs in, restarts offline with its mail, and the queued send leaves once (P20.03)', async ({ page }) => {
+  test.setTimeout(120_000);
+  const fake = new SessionBackend();
+  await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+  await page.goto('/');
+  await offlineRestart(page, fake, async () => {
+    await page.reload();
+    return page;
+  });
+});
+
 // ── Electron ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Backend of the Electron test build: a loopback origin nothing listens on; the requests are routed to the fake. */
@@ -149,6 +167,46 @@ test('electron: offline archive and send survive a relaunch and reconcile exactl
     await roundTrip(first, fake, async () => {
       await (app as ElectronApplication | null)?.close();
       return launch();
+    });
+  } finally {
+    await (app as ElectronApplication | null)?.close().catch(() => undefined);
+    x?.stop();
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('electron: the shipped app signs in, relaunches offline with its mail, and the queued send leaves once (P20.03)', async () => {
+  test.setTimeout(180_000);
+  const work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-session-'));
+  const x = await virtualDisplay();
+  let app: ElectronApplication | null = null;
+  try {
+    const dist = join(work, 'dist');
+    await buildHarness(dist, 'index.html', ELECTRON_BACKEND);
+    const fake = new SessionBackend();
+    const env = shellEnv({ dist, userData: join(work, 'profile'), page: '/index.html', work, display: x?.display ?? null });
+    const launch = async (): Promise<Page> => {
+      app = await launchShell(env);
+      await app.context().route(`${ELECTRON_BACKEND}/api/**`, fake.handle);
+      // the system browser: record what the app asks the OS to open
+      await app.evaluate(({ shell }) => {
+        const opened: string[] = [];
+        (globalThis as { __opened?: string[] }).__opened = opened;
+        shell.openExternal = async (url: string) => void opened.push(url);
+      });
+      const win = await app.firstWindow();
+      await win.waitForURL('app://towhom/index.html');
+      return win;
+    };
+    await offlineRestart(await launch(), fake, async () => {
+      await (app as ElectronApplication | null)?.close();
+      return launch();
+    }, async (f) => {
+      const shell = app as unknown as ElectronApplication;
+      const opened = () => shell.evaluate(() => (globalThis as { __opened?: string[] }).__opened ?? []);
+      await expect.poll(async () => (await opened()).length, { timeout: 15_000 }).toBe(1);
+      f.authorize = new URL((await opened())[0] as string);
+      await shell.evaluate(({ app: a }, url) => a.emit('open-url', { preventDefault: () => undefined }, url), f.callback());
     });
   } finally {
     await (app as ElectronApplication | null)?.close().catch(() => undefined);

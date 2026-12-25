@@ -145,7 +145,8 @@ pub struct RemoteConfig {
     /// Bounds.
     pub limits: RemoteLimits,
     /// Authserv-ids of the providers' receiving MTAs whose topmost `Authentication-Results` is trusted for the
-    /// unsubscribe DKIM check (lower case compared). Empty: no message qualifies.
+    /// unsubscribe DKIM check and for the result a body reports (P21.14; lower case compared). Empty: no message
+    /// qualifies and no result is reported.
     pub trusted_authserv_ids: Vec<String>,
     quota: Quota,
 }
@@ -254,6 +255,51 @@ impl fmt::Debug for HeaderField {
 /// [`MAX_HEADER_BYTES`] or has more than [`MAX_HEADER_FIELDS`] fields (a field beyond the bound could change the
 /// decision, so such a message never qualifies). Lines without a colon are skipped.
 pub fn header_fields(raw: &[u8]) -> Option<Vec<HeaderField>> {
+    let (fields, complete) = read_fields(raw, MAX_HEADER_BYTES, MAX_HEADER_FIELDS);
+    complete.then_some(fields)
+}
+
+/// Header fields shown to the reader (P21.12): at most this many …
+pub const SHOWN_HEADER_FIELDS: usize = 200;
+/// … each value at most this many bytes …
+pub const SHOWN_HEADER_VALUE_BYTES: usize = 8 * 1024;
+/// … and all names and values together at most this many.
+pub const SHOWN_HEADER_BYTES: usize = 64 * 1024;
+
+/// `s` cut to at most `max` bytes at a character boundary; `true` when something was cut.
+fn cut(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    true
+}
+
+/// The header fields the reader shows, in order, and whether something was left out or cut to stay within
+/// [`SHOWN_HEADER_FIELDS`], [`SHOWN_HEADER_VALUE_BYTES`] and [`SHOWN_HEADER_BYTES`].
+pub fn shown_header_fields(block: &[u8]) -> (Vec<HeaderField>, bool) {
+    let (fields, complete) = read_fields(block, MAX_HEADER_BYTES, SHOWN_HEADER_FIELDS);
+    let mut truncated = !complete;
+    let mut left = SHOWN_HEADER_BYTES;
+    let mut out = Vec::with_capacity(fields.len());
+    for mut f in fields {
+        if f.name.len() >= left {
+            return (out, true);
+        }
+        left -= f.name.len();
+        truncated |= cut(&mut f.value, SHOWN_HEADER_VALUE_BYTES.min(left));
+        left -= f.value.len();
+        out.push(f);
+    }
+    (out, truncated)
+}
+
+/// The top-level header fields in order, and whether the whole header block was read within the bounds.
+fn read_fields(raw: &[u8], max_bytes: usize, max_fields: usize) -> (Vec<HeaderField>, bool) {
     let mut out: Vec<HeaderField> = Vec::new();
     let mut read = 0usize;
     let mut current: Option<(String, Vec<u8>)> = None;
@@ -267,8 +313,9 @@ pub fn header_fields(raw: &[u8]) -> Option<Vec<HeaderField>> {
     };
     for line in raw.split(|&b| b == b'\n') {
         read += line.len() + 1;
-        if read > MAX_HEADER_BYTES + 1 {
-            return None;
+        if read > max_bytes + 1 {
+            flush(&mut current, &mut out);
+            return (out, false);
         }
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
@@ -281,8 +328,8 @@ pub fn header_fields(raw: &[u8]) -> Option<Vec<HeaderField>> {
             continue;
         }
         flush(&mut current, &mut out);
-        if out.len() >= MAX_HEADER_FIELDS {
-            return None;
+        if out.len() >= max_fields {
+            return (out, false);
         }
         if let Some(colon) = line.iter().position(|&b| b == b':') {
             let name = String::from_utf8_lossy(&line[..colon]).into_owned();
@@ -290,7 +337,7 @@ pub fn header_fields(raw: &[u8]) -> Option<Vec<HeaderField>> {
         }
     }
     flush(&mut current, &mut out);
-    Some(out)
+    (out, true)
 }
 
 /// A safe one-click target: `https`, at most [`MAX_UNSUBSCRIBE_URL`] characters, no control character, space or
@@ -363,24 +410,31 @@ struct DkimPass {
     b_prefix: Option<String>,
 }
 
+/// The topmost `Authentication-Results` when a trusted server wrote it (`trusted` holds lower-case authserv-ids),
+/// else `None`. The ones below it came with the message, whatever server they name (RFC 8601 §5).
+pub(crate) fn trusted_results<'a>(
+    fields: &'a [HeaderField],
+    trusted: &[String],
+) -> Option<&'a HeaderField> {
+    let top = fields.iter().find(|f| f.is("authentication-results"))?;
+    let value = strip_comments(&top.value);
+    let authserv = value
+        .split(';')
+        .next()
+        .and_then(|p| p.split_whitespace().next())?
+        .to_ascii_lowercase();
+    trusted.contains(&authserv).then_some(top)
+}
+
 /// The `dkim=pass` results of the topmost `Authentication-Results` from a trusted authserv-id (`header.d`, or the
 /// domain of `header.i`; plus `header.b`).
 fn trusted_dkim_pass(fields: &[HeaderField], trusted: &[String]) -> Vec<DkimPass> {
-    let Some(top) = fields.iter().find(|f| f.is("authentication-results")) else {
+    let Some(top) = trusted_results(fields, trusted) else {
         return Vec::new();
     };
     let value = strip_comments(&top.value);
-    let mut parts = value.split(';');
-    let authserv = parts
-        .next()
-        .and_then(|p| p.split_whitespace().next())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if authserv.is_empty() || !trusted.contains(&authserv) {
-        return Vec::new();
-    }
     let mut out = Vec::new();
-    for resinfo in parts {
+    for resinfo in value.split(';').skip(1) {
         let mut tokens = resinfo.split_whitespace();
         let Some(method) = tokens.next() else {
             continue;

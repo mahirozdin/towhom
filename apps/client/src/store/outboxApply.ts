@@ -101,7 +101,32 @@ export interface FolderRoles {
   inbox: ReadonlySet<string>;
   archive: string | null;
   trash: string | null;
+  /**
+   * All Mail of an account whose folders are labels (Gmail, ADR-0031, with no archive folder): one message is in
+   * several folders there, and archive or a move only changes its labels. `null` elsewhere, also when another server
+   * has an All Mail folder (P20.23).
+   */
+  all: string | null;
+  /** Trash and Spam: a message there is in no other folder. */
+  alone: ReadonlySet<string>;
 }
+
+/** The roles of one account's folders; `labels`: its folders are labels (`foldersAreLabels`). */
+export function rolesOf(folders: readonly { folderId: string; role: string | null }[], labels: boolean): FolderRoles {
+  const of = (...roles: string[]) => folders.filter((f) => f.role !== null && roles.includes(f.role)).map((f) => f.folderId).sort();
+  const archive = of('archive')[0] ?? null;
+  return {
+    inbox: new Set(of('inbox')),
+    archive,
+    trash: of('trash')[0] ?? null,
+    all: labels && archive === null ? of('all')[0] ?? null : null,
+    alone: new Set(of('trash', 'junk')),
+  };
+}
+
+/** A labelled message out of INBOX, Trash and Spam, in All Mail and `target`; its other labels stay. */
+const relabelled = (folders: readonly string[], roles: FolderRoles, all: string, target: string): string[] =>
+  [...new Set([...folders.filter((f) => !roles.inbox.has(f) && !roles.alone.has(f)), all, target])].sort();
 
 /** The desired state of one action applied to `s` (pure; desired-state semantics, never a toggle). */
 export function applyIntent(
@@ -113,8 +138,17 @@ export function applyIntent(
     case 'set_flagged':
       return { ...s, flagged: a.value === true };
     case 'move':
-      return { ...s, folders: a.targetFolderId === null ? s.folders : [a.targetFolderId] };
+      if (a.targetFolderId === null) return s;
+      return {
+        ...s,
+        folders: roles.all === null || roles.alone.has(a.targetFolderId)
+          ? [a.targetFolderId] : relabelled(s.folders, roles, roles.all, a.targetFolderId),
+      };
     case 'archive': {
+      if (roles.all !== null) {
+        // a message in Trash or Spam is not in INBOX: already archived
+        return s.folders.some((f) => roles.alone.has(f)) ? s : { ...s, folders: relabelled(s.folders, roles, roles.all, roles.all) };
+      }
       const kept = s.folders.filter((f) => !roles.inbox.has(f) && f !== roles.trash);
       if (roles.archive !== null && !kept.includes(roles.archive)) kept.push(roles.archive);
       return { ...s, folders: kept.sort() };
@@ -127,17 +161,24 @@ export function applyIntent(
 const sameState = (a: FieldState, b: FieldState) =>
   a.seen === b.seen && a.flagged === b.flagged && a.folders.length === b.folders.length && a.folders.every((f, i) => f === b.folders[i]);
 
+/**
+ * Whether the folders of an account are labels (P20.23). The client is not told the server's Gmail extensions, so it
+ * goes by the Gmail presets, and for Gmail connected by its server address by the synced base: over IMAP only a server
+ * with those extensions has one message in All Mail and in another folder (one location per message elsewhere).
+ * Never over JMAP: a message can be in several folders there, but a move replaces them all.
+ */
+export function foldersAreLabels(db: SqlDb, accountId: string): boolean {
+  const [protocol, preset] = db.selectArrays('SELECT protocol, provider_preset FROM accounts WHERE account_id = ?', [accountId])[0] ?? [];
+  if (protocol !== 'imap') return false;
+  if (preset === 'gmail' || preset === 'google_workspace') return true;
+  return db.selectValue(`SELECT 1 FROM folders f JOIN message_locations a ON a.folder_id = f.folder_id
+    JOIN message_locations o ON o.message = a.message AND o.folder_id <> a.folder_id
+    WHERE f.account_id = ? AND f.role = 'all' LIMIT 1`, [accountId]) !== undefined;
+}
+
 export function folderRoles(db: SqlDb, accountId: string): FolderRoles {
   const rows = db.selectArrays('SELECT folder_id, role FROM folders WHERE account_id = ? ORDER BY folder_id', [accountId]);
-  const inbox = new Set<string>();
-  let archive: string | null = null;
-  let trash: string | null = null;
-  for (const [id, role] of rows) {
-    if (role === 'inbox') inbox.add(String(id));
-    if (role === 'archive' && archive === null) archive = String(id);
-    if (role === 'trash' && trash === null) trash = String(id);
-  }
-  return { inbox, archive, trash };
+  return rolesOf(rows.map(([id, role]) => ({ folderId: String(id), role: role === null ? null : String(role) })), foldersAreLabels(db, accountId));
 }
 
 interface BaseRow {
@@ -331,14 +372,19 @@ export function reconcileTx(db: SqlDb, accountId: string, now: string): Reconcil
   return out;
 }
 
+/** The attempts of a claimed action without the send its claim counted. */
+function withoutThisSend(a: LocalAction): number {
+  return Math.max(0, a.attempts - 1);
+}
+
 /**
  * After a crash, an action left IN_FLIGHT may or may not have reached the backend: resend it with the same key. It is
  * due at once (no not_before): the wall clock at open need not match the dispatcher's clock, and a not_before taken
- * from it could hold the resend back until that clock catches up.
+ * from it could hold the resend back until that clock catches up. The send had no answer, so it does not count.
  */
 export function recoverInFlightTx(db: SqlDb, now: string): number {
   const rows = db.selectArrays(`SELECT ${ACTION_COLS} FROM pending_actions WHERE state = 'IN_FLIGHT'`).map((r) => toAction(db, r));
-  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null });
+  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null, attempts: withoutThisSend(a) });
   return rows.length;
 }
 
@@ -368,7 +414,8 @@ export function claimNextTx(db: SqlDb, now: string): LocalAction[] {
 /** What the dispatcher learned about an action. */
 export type ActionOutcome =
   | { type: 'operation'; operation: Operation }
-  | { type: 'retry'; notBefore: string; code: string }
+  /** `uncounted`: nothing proves the backend handled the send, so it gives its attempt back (P20.01). */
+  | { type: 'retry'; notBefore: string; code: string; uncounted?: boolean }
   | { type: 'conflict'; code: string }
   | { type: 'failed'; code: string }
   | { type: 'unknown_outcome'; code: string };
@@ -405,7 +452,7 @@ export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, no
         break;
     }
   } else if (o.type === 'retry') {
-    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: o.code });
+    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: o.code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
   } else {
     const to: LocalActionState = o.type === 'conflict' ? 'CONFLICT' : o.type === 'failed' ? 'FAILED' : 'UNKNOWN_OUTCOME';
     setState(db, a, to, now, { error_code: o.code, not_before: null });
@@ -442,6 +489,14 @@ export function dismissActionTx(db: SqlDb, actionId: string): void {
 /** States in which an action has not left the device yet: the user's undo simply cancels it (P11.06). */
 export const CANCELLABLE_STATES: readonly LocalActionState[] = ['CREATED', 'QUEUED', 'RETRY_WAIT'];
 
+/**
+ * Whether the provider may have applied a rolled-back or retried action to some of its messages (P20.21): the backend
+ * took it (an operation was recorded; `failed` keeps what was applied) or the user retried it (a new key, and the first
+ * round's operation is no longer known). Its undo cannot just drop it.
+ */
+export const maybePartlyApplied = (a: LocalAction): boolean =>
+  a.idempotencyKey !== a.actionId || (ROLLED_BACK_STATES.includes(a.state) && a.operationId !== null);
+
 /** A message's state as the user saw it right before an action (the undo target, P11.06). */
 export interface PriorState {
   messageId: string;
@@ -473,7 +528,7 @@ export function cancelActionTx(db: SqlDb, actionId: string): void {
  * The desired-state actions that bring the messages of an action that already left the device (IN_FLIGHT, ACCEPTED
  * or reconciled) back to the state the user saw before it: set_read / set_flagged restore each message's previous
  * value; archive / trash / move move each message back to its previous provider inbox folder, else its first previous
- * folder (a move has one target: extra Gmail labels a message had besides that folder are not restored). Messages
+ * folder other than Gmail's All Mail (a move has one target: a label the action added stays). Messages
  * that no longer exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
  */
 export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): NewAction[] {
@@ -487,7 +542,8 @@ export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): Ne
     else if (u.kind === 'set_flagged') add(String(p.flagged), p.messageId);
     else {
       const folders = p.folderIds.filter((f) => known.has(f));
-      const home = folders.find((f) => roles.inbox.has(f)) ?? [...folders].sort()[0];
+      const home = folders.find((f) => roles.inbox.has(f)) ?? [...folders].sort((a, b) =>
+        Number(a === roles.all) - Number(b === roles.all) || (a < b ? -1 : 1))[0];
       if (home !== undefined) add(home, p.messageId);
     }
   }

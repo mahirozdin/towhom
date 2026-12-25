@@ -37,6 +37,8 @@ import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { McpConsent, McpConsentSignIn } from '../src/features/mcp/McpConsent';
 import type { McpConsentSource } from '../src/features/mcp/mcpConsent';
 import { ReminderPicker, WorkingHoursEditor } from '../src/features/reminders/Reminders';
+import { LeftBehindData } from '../src/features/signin/SignInScreen';
+import { SignOutQuestion } from '../src/features/signin/SignOutQuestion';
 import { AppLockGate, DeviceSecurity } from '../src/features/security/DeviceSecurity';
 import { AppLockStore, type SessionsSource } from '../src/features/security/deviceSecurity';
 import { AccountDeletionInfo } from '../src/features/settings/AccountDeletionInfo';
@@ -230,6 +232,7 @@ const consent: McpConsentSource = {
     { organization_id: '01900000-0000-7000-8000-0000000000c1', kind: 'company', name: 'Örnek Lojistik A.Ş.', role: 'member' },
   ],
   accounts: async () => [ACC('01900000-0000-7000-8000-00000001a001', 'gmail'), ACC('01900000-0000-7000-8000-00000001a002', 'fastmail')],
+  address: async (id) => (id.endsWith('1') ? 'ayse@gmail.com' : null),
   approve: async () => 'http://127.0.0.1:43117/callback?code=c',
   deny: async () => 'http://127.0.0.1:43117/callback?error=access_denied',
 };
@@ -287,7 +290,7 @@ function workspaceStore(): MailStoreCaller {
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
     boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => messages, listMessages: () => messages, getSetting: () => null, setSetting: () => undefined,
-    getBody: () => 'gövde', putBody: () => undefined, getParticipants: () => [], listFolders: () => [], listThread: () => [],
+    getBody: () => ({ kind: 'text', text: 'gövde' }), putBody: () => undefined, getParticipants: () => [], listFolders: () => [], listThread: () => [],
     listAttachments: () => [], enqueueAction: () => undefined,
   };
   return {
@@ -325,6 +328,10 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['MCP consent sign-in', () => <McpConsentSignIn />],
   ['device sessions and app lock settings', () => <DeviceSecurity sessions={sessions} appLock={new AppLockStore(localStorage, 'srv', 1_000)} onSignedOut={vi.fn()} />,
     (el) => { expect(el.querySelectorAll('li').length).toBeGreaterThan(1); return Promise.resolve(); }],
+  ['sign-out question (P20.02)', () => <SignOutQuestion work={{ drafts: 1, sends: 2, actions: 3 }} onAnswer={vi.fn()} />,
+    (el) => { expect(el.querySelectorAll('[data-unsent]')).toHaveLength(3); return Promise.resolve(); }],
+  ['data left on the device (P20.02)', () => <LeftBehindData available remove={vi.fn(async () => true)} />,
+    (el) => click(el, '[data-action="local-data-remove"]')],
   ['command palette', () => (
     <CommandPalette bindings={BINDINGS} keys={ENV.keys} onClose={vi.fn()} commands={[
       { key: 'nav.important', command: 'nav.important', label: 'Go to Important', run: vi.fn() },
@@ -342,7 +349,7 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['action bar on a selection with its notice', () => (
     <>
       <ActionBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} selection={{ onClear: vi.fn() }} onAction={vi.fn()} />
-      <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />
+      <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} folders={FOLDERS} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />
     </>)],
   ['account deletion info', () => <AccountDeletionInfo />],
 ];
@@ -368,9 +375,18 @@ describe('on-demand panels and dialogs: no serious axe violation, nothing pointe
       expect({ axe: await serious(el), keyboard: mouseOnly(el) }).toEqual({ axe: [], keyboard: [] });
     });
 
+    it(`app lock screen with an unreadable record (${locale})`, async () => {
+      localStorage.setItem('towhom.appLock.srv', '{not json');
+      const el = await mount(
+        <AppLockGate store={new AppLockStore(localStorage, 'srv', 1_000)} startLocked onLockout={vi.fn()}><p>inbox</p></AppLockGate>, locale);
+      expect(el.querySelector('[data-app-lock="locked"]')).not.toBeNull();
+      expect({ axe: await serious(el), keyboard: mouseOnly(el) }).toEqual({ axe: [], keyboard: [] });
+      localStorage.removeItem('towhom.appLock.srv');
+    });
+
     it(`workspace with a message open and the palette (${locale})`, async () => {
       const r = await audit(
-        <MailWorkspace store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />,
+        <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />,
         locale, async (el) => {
           await click(el, '.inbox-row[data-message-id="m1"]');
           await click(el, '[data-action="palette"]');

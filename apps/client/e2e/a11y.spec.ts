@@ -15,18 +15,21 @@
 //   * axe covers every mail harness the product mounts: also the optimistic actions, search, sync health, box groups
 //     and the attachment/contacts explorer (EN and TR);
 //   * a keyboard-only journey (no pointer event at all) reaches every pane: Tab to a message, Enter opens it, J/K step
-//     through the list, Shift+R/Shift+I switch views, Mod+K opens the palette with the focus in its field, typing and
+//     through the list, Shift+R and the palette switch views, Mod+K opens the palette with the focus in its field, typing and
 //     Enter runs a command, Escape closes it and gives the focus back; the shortcut dialog opens from the palette;
 //   * a modal dialog keeps the keyboard inside: Tab and Shift+Tab never leave the open palette or shortcut dialog.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
+import { ProductBackend } from './journeys-support';
 import { ridesOutNetworkChange, test } from './network-change';
+import { SessionBackend } from './session-support';
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
-async function serious(page: Page): Promise<string[]> {
-  const r = await new AxeBuilder({ page }).withTags(WCAG).analyze();
+async function serious(page: Page, within?: string): Promise<string[]> {
+  const axe = new AxeBuilder({ page }).withTags(WCAG);
+  const r = await (within === undefined ? axe : axe.include(within)).analyze();
   return r.violations
     .filter((v) => v.impact === 'serious' || v.impact === 'critical')
     .map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
@@ -76,6 +79,107 @@ for (const [name, query, width] of SCREENS) {
   });
 }
 
+for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
+  test(`axe and keyboard: the Drafts view${query}, its composer and a deleted draft (P21.05)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    await page.locator('[data-library="drafts"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.draft-row')).toHaveCount(2);
+    expect(await serious(page)).toEqual([]);
+    const row = page.locator('.draft-row', { hasText: 'Teklif' });
+    await row.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-subject')).toHaveValue('Teklif — çğış');
+    expect(await serious(page)).toEqual([]);
+    await row.focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.draft-row')).toHaveCount(1);
+    await expect(page.locator('.composer')).toHaveCount(0);
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.mail-notice [data-action="undo"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.draft-row')).toHaveCount(2);
+    await expect(page.locator('body')).not.toBeFocused();
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const query of ['', '?locale=tr']) {
+  test(`axe and keyboard: search${query}, a result that is not on this device, Spam and Trash (P21.03)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'search', query);
+    await page.locator('#mail-search-text').focus();
+    await page.keyboard.type('ışık');
+    await page.keyboard.press('Enter');
+    const remote = page.locator('.inbox-row[data-message-id="old-1"]');
+    await expect(remote).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await remote.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-remote-only]')).toBeVisible();
+    await expect(page.locator('[data-sender-address="arsiv@ornek.com.tr"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-action="search-junk-trash"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-action="search-junk-trash"]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeFocused();
+    await expect(remote).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.reply-actions [data-action="reply"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-to')).toHaveValue(/arsiv@ornek\.com\.tr/);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const query of ['?senders=1', '?senders=1&locale=tr&theme=dark']) {
+  test(`axe and keyboard: From${query}, another mailbox (P21.07)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    await page.locator('[data-action="compose"]').first().focus();
+    await page.keyboard.press('Enter');
+    const from = page.locator('#composer-from');
+    await expect(from.locator('option')).toHaveCount(3);
+    await expect(from.locator('option:checked')).toHaveText('acc-a@example.org');
+    expect(await serious(page)).toEqual([]);
+    await from.focus();
+    await page.keyboard.type('Ay');
+    await expect(from.locator('option:checked')).toHaveText('Ayşe Yılmaz <acc-b@example.org>');
+    await expect(from).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
+  test(`axe and keyboard: outgoing messages${query}, Dismiss, Edit and Undo (P21.06)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    await expect(page.locator('.outgoing [data-send]')).toHaveCount(3);
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-send="unknown"] [data-action="dismiss-send"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-action="dismiss-send-cancel"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-send="unknown"]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeFocused();
+    await page.locator('[data-send="failed"] [data-action="edit-send"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-subject')).toHaveValue('Teklif — çğış');
+    await expect(page.locator('#composer-to')).toBeFocused();
+    await page.locator('[data-send="held"] [data-action="undo-send"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-subject')).toHaveValue('Bekleyen');
+    await expect(page.locator('.outgoing')).toHaveCount(0);
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
   test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
     const context = await browser.newContext({ locale: browserLocale });
@@ -88,6 +192,188 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
     await context.close();
   });
 }
+
+const NAMES = {
+  'en-GB': { connect: 'Connect', go: 'Continue in your browser', open: 'Continue to your inbox', finish: 'Finish', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { connect: 'Bağlan', go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', finish: 'Bitir', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+} as const;
+for (const locale of ['en-GB', 'tr-TR'] as const) {
+  test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ locale, viewport: { width: 1280, height: 800 } });
+    const page = ridesOutNetworkChange(await context.newPage());
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const fake = new ProductBackend();
+    fake.features = [];
+    fake.boxes = [{ id: 'b-1', name: 'Faturalar', version: 1, status: 'active',
+      definition: JSON.stringify({ name: 'Faturalar', version: 1, semantic: [{ label: 'Ödenecek faturalar', min_score: 0.5 }] }) }];
+    await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    const names = NAMES[locale];
+    const press = async (name: string, within = 'body') => {
+      await page.locator(within).getByRole('button', { name, exact: true }).focus();
+      await page.keyboard.press('Enter');
+    };
+    await page.goto('/');
+    await press(names.connect);
+    await press(names.go);
+    await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click({ timeout: 20_000 });
+    await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
+    await page.locator('#password-secret').fill('abcd-efgh-ijkl-mnop');
+    await page.keyboard.press('Enter');
+    await press(names.open);
+    await expect(page.locator('[data-step="intro"]')).toBeVisible();
+    await expect(page.locator('#workspace-list-title')).toHaveText(names.all, { timeout: 45_000 });
+    expect(await serious(page)).toEqual([]);
+    await press(names.finish);
+    await press(names.boxes, '.mail-sections');
+    await expect(page.locator('.box-item')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
+    await press(names.settings, '.mail-sections');
+    await expect(page.locator('[data-classification="off"]')).toBeVisible();
+    await expect(page.locator('[data-ai="unavailable"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+}
+
+for (const locale of ['en-GB', 'tr-TR'] as const) {
+  test(`axe and keyboard: Gmail's keys, the palette and the shortcut list in the shipped app, ${locale} (P21.10)`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ locale, viewport: { width: 1280, height: 800 } });
+    const page = ridesOutNetworkChange(await context.newPage());
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const fake = new SessionBackend();
+    for (const id of fake.mail.b.messages.keys()) fake.mail.bodies.set(id, `Merhaba ${id}`);
+    await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    const names = NAMES[locale];
+    await page.goto('/');
+    await page.getByRole('button', { name: names.connect, exact: true }).click();
+    await page.getByRole('button', { name: names.go, exact: true }).click();
+    const rows = page.locator('.inbox-row');
+    await expect(rows).toHaveCount(3, { timeout: 45_000 });
+    const openRow = () => page.locator('.inbox-row[aria-current="true"]').getAttribute('data-message-id', { timeout: 1_000 }).catch(() => null);
+    const ids = await rows.evaluateAll((all) => all.map((r) => (r as HTMLElement).dataset.messageId ?? ''));
+
+    await page.keyboard.press('j');
+    await page.keyboard.press('j');
+    expect(await openRow()).toBe(ids[1]);
+    expect(await serious(page, '.workspace-reader')).toEqual([]);
+    // back to the list: the focus is on the row, with a ring
+    await page.keyboard.press('u');
+    await expect(page.locator('.reader-message')).toHaveCount(0);
+    await expect(page.locator(`.inbox-row[data-message-id="${ids[1]}"]`)).toBeFocused();
+    await page.keyboard.press('o');
+    // a key pressed while the focus is in the message text
+    const text = page.frameLocator('iframe.reader-frame').getByText(`Merhaba ${ids[1]}`);
+    await expect(text).toBeVisible();
+    await text.click();
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
+    await page.keyboard.press('e');
+    await expect(rows).toHaveCount(2);
+    await expect.poll(() => fake.mail.b.messages.get(ids[1] ?? '')?.folder_ids).toEqual([fake.mail.archive]);
+    await page.keyboard.press('z');
+    await expect(rows).toHaveCount(3);
+
+    // Turkish Q: "?" is Shift+* and "/" is Shift+7; Chromium sends the character with the key that typed it
+    const typed = (key: string, code: string) => page.evaluate(([k, c]) => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k ?? '', code: c ?? '', shiftKey: true, bubbles: true, cancelable: true }));
+    }, [key, code]);
+    await typed('?', 'Minus');
+    const list = page.locator('[role="dialog"].shortcut-settings');
+    await expect(list).toBeVisible();
+    expect(await serious(page, '.shortcut-settings')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(list).toHaveCount(0);
+    await page.keyboard.press('Control+k');
+    await page.keyboard.type(locale === 'tr-TR' ? 'arsiv' : 'archive');
+    await expect(page.locator('.command-palette [role="option"]')).toHaveCount(1);
+    expect(await serious(page, '.command-palette')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await typed('/', 'Digit7');
+    await expect(page.locator('#mail-search-text')).toBeFocused();
+    await page.keyboard.type('e?#');
+    await expect(page.locator('#mail-search-text')).toHaveValue('e?#');
+    await expect(list).toHaveCount(0);
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+}
+
+for (const [name, query, width] of [['EN', '', 1280], ['TR dark', '&locale=tr&theme=dark', 1280], ['a phone, RTL', '&dir=rtl', 390]] as const) {
+  test(`axe and keyboard: recipient suggestions, ${name} (P21.12)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await harness(page, 'workspace', `?commands=1&sends=1${query}`);
+    await page.locator('[data-action="compose"]').click();
+    const to = page.locator('#composer-to');
+    await expect(to).toBeFocused();
+    await page.keyboard.type('ay');
+    const list = page.locator('#composer-to-suggestions');
+    await expect(list).toBeVisible();
+    await expect(list.locator('[role="option"]').first()).toBeInViewport({ ratio: 1 });
+    expect(await serious(page, '.composer')).toEqual([]);
+    await page.keyboard.press('ArrowDown');
+    await expect(list.locator('[aria-selected="true"]')).toHaveCount(1);
+    expect(await serious(page, '.composer')).toEqual([]);
+    await page.keyboard.press('Enter');
+    await expect(to).toHaveValue(/^ayse@[^ ,]+, $/);
+    await expect(to).toBeFocused();
+    await expect(list).toBeHidden();
+  });
+}
+
+for (const [name, query, width] of [['EN', '', 1280], ['TR on a phone', '&locale=tr', 390]] as const) {
+  test(`axe and keyboard: message details and source, ${name} (P21.12)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await harness(page, 'reader', `?open=r2${query}`);
+    const card = page.locator('.reader-message[data-message-id="r2"]');
+    await card.locator('[data-action="headers"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(card.locator('.reader-details')).toBeVisible();
+    await expect(card.locator('.reader-headers')).toBeVisible();
+    // the next stops: the list, which scrolls, then the source button
+    await page.keyboard.press('Tab');
+    await expect(card.locator('.reader-headers')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(card.locator('.reader-source iframe')).toBeVisible();
+    expect(await serious(page, '.reader-panel')).toEqual([]);
+  });
+}
+
+test('J walks past the rows on screen: the list follows the open message (P21.10)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await harness(page, 'workspace', '?commands=1&long=1');
+  await page.locator('.tree-item', { hasText: '2026' }).first().click();
+  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  for (let i = 0; i < 60; i++) await page.keyboard.press('j');
+  const row = page.locator('.inbox-row[aria-current="true"]');
+  await expect(row).toBeInViewport({ ratio: 0.9 });
+  expect(Number(await row.locator('xpath=..').getAttribute('aria-posinset'))).toBe(60);
+  await page.keyboard.press('u');
+  await expect(page.locator('.inbox-row:focus')).toHaveCount(1);
+});
+
+test('Ctrl+Enter sends from the rich editor and leaves no line break in it (P21.10)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await harness(page, 'workspace', '?commands=1&sends=1');
+  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  await expect(page.locator('[data-action="compose"]')).toBeVisible(); // the key works once a mailbox to send from is known
+  await page.keyboard.press('c');
+  await expect(page.locator('#composer-to')).toBeFocused();
+  await page.keyboard.type('can@acme.com.tr');
+  await page.locator('[data-action="format-rich"]').click();
+  await page.locator('.composer-rich-root').click();
+  await page.keyboard.type('Merhaba ece');
+  await page.keyboard.press('Control+Enter');
+  await expect(page.locator('.composer')).toHaveCount(0);
+  await expect(page.locator('.outgoing')).toContainText('can@acme.com.tr');
+  await page.locator('.outgoing li', { hasText: 'can@acme.com.tr' }).locator('[data-action="undo-send"]').click();
+  await expect(page.locator('.composer-rich-root p')).toHaveCount(1);
+  await expect(page.locator('.composer-rich-root br')).toHaveCount(0);
+});
 
 /** The pane of each Tab stop, from the document start, until focus leaves the workspace or `max` stops. */
 async function tabPanes(page: Page, max = 80): Promise<string[]> {
@@ -212,13 +498,15 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await expect(subject).toHaveText(first ?? '');
   expect(await page.locator(`.inbox-row[data-message-id="${firstId}"]`).getAttribute('aria-current')).not.toBeNull();
 
-  // Shift+R → Needs review, Shift+I → Important
+  // Shift+R → Needs review, the palette → Important
   const important = await listTitle.textContent();
   await page.keyboard.press('Shift+R');
   await expect(listTitle).not.toHaveText(important ?? '');
   // the focused row left with the old list: the focus moved to the list heading, not to <body>
   expect(await focused(page)).toBe('h2');
-  await page.keyboard.press('Shift+I');
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('Go to Important');
+  await page.keyboard.press('Enter');
   await expect(listTitle).toHaveText(important ?? '');
 
   // Mod+K: the palette opens with the focus in its field; Tab stays inside the dialog

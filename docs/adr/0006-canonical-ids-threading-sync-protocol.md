@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (design)
 - **Date:** 2026-12-03
+- **Extended by:** [ADR-0031](0031-gmail-one-message-one-row.md) (2026-12-24): Gmail copies are one message; a moved message keeps its row; the sent mail has its own
+  Message-ID
 - **Sources:** blueprint §7.1, §7.5, §7.6, §8.1–8.6, §13.2, §0.3, §20.3
 - **Invariants:** I-03, I-06, I-08
 
@@ -20,7 +22,7 @@ correctness across providers is a High risk ([risks](../reference/risks.md)).
 - **Canonical adapter contract:** one `ProviderAdapter` trait (`capabilities`, `bootstrap`, `changes`, `fetch_message`,
   `search`, `apply`, `submit`) with a capability model; the UI and automation never pretend an unsupported capability exists.
   Error taxonomy: `unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`,
-  `transient`, `unsupported`, `ambiguous_submission`, `permanent`.
+  `transient`, `unsupported`, `ambiguous_submission`, `message_too_large` (P21.06), `permanent`.
 - **Canonical IDs:** provider IDs are opaque; an email address is never a primary key. IMAP key
   `(account, mailbox, uidvalidity, uid)`, Gmail additionally keyed by `X-GM-MSGID`; sequence numbers are never persistent IDs.
   A UIDVALIDITY change triggers a scoped re-map of that folder and a review of pending optimistic actions. RFC Message-ID is

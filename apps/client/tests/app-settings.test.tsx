@@ -80,7 +80,7 @@ function backend(seen: Seen[]): typeof fetch {
   const caps = (name: string) => ({
     instance: { name, official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
-    features: [],
+    features: ['classification', 'ai'],
     push: { web_push: false, mobile: 'none' },
   });
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -329,6 +329,34 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
     // Sign-in starts at the new server.
     const authorize = b.assigned.find((u) => u.startsWith(`${OTHER}/v1/auth/authorize`));
     expect(authorize, b.assigned.join(', ')).toBeDefined();
+  });
+
+  it('P20.02: a switch that would lose a draft asks first; Cancel keeps the server, the session and the draft', async () => {
+    const dev = await storeDevice();
+    const seen: Seen[] = [];
+    const b = await openSettings(dev.store, seen);
+    await (dev.store.call as (m: string, ...a: unknown[]) => Promise<unknown>)('saveDraft', {
+      draftId: '01900000-0000-7000-8000-0000000de0b1', accountId: ACC, to: [], cc: [], subject: 'Taslak', body: 'yarım',
+    });
+    const addresses = new ServerAddressStore(localStorage);
+    const revoked = () => seen.some((s) => s.path === '/v1/sessions/current' && s.method === 'DELETE');
+    await b.type('#settings-server-address', OTHER);
+    await b.submit('form.settings-server');
+    await b.until(() => b.el.querySelector('[data-action="server-switch"]') !== null);
+    await b.press('[data-action="server-switch"]');
+    expect(b.q('[data-question="sign-out"]').textContent).toContain('Drafts: 1');
+    await b.press('[data-action="sign-out-cancel"]');
+    expect(addressText(addresses.load())).toBe(SERVER);
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(revoked()).toBe(false);
+    expect(dev.log).toEqual([]);
+
+    await b.press('[data-action="server-switch"]');
+    await b.press('[data-action="sign-out-confirm"]');
+    expect(addressText(addresses.load())).toBe(OTHER);
+    expect(revoked()).toBe(true);
+    await b.until(() => dev.log.includes('signOut delete'));
+    expect(dev.log).toEqual(['signOut delete']);
   });
 
   it('P16.28: a switch the surface cannot keep is reported, keeps the current server and stays signed in', async () => {

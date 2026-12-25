@@ -2,15 +2,17 @@
 // P8.16 acceptance (client half): queued sends (`pending_send`, one send key) reach the backend only through the
 // generated client (I-03). Expected behaviour from docs/architecture/sync.md (drafts, send chain) and
 // contracts/openapi.yaml: the draft is created with its local ID and plain-text content, then sent with the draft's
-// send key as Idempotency-Key and the revision the backend returned; a draft the backend already holds (an earlier
-// dispatch got that far) is read back and brought up to date unless a send holds it; a lost send response replays
+// send key as Idempotency-Key and the revision the backend returned; the provider's copy is
+// brought up to date only from the revision this device saved, else the text goes out under a new draft ID, and a send
+// waits for this device's own save of its draft (P21 review r1); a lost send response replays
 // under the same key and the revision first sent (one send at the backend, P8 review r1); a cancel cannot race a
-// dispatch in flight; accepted removes the local draft; network failures and retryable
-// errors keep it queued with the same key; other refusals keep it queued and report the code; plain drafts and
+// dispatch in flight; the local draft goes once the provider accepted the send (P21.06); network failures and retryable
+// errors keep it queued with the same key; other refusals make it a failed send and report the code; plain drafts and
 // other accounts are never sent (I-08).
 import { describe, expect, it } from 'vitest';
-import { createApiClient } from '../src/generated/api';
-import type { LocalDraft } from '../src/store/drafts';
+import { createApiClient, type SendState } from '../src/generated/api';
+import type { DraftProvider, LocalDraft } from '../src/store/drafts';
+import { OpenDrafts } from '../src/composer/openDrafts';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import { dispatchPendingSends, type DraftQueue } from '../src/sync/drafts';
@@ -46,6 +48,19 @@ class Queue {
     d.claimedAt = '2026-12-12T08:01:00Z';
     return Promise.resolve({ ...d });
   }
+  moveSend(id: string, key: string) {
+    const d = this.find(id, key);
+    if (!d) return Promise.resolve(null);
+    const { provider: _provider, ...rest } = d;
+    void _provider;
+    const moved: LocalDraft = { ...rest, draftId: '01900000-0000-7000-8000-0000000de0ff' };
+    this.drafts = this.drafts.map((x) => (x === d ? moved : x));
+    return Promise.resolve({ ...moved });
+  }
+  recordDraftProvider(id: string, provider: DraftProvider) {
+    Object.assign(this.drafts.find((d) => d.draftId === id) ?? {}, { provider });
+    return Promise.resolve();
+  }
   pinSendRevision(id: string, key: string, revision: number) {
     const d = this.find(id, key);
     if (!d) return Promise.resolve(null);
@@ -62,6 +77,10 @@ class Queue {
   }
   finishSend(id: string, key: string) {
     if (this.find(id, key)) this.drafts = this.drafts.filter((d) => d.draftId !== id);
+    return Promise.resolve(undefined);
+  }
+  failSend(id: string, key: string, code: string, maybeSent = false) {
+    Object.assign(this.find(id, key) ?? {}, { status: maybeSent ? 'unknown' : 'failed', resultCode: code });
     return Promise.resolve();
   }
 }
@@ -78,17 +97,29 @@ function backend(opts: {
   onSend?: () => Promise<void>;
   /** A definite refusal of the send request (nothing recorded). */
   refuseSend?: () => Response | undefined;
+  /** Updates that are made while their answers are lost, and reads that get none. */
+  lose?: { updates: number; reads: number };
+  /** A refusal of an attachment upload (nothing stored). */
+  refuseUpload?: () => Response | undefined;
 } = {}) {
   const calls: Call[] = [];
-  const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown }>();
+  const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown; madeBy?: string | null }>();
   const sends = new Map<string, { op: string; draft: string; revision: number }>();
   let lost = opts.loseFirstSendResponse ?? false;
   const fetchFn = (async (input: string, init: RequestInit) => {
     if (!new URL(input).pathname.match(/^\/v1\/drafts\/./) && init.method === 'POST') await opts.onCreate?.();
     const url = new URL(input);
     const headers = new Headers(init.headers);
-    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method ?? 'GET', path: url.pathname, key: headers.get('idempotency-key'), org: headers.get('x-organization-id'), body });
+    const upload = drafts.get(url.pathname.match(/^\/v1\/drafts\/([^/]+)\/attachments$/)?.[1] ?? '');
+    if (upload) {
+      const refused = opts.refuseUpload?.();
+      if (refused) return refused;
+      if (Number(url.searchParams.get('base_revision')) !== upload.revision) return err(409, 'conflict');
+      upload.revision += 1;
+      return json(200, view(url.pathname.split('/')[3] as string));
+    }
     const m = url.pathname.match(/^\/v1\/drafts(?:\/([^/]+))?(\/send)?$/);
     if (!m) return Promise.resolve(err(404, 'not_found'));
     const [, id, send] = m;
@@ -124,9 +155,19 @@ function backend(opts: {
       if (body.base_revision !== d.revision) return Promise.resolve(err(409, 'conflict'));
       d.revision += 1;
       d.content = body.content;
+      d.madeBy = headers.get('idempotency-key');
+      if (opts.lose?.updates) {
+        opts.lose.updates -= 1;
+        return Promise.reject(new TypeError('connection reset'));
+      }
       return Promise.resolve(json(200, view(id)));
     }
-    return Promise.resolve(json(200, view(id)));
+    if (opts.lose?.reads) {
+      opts.lose.reads -= 1;
+      return Promise.reject(new TypeError('network down'));
+    }
+    const key = url.searchParams.get('save_key');
+    return Promise.resolve(json(200, { ...view(id), ...(key && key === d.madeBy && !d.held ? { attachments: [] } : {}) }));
   }) as unknown as typeof fetch;
   function view(id: string) {
     const d = drafts.get(id);
@@ -160,7 +201,7 @@ describe('dispatchPendingSends', () => {
       draft_id: D1, account_id: ACC,
       content: { to: ['ayşe@örnek.tr'], cc: ['b@example.test'], subject: 'Toplantı', body_text: 'Yarın 10:00' },
     });
-    expect(b.calls.at(1)).toMatchObject({ key: `key-${D1}`, org: ORG, body: { draft_revision: 1 } });
+    expect(b.calls.at(1)).toMatchObject({ key: `key-${D1}`, org: ORG, body: { draft_revision: 1, undo_window_seconds: 0 } });
     expect(b.calls.every((c) => c.org === ORG)).toBe(true);
     // The plain draft stays local and is never sent (no human Send, I-08).
     expect(q.drafts.map((d) => d.draftId)).toEqual([D2]);
@@ -185,21 +226,21 @@ describe('dispatchPendingSends', () => {
     expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     // Second run: the revision pinned before the first send request is replayed as is (no save, no edit).
     expect(b.calls.slice(2).map((c) => `${c.method} ${c.path}`)).toEqual([`POST /v1/drafts/${D1}/send`]);
-    expect(b.calls.at(-1)?.body).toEqual({ draft_revision: 1 });
+    expect(b.calls.at(-1)?.body).toEqual({ draft_revision: 1, undo_window_seconds: 0 });
     expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.key)).toEqual([`key-${D1}`, `key-${D1}`]);
     expect(b.sends.size).toBe(1);
     expect(q.drafts).toEqual([]);
   });
 
-  it('a draft the backend already holds unsent is brought up to date before sending', async () => {
+  it('the revision this device saved last is brought up to date before sending', async () => {
     const b = backend();
     b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: { to: [], cc: [], subject: 'old', body_text: 'old' } });
-    const q = new Queue([draft(D1)]);
+    const q = new Queue([draft(D1, { provider: { revision: 3, saved: 1 } })]);
     const out = await dispatchPendingSends(q, b.api);
     expect(out.at(0)?.outcome).toBe('sent');
     const patch = b.calls.find((c) => c.method === 'PATCH');
     expect(patch?.body).toMatchObject({ base_revision: 3, content: { subject: 'Toplantı', body_text: 'Yarın 10:00' } });
-    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4, undo_window_seconds: 0 } });
   });
 
   it('keeps drafts queued on network and retryable failures, reports refusals, and filters by account', async () => {
@@ -230,20 +271,22 @@ describe('dispatchPendingSends', () => {
     const second = await dispatchPendingSends(q, b.api);
     expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     expect(b.calls.some((c) => c.method === 'PATCH')).toBe(false);
-    expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body)).toEqual([{ draft_revision: 1 }, { draft_revision: 1 }]);
+    expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body)).toEqual([{ draft_revision: 1, undo_window_seconds: 0 }, { draft_revision: 1, undo_window_seconds: 0 }]);
     expect(b.sends.size).toBe(1);
     expect(q.drafts).toEqual([]);
   });
 
-  it('a pinned revision the backend never recorded is dropped and the next run saves again under the same key', async () => {
+  it('a pinned revision the backend never recorded is dropped and the next run sends under a new draft ID and the same key', async () => {
     const b = backend();
     b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: { to: [], cc: [], subject: 'old', body_text: 'old' } });
-    const q = new Queue([draft(D1, { sendRevision: 2 })]);
+    const q = new Queue([draft(D1, { sendRevision: 2, provider: { revision: 2, saved: 1 } })]);
     expect(await dispatchPendingSends(q, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'conflict' }]);
     expect(q.drafts.at(0)).toMatchObject({ status: 'pending_send', sendKey: `key-${D1}`, sendRevision: null });
     const second = await dispatchPendingSends(q, b.api);
     expect(second.at(0)?.outcome).toBe('sent');
-    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 1, undo_window_seconds: 0 } });
+    // P21 review r1: revision 3 is another editor's version
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 3, held: false, content: { subject: 'old' } });
     expect(b.sends.size).toBe(1);
   });
 });
@@ -288,7 +331,7 @@ describe('dispatchPendingSends against the local store (cancel races, P8 review 
     expect(cancel).toBe('draft: not_editable');
     expect(out).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     expect(b.sends.size).toBe(1);
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending', operationId: 'op-1' });
   });
 
   it('after a failed dispatch the claim is released and the user can cancel again', async () => {
@@ -325,15 +368,235 @@ describe('a send request that may have reached the backend cannot be cancelled l
     const out = await dispatchPendingSends(store, b.api);
     expect(cancel).toBe('draft: not_editable');
     expect(out.at(0)?.outcome).toBe('sent');
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending', operationId: 'op-1' });
   });
 
-  it('a definite refusal of the send request lets the user cancel again', async () => {
+  it('a definite refusal of the send request is a failed send the user can edit as a new draft (P21.06)', async () => {
     const store = await realStore([D1]);
     const b = backend({ refuseSend: () => err(403, 'scope_required') });
     expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'failed', code: 'scope_required' }]);
-    expect(await store.cancelSend(D1)).toMatchObject({ status: 'draft', sendKey: null });
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'failed', resultCode: 'scope_required' });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([]);
+    const again = await store.reopenSend(D1);
+    expect(again).toMatchObject({ status: 'draft', sendKey: null, subject: 'Toplantı', body: 'Yarın 10:00' });
+    expect(again.draftId).not.toBe(D1);
+    expect(await store.getDraft(D1)).toBeNull();
     expect(b.sends.size).toBe(0);
+  });
+});
+
+describe('what became of a send (P21.06)', () => {
+  const answer = (state: SendState, resultCode: string | null = null, operationId = 'op-1') => ({ operationId, state, resultCode });
+  /** The local draft after the backend took the send and then said this. */
+  async function after(...answers: ReturnType<typeof answer>[]) {
+    const store = await realStore([D1]);
+    await dispatchPendingSends(store, backend().api);
+    for (const a of answers) await store.settleSend(D1, a);
+    return store.getDraft(D1);
+  }
+
+  it.each<[SendState, string | null, string | null]>([
+    ['scheduled', null, 'sending'], ['pending_undo', null, 'sending'], ['submitting', null, 'sending'], ['retry_wait', 'transient', 'sending'],
+    ['accepted', null, null], ['sent_reconciled', null, null],
+    ['permanent', 'permission_denied', 'failed'], ['provider_draft', 'draft_changed', 'failed'], ['unknown_outcome', 'ambiguous_submission', 'unknown'],
+    ['cancelled', 'plan_downgraded', 'failed'], ['cancelled', 'credentials_revoked', 'failed'], ['cancelled', 'account_disconnected', 'failed'],
+    ['cancelled', null, 'draft'], ['cancelled', 'transient', 'draft'],
+  ])('%s (%s) → %s', async (state, code, status) => {
+    const d = await after(answer(state, code));
+    expect(d?.status ?? null).toBe(status);
+    if (status === 'failed' || status === 'unknown') expect(d?.resultCode).toBe(code);
+    if (status === 'draft') expect(d).toMatchObject({ sendKey: null, operationId: null, sendRevision: null, body: 'Yarın 10:00' });
+  });
+
+  it('only its Sent copy settles an uncertain send, and another operation settles nothing', async () => {
+    expect(await after(answer('unknown_outcome'), answer('permanent'), answer('cancelled'))).toMatchObject({ status: 'unknown' });
+    expect(await after(answer('unknown_outcome'), answer('sent_reconciled'))).toBeNull();
+    expect(await after(answer('accepted', null, 'op-9'))).toMatchObject({ status: 'sending' });
+  });
+
+  it('a refusal of a replayed request leaves the send uncertain, never failed', async () => {
+    const store = await realStore([D1]);
+    let refuse = false;
+    const b = backend({ loseFirstSendResponse: true, refuseSend: () => (refuse ? err(403, 'scope_required') : undefined) });
+    await dispatchPendingSends(store, b.api);
+    refuse = true;
+    await dispatchPendingSends(store, b.api);
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'unknown', resultCode: 'scope_required' });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([]);
+  });
+
+  it('a session that is over keeps the send queued', async () => {
+    const store = await realStore([D1]);
+    await dispatchPendingSends(store, backend({ failCreate: () => err(401, 'unauthorized') }).api);
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'pending_send', waiting: true });
+  });
+
+  it('a new draft from a failed send uploads its files again; a send in any other state is not reopened or dismissed', async () => {
+    const store = await realStore([]);
+    const file = { key: 'k1', name: 'rapor.pdf', type: 'application/pdf', size: 3, data: 'YWJj', part: { id: '2', revision: 2 } };
+    await store.saveDraft({ draftId: D1, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Rapor', body: 'Ekte', attachments: [file] });
+    const { sendKey } = await store.queueSend(D1);
+    await expect(store.reopenSend(D1)).rejects.toThrow('draft: not_editable');
+    await store.dismissSend(D1);
+    expect(await store.getDraft(D1)).not.toBeNull();
+    await store.claimSend(D1, sendKey as string);
+    await store.failSend(D1, sendKey as string, 'bad_request');
+    await expect(store.cancelSend(D1)).rejects.toThrow('draft: not_editable');
+    await expect(store.queueSend(D1)).rejects.toThrow('draft: not_editable');
+    const again = await store.reopenSend(D1);
+    const { part: _part, ...bytes } = file;
+    void _part;
+    expect(again.attachments).toEqual([bytes]);
+    expect(again.provider).toBeUndefined();
+    expect((await store.queueSend(again.draftId)).sendKey).not.toBe(sendKey);
+  });
+});
+
+describe('a send never writes over a version this device did not save (P21 review r1)', () => {
+  const other = { to: [], cc: [], subject: 'agent', body_text: 'changed elsewhere' };
+
+  it.each([
+    ['this device saved revision 3, another editor revision 4', 3, 4],
+    ['this device never saved it, the backend is past the first revision', null, 2],
+  ])('%s: the text goes out under a new draft ID', async (_name, known, now) => {
+    const store = await realStore([D1]);
+    if (known !== null) await store.recordDraftProvider(D1, { revision: known, saved: 0 });
+    const b = backend();
+    b.drafts.set(D1, { revision: now, held: false, account: ACC, content: other });
+    const out = await dispatchPendingSends(store, b.api);
+    expect(out).toEqual([{ draftId: expect.not.stringMatching(D1), outcome: 'sent', operation: expect.anything() }]);
+    expect(b.drafts.get(D1)).toEqual({ revision: now, held: false, account: ACC, content: other });
+    const id = out.at(0)?.draftId as string;
+    expect(b.drafts.get(id)?.content).toMatchObject({ subject: 'Toplantı', body_text: 'Yarın 10:00' });
+    expect((await store.listDrafts()).map((d) => [d.draftId, d.status])).toEqual([[id, 'sending']]);
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('an editor that saves between the save and the send request: the next run sends under a new ID', async () => {
+    const store = await realStore([D1]);
+    let raced = false;
+    const b = backend({
+      onSend: async () => {
+        const d = b.drafts.get(D1);
+        if (raced || !d) return;
+        raced = true;
+        Object.assign(d, { revision: d.revision + 1, content: other });
+      },
+    });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'conflict' }]);
+    expect((await dispatchPendingSends(store, b.api)).at(0)?.outcome).toBe('sent');
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 2, held: false, content: other });
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a draft a send of someone else holds is refused once, not tried forever', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    b.drafts.set(D1, { revision: 1, held: true, account: ACC, content: other });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'failed', code: 'conflict' }]);
+    expect(b.sends.size).toBe(0);
+  });
+
+  it('a provider copy that is gone does not stop the send', async () => {
+    const store = await realStore([D1]);
+    await store.recordDraftProvider(D1, { revision: 3, saved: 0 });
+    const b = backend();
+    expect((await dispatchPendingSends(store, b.api)).at(0)?.outcome).toBe('sent');
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('its own save that stopped half way is no other version: the next run goes on from it', async () => {
+    const store = await realStore([]);
+    const file = { key: 'k1', name: 'rapor.pdf', type: 'application/pdf', size: 3, data: 'YWJj' };
+    await store.saveDraft({ draftId: D1, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Rapor', body: 'Ekte', attachments: [file, { ...file, key: 'k2' }] });
+    await store.queueSend(D1);
+    const uploads = [undefined, err(503, 'provider_unavailable')];
+    const b = backend({ refuseUpload: () => uploads.shift() });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'provider_unavailable' }]);
+    expect(b.drafts.get(D1)?.revision).toBe(2);
+    expect((await dispatchPendingSends(store, b.api)).at(0)).toMatchObject({ draftId: D1, outcome: 'sent' });
+    expect(b.drafts.size).toBe(1);
+  });
+});
+
+describe('a lost answer to the update before a send (P21.15)', () => {
+  const lostUpdate = async (reads: number) => {
+    const lose = { updates: 1, reads };
+    const b = backend({ lose });
+    b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: 'eski' });
+    const q = new Queue([draft(D1, { provider: { revision: 3, saved: 1 }, edit: 2 })]);
+    return { b, q };
+  };
+
+  it('is settled at once: one draft, one send', async () => {
+    const { b, q } = await lostUpdate(0);
+    expect(await dispatchPendingSends(q, b.api)).toMatchObject([{ draftId: D1, outcome: 'sent' }]);
+    expect([...b.drafts.keys()]).toEqual([D1]);
+    expect([...b.sends.values()]).toEqual([{ op: 'op-1', draft: D1, revision: 4 }]);
+  });
+
+  it('is settled by the next run: the send keeps its draft and no copy stays in Drafts', async () => {
+    const { b, q } = await lostUpdate(1);
+    expect(await dispatchPendingSends(q, b.api)).toMatchObject([{ draftId: D1, outcome: 'retry' }]);
+    expect(q.drafts[0]?.provider).toMatchObject({ revision: 3, lostSaves: [{}] });
+    expect(await dispatchPendingSends(q, b.api)).toMatchObject([{ draftId: D1, outcome: 'sent' }]);
+    expect([...b.drafts.keys()]).toEqual([D1]);
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a version another editor saved meanwhile still stays, and the send moves on', async () => {
+    const { b, q } = await lostUpdate(1);
+    await dispatchPendingSends(q, b.api);
+    Object.assign(b.drafts.get(D1) ?? {}, { revision: 5, content: 'başka', madeBy: 'another device' });
+    const [sent] = await dispatchPendingSends(q, b.api);
+    expect(sent).toMatchObject({ outcome: 'sent' });
+    expect(sent?.draftId).not.toBe(D1);
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 5, content: 'başka' });
+  });
+});
+
+describe("a send waits for this device's own save of the draft (P21 review r1)", () => {
+  it('Send pressed while the autosave is on its way goes out after it, from the revision it reached', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    b.drafts.set(D1, { revision: 1, held: false, account: ACC, content: {} });
+    const open = new OpenDrafts();
+    let finish = () => {};
+    void open.exclusive(D1, async () => {
+      await new Promise<void>((r) => { finish = r; });
+      Object.assign(b.drafts.get(D1) as object, { revision: 2 });
+      await store.recordDraftProvider(D1, { revision: 2, saved: 1 });
+    });
+    const run = dispatchPendingSends(store, b.api, { open });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(b.calls).toEqual([]);
+    finish();
+    expect(await run).toMatchObject([{ draftId: D1, outcome: 'sent' }]);
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 3, content: { subject: 'Toplantı' } });
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a cancel while it waits takes the send back', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    const open = new OpenDrafts();
+    let finish = () => {};
+    void open.exclusive(D1, () => new Promise<void>((r) => { finish = r; }));
+    const run = dispatchPendingSends(store, b.api, { open });
+    await new Promise((r) => setTimeout(r, 20));
+    await store.cancelSend(D1);
+    finish();
+    expect(await run).toEqual([]);
+    expect(b.calls).toEqual([]);
+  });
+
+  it('a conflict that save found sends under a new ID', async () => {
+    const store = await realStore([D1]);
+    await store.recordDraftProvider(D1, { revision: 1, saved: 0, conflict: true });
+    const b = backend();
+    b.drafts.set(D1, { revision: 2, held: false, account: ACC, content: 'other' });
+    expect((await dispatchPendingSends(store, b.api)).at(0)?.outcome).toBe('sent');
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 2, held: false, content: 'other' });
   });
 });
 
@@ -359,7 +622,7 @@ describe('a claim left by a closed or crashed app does not hold the queued send 
     expect(out).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
     expect(b.calls.filter((c) => c.key === sendKey)).toHaveLength(1);
     expect(b.sends.size).toBe(1);
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'sending', operationId: 'op-1' });
   });
 
   it('a send that may have left before the crash stays uncancellable and is replayed with its pinned revision', async () => {
@@ -369,7 +632,7 @@ describe('a claim left by a closed or crashed app does not hold the queued send 
     b.drafts.set(D1, { revision: 1, held: false, account: ACC, content: {} }); // the create reached the backend
     const out = await dispatchPendingSends(store, b.api);
     expect(out.at(0)?.outcome).toBe('sent');
-    expect(b.calls.at(-1)).toMatchObject({ key: sendKey, body: { draft_revision: 1 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: sendKey, body: { draft_revision: 1, undo_window_seconds: 0 } });
     expect(b.sends.size).toBe(1);
   });
 });

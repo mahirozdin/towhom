@@ -10,6 +10,7 @@
 //   * the list header says what kind of list it is and, for a folder, which mailbox;
 //   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two adaptive panes, < 640 px a one-pane stack with
 //     Back buttons; resizing switches layout live;
+//   * new mail above a scrolled list moves nothing on screen; at the top it is visible (P21.08);
 //   * visual regression (Chromium baselines): workspace-visual.spec.ts;
 //   * nothing here writes a provider action (I-07).
 import { expect, type Page } from '@playwright/test';
@@ -60,7 +61,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('[data-section="mailbox"] .tree-mailbox-name')).toHaveText(['gmail', 'fastmail']);
       await expect(page.locator('[data-section="mailbox"][data-account="acc-b"] .tree-state')).toHaveText('Needs sign-in');
       await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-name')).toHaveText([
-        'Gelen Kutusu', 'Important', 'Gönderilmiş', 'Arşiv', 'Spam', 'Çöp Kutusu', 'Projeler/2026',
+        'Inbox', 'Important', 'Sent', 'Archive', 'Spam', 'Trash', 'Projeler/2026',
       ]);
       await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-item').first()).toHaveAttribute('data-kind', 'folder');
       await expect(page.locator('[data-section="mailbox"][data-account="acc-c"]')).toHaveCount(0);
@@ -171,6 +172,52 @@ export const SCENARIOS: Scenario[] = [
       await expect(ws).toHaveAttribute('data-layout', 'one');
       await page.setViewportSize({ width: 1100, height: 800 });
       await expect(ws).toHaveAttribute('data-layout', 'three');
+    },
+  },
+  {
+    name: 'new mail above a scrolled list moves nothing on screen; at the top it is visible',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const errors = await open(page, url('?long=1'));
+      await page.locator('.tree-item[data-folder-id="a-user"]').click();
+      await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
+      const list = page.locator('.inbox');
+      const deliver = (n: number) => page.evaluate((k) => (globalThis as unknown as { __towhomE2E: { deliver(n: number): Promise<void> } }).__towhomE2E.deliver(k), n);
+      /** The rows inside the list's viewport with their distance from its top edge. */
+      const seen = () => list.evaluate((el) => {
+        const top = el.getBoundingClientRect().top;
+        return [...el.querySelectorAll('.inbox-row')].map((r) => ({ id: r.getAttribute('data-message-id'), y: Math.round(r.getBoundingClientRect().top - top) }))
+          .filter((r) => r.y > -64 && r.y < el.clientHeight);
+      });
+      await list.evaluate((el) => { el.scrollTop = 30 * 64 + 20; });
+      await expect(page.locator('.inbox-row[data-message-id="l1169"]')).toBeVisible();
+      const before = await seen();
+      expect(before.length).toBeGreaterThan(5);
+      // every frame from here on: the row being read is where it was
+      await page.evaluate(() => {
+        const g = globalThis as unknown as { __moved: number[] };
+        const el = document.querySelector('.inbox') as HTMLElement;
+        const y = () => (el.querySelector('.inbox-row[data-message-id="l1165"]')?.getBoundingClientRect().top ?? NaN);
+        const start = y();
+        g.__moved = [];
+        const look = () => {
+          const d = Math.round(y() - start);
+          if (d !== 0) g.__moved.push(d);
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      });
+      await deliver(3);
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(33 * 64 + 20);
+      await expect(list).toHaveAttribute('data-inbox', 'ready');
+      expect(await seen()).toEqual(before);
+      expect(await page.evaluate(() => (globalThis as unknown as { __moved: number[] }).__moved)).toEqual([]);
+      await list.evaluate((el) => { el.scrollTop = 0; });
+      await expect(page.locator('.inbox-row[data-message-id="l1202"]')).toBeVisible();
+      await deliver(1);
+      await expect(page.locator('.inbox-row[data-message-id="l1203"]')).toBeInViewport();
+      expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+      expect(errors).toEqual([]);
     },
   },
   {

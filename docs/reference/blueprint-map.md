@@ -125,4 +125,4 @@ the blueprint disagree, the living document plus its ADR win (the blueprint is f
 | `R1…R20` references | [references.md](references.md) |
 | `I-01…I-18` invariants | [AGENTS.md](../../AGENTS.md) |
 | `ADR-0001…` decisions records | [adr/README.md](../adr/README.md) |
-| `P0…P19` phases, `M..` manual tasks, `MV-..` manual verification | [TODO.md](../../TODO.md) |
+| `P0…P23` phases, `M..` manual tasks, `MV-..` manual verification | [TODO.md](../../TODO.md) |

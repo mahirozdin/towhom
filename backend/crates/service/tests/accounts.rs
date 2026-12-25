@@ -19,7 +19,12 @@
 //!   (`step_up_required`, audited as denied);
 //! * the cascade deletes the credential, every row of the account in every table, cancels its jobs and scheduled
 //!   sends, removes the account from agent grants and webhook endpoints (revoking / disabling those left with
-//!   none) and leaves other accounts untouched; a repeat is 404.
+//!   none) and leaves other accounts untouched; a repeat is 404;
+//! * until the vault holds the credential of a new account no worker can claim it (P20.13);
+//! * a refused password is replaced in the same account (P20.13, ADR-0033): mail, corrections, grants and scheduled sends
+//!   stay, the state moves to `pending` and is announced; a failing vault changes nothing; a repeated key stores nothing;
+//! * every refused or failed renewal of a visible account is audited once, a replay and a `404` never; a read-only grantee's
+//!   `403` is audited as denied; the quota bounds the rows (P20.19).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -30,7 +35,7 @@ use service::accounts::{
 };
 use service::actions::{ActionKind, ActionRequest};
 use service::harness::*;
-use service::{Caller, Service, ServiceConfig, ServiceError};
+use service::{Caller, Limit, QuotaConfig, Service, ServiceConfig, ServiceError};
 use storage::harness;
 use storage::vault::{AuthMethod, FileKek, SecretBytes, VaultError, VaultWriter};
 
@@ -165,9 +170,16 @@ async fn connect_with_app_password(f: &ApiFixture) -> MailboxAccountId {
     assert_eq!(c.account.kind, "personal");
     assert_eq!(c.account.protocol, "imap");
     assert_eq!(c.account.provider_preset, "icloud");
-    assert_eq!(c.account.revision, 1);
     let account = c.account.account;
     let a = account.to_string();
+    assert_eq!(
+        f.count(&format!(
+            "SELECT revision FROM mailbox_accounts WHERE id = '{a}' AND connection_state = 'pending'"
+        ))
+        .await,
+        c.account.revision,
+        "the client's row is the stored one"
+    );
 
     // The account lives in the caller's personal organization, the credential in the vault only.
     assert_eq!(
@@ -742,6 +754,13 @@ async fn disconnect_access_and_step_up(f: &ApiFixture) {
             .await,
         Err(ServiceError::NotFound)
     );
+    // Only the refusal of somebody who may see the account is recorded (P20.19).
+    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'mailbox.disconnect'")
+            .await,
+        1
+    );
     // A stale authentication (or none known) needs a step-up; the refusal is audited and nothing changes.
     let mut stale = fresh(U_OWNER_A, Some(ORG_A));
     stale.authenticated_at_s = Some(now_s() - 301);
@@ -755,7 +774,7 @@ async fn disconnect_access_and_step_up(f: &ApiFixture) {
             Err(ServiceError::StepUpRequired)
         );
     }
-    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 2);
+    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 3);
     assert_eq!(
         f.count(&format!(
             "SELECT count(*) FROM mailbox_accounts WHERE id = '{ACCT_A}'"
@@ -1031,4 +1050,386 @@ async fn unconfigured_service(f: &ApiFixture) {
             .await,
         Err(ServiceError::Unavailable)
     );
+}
+
+/// A vault that records, at every write, whether a worker could claim the account at that moment.
+struct WatchingVault {
+    pool: sqlx::PgPool,
+    claimable: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+    stored: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+impl CredentialVault for WatchingVault {
+    fn store<'a>(
+        &'a self,
+        _: OrganizationId,
+        account: MailboxAccountId,
+        _: AuthMethod,
+        secret: &'a SecretBytes,
+    ) -> VaultFuture<'a, ()> {
+        Box::pin(async move {
+            let claimable: bool = sqlx::query_scalar(
+                "SELECT connection_state IN ('pending', 'connected', 'degraded') FROM mailbox_accounts
+                  WHERE id = $1::uuid",
+            )
+            .bind(account.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .expect("committed account");
+            self.claimable.lock().unwrap().push(claimable);
+            self.stored.lock().unwrap().push(secret.expose().to_vec());
+            Ok(())
+        })
+    }
+
+    fn delete(&self, _: OrganizationId, _: MailboxAccountId) -> VaultFuture<'_, bool> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// `(connection_state, revision)` of an account.
+async fn state_of(f: &ApiFixture, account: &str) -> String {
+    f.texts(&format!(
+        "SELECT connection_state FROM mailbox_accounts WHERE id = '{account}'"
+    ))
+    .await
+    .remove(0)
+}
+
+/// The rows of `account` in every account-scoped table.
+async fn rows_of(f: &ApiFixture, account: &str) -> std::collections::BTreeMap<String, i64> {
+    let tables: Vec<String> = f
+        .texts(
+            "SELECT c.table_name::text FROM information_schema.columns c
+               JOIN information_schema.tables t USING (table_schema, table_name)
+              WHERE c.table_schema = 'public' AND c.column_name = 'mailbox_account_id'
+                AND t.table_type = 'BASE TABLE'",
+        )
+        .await;
+    let mut out = std::collections::BTreeMap::new();
+    for t in tables {
+        let n = f
+            .count(&format!(
+                "SELECT count(*) FROM {t} WHERE mailbox_account_id = '{account}'"
+            ))
+            .await;
+        out.insert(t, n);
+    }
+    out
+}
+
+/// ACCT_A as an IMAP account whose app password the provider refused, with a correction and a scheduled send.
+async fn refused_account(f: &ApiFixture) {
+    f.exec(&format!(
+        "UPDATE mailbox_accounts SET provider_preset = 'icloud', protocol = 'imap', connection_state = 'auth_required'
+          WHERE id = '{ACCT_A}';
+         INSERT INTO provider_drafts (id, organization_id, mailbox_account_id, created_by_membership_id, provider_key)
+         VALUES ('01900000-0000-7000-8000-0000000fd001', '{ORG_A}', '{ACCT_A}',
+                 '01900000-0000-7000-8000-00000003a001', 'draft-key-1');
+         INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, action,
+                                       requested_by_membership_id, draft_id, provider_ref, send_state, due_at,
+                                       scheduled_for)
+         VALUES ('01900000-0000-7000-8000-0000000fe001', '{ORG_A}', '{ACCT_A}', 'send-sched',
+                 decode(repeat('e1', 32), 'hex'), 'send', '01900000-0000-7000-8000-00000003a001',
+                 '01900000-0000-7000-8000-0000000fd001', 'draft-key-1', 'scheduled', now() + interval '1 hour',
+                 now() + interval '1 hour');"
+    ))
+    .await;
+    f.service
+        .change_override(
+            &fresh(U_OWNER_A, Some(ORG_A)),
+            id(MSG_A[0]),
+            "correction-1",
+            &service::overrides::OverrideRequest {
+                kind: "message_correction".to_owned(),
+                clear: false,
+                importance: Some("important".to_owned()),
+                categories: None,
+                tasks: None,
+            },
+        )
+        .await
+        .expect("correction");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_worker_can_claim_an_account_whose_credential_is_not_stored_yet() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let claimable = std::sync::Arc::default();
+    let service = service_with(
+        &f,
+        Box::new(WatchingVault {
+            pool: f.admin_pool().clone(),
+            claimable: std::sync::Arc::clone(&claimable),
+            stored: std::sync::Arc::default(),
+        }),
+    );
+    let c = service
+        .connect_account(
+            &fresh(U_PERSONAL, None),
+            "race-1",
+            &app_password("icloud", "imap", "race@icloud.com"),
+            None,
+        )
+        .await
+        .expect("connect");
+    assert_eq!(*claimable.lock().unwrap(), [false]);
+    assert_eq!(
+        state_of(&f, &c.account.account.to_string()).await,
+        "pending"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_password_is_replaced_in_the_same_account() {
+    let f = ApiFixture::start().await.expect("fixture");
+    refused_account(&f).await;
+    let owner = fresh(U_OWNER_A, Some(ORG_A));
+    let account: MailboxAccountId = id(ACCT_A);
+    let method = CredentialMethod::AppPassword;
+    let secret = |s: &str| SecretBytes::copy_from_str(s);
+    let stored = std::sync::Arc::<std::sync::Mutex<Vec<Vec<u8>>>>::default();
+    let service = service_with(
+        &f,
+        Box::new(WatchingVault {
+            pool: f.admin_pool().clone(),
+            claimable: std::sync::Arc::default(),
+            stored: std::sync::Arc::clone(&stored),
+        }),
+    );
+    let before = rows_of(&f, ACCT_A).await;
+    assert!(
+        before["user_overrides"] >= 1 && before["messages"] >= 3,
+        "{before:?}"
+    );
+
+    // The vault fails: the account still waits for its credential, and the same key may be tried again.
+    let broken = service_with(&f, Box::new(BrokenVault));
+    assert_eq!(
+        broken
+            .renew_credential(
+                &owner,
+                "r-1",
+                account,
+                method,
+                &secret(SECRET),
+                Some("req-r0")
+            )
+            .await,
+        Err(ServiceError::Internal("vault"))
+    );
+    assert_eq!(state_of(&f, ACCT_A).await, "auth_required");
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 1);
+
+    // Stored once; the same key replays, also with another password, which therefore needs a new key.
+    for s in [SECRET, SECRET, "another password"] {
+        service
+            .renew_credential(&owner, "r-1", account, method, &secret(s), Some("req-r1"))
+            .await
+            .expect("renewed or replayed");
+    }
+    assert_eq!(*stored.lock().unwrap(), [SECRET.as_bytes().to_vec()]);
+    assert_eq!(state_of(&f, ACCT_A).await, "pending");
+    assert_eq!(
+        audits(&f, "mailbox.credential", "succeeded", ACCT_A).await,
+        1
+    );
+    assert_eq!(
+        f.texts(
+            "SELECT safe_payload::text FROM change_log WHERE kind = 'account.updated' ORDER BY seq"
+        )
+        .await,
+        ["{\"connection_state\": \"pending\"}"]
+    );
+
+    // Everything of the account is still there; only the announcement and the key record were added.
+    let mut after = rows_of(&f, ACCT_A).await;
+    for (table, added) in [("change_log", 1), ("operation_dedupe", 1)] {
+        *after.get_mut(table).unwrap() -= added;
+    }
+    let mut before = before;
+    before.remove("change_feed_heads");
+    after.remove("change_feed_heads");
+    assert_eq!(after, before);
+    assert_eq!(
+        f.count("SELECT count(*) FROM operation_dedupe WHERE send_state = 'scheduled'")
+            .await,
+        1
+    );
+
+    // A key used for another method is a conflict; a renewed account needs no other password.
+    assert_eq!(
+        service
+            .renew_credential(
+                &owner,
+                "r-1",
+                account,
+                CredentialMethod::Password,
+                &secret(SECRET),
+                None
+            )
+            .await,
+        Err(ServiceError::Conflict)
+    );
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 2);
+    for state in ["pending", "connected", "degraded"] {
+        f.exec(&format!(
+            "UPDATE mailbox_accounts SET connection_state = '{state}' WHERE id = '{ACCT_A}'"
+        ))
+        .await;
+        assert_eq!(
+            service
+                .renew_credential(&owner, "r-2", account, method, &secret(SECRET), None)
+                .await,
+            Err(ServiceError::CredentialNotRefused),
+            "{state}"
+        );
+    }
+    assert_eq!(stored.lock().unwrap().len(), 1);
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 5);
+
+    // Refused again: a new key stores the corrected password. Two at once store one.
+    f.exec(&format!(
+        "UPDATE mailbox_accounts SET connection_state = 'auth_required' WHERE id = '{ACCT_A}'"
+    ))
+    .await;
+    let (one, two) = (secret("one"), secret("two"));
+    let (a, b) = tokio::join!(
+        service.renew_credential(&owner, "r-3", account, method, &one, None),
+        service.renew_credential(&owner, "r-4", account, method, &two, None),
+    );
+    let refused = if a.is_ok() { b } else { a };
+    assert_eq!(refused, Err(ServiceError::CredentialNotRefused));
+    assert_eq!(stored.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_follows_the_preset() {
+    let f = ApiFixture::start().await.expect("fixture");
+    refused_account(&f).await;
+    let owner = fresh(U_OWNER_A, Some(ORG_A));
+    let renew = |key: &'static str, method, secret: String| {
+        let secret = SecretBytes::new(secret.into_bytes());
+        let (service, owner) = (f.service.clone(), owner);
+        async move {
+            service
+                .renew_credential(&owner, key, id(ACCT_A), method, &secret, None)
+                .await
+        }
+    };
+    // iCloud takes app passwords only.
+    for (key, method, secret) in [
+        ("p-1", CredentialMethod::Password, "x".to_owned()),
+        ("p-2", CredentialMethod::OAuth2, "x".to_owned()),
+        ("p-3", CredentialMethod::AppPassword, String::new()),
+        ("p-4", CredentialMethod::AppPassword, "x".repeat(4097)),
+    ] {
+        assert!(
+            matches!(
+                renew(key, method, secret).await,
+                Err(ServiceError::BadRequest(_))
+            ),
+            "{key}"
+        );
+    }
+    f.exec(&format!(
+        "UPDATE mailbox_accounts SET provider_preset = 'outlook_com' WHERE id = '{ACCT_A}'"
+    ))
+    .await;
+    let e = renew("p-5", CredentialMethod::AppPassword, "x".to_owned())
+        .await
+        .unwrap_err();
+    assert_eq!(e, ServiceError::SignsInWithOAuth);
+    assert!(e.message().contains("/oauth/authorize"));
+    assert_eq!(audits(&f, "mailbox.credential", "failed", ACCT_A).await, 5);
+    assert_eq!(state_of(&f, ACCT_A).await, "auth_required");
+    assert_eq!(secrets(&f, ACCT_A).await, 0);
+}
+
+/// P20.19: the vault holds the new password, then the database refuses the state change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_after_the_vault_write_is_audited_and_can_be_retried() {
+    let f = ApiFixture::start().await.expect("fixture");
+    refused_account(&f).await;
+    let owner = fresh(U_OWNER_A, Some(ORG_A));
+    let secret = SecretBytes::copy_from_str(SECRET);
+    let renew = || {
+        f.service.renew_credential(
+            &owner,
+            "late-1",
+            id(ACCT_A),
+            CredentialMethod::AppPassword,
+            &secret,
+            Some("req-late"),
+        )
+    };
+    f.exec(
+        "CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
+         CREATE TRIGGER test_refuse BEFORE INSERT ON change_log FOR EACH ROW EXECUTE FUNCTION test_refuse();",
+    )
+    .await;
+    assert!(matches!(renew().await, Err(ServiceError::Internal(_))));
+    assert_eq!(secrets(&f, ACCT_A).await, 1, "the vault write came first");
+    assert_eq!(state_of(&f, ACCT_A).await, "auth_required");
+    let rows = || {
+        f.texts(
+            "SELECT outcome || ' ' || request_id FROM audit_events
+              WHERE action = 'mailbox.credential' ORDER BY id",
+        )
+    };
+    assert_eq!(rows().await, ["failed req-late"]);
+
+    f.exec("DROP TRIGGER test_refuse ON change_log").await;
+    renew().await.expect("the same key succeeds");
+    assert_eq!(state_of(&f, ACCT_A).await, "pending");
+    assert_eq!(rows().await, ["failed req-late", "succeeded req-late"]);
+    let hits = f.canary_hits(&[SECRET]).await;
+    assert!(hits.is_empty(), "plaintext found: {hits:?}");
+}
+
+/// P20.19: a caller who is refused over and over cannot fill the audit trail.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_quota_bounds_the_audited_refusals() {
+    let f = ApiFixture::start_with(ServiceConfig {
+        quota: QuotaConfig {
+            user: Some(Limit {
+                requests: 3,
+                window_ms: 600_000,
+            }),
+            ..QuotaConfig::default()
+        },
+    })
+    .await
+    .expect("fixture");
+    let secret = SecretBytes::copy_from_str(SECRET);
+    let mut stale = fresh(U_OWNER_A, Some(ORG_A));
+    stale.authenticated_at_s = Some(now_s() - 301);
+    for (who, want) in [
+        (fresh(U_READER_A, Some(ORG_A)), ServiceError::ScopeRequired),
+        (stale, ServiceError::StepUpRequired),
+    ] {
+        for n in 0..6 {
+            let got = f
+                .service
+                .renew_credential(
+                    &who,
+                    "q-1",
+                    id(ACCT_A),
+                    CredentialMethod::AppPassword,
+                    &secret,
+                    None,
+                )
+                .await;
+            if n < 3 {
+                assert_eq!(got, Err(want.clone()), "{n}");
+            } else {
+                assert!(
+                    matches!(got, Err(ServiceError::RateLimited { .. })),
+                    "{n} {got:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(audits(&f, "mailbox.credential", "denied", ACCT_A).await, 6);
 }

@@ -18,6 +18,7 @@ use crate::capability::ImapCapabilities;
 use crate::error::{ImapError, Result};
 use crate::mailbox::{Mailbox, MailboxName, MailboxState};
 use crate::parse::{Code, Response, Status, Untagged, Value, parse_response};
+use crate::sent::MessageIdScans;
 use crate::tls::{TlsTrust, handshake};
 use crate::wire::{Arg, Encoded, Limits, Wire, encode};
 
@@ -221,6 +222,7 @@ pub(crate) fn refusal(status: Status, code: &Option<Code>, default: ImapError) -
             "CONTACTADMIN" | "NOPERM" | "PRIVACYREQUIRED" => return ImapError::PermissionDenied,
             "LIMIT" | "INUSE" | "UNAVAILABLE" => return ImapError::Throttled,
             "NONEXISTENT" => return ImapError::NoSuchMailbox,
+            "TOOBIG" => return ImapError::MessageTooLarge,
             _ => {}
         }
     }
@@ -395,6 +397,10 @@ pub struct ImapSession {
     pub(crate) writable: bool,
     /// `ENABLE QRESYNC` succeeded on this connection (RFC 7162 §3.2.3).
     pub(crate) qresync_enabled: bool,
+    /// Ticks once per answered command.
+    pub(crate) progress: provider_core::Progress,
+    /// The Message-IDs whole-mailbox lookups already read; an adapter keeps them across its connections.
+    pub(crate) scans: MessageIdScans,
 }
 
 impl fmt::Debug for ImapSession {
@@ -490,6 +496,8 @@ impl ImapSession {
             selected: None,
             writable: false,
             qresync_enabled: false,
+            progress: provider_core::Progress::default(),
+            scans: MessageIdScans::default(),
         };
         if session.caps.atoms().next().is_none() {
             session.refresh_capabilities().await?;
@@ -520,6 +528,7 @@ impl ImapSession {
         )
         .await
         .map_err(|_| ImapError::Timeout)??;
+        self.progress.tick();
         if done.untagged.iter().any(|u| {
             matches!(
                 u,
@@ -757,7 +766,13 @@ impl ImapSession {
         }
         let done = self.command(&args).await?;
         if done.status != Status::Ok {
-            return Err(refusal(done.status, &done.code, ImapError::NoSuchMailbox));
+            // Only `[NONEXISTENT]` says that the mailbox is gone. `[INUSE]` and `[UNAVAILABLE]` are about this one here.
+            return Err(match &done.code {
+                Some(Code::Other(k)) if k == "INUSE" || k == "UNAVAILABLE" => {
+                    ImapError::MailboxUnavailable
+                }
+                code => refusal(done.status, code, ImapError::MailboxUnavailable),
+            });
         }
         let start = done
             .untagged
@@ -884,7 +899,7 @@ impl ImapSession {
             .append_limit()
             .is_some_and(|l| message.len() as u64 > l)
         {
-            return Err(ImapError::Unsupported);
+            return Err(ImapError::MessageTooLarge);
         }
         let flags = format!("({})", flags.join(" "));
         let tag = self.tag();

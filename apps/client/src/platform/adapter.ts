@@ -5,6 +5,7 @@
 // adapter per surface: web (web.ts, P6.02), Electron (P6.08), Capacitor (P6.09). A flag is true only when the
 // surface really offers the capability; the UI never pretends an unavailable one exists.
 import type { KeyStore } from '../store/keyStore';
+import type { ActiveTab, ActiveTabHandlers } from './activeTab';
 
 export interface PlatformCapabilities {
   /** Service worker for versioned offline assets. */
@@ -48,6 +49,10 @@ export interface NotifyOptions {
   title: string;
   body?: string;
   tag?: string;
+  /** P21.09: not from a user action, so the permission is never asked for; without one nothing is shown. */
+  background?: boolean;
+  /** P21.09: called when the user clicks it, with the window brought to the front. */
+  onClick?(): void;
 }
 
 export type SaveOutcome = 'saved' | 'downloaded' | 'cancelled' | 'unsupported';
@@ -70,14 +75,17 @@ export interface PlatformAdapter {
   /** Subscribes to push; null when the surface cannot (no support, no worker, permission refused). */
   subscribePush(applicationServerKey: Uint8Array): Promise<PushSubscriptionInfo | null>;
   unsubscribePush(): Promise<boolean>;
-  /** Shows a local notification, asking permission first; false when not shown. */
+  /** Shows a local notification, asking permission first (unless `background`); false when not shown. */
   notify(options: NotifyOptions): Promise<boolean>;
   /** Where LocalStore keeps profile key pairs on this surface (ADR-0002). */
   keyStore(): KeyStore;
   saveFile(suggestedName: string, data: Blob): Promise<SaveOutcome>;
   /** Files the user picked; empty when cancelled or unsupported. */
   openFiles(options?: OpenFileOptions): Promise<File[]>;
+  /** Asks the surface to keep the storage (the browser may ask the user). */
   requestPersistentStorage(): Promise<StorageStatus>;
+  /** Reads the same status and asks for nothing (P21.02). */
+  storageStatus(): Promise<StorageStatus>;
   /**
    * Opens a URL in the system browser (product sign-in, P6.06): never an embedded credential view. On the web the
    * browser itself is the system browser, so the page navigates there and returns on the redirect URI.
@@ -99,6 +107,8 @@ export interface PlatformAdapter {
   onAuthCallback(listener: (url: string) => void): () => void;
   /** The platform this device's sessions are recorded with. */
   devicePlatform(): DevicePlatform;
+  /** A browser on an Apple device: its keyboard uses Cmd (P21.10). The shells say it with `devicePlatform()`. */
+  appleBrowser?(): boolean;
   /**
    * Lets the page reach the backend the user chose (P16 review r1, ADR-0013, I-03): `origin` is a custom server's
    * origin, null the build's official backend. 'ready' = the loaded page reaches it now; 'reload' = it does after one
@@ -118,4 +128,9 @@ export interface PlatformAdapter {
    * dedupes it). Returns unsubscribe.
    */
   onPushWakeUp(listener: (payload: unknown) => void): () => void;
+  /**
+   * One active tab per origin (P20.03b, ADR-0029): makes this page's handle on the origin's lock. Null where the surface
+   * has no Web Locks; the app then runs as a single window.
+   */
+  readonly activeTab: ((handlers: ActiveTabHandlers) => ActiveTab) | null;
 }

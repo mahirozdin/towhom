@@ -40,14 +40,30 @@
 // saves the composed HTML (the document, then the signature and quoted history in their own blocks outside the
 // editable document) as `html`, its plain-text alternative as `body` and the referenced images as `inline`; the
 // backend writes `multipart/alternative`. Switching to plain text keeps the text and drops the formatting.
-import { type ClipboardEvent, type FormEvent, type MutableRefObject, useEffect, useRef, useState } from 'react';
+// P20.03: the composer registers with the app (src/composer/openDrafts.ts), which saves it before another tab takes the
+// store over; every change is numbered, so a change made while a save is on its way is known to be unsaved.
+// P21.12: To, Cc and Bcc suggest the people of this device's mail (RecipientField.tsx).
+// P21.05: nothing typed is lost. The composer saves its draft at once when it goes away (another message, another section,
+// a closed or hidden page), also with an unfinished address; one nobody edited leaves no draft. What is known about the
+// provider's copy is kept with the draft, so a reopened draft that was changed elsewhere is a conflict. While it is open
+// the composer owns its draft; afterwards the mail runtime saves what is still missing at the provider.
+// P21.06: once a send is queued the outgoing bar (OutgoingBar.tsx) says what becomes of it; the workspace closes the composer.
+// A draft in conflict is sent under a new ID (store `queueSend`), which the composer takes over.
+// P21.07: From (FromField.tsx) is always shown, with the addresses of every mailbox the workspace names (`mailboxes`).
+// Another mailbox moves the draft: it goes on under a new ID there, and the first save of it deletes the one before with
+// its provider copy (store `moveDraft`), so there is never a moment without the text. The new mailbox's signature takes
+// the place of one the user did not edit. A forward that keeps files of its original stays in its mailbox.
+// P20.14: a send is of the draft as it was when Send was pressed, which is what the review lists: the fields are
+// read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
+// send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
+import { type ClipboardEvent, type FormEvent, type MutableRefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
 import { type OriginalAddresses, type SendReview, replyAllRecipients, sendReview } from '../../composer/guards';
 import { type PasteResult, inlineForSend, outgoingHtml, sanitizePlainPaste } from '../../composer/paste';
-import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, type AutosaveResult, autosaveProviderDraft } from '../../composer/autosave';
+import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, type AutosaveResult, autosaveProviderDraft, providerState } from '../../composer/autosave';
 import {
   type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
 } from '../../composer/reply';
@@ -57,17 +73,21 @@ import { attachFile, attachmentSizes } from '../../composer/attachments';
 import { customTime } from '../reminders/reminderTime';
 import type { WorkingHoursView } from '../../sync/reminders';
 import type { SenderAddress } from '../../generated/api';
-import { type SenderChoices, fromChoices } from '../settings/senderAliases';
+import { type SenderChoices, fromChoices, mayNotSend } from '../settings/senderAliases';
+import { type RecipientIndex, indexRecipients } from '../../composer/recipients';
+import { RecipientField } from './RecipientField';
+import { FromField, type FromFieldProps } from './FromField';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
 import { newDraftId } from '../../composer/draftId';
+import { OpenDraftsContext } from '../../composer/openDrafts';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
-  type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, holdRunning, parseRecipients,
+  type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, checkSendable, holdRunning, parseRecipients, typedRecipients,
 } from '../../store/drafts';
-import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } from '../../store/mailbox';
+import { type MailStoreCaller, cancelSend, draftProblem, moveDraft, queueSend, saveDraft } from '../../store/mailbox';
 
 export interface ComposerFields {
   to: string;
@@ -148,9 +168,17 @@ export interface ComposerViewProps {
   attachments?: ComposerAttachments;
   /** P12.20: rich text (the format switch and the editor); omitted = plain text only. */
   rich?: ComposerRich;
-  /** P12.21: the usable From addresses, the account's own first; the picker shows when there is more than one. */
-  senders?: readonly SenderAddress[];
+  /** P21.07: the mailboxes and addresses From offers; omitted = no From (nothing is known about the sender). */
+  from?: Pick<FromFieldProps, 'mailboxes' | 'accountId' | 'pinned' | 'onChoose'>;
+  /** P21.12: the people To, Cc and Bcc suggest; omitted = none. */
+  people?: readonly RecipientIndex[];
+  /** A recipient field took the focus: `people` is needed. */
+  onPeopleNeeded?(): void;
+  /** P21.05: a public computer: drafts are not kept here. */
+  temporary?: boolean;
 }
+
+const NOBODY: readonly RecipientIndex[] = [];
 
 export type RichNotice = 'remoteDropped' | 'imageRefused' | 'missingImage';
 
@@ -188,9 +216,13 @@ export interface ComposerAttachments {
   list: readonly DraftAttachment[];
   /** A forward's original attachments the user may keep (by section number). */
   original?: readonly { partId: string; filename: string; mimeType: string; size: number }[];
+  /** The original's attachments could not be listed: the forward goes without them, and says so. */
+  originalUnknown?: boolean;
   onAdd(files: readonly File[]): void;
   onRemove(key: string): void;
   onKeepOriginal(partId: string, keep: boolean): void;
+  /** P21.07: the draft moved to another mailbox: the original's files cannot be kept any more. */
+  originalAway?: boolean;
 }
 
 /**
@@ -207,12 +239,13 @@ function AttachmentControls({ a, locked }: { a: ComposerAttachments; locked: boo
   return (
     <fieldset className="composer-attachments" data-part="attachments">
       <legend>{t('mail.compose.attachments')}</legend>
+      {a.originalUnknown ? <p role="alert">{t('mail.compose.attachments.originalUnknown')}</p> : null}
       {a.original?.length ? (
         <ul className="composer-attachments-original" aria-label={t('mail.compose.attachments.original')}>
           {a.original.map((o) => (
             <li key={o.partId}>
               <label>
-                <input type="checkbox" data-original-part={o.partId} checked={kept.has(o.partId)} disabled={locked}
+                <input type="checkbox" data-original-part={o.partId} checked={kept.has(o.partId)} disabled={locked || a.originalAway === true}
                   onChange={(e) => a.onKeepOriginal(o.partId, e.currentTarget.checked)} />
                 <span dir="auto">{o.filename}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(o.size) })}</span>
               </label>
@@ -345,7 +378,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, senders,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false,
 }: ComposerViewProps) {
   const t = useT();
   const time = useTimeText();
@@ -354,7 +387,7 @@ export function ComposerView({
   const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
   const reviewing = status.step === 'review';
-  const locked = queued || holding || reviewing;
+  const locked = queued || holding || reviewing || (status.step === 'saving' && status.send === true);
   const busy = status.step === 'saving';
   const over = size?.state === 'over';
   const submit = (e: FormEvent) => {
@@ -365,6 +398,9 @@ export function ComposerView({
     value: fields[k] ?? '',
     readOnly: locked,
     onChange: (e: { currentTarget: { value: string } }) => onChange({ ...fields, [k]: e.currentTarget.value }),
+  });
+  const recipients = (k: 'to' | 'cc' | 'bcc') => ({
+    value: fields[k] ?? '', readOnly: locked, people, onNeeded: onPeopleNeeded, onChange: (v: string) => onChange({ ...fields, [k]: v }),
   });
   // Pasted text keeps its characters but loses control characters (the clipboard is untrusted input).
   const pasteBody = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -381,35 +417,11 @@ export function ComposerView({
   return (
     <form className="composer" aria-labelledby="composer-title" data-composer={status.step} onSubmit={submit} noValidate>
       <h2 id="composer-title">{t(TITLE[mode])}</h2>
-      {senders && (senders.length > 1 || (fields.from && senders.length > 0)) ? (
-        <>
-          <label htmlFor="composer-from">{t('mail.compose.from')}</label>
-          <select id="composer-from" disabled={locked} value={fields.from ?? ''}
-            onChange={(e) => {
-              const v = e.currentTarget.value;
-              const { from: _drop, ...rest } = fields;
-              void _drop;
-              onChange(v ? { ...rest, from: v } : rest);
-            }}>
-            {senders.map((s, i) => (
-              <option key={s.address} value={i === 0 ? '' : s.address}>{s.name ? `${s.name} <${s.address}>` : s.address}</option>
-            ))}
-            {fields.from && !senders.some((s) => s.address.toLowerCase() === fields.from?.toLowerCase()) ? (
-              <option value={fields.from}>{fields.from}</option>
-            ) : null}
-          </select>
-        </>
-      ) : null}
-      <label htmlFor="composer-to">{t('mail.compose.to')}</label>
-      <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
-      <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
-      <input id="composer-cc" type="email" multiple autoComplete="email" {...field('cc')} />
-      {bccOpen || fields.bcc ? (
-        <>
-          <label htmlFor="composer-bcc">{t('mail.compose.bcc')}</label>
-          <input id="composer-bcc" type="email" multiple autoComplete="email" {...field('bcc')} />
-        </>
-      ) : (
+      {temporary ? <p className="composer-hint" data-part="temporary">{t('mail.compose.temporary')}</p> : null}
+      {from ? <FromField {...from} from={fields.from} disabled={locked} /> : null}
+      <RecipientField id="composer-to" label={t('mail.compose.to')} {...recipients('to')} />
+      <RecipientField id="composer-cc" label={t('mail.compose.cc')} {...recipients('cc')} />
+      {bccOpen || fields.bcc ? <RecipientField id="composer-bcc" label={t('mail.compose.bcc')} {...recipients('bcc')} /> : (
         <button type="button" data-action="show-bcc" disabled={locked} onClick={() => setBccOpen(true)}>
           {t('mail.compose.bcc.show')}
         </button>
@@ -494,6 +506,8 @@ export interface ComposerProps {
   accountId: string;
   /** Re-open an existing draft or pending send. */
   draft?: LocalDraft;
+  /** P21.05: the ID of a new draft, when the caller wants to know it; omitted = `newId`. */
+  draftId?: string;
   /** Fields of a new draft (an applied AI reply draft: subject and body; never recipients). */
   initial?: Partial<ComposerFields>;
   /** P13.06: the AI panel over the draft; omitted = no AI. */
@@ -502,6 +516,8 @@ export interface ComposerProps {
   newId?: () => string;
   /** The send left the Undo Send hold (the runtime may dispatch it now). */
   onQueued?(draft: LocalDraft): void;
+  /** The send is queued but held for the undo delay (P20.05): the runtime then sends it on time without this composer. */
+  onHeld?(draft: LocalDraft): void;
   /** P12.02: the mailbox's own addresses; omitted = the store's `ownAddresses` (From of cached sent mail). */
   own?: readonly string[];
   /** P12.02: the original of a Reply all (recipients prefilled from it, previewed before sending). */
@@ -518,7 +534,13 @@ export interface ComposerProps {
    * P12.01: autosave after the user stops typing: the local draft, and with `api` (the backend's draft endpoints)
    * the provider draft too. Omitted = no autosave (Save draft only).
    */
-  autosave?: { api?: AutosaveApi; organizationId?: string; online?: () => boolean };
+  autosave?: {
+    api?: AutosaveApi;
+    organizationId?: string;
+    online?: () => boolean;
+    /** P21.05: this device keeps nothing after the page closes (a public computer): the composer says so. */
+    temporary?: boolean;
+  };
   /** P12.01: idle time before autosave (default 2 s). */
   autosaveDelayMs?: number;
   /**
@@ -528,14 +550,20 @@ export interface ComposerProps {
   schedule?: { hours: WorkingHoursView | null; now?: () => Date };
   /** P12.20: the rich editor's loader and options (tests); omitted = the Lexical chunk with its defaults. */
   richEditor?: { load?: () => Promise<LexicalModule>; options?: RichEditorProps['options'] };
-  /** P12.21: the account's sender addresses (`createSenderAliasSource`); omitted = From is the own address. */
+  /** P12.21: the sender addresses of a mailbox (`createAccountIdentities`); omitted = From is the own address. */
   senders?: SenderChoices;
+  /** P21.07: the active mailboxes From offers, with the label the app shows for each; omitted = `accountId` only. */
+  mailboxes?: readonly { accountId: string; label: string }[];
+  /** P21.07: another mailbox was chosen: the draft goes on under this ID there. */
+  onMoved?(to: { draftId: string; accountId: string }): void;
+  /** P21.07: a moved draft is saved, and the one before it waits to be deleted at its provider. */
+  onDiscarded?(): void;
 }
 
 const fieldsOf = (d?: LocalDraft): ComposerFields => {
   if (!d) return { to: '', cc: '', bcc: '', subject: '', body: '' };
   const base = {
-    to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body,
+    ...(d.raw ?? { to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', ') }), subject: d.subject, body: d.body,
     ...(d.from ? { from: d.from } : {}),
   };
   if (d.html === undefined) return base;
@@ -565,15 +593,21 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 }
 
 export function Composer({
-  store, accountId, draft, initial, ai, newId = newDraftId, onQueued, own: ownProp, replyAllOf, messageLimitBytes,
+  store, accountId: givenAccount, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
-  richEditor, senders,
+  richEditor, senders, mailboxes, onMoved, onDiscarded,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
   // A Reply all through `reply` is previewed like one through `replyAllOf` (P12.02 guards).
   const replyAllBase = replyAllOf ?? (reply?.mode === 'replyAll' ? reply.original : undefined);
-  const [draftId] = useState(() => draft?.draftId ?? newId());
+  const [draftId, setDraftId] = useState(() => draft?.draftId ?? givenId ?? newId());
+  const [startAccount] = useState(givenAccount);
+  const [accountId, setAccountId] = useState(startAccount);
+  /** The draft this composer writes now, known before the next render: what an earlier save reached is not this one's. */
+  const writing = useRef(draftId);
+  /** P21.07: the drafts this one was moved from; the next save that succeeds deletes them. */
+  const movedFrom = useRef(new Set<string>());
   const [own, setOwn] = useState<readonly string[]>(() => ownProp ?? []);
   const [fields, setFields] = useState<ComposerFields>(() => {
     if (draft) return fieldsOf(draft);
@@ -600,22 +634,62 @@ export function Composer({
   // The signature part: a new message carries the mailbox signature; a reopened draft already holds its own.
   const [signature, setSignature] = useState(() => normalizeSignature(signatureProp ?? ''));
   const signatureOn = !draft;
-  const [autosaveNote, setAutosaveNote] = useState<AutosaveNote | null>(null);
-  const providerRevision = useRef<number | null>(null);
+  const [autosaveNote, setAutosaveNote] = useState<AutosaveNote | null>(() => (draft?.provider?.conflict ? 'conflict' : null));
+  // P21.05: what the local draft keeps about the provider's copy; every provider save writes it back.
+  const providerRevision = useRef<number | null>(draft?.provider?.revision ?? null);
   // P12.32: a lost upload the last autosave could not settle; the next autosave reads the draft first.
-  const providerUnresolved = useRef(false);
+  const providerUnresolved = useRef(draft?.provider?.unresolved === true);
   // P12.36: that upload's file, kept here too because the user may remove it from the draft before it is settled.
-  const providerLost = useRef<AutosaveResult['lost']>(undefined);
-  const providerStopped = useRef(false);
+  const providerLost = useRef<AutosaveResult['lost']>(draft?.provider?.lost);
+  // P21.15: updates without an answer, settled before the next autosave writes.
+  const providerLostSaves = useRef<AutosaveResult['lostSaves']>(draft?.provider?.lostSaves);
+  const providerStopped = useRef(draft?.provider?.conflict === true);
   // P12 review r1: provider saves run one at a time (each starts from the revision and parts the one before it
   // reached); of the saves waiting for their turn only the newest runs.
   const providerTurn = useRef<Promise<void>>(Promise.resolve());
   const providerNewest = useRef(0);
+  const providerSaved = useRef(draft?.provider);
   const providerParts = useRef(new Map<string, DraftAttachment['part']>());
   // P12 review r2: the save whose turn came during a send; it runs if the message comes back instead of being queued.
   const providerHeld = useRef<(() => Promise<void>) | null>(null);
   const dirty = useRef(false);
+  // The user's changes, numbered as they happen; the state is the number of the last one this render shows.
+  const changes = useRef(0);
+  const [change, setChange] = useState(0);
+  const changed = () => setChange(++changes.current);
+  const edited = () => {
+    dirty.current = true;
+    changed();
+  };
+  /** The change the last finished local save has; null while one is on its way and after one failed. */
+  const savedChange = useRef<number | null>(0);
+  const openDrafts = useContext(OpenDraftsContext);
+  /** The local save started last (a Save, a Send or an autosave), which may still fail. */
+  const lastSave = useRef<Promise<unknown>>(Promise.resolve());
+  const saveLocal = (input: Parameters<typeof saveDraft>[1]) => {
+    const old = [...movedFrom.current];
+    const saving = old.length ? moveDraft(store, old, input) : saveDraft(store, input);
+    if (old.length) {
+      saving.then(() => {
+        old.forEach((id) => movedFrom.current.delete(id));
+        onDiscarded?.();
+      }, () => undefined);
+    }
+    lastSave.current = saving;
+    savedChange.current = null;
+    saving.then(() => {
+      savedChange.current = change;
+      openDrafts.changed();
+    }, () => {
+      savedChange.current = null;
+    });
+    return saving;
+  };
+  /** The files being read to be attached. */
+  const reading = useRef<Promise<unknown>>(Promise.resolve());
   const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
+  /** P21.07: the user wrote this signature: it stays when the mailbox changes. */
+  const signatureEdited = useRef(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [undoBody, setUndoBody] = useState<string | null>(null);
   const [undoS, setUndoS] = useState(() => (undoProp === undefined ? UNDO_SEND_DEFAULT_S : undoSendSeconds(undoProp)));
@@ -659,14 +733,22 @@ export function Composer({
     };
   }, [store, accountId, ownProp, replyAllOf, reply]);
 
-  // P12.21: the From choices of this account (usable addresses only; a failed load leaves the own address).
-  const [fromList, setFromList] = useState<SenderAddress[] | null>(null);
+  // P12.21, P21.07: the usable addresses of every mailbox; null = the member may not send from it.
+  const [fromLists, setFromLists] = useState<ReadonlyMap<string, readonly SenderAddress[] | null>>(new Map());
+  const asked = [...new Set([...(mailboxes ?? []).map((m) => m.accountId), startAccount])].join(' ');
   useEffect(() => {
-    if (!senders || !accountId) return;
+    if (!senders) return;
     const ctl = new AbortController();
-    senders.list(accountId, ctl.signal).then((l) => setFromList(fromChoices(l.addresses)), () => undefined);
+    for (const id of asked.split(' ')) {
+      const put = (list: readonly SenderAddress[] | null) => {
+        if (!ctl.signal.aborted) setFromLists((all) => new Map(all).set(id, list));
+      };
+      senders.list(id, ctl.signal).then((l) => put(fromChoices(l.addresses)), (e: unknown) => {
+        if (mayNotSend(e)) put(null);
+      });
+    }
     return () => ctl.abort();
-  }, [senders, accountId]);
+  }, [senders, asked]);
 
   useEffect(() => {
     if (signatureProp !== undefined || !signatureOn) return;
@@ -674,6 +756,7 @@ export function Composer({
     store.call('getSetting', signatureSetting(accountId))
       .then((v) => {
         if (!live) return;
+        if (signatureEdited.current) return;
         const n = normalizeSignature(v);
         savedSignature.current = n;
         setSignature((s) => s || n);
@@ -717,6 +800,7 @@ export function Composer({
   // A new document for the rich editor (switch to rich, AI apply or undo): the editor shows it, the fields follow it.
   const showRich = (html: string) => setRichDoc((d) => ({ html, version: d.version + 1 }));
   const setBody = (body: string) => {
+    edited();
     setFields((f) => {
       if (f.html === undefined) return { ...f, body };
       const html = textToHtml(body);
@@ -732,6 +816,7 @@ export function Composer({
   };
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const editing = status.step === 'editing';
+  const autosaveOn = autosave !== undefined;
   const latest = useRef({ fields, signature, editing, status, attachments, inline, richTail });
   useEffect(() => {
     latest.current = { fields, signature, editing, status, attachments, inline, richTail };
@@ -765,7 +850,7 @@ export function Composer({
   // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
   const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
   const inputOf = (f: ComposerFields) => ({
-    draftId, accountId, ...(f.from ? { from: f.from } : {}), to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
+    draftId, accountId, ...(f.from ? { from: f.from } : {}), ...typedRecipients({ to: f.to, cc: f.cc, bcc: f.bcc ?? '' }),
     subject: f.subject, body: bodyOf(f), ...richOf(f, latest.current.richTail, latest.current.inline), ...(originalMessageId ? { originalMessageId } : {}),
     ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
@@ -778,8 +863,95 @@ export function Composer({
   };
   const save = (f: ComposerFields = current()) => {
     persistSignature();
-    return saveDraft(store, inputOf(f));
+    return saveLocal(inputOf(f));
   };
+  // P20.03: another tab takes the store over: what was typed becomes a plain local draft, an address still being typed
+  // too (P21.05). It rejects when the text could not be saved, and the composer then
+  // says so: nobody may close it (P20 review r1).
+  const unsaved = () => {
+    richHandle.current?.flush(); // a change the rich editor has not reported yet
+    if (savedChange.current === null) return true;
+    const { status: at } = latest.current;
+    return savedChange.current !== changes.current && (at.step === 'review' || !isSending(at));
+  };
+  const open = useRef({ save: async (): Promise<void> => undefined, leave: async (): Promise<void> => undefined, unsaved });
+  useEffect(() => {
+    const saveOpen = async () => {
+      if (!unsaved()) return;
+      try {
+        await save();
+      } catch (e) {
+        fail(e);
+        throw e;
+      }
+    };
+    // The composer goes away: posted in this turn, from what the editor holds now; a file picked just before is saved
+    // in a second step, once it is read.
+    const leave = async () => {
+      if (!unsaved()) return;
+      const input = inputOf(current());
+      persistSignature();
+      await saveLocal(input);
+      await reading.current;
+      const { attachments: files } = latest.current;
+      if (files !== undefined && files !== input.attachments) await saveLocal({ ...input, attachments: files });
+    };
+    open.current = { save: saveOpen, leave, unsaved };
+  });
+  // P21.07: a moved draft is saved at once, so the one it came from is not in the way.
+  useEffect(() => {
+    if (autosaveOn && movedFrom.current.size > 0) save().catch(fail);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftId]);
+  useEffect(() => openDrafts.register({
+    save: async () => {
+      await reading.current;
+      await lastSave.current.catch(() => undefined);
+      await open.current.save();
+    },
+    unsaved: () => open.current.unsaved(),
+  }), [openDrafts]);
+  // P21.05: the last save. A layout effect: its cleanup runs while the editor below still holds its text, and posts the
+  // save before anything can close the store. The draft is given back once every save of this composer has ended.
+  const gone = useRef(false);
+  useLayoutEffect(() => {
+    gone.current = false;
+    const release = openDrafts.own(draftId);
+    const now = () => void open.current.save().catch(() => undefined);
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') now();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', now);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', now);
+      gone.current = true;
+      if (writing.current !== draftId) { // it goes on under another ID, which has its text
+        void providerTurn.current.then(release, release);
+        return;
+      }
+      void openDrafts.track(open.current.leave()).then(() => providerTurn.current).then(release, release);
+    };
+  }, [openDrafts, draftId]);
+  // The runtime may be saving this draft since before it was opened: go on from what that save reached.
+  useEffect(() => {
+    const busy = openDrafts.busy(draftId);
+    if (!busy) return;
+    providerTurn.current = busy.then(() => store.call('getDraft', draftId)).then((d) => {
+      if (!d?.provider) return;
+      providerRevision.current = d.provider.revision;
+      providerUnresolved.current = d.provider.unresolved === true;
+      providerLost.current = d.provider.lost;
+      providerLostSaves.current = d.provider.lostSaves;
+      providerSaved.current = d.provider;
+      providerParts.current = new Map(d.attachments?.map((a) => [a.key, a.part] as const));
+      if (d.provider.conflict) {
+        providerStopped.current = true;
+        setAutosaveNote('conflict');
+      }
+    }).catch(() => undefined);
+  }, [openDrafts, store, draftId]);
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
       const r = richOf(fields, richTail, inline);
@@ -790,7 +962,59 @@ export function Composer({
       return { state: sizeState(bytes, messageLimitBytes), bytes, limit: messageLimitBytes };
     })()
     : null;
+  /** The last press of Send and the change it was pressed at: what its save holds and its review lists. */
+  const lastSend = useRef({ change: 0 });
+  /** Stops a send whose draft changed after Send was pressed: nothing is queued, the user sends again. */
+  const stoppedByChange = () => {
+    if (changes.current === lastSend.current.change) return false;
+    setStatus({ step: 'editing' });
+    return true;
+  };
+  /** The draft goes on under another ID: the provider has none of it yet. */
+  const writeAs = (id: string) => {
+    writing.current = id;
+    setDraftId(id);
+    providerNewest.current++; // a save still waiting is of the draft before
+    providerHeld.current = null;
+    providerRevision.current = null;
+    providerUnresolved.current = false;
+    providerLost.current = undefined;
+    providerLostSaves.current = undefined;
+    providerSaved.current = undefined;
+    providerParts.current = new Map();
+    providerStopped.current = false;
+    setAutosaveNote(null);
+  };
+  /** P21.07: From was changed; another mailbox takes the draft over under a new ID. */
+  const sendAs = (to: string, from?: string) => {
+    const { from: _drop, ...rest } = current();
+    void _drop;
+    const touched = draft !== undefined || changes.current > 0 || to === accountId;
+    if (to !== accountId) {
+      persistSignature();
+      const id = newId();
+      if (touched) movedFrom.current.add(draftId);
+      writeAs(id);
+      setAccountId(to);
+      setOwn([]);
+      prefill.current = null; // the recipients stay as they are
+      setAttachments((cur) => cur?.map((a) => {
+        const { part: _drop, ...file } = a;
+        void _drop;
+        return file;
+      }));
+      if (signatureProp === undefined && signatureOn) {
+        savedSignature.current = signatureEdited.current ? normalizeSignature(signature) : '';
+        if (!signatureEdited.current) setSignature('');
+      }
+      onMoved?.({ draftId: id, accountId: to });
+    }
+    setFields(from ? { ...rest, from } : rest);
+    if (touched) edited();
+    setStatus({ step: 'editing' });
+  };
   const hold = () => {
+    if (stoppedByChange()) return;
     if (sendAt && sendAt.getTime() <= clock().getTime()) {
       setStatus({ step: 'error', problem: 'bad_send_time' });
       return;
@@ -798,6 +1022,11 @@ export function Composer({
     setStatus({ step: 'saving', send: true });
     queueSend(store, draftId, undoS * 1000, sendAt ?? undefined).then((d) => {
       queuedDraft.current = d;
+      if (d.draftId !== draftId) {
+        // This device's version of a draft in conflict went on as a draft of its own: the provider has none of it yet.
+        writeAs(d.draftId);
+      }
+      openDrafts.changed();
       if (d.sendAt) {
         setStatus({ step: 'scheduled', at: Date.parse(d.sendAt) });
         onQueued?.(d);
@@ -806,6 +1035,7 @@ export function Composer({
       const end = d.sendAfter ? Date.parse(d.sendAfter) : NaN;
       if (Number.isFinite(end) && end > Date.now()) {
         setStatus({ step: 'holding', until: end });
+        onHeld?.(d);
       } else {
         setStatus({ step: 'queued' });
         onQueued?.(d);
@@ -813,7 +1043,6 @@ export function Composer({
     }, fail);
   };
   // Autosave: once the user has stopped typing for the delay, the local draft and (when possible) the provider draft.
-  const autosaveOn = autosave !== undefined;
   const autosaveRef = useRef(autosave);
   useEffect(() => {
     autosaveRef.current = autosave;
@@ -827,17 +1056,25 @@ export function Composer({
       let input;
       try {
         input = checkDraft(inputOf(f));
-      } catch {
-        return; // an address still being typed: nothing to save yet
+      } catch (e) {
+        fail(e); // e.g. too large: said now, not once the text is gone
+        return;
       }
       dirty.current = false;
-      saveDraft(store, input).then(() => {
+      saveLocal(input).then((local) => {
+        if (writing.current !== draftId) return; // moved to another mailbox meanwhile
         const turn = ++providerNewest.current;
         const stopped = providerStopped.current;
         const run = async () => {
           if (turn !== providerNewest.current) return; // a newer save is waiting and holds the later content
           if (providerStopped.current && !stopped) return; // stopped while this one waited: keep that note shown
           const src = autosaveRef.current;
+          // P21.05: closed meanwhile, or an address is not finished: the draft waits on this device.
+          if (gone.current) return;
+          if (input.raw) {
+            setAutosaveNote('local');
+            return;
+          }
           // Only a send holds a save back: after Save (or a failed one) this content is still due at the provider.
           const { status: at } = latest.current;
           if (!src?.api || providerStopped.current || isSending(at)) {
@@ -850,15 +1087,27 @@ export function Composer({
             const part = providerParts.current.get(a.key);
             return part ? { ...a, part } : a;
           });
-          const r = await autosaveProviderDraft(src.api, { ...input, ...(files ? { attachments: files } : {}) }, providerRevision.current, {
-            ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
-            ...(src.online ? { online: src.online() } : {}),
-            unresolved: providerUnresolved.current,
-            lost: providerLost.current,
+          const { api } = src;
+          const before = providerSaved.current;
+          const r = await openDrafts.exclusive(draftId, async () => {
+            const done = await autosaveProviderDraft(api, { ...input, ...(files ? { attachments: files } : {}) }, providerRevision.current, {
+              ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
+              ...(src.online ? { online: src.online() } : {}),
+              unresolved: providerUnresolved.current,
+              lost: providerLost.current,
+              lostSaves: providerLostSaves.current,
+            });
+            const reached = providerState(done, local?.edit ?? 0, before);
+            if (writing.current === draftId) providerSaved.current = reached;
+            await store.call('recordDraftProvider', draftId, reached, done.attachments ?? []).catch(() => undefined);
+            openDrafts.changed();
+            return done;
           });
+          if (writing.current !== draftId) return; // the copy of the draft before; it goes with it
           providerRevision.current = r.revision;
           providerUnresolved.current = r.unresolved === true;
           providerLost.current = r.lost;
+          providerLostSaves.current = r.lostSaves;
           // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
           const placed = r.attachments;
           if (placed) {
@@ -881,6 +1130,17 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store, attachments, inline]);
 
+  // P21.12: who can be suggested as a recipient, read once per composer, when a recipient field takes the focus
+  const [people, setPeople] = useState(NOBODY);
+  const peopleRead = useRef(false);
+  const readPeople = () => {
+    if (peopleRead.current) return;
+    peopleRead.current = true;
+    store.call('recipientBook').then((book) => setPeople(indexRecipients(book)), () => {
+      peopleRead.current = false;
+    });
+  };
+
   const sending = isSending(status);
   const dispatched = isQueued(status);
   useEffect(() => {
@@ -893,12 +1153,22 @@ export function Composer({
 
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
   const schedNow = clock();
+  const offers = mailboxes?.some((m) => m.accountId === accountId) ? mailboxes : [{ accountId, label: own[0] ?? '' }, ...(mailboxes ?? [])];
+  const fromMailboxes = offers.flatMap((m) => {
+    const list = fromLists.get(m.accountId);
+    return list === null && m.accountId !== accountId ? [] : [{ ...m, senders: list ?? [] }];
+  });
+  const senderKnown = fromMailboxes.some((m) => m.accountId === accountId && (m.senders.length > 0 || m.label !== ''));
   return (
     <>
     <ComposerView
       fields={fields}
       status={status}
-      {...(fromList ? { senders: fromList } : {})}
+      people={people}
+      onPeopleNeeded={readPeople}
+      {...(senderKnown ? {
+        from: { mailboxes: fromMailboxes, accountId, pinned: attachments?.some((a) => a.original !== undefined) === true, onChoose: sendAs },
+      } : {})}
       {...(schedule ? {
         schedule: {
           suggestions: sendTimeSuggestions(schedNow, schedule.hours),
@@ -921,7 +1191,7 @@ export function Composer({
         ...(richEditor?.load ? { load: richEditor.load } : {}),
         ...(richEditor?.options ? { options: richEditor.options } : {}),
         onToggle: (on) => {
-          dirty.current = true;
+          edited();
           setRichNotice(null);
           setStatus({ step: 'editing' });
           if (on) {
@@ -942,14 +1212,14 @@ export function Composer({
           });
         },
         onHtml: (html) => {
-          dirty.current = true;
+          edited();
           setUndoBody(null);
           setFields((f) => (f.html === undefined ? f : { ...f, html, body: htmlToText(html) }));
           setStatus((s) => (s.step === 'saved' || s.step === 'undone' || s.step === 'error' ? { step: 'editing' } : s));
         },
         onInline: (parts, report) => {
           if (Object.keys(parts).length) {
-            dirty.current = true;
+            edited();
             setInline((cur) => ({ ...cur, ...parts }));
           }
           setRichNotice(report.remoteDropped ? 'remoteDropped' : report.imagesRefused ? 'imageRefused' : null);
@@ -957,26 +1227,30 @@ export function Composer({
       }}
       attachments={{
         list: attachments ?? [],
-        ...(offered.length ? { original: offered } : {}),
+        ...(offered.length ? { original: offered, originalAway: accountId !== startAccount } : {}),
+        ...(reply?.mode === 'forward' && !draft && reply.original.attachmentsUnknown ? { originalUnknown: true } : {}),
         onAdd: (files) => {
-          Promise.all(files.map((f) => attachFile(f, newId()))).then((added) => {
-            const next = checkAttachments([...(latest.current.attachments ?? []), ...added]);
-            dirty.current = true;
+          changed(); // picked: unsaved from here on, not only once the files are read
+          const added = Promise.all(files.map((f) => attachFile(f, newId()))).then((read) => {
+            const next = checkAttachments([...(latest.current.attachments ?? []), ...read]);
+            latest.current = { ...latest.current, attachments: next }; // also for the last save of a closed composer
+            edited();
             setAttachments(next);
             setStatus({ step: 'editing' });
           }).catch((e: unknown) => {
             setStatus({ step: 'error', problem: e instanceof DraftError ? e.problem : 'bad_attachment' });
           });
+          reading.current = Promise.all([reading.current, added]);
         },
         onRemove: (key) => {
-          dirty.current = true;
+          edited();
           setAttachments((cur) => cur?.filter((a) => a.key !== key));
           setStatus({ step: 'editing' });
         },
         onKeepOriginal: (partId, keep) => {
           const o = offered.find((x) => x.partId === partId);
           if (!o) return;
-          dirty.current = true;
+          edited();
           setAttachments((cur) => {
             const rest = (cur ?? []).filter((a) => a.original !== partId);
             return keep
@@ -987,12 +1261,14 @@ export function Composer({
         },
       }}
       autosave={autosaveNote}
+      temporary={autosave?.temporary === true}
       {...(signatureOn ? {
         signature: {
           value: signature,
           onChange: (v: string) => {
+            signatureEdited.current = true;
             setSignature(v);
-            dirty.current = true;
+            edited();
           },
           onCommit: persistSignature,
         },
@@ -1007,7 +1283,7 @@ export function Composer({
       }}
       onChange={(f) => {
         if (f.body !== fields.body) setUndoBody(null);
-        dirty.current = true;
+        edited();
         setFields(f);
         setStatus({ step: 'editing' });
       }}
@@ -1025,8 +1301,18 @@ export function Composer({
           setStatus({ step: 'error', problem: 'bad_attachment' });
           return;
         }
+        // A change can reopen the composer while this save runs. Once Send is pressed again, only that send counts.
+        const send = { change: changes.current };
+        lastSend.current = send;
         setStatus({ step: 'saving', send: true });
         save(f).then(() => {
+          if (lastSend.current !== send || stoppedByChange()) return;
+          try {
+            checkSendable(inputOf(f)); // an unfinished address is kept with the draft, never sent to
+          } catch (e) {
+            fail(e);
+            return;
+          }
           const review = sendReview({
             to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
           }, {
@@ -1034,19 +1320,23 @@ export function Composer({
           });
           if (review) setStatus({ step: 'review', review });
           else hold();
-        }, fail);
+        }, (e: unknown) => {
+          if (lastSend.current === send) fail(e);
+        });
       }}
       onConfirmSend={hold}
       onBackToEdit={() => setStatus({ step: 'editing' })}
       onUndoSend={() => {
         cancelSend(store, draftId).then(() => {
           queuedDraft.current = null;
+          openDrafts.changed();
           setStatus({ step: 'undone' });
         }, fail);
       }}
       onCancelSend={() => {
         cancelSend(store, draftId).then(() => {
           queuedDraft.current = null;
+          openDrafts.changed();
           setStatus({ step: 'editing' });
         }, fail);
       }}
@@ -1058,6 +1348,7 @@ export function Composer({
           <button type="button" data-action="ai-undo" onClick={() => {
             setBody(undoBody);
             setUndoBody(null);
+            setStatus({ step: 'editing' });
           }}>{t('ai.undo')}</button>
         ) : null}
         {aiOpen ? (

@@ -284,8 +284,9 @@ const STALWART_LIMITS: PresetLimits = PresetLimits {
 /// What "archive" maps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArchiveMap {
-    /// Gmail: remove the Inbox label ("All Mail" semantics) when the server has the Gmail extensions.
-    GmailInboxLabel,
+    /// Gmail: move from INBOX to the `\All` folder when the server has the Gmail extensions (or to the user's
+    /// chosen folder).
+    GmailAllMail,
     /// The RFC 6154 `\Archive` special-use folder (or the user's chosen folder).
     SpecialUse,
     /// The JMAP mailbox with role `archive` (or the user's chosen mailbox).
@@ -407,8 +408,8 @@ impl Preset {
     }
 
     /// The IMAP archive target under this preset: the user's choice when it exists (a missing choice is
-    /// unavailable, never replaced), else Gmail's label removal when the server has the Gmail extensions
-    /// ([`ArchiveMap::GmailInboxLabel`]), else the `\Archive` special-use folder, else unavailable.
+    /// unavailable, never replaced), else the `\All` folder when the server has the Gmail extensions
+    /// ([`ArchiveMap::GmailAllMail`]; unavailable without `MOVE`), else the `\Archive` special-use folder, else unavailable.
     pub fn imap_archive_target(
         &self,
         caps: &ImapCapabilities,
@@ -451,7 +452,7 @@ static GMAIL: Preset = Preset {
     auth: AuthPolicy::Fixed(APP_PASSWORD),
     oauth: None,
     limits: GOOGLE_LIMITS,
-    archive: ArchiveMap::GmailInboxLabel,
+    archive: ArchiveMap::GmailAllMail,
     sent_copy: Some(SentCopy::ProviderSaves),
     launch: LIVE_PENDING,
     quirks: &[Quirk::GmailExtensions, Quirk::GuidedAppPassword],

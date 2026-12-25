@@ -703,6 +703,21 @@ fn app_pool_options(max_connections: u32) -> PgPoolOptions {
         })
 }
 
+/// The feature flags of `GET /v1/capabilities` (ADR-0030), derived from what is wired into `service`; never from an
+/// environment variable alone. They say what the instance is configured for, not whether it is healthy right now.
+///
+/// - `ai`: a registered provider can serve AI requests ([`Service::offers_ai`]).
+/// - `classification`: the deployment has a selected decision model and its calibration record. No setting for either
+///   exists yet (G-06, M15), so this function has nothing to derive it from and never reports it. The setting that binds
+///   the model in the worker must be the one read here: the app shows Important only on this flag.
+fn offered_features(service: &Service) -> Vec<String> {
+    let mut features = Vec::new();
+    if service.offers_ai() {
+        features.push("ai".to_owned());
+    }
+    features
+}
+
 /// The local MCP stdio bridge (`towhom-api mcp-stdio`, P14.12): the same service layer as the API process, with
 /// `token` presented on every newline-delimited JSON-RPC message from stdin; answers go to stdout, nothing else does.
 /// Ends at end of input.
@@ -747,6 +762,7 @@ pub async fn run(
         cors_origins: config.cors_origins.clone(),
         web_push: config.web_push.is_some(),
         vapid_public_key: config.web_push.as_ref().map(|w| w.key.public_key()),
+        features: offered_features(&service),
         ..InstanceConfig::default()
     };
 

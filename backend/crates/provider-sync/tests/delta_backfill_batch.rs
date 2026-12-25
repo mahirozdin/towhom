@@ -322,6 +322,34 @@ fn backfill_runs_staged_newest_first_without_repeats() {
 }
 
 #[test]
+fn a_backfill_whose_sink_wants_no_bodies_is_done_at_once_without_a_provider_call() {
+    let (p, store) = backfill_fixture();
+    let a = account(ACCT_1);
+    // Any fetch would fail the step.
+    p.script(
+        &a,
+        Op::Fetch,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    let mut bf = Backfill::new(&p, &store, &NoBodies, a, plan(), BackfillState::start());
+    let step = run(bf.step()).expect("no provider call");
+    assert_eq!((step.fetched, step.skipped), (0, 0));
+    assert_eq!(bf.state().status, BackfillStatus::Done);
+    assert_eq!((bf.state().fetched, bf.state().skipped), (0, 0));
+    let done = run(bf.progress()).expect("progress");
+    assert_eq!((done.stages_done, done.stage), (4, None));
+
+    // A paused or cancelled one stays as the user left it.
+    let mut bf = Backfill::new(&p, &store, &NoBodies, a, plan(), BackfillState::start());
+    bf.pause();
+    run(bf.step()).expect("paused");
+    assert_eq!(bf.state().status, BackfillStatus::Paused);
+    bf.cancel();
+    run(bf.step()).expect("cancelled");
+    assert_eq!(bf.state().status, BackfillStatus::Cancelled);
+}
+
+#[test]
 fn backfill_pause_resume_cancel_and_failures() {
     let (p, store) = backfill_fixture();
     let a = account(ACCT_1);
@@ -438,22 +466,22 @@ fn batch_is_split_per_mailbox_with_partial_success() {
         calls: Mutex::new(Vec::new()),
     };
     let report = run(run_batch(&limited, &commands, 2));
-    let deferred = ItemOutcome::Deferred {
-        cause: ProviderErrorKind::RateLimited,
-        retry_after: Some(Duration::from_secs(30)),
-    };
+    let deferred = ItemOutcome::Deferred(
+        ProviderError::new(ProviderErrorKind::RateLimited)
+            .with_retry_after(Duration::from_secs(30)),
+    );
     assert_eq!(
         report.outcomes,
         vec![
-            ItemOutcome::Applied,                             // 0: a1 e1
-            ItemOutcome::Applied,                             // 1: a2 e1
-            ItemOutcome::Applied,                             // 2: a1 e2
-            ItemOutcome::Applied,                             // 3: a2 e2
-            deferred,                                         // 4: a1 e3 (rate limited)
-            ItemOutcome::Applied,                             // 5: a2 e3
-            deferred,                                         // 6: a1 e4 (not attempted)
-            ItemOutcome::Applied,                             // 7: a2 e4
-            deferred,                                         // 8: a1 e5 (not attempted)
+            ItemOutcome::Applied { new_key: None },           // 0: a1 e1
+            ItemOutcome::Applied { new_key: None },           // 1: a2 e1
+            ItemOutcome::Applied { new_key: None },           // 2: a1 e2
+            ItemOutcome::Applied { new_key: None },           // 3: a2 e2
+            deferred.clone(),                                 // 4: a1 e3 (rate limited)
+            ItemOutcome::Applied { new_key: None },           // 5: a2 e3
+            deferred.clone(),                                 // 6: a1 e4 (not attempted)
+            ItemOutcome::Applied { new_key: None },           // 7: a2 e4
+            deferred.clone(),                                 // 8: a1 e5 (not attempted)
             ItemOutcome::AlreadyInState,                      // 9: a2 e5 (already flagged)
             ItemOutcome::Failed(ProviderErrorKind::NotFound), // 10: a2 e99
         ]

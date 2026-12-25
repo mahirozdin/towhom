@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-16 — P8.30
+> Last updated: 2026-12-25 — P20.20, P21.06, P20 review r1
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -18,9 +18,13 @@ trait ProviderAdapter {
     async fn bootstrap(&self, account: AccountRef, page: Option<OpaqueCursor>) -> Result<SnapshotPage>;
     async fn changes(&self, account: AccountRef, cursor: OpaqueCursor) -> Result<ChangePage>;
     async fn fetch_message(&self, message: ProviderRef, fields: FetchFields) -> Result<MessagePayload>;
+    async fn fetch_headers(&self, messages: &[ProviderRef]) -> Result<Vec<Option<MessagePayload>>>;
     async fn search(&self, account: AccountRef, query: ProviderQuery) -> Result<SearchPage>;
     async fn apply(&self, command: ProviderCommand) -> Result<CommandOutcome>;
     async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
+    async fn outgoing_message_id(&self, account: AccountRef, key: OperationId, draft_headers: &[u8], draft_id: &str) -> Result<String>;
+    async fn remove_draft(&self, draft: ProviderDraftRef, message_id: &str) -> Result<()>;
+    async fn file_sent_copy(&self, draft: ProviderDraftRef, key: OperationId) -> Result<()>;
     async fn find_by_message_id(&self, account: AccountRef, folder: FolderId, message_id: &str) -> Result<Vec<ProviderKey>>;
 }
 ```
@@ -28,9 +32,15 @@ trait ProviderAdapter {
 Code (P5.12): [`backend/crates/provider-core/src/lib.rs`](../../backend/crates/provider-core/src/lib.rs) owns the trait
 (`Send` futures, typed `ProviderError` = taxonomy kind + `Retry-After`, never mail content). Every call is bound to an
 `AccountRef` (organization + account): another organization's account, an unknown account or a key of another account is
-`not_found`. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
+`not_found`. `fetch_headers` (P20.08, [ADR-0032](../adr/0032-envelopes-two-steps-and-user-work-first.md)) reads the envelope
+header fields of many messages of one account: one entry per message in order, `None` for one the provider has nothing for,
+any other failure fails the call; the default reads one message at a time (JMAP), IMAP one batch per folder. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
 commands are desired state (`applied: false` on replay) and an IMAP move returns the new key; `submit` is deduplicated by
-operation key (same key, other draft → `conflict`). `find_by_message_id` (P8 review r3) reads the provider, never synced
+operation key (same key, other draft → `conflict`). `outgoing_message_id` (P20.04, [ADR-0031](../adr/0031-gmail-one-message-one-row.md))
+names the `Message-ID` that `submit` puts on the wire, the same on every retry: the draft's own one by default (JMAP submits
+the draft object), a derived one for IMAP/SMTP. `remove_draft` removes a sent draft once its Sent copy is confirmed; the
+default does nothing (JMAP moved the draft). `file_sent_copy` (P20.20) files the Sent copy that `submit` could not, never
+submits, and does nothing by default (the provider keeps the copy). `find_by_message_id` (P8 review r3) reads the provider, never synced
 state: the keys a folder holds now whose own `Message-ID` equals the given one (all of them; IMAP via the read-only
 `ImapSession::find_by_message_id` below, JMAP via `Email/query` `inMailbox` + `header`). The worker's pre-submission Sent
 check uses it ([sync](sync.md#sync-worker-wiring-p814)). Payloads and search text are redacted in `Debug` (I-06).
@@ -67,7 +77,7 @@ Provider IDs are opaque; an email address is never a primary key.
 
 ### Error taxonomy
 
-`unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`, `transient`, `unsupported`, `ambiguous_submission`, `permanent`.
+`unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`, `transient`, `unsupported`, `ambiguous_submission`, `message_too_large`, `permanent`.
 
 Code (P5.01): [`backend/crates/domain/src/error.rs`](../../backend/crates/domain/src/error.rs) gives each kind exactly one
 recovery policy and one API mapping (codes from `contracts/openapi.yaml`):
@@ -76,11 +86,22 @@ recovery policy and one API mapping (codes from `contracts/openapi.yaml`):
 |---|---|---|
 | `unauthorized` | stop the account's jobs, ask the user to re-authenticate | `provider_unavailable` (false) — never the caller's `401` |
 | `permission_denied`, `not_found`, `unsupported`, `permanent` | fail visibly, no automatic retry | `provider_unavailable` / `not_found` / `bad_request` / `bad_request` (false) |
+| `message_too_large` | fail visibly, no automatic retry | `too_large` (false) |
 | `rate_limited` | retry after `Retry-After` | `rate_limited` (true) |
 | `cursor_invalid` | drop the cursor, controlled snapshot of the scope | `provider_unavailable` (true) |
 | `conflict` | re-read provider state, re-apply the desired state | `conflict` (false) |
 | `transient` | jittered backoff | `provider_unavailable` (true) |
 | `ambiguous_submission` | reconcile against Sent by Message-ID, never resend | `provider_unavailable` (false) |
+
+`message_too_large` (P21.06) is a refusal for the size alone: over the announced SMTP `SIZE`, `552` or any refusal with `5.3.4` /
+`5.2.3` (a `552` with another enhanced code, such as a full mailbox or a blocked file, is `permanent`), IMAP `[TOOBIG]` or over `APPENDLIMIT`,
+JMAP `tooLarge` or over `maxSizeUpload`. **The limit before Send:** once per lease, after the first delta run, the worker asks
+`ProviderAdapter::message_limit` (SMTP `SIZE` read without a sign-in, `APPENDLIMIT`, `maxSizeUpload`) and keeps it in
+`mailbox_accounts.capabilities.message_bytes`; the account summary carries the smaller of it and the preset's documented limit
+(25 MB for Gmail) as `message_limit_bytes`.
+
+A `NO` to opening an IMAP mailbox is `not_found` only with `[NONEXISTENT]`. Any other one is `transient`
+(`imap_mailbox_unavailable`), except the codes about the account, `[LIMIT]` and `[NOPERM]`, which keep their kind (P20.12).
 
 The capability model and identity types live in the same crate (`capability.rs`, `provider.rs`; provider cursors are
 redacted in `Debug` output, I-03).
@@ -114,7 +135,7 @@ Code (P8.02): [`backend/crates/provider-presets`](../../backend/crates/provider-
   Yahoo `imap.mail.yahoo.com` 993 / `smtp.mail.yahoo.com` 465; Fastmail JMAP session
   `https://api.fastmail.com/jmap/session`, then IMAP; Stalwart and Thundermail JMAP well-known per server; Other
   none), MVP auth (`Fixed`: Gmail/Workspace/iCloud/Yahoo app password, Microsoft OAuth only with the delegated
-  scopes, Fastmail API token or app password; `PerServer` otherwise), archive map (Gmail label removal,
+  scopes, Fastmail API token or app password; `PerServer` otherwise), archive map (Gmail's `\All` folder,
   `\Archive` special use, JMAP role), sent copy where known (Gmail saves, Stalwart does not; unknown → reconcile
   by Message-ID), launch status (Microsoft `Gated` on M05+M06, the others `PendingLiveSuite` on M06 → P8.12,
   Stalwart reference server, Other manual) and quirk codes for the client's localized guidance (I-14).
@@ -191,7 +212,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - `CAPABILITY`, `LIST` with special-use, `SELECT`, UID / UIDVALIDITY, CONDSTORE/QRESYNC when available, `UID FETCH`, flags, expunge handling with tombstones. Sequence numbers are never persistent IDs. ID key `(account, mailbox, uidvalidity, uid)`; Gmail additionally keyed by `X-GM-MSGID`. A UIDVALIDITY change triggers a scoped re-map of that folder and a review of pending optimistic actions. RFC Message-ID is not assumed unique.
 - IDLE on INBOX (and a bounded set of folders) per connection; reconnect with backoff; polling scheduler for the rest. Latency is provider-dependent and is shown honestly. Legacy IMAP4rev1 servers are tested.
 - `MOVE`/`UIDPLUS` when present; otherwise copy + safe delete only with correct UID mapping; never a global `EXPUNGE`. Archive-folder mapping is chosen per preset or by the user.
-- SMTP: SMTPUTF8/8BITMIME/SIZE capabilities; stable Message-ID; envelope vs header separation (BCC). No final reply after `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never blind-retry. Append to Sent exactly once when the provider does not do it automatically.
+- SMTP: SMTPUTF8/8BITMIME/SIZE capabilities; the mail's Message-ID differs from its draft's and is stable per send; envelope vs header separation (BCC). No final reply after `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never blind-retry. Append to Sent exactly once when the provider does not do it automatically.
 - Drafts are persisted with IMAP `APPEND` to the Drafts folder so scheduled send can work while devices are off ([sending, scheduled send, snooze](sync.md)).
 - Search fallback via IMAP `SEARCH` / Gmail `X-GM-RAW` where available.
 - SSRF and egress control on every user-supplied host ([threat model](../security/threat-model.md)).
@@ -206,7 +227,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   greets with a plaintext `PREAUTH`. A failed handshake is final (`imap_tls_handshake`, never a plaintext retry).
 - **CAPABILITY:** read over TLS only (pre-TLS capabilities are discarded), re-read after login; IMAP4rev1 and
   IMAP4rev2 are accepted, anything else is `unsupported`. Mapping to the domain model: `X-GM-EXT-1` → label
-  model, native thread ids, archive = remove Inbox label; `QRESYNC`/`CONDSTORE` → delta; `IDLE` → push;
+  model, native thread ids, archive = out of INBOX into All Mail (only with `MOVE` and a visible `\All` folder, else none); `QRESYNC`/`CONDSTORE` → delta; `IDLE` → push;
   `MOVE`, `UIDPLUS`, `APPENDLIMIT`; auth methods from the pre-login set (`AUTH=XOAUTH2`/`OAUTHBEARER` →
   OAuth 2.0). Login is `LOGIN`, or `AUTHENTICATE PLAIN` (SASL-IR when offered) under `LOGINDISABLED`.
 - **Special-use LIST:** `LIST "" "*" RETURN (SPECIAL-USE)` when SPECIAL-USE and LIST-EXTENDED (or IMAP4rev2)
@@ -240,10 +261,24 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `UID FETCH <uidnext>:* … (CHANGEDSINCE m)` for arrivals, because a server may limit its report to the known
   UIDs (Stalwart does). **CONDSTORE:** `EXAMINE box (CONDSTORE)` + `UID FETCH 1:* (UID FLAGS MODSEQ)
   (CHANGEDSINCE m)`; expunges by count (`EXISTS` = known + new → none), else a UID listing. **Full compare**
-  (legacy IMAP4rev1, `NOMODSEQ`, first listing): every UID and flag in 20,000-UID windows, diffed with the
-  known state. Metadata of new messages (`RFC822.SIZE`, `INTERNALDATE`, Gmail `X-GM-MSGID`/`X-GM-THRID`)
+  (legacy IMAP4rev1, `NOMODSEQ`, first listing): every UID and flag, diffed with the known state. Metadata of new messages (`RFC822.SIZE`, `INTERNALDATE`, Gmail `X-GM-MSGID`/`X-GM-THRID`)
   comes in one follow-up fetch; a new UID expunged meanwhile is dropped. The cursor's `HIGHESTMODSEQ` is the
   one `EXAMINE` reported before the fetches, so a change during the delta is read again (duplicates are safe).
+- **Listing (P20.07):** a command must end within 60 s, so a folder is listed in two steps: the UIDs with
+  `UID SEARCH UID <first>:*` (one command up to 20,000 messages however sparse the UIDs are, else one per 20,000-UID
+  window; the open end finds mail that arrived after `EXAMINE`), then `UID FETCH` of at most 500 of them [TARGET] in
+  at most 400 ranges. Flags, metadata, fingerprints, threading headers, `X-GM-MSGID` and the Message-ID scan all fetch
+  this way, and so do arrivals when more than 500 UIDs were assigned since the cursor. Changes of
+  already known messages keep to the same bound without a command per 500 messages of the folder: with more than 500
+  messages in it, `UID SEARCH UID 1:* MODSEQ <m+1>` names the changed UIDs (one command up to 80,000 messages), and only
+  those are fetched in chunks. A server that refuses the `MODSEQ` key gets every UID in chunks. The QRESYNC report is one
+  `EXAMINE` answer that cannot be split, so `Auto` uses it only while at most 500 messages are known (and their UIDs fit
+  the command); a larger folder uses CONDSTORE.
+- **User work during a listing (P20.06):** the snapshot takes the command connection per command group (`EXAMINE` with
+  the `UID SEARCH`, then each `UID FETCH`), so an action or a submission runs between two of them. Each group opens
+  its mailbox again if another one is open; a changed UIDVALIDITY ends the listing (`cursor_invalid`). What the adapter
+  itself changed since a folder was read is corrected in the snapshot and delta pages not served yet: a message that
+  left its folder is dropped (and stays known, so the next delta reports it as vanished), a flag is as written.
 - **Tombstones:** expunged known messages come back as `vanished` keys; a server-sent UID range is kept as
   ranges and only intersected with known UIDs (never expanded), so an unknown UID never becomes a tombstone.
   The caller commits changes, tombstones and the new cursor in one transaction.
@@ -278,8 +313,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `permission_denied`) and name the UIDVALIDITY of their UIDs; another epoch is `imap_uidvalidity_mismatch`
   (kind `cursor_invalid`: re-map first) and nothing is sent. Sets are compressed and sent in chunks of 200 ranges.
 - **Flags:** desired state, `UID STORE <set> +FLAGS.SILENT (\Seen)` / `-FLAGS.SILENT`; a replay is harmless.
-  The adapter skips a store whose state its known-message cache already holds and records every accepted
-  store in that cache, so Mark read then Mark unread before the next delta sends both (P8.28, `tests/flag_cache.rs`).
+  The adapter always sends the store, also when the last sync showed the wanted state: another client may have changed
+  the flag since, and actions run before the delta (P20 review r1, `tests/user_work.rs`, `tests/flag_cache.rs`).
 - **Move:** `UID MOVE` with `MOVE`; else `UID COPY`, then `\Deleted` on exactly the copied UIDs, then
   `UID EXPUNGE` of exactly those UIDs (`UIDPLUS`). Without `UIDPLUS` the source copies are only flagged
   `\Deleted` (`CopyMarkDeleted`) — a plain `EXPUNGE`/`CLOSE` would also remove messages someone else marked, so
@@ -289,9 +324,35 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `[TRYCREATE]` → `not_found`. Permanent delete (`delete_permanently`, "delete forever" / empty Trash) uses the
   same `\Deleted` + `UID EXPUNGE` of exactly its UIDs; a plain delete is a move to Trash.
 - **Archive map** (`archive_target`): the folder chosen by the preset or the user (must exist and be
-  selectable; a missing choice is `Unavailable`, never silently replaced) > Gmail (`X-GM-EXT-1`): remove the
-  Inbox label (`UID STORE … -X-GM-LABELS (\Inbox)` from INBOX) > the `\Archive` special-use folder >
+  selectable; a missing choice is `Unavailable`, never silently replaced) > Gmail (`X-GM-EXT-1`): `UID MOVE` from INBOX to the
+  mailbox with special use `\All` (never by name, it is localized) > the `\Archive` special-use folder >
   unavailable.
+- **Gmail archive and back (P20.09, [ADR-0031](../adr/0031-gmail-one-message-one-row.md)):** a label store is answered
+  `OK` and changes nothing, so it is never sent; nor are `\Deleted` and `EXPUNGE`: without `MOVE` archive is
+  `unsupported`, also into a chosen folder, and without a visible `\All` unless a folder is chosen. Whatever copy the
+  key names, the INBOX copy moves: found in the last sync, else with `UID SEARCH X-GM-MSGID`. No copy there = already
+  archived (`applied: false`). An `OK` without `COPYUID` is checked with the same search; a message still in INBOX is a
+  failure. Move to INBOX is `UID COPY` from `\All` (the named copy when `\All` is hidden), but a move from Trash and
+  Spam. Archive names a new key only when the named copy moved. All in one turn on the connection
+  (`tests/gmail_actions.rs`).
+- **One Gmail message is one message (P20.11, ADR-0031, [`gmail.rs`](../../backend/crates/provider-imap/src/gmail.rs)):** with
+  `X-GM-EXT-1` the adapter groups an account's folder copies by `X-GM-MSGID`. `locations` = every folder that holds one; the
+  key names the canonical copy: Drafts, else `\All`, else Trash or Spam, else INBOX, Sent, other labels by folder id. A
+  copy that leaves a folder is an update; a changed canonical copy is the old key vanished, then the message under the new
+  one; it is gone when no folder holds it. Threading headers are read once per message. One run reads the labels first, then
+  `\All`, then Drafts, Trash and Spam, and reports after the last folder, so mail that arrives meanwhile gets no label key. `\All`
+  that cannot be opened fails the run, snapshot or delta, as `transient`. Other servers: unchanged.
+- **Gmail actions from that key (P20.11):** the copy an action needs is found in the last sync, else by `UID SEARCH
+  X-GM-MSGID`. Trash and Spam: `UID MOVE` of the INBOX copy, else of the `\All` one (Gmail removes the others). A label: `UID
+  MOVE` from INBOX, else `UID COPY` from `\All`; other labels stay. `\All`: `UID MOVE` from INBOX, also when the key is
+  already the `\All` copy. Without `MOVE` these are `unsupported`. The new key
+  is the canonical one afterwards and is given only when it changed: the Trash copy, or after a return from Trash the
+  `\All` copy, looked up because its UID is new. Not measured live: trashing a message that is only in `\All`, and moving
+  one with a user label (P23.02). Tests: `tests/gmail_dedupe.rs`.
+- **Undo before the next sync (P20.09):** the worker stores a move's new key ([P20.10](sync.md#moved-messages-keep-their-row-p2010)), but not
+  when another row holds it: then the stored key is still the one from before the move, so the adapter remembers its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
+  the folder the key names is `applied: false` only when `UID SEARCH UID` finds the message there; else `not_found` (no
+  `COPYUID`, or the adapter was restarted in between), so the operation fails instead of passing as done.
 - **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`. **Drafts (P8.09):** `ImapSession::save_draft` appends to Drafts with `\Draft \Seen`, then for an edit selects Drafts and removes exactly the previous UID (`delete_permanently`: `UID EXPUNGE` with UIDPLUS, else `\Deleted` only); a changed UIDVALIDITY removes nothing (`ReplacedDraft::StaleEpoch`); a refused APPEND touches nothing.
 - **Search:** `ImapSession::search` on an examined or selected mailbox: a `SearchQuery` tree (text, from/to/cc,
   subject, body, since/before, seen, flagged, size, and/or/not; depth ≤ 8, ≤ 64 keys), every user value sent
@@ -301,7 +362,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   and indexes new mail asynchronously.
 - **Tests:** `tests/mutations.rs` (scripted: writable/epoch guard, desired-state flags, MOVE + `COPYUID`,
   copy + `UID EXPUNGE`, copy without UIDPLUS, failed copy marks nothing, oversized `COPYUID`, permanent delete,
-  archive map + Gmail label archive, search encoding/injection/UTF-8/limit, `X-GM-RAW` + `ESEARCH`) and
+  archive map + Gmail archive by `UID MOVE`, search encoding/injection/UTF-8/limit, `X-GM-RAW` + `ESEARCH`) and
   `stalwart_mutations_search` (flags, search incl. UTF-8 subject and a `" OR ALL` value, MOVE mapping = the
   destination's keys with flags kept, permanent delete leaves another client's `\Deleted` message, archive).
 
@@ -318,7 +379,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   malformed fields and a missing or repeated `Message-ID`; it drops every `Bcc`/`Resent-Bcc` field (blind
   recipients are only in the `Envelope`, which validates and de-duplicates addresses, ≤ 1,000).
   `stable_message_id(operation, domain)` = `<operation-uuid@domain>`: every rebuild and retry of one send
-  carries the same id.
+  carries the same id. The adapter puts it on the submitted mail instead of the draft's own id (P20.04): Gmail files
+  no Sent copy of a mail that shares its draft's id. `domain` is the `From` domain, else (an internationalized one)
+  the domain of the draft's id, else `towhom.invalid`. Only that one field changes; a draft without exactly one
+  readable id, or with the outgoing id itself, is refused before SMTP.
 - **Extensions:** `SIZE` is checked before `MAIL` (`SIZE=` sent when advertised), an 8-bit body needs
   `8BITMIME` (`BODY=8BITMIME`), UTF-8 headers or addresses need `SMTPUTF8`; a missing one is `unsupported`
   before anything is sent (no down-conversion).
@@ -328,7 +392,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   refuses further commands; `4xx`/`5xx` after the marker is a definite rejection. Errors carry the reply code,
   never the server's text.
 - **Reconcile and Sent copy:** `find_by_message_id` reads `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]` on a read-only
-  `EXAMINE` (not `SEARCH HEADER`, which Stalwart does not answer) and returns every match.
+  `EXAMINE` (not `SEARCH HEADER`, which Stalwart does not answer) and returns every match. A lookup over the whole
+  mailbox (the check before every send) reads each message once per UIDVALIDITY (P20.08): the adapter keeps a digest
+  per UID under a random key, in memory only (I-06), and the next lookup reads only newer UIDs. A remembered match is
+  read again before it counts, so a message removed meanwhile is no hit.
   `reconcile_submission` → `SentReconciled` or `UnknownOutcome` (there is no resend outcome); a provider with
   `SentCopy::ClientAppends` is `UnknownOutcome` without a lookup. `append_sent_copy` appends `\Seen` to Sent only
   when no message with that id is there yet (exactly once across job retries); called only after a definite
@@ -339,26 +406,46 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   final reply, final `4xx`/`5xx`) and `stalwart_smtp_submission`.
 
 - **Worker adapter (P8.22):** [`ImapAdapter`](../../backend/crates/provider-imap/src/adapter.rs) is the canonical
-  `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand;
-  the credential is asked of a `LoginSource` for every new connection. Snapshot = every mapped folder listed
+  `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand
+  (opening it counts as a change notice, because nothing announces what changed before; the same for the JMAP EventSource);
+  the credential is asked of a `LoginSource` for every new connection. While the enumeration fails, the stored special
+  uses find Drafts, Sent and Trash (`use_stored_folders`, P20.06). Snapshot = every mapped folder listed
   (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.
   Delta = `ImapSession::delta` per folder against known UIDs kept in the adapter's memory; the opaque account
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
-  cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot). Fetches use
+  cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot).
+  **A folder that refuses to open (P20.12)** is not empty: the adapter asks `LIST` once per run, and a folder that is still
+  listed is named in the page's `unreadable`. A delta skips it with its cursor unchanged. A snapshot keeps what was known
+  of it, and the next run reports every message of it and what is gone since; when this instance never read the folder,
+  that run is `cursor_invalid` instead, because only a snapshot takes back what the store kept of it. The other folders go on and the connection
+  stays; when no folder opens, the run fails. On Gmail a remembered copy that the user's
+  own action took away, or that All Mail or Trash contradicts, is dropped, and a draft is not reported while Drafts refuses, because its key is not known. A `LIST` without INBOX is
+  `transient`, and a mailbox missing from one of two lists in a row keeps its special use (JMAP: its role). Fetches use
   `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
+  a mailbox the connection still has open in the key's UIDVALIDITY is not opened again, except once when a message is
+  not found there, and always before a submission reads its draft (P20.08). `fetch_headers` groups by folder: 50
+  messages of one folder cost one `EXAMINE` and one `UID FETCH` of the address, `Subject` and `Date` fields;
   search runs `UID SEARCH TEXT` per folder (INBOX first, then folder order, newest UID first; scoped to the
   query's folder when it names one); a page that fills before every match was returned carries a stateless
   `next_page` naming the folder, its UIDVALIDITY and the UID it stopped at (older epoch → that folder again from
   the top; unknown folder or malformed token → `cursor_invalid`), so no match is dropped behind a "last" page
   (P8.30, `tests/search_paging.rs`). On Gmail every hit carries `X-GM-MSGID` — from the sync state when this
   instance synced the folder's epoch, else read with `UID FETCH (UID X-GM-MSGID)` — so a hit's key equals the
-  stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`);
+  stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`).
+  Gmail searches `\All`, Drafts, Trash and Spam, never each label, and returns a message once under its canonical key;
+  a folder filter is an `X-GM-LABELS` condition in `\All` (P20.11; the condition is not yet tested against live Gmail). A
+  draft's hit in `\All` gets its Drafts key. With `\All` hidden the folders are searched in canonical order;
   label membership is `unsupported`.
-  Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
+  Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, gives the mail its own
+  `Message-ID` (also on the appended copy and in the Sent lookup), submits over SMTP, then
   (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft only once a Sent copy
   is confirmed: appended or already there, or for `ProviderSaves` found by Message-ID in the mapped Sent from its
   pre-submission `UIDNEXT`. No mapped Sent, a refused append or an unseen provider copy keeps the draft as the only
-  sender-side copy (P8.27). Tests: `stalwart_worker_adapter`,
+  sender-side copy (P8.27). If the provider files its copy later, the worker calls `remove_draft`
+  ([sync](sync.md#sync-worker-wiring-p814)): only in the mapped Drafts, only in the key's UIDVALIDITY, only while the
+  message at that UID has the draft's `Message-ID`, and then only `UID EXPUNGE` of that UID (P20.04). For `ClientAppends`
+  the worker calls `file_sent_copy` when the append failed: the copy is built again from the draft, byte for byte with the
+  submitted `Message-ID`, and appended only when Sent holds no message with that id (P20.20). Tests: `stalwart_worker_adapter`,
   [`submit_sent_copy.rs`](../../backend/crates/provider-imap/tests/submit_sent_copy.rs).
 
 <sub>Blueprint §7.5</sub>
@@ -447,7 +534,12 @@ P8.03, [`backend/crates/connection-manager`](../../backend/crates/connection-man
 
 - **Leases:** a worker drives a mailbox only while it holds the account's fenced lease
   ([connection leases](data-model.md#connection-leases)); an expired lease is taken over with a higher epoch and
-  the old holder's renew, fence and cursor write are refused.
+  the old holder's renew, fence and cursor write are refused. The worker's heartbeat renews it during long calls
+  ([sync worker wiring](sync.md#sync-worker-wiring-p814)).
+- **Refused credential (P20.13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):** `ImapAdapter` and
+  `JmapClient` remember a refused sign-in and never present that credential again; the owner drops the adapter. An SMTP
+  refusal is marked as the submission server's (`ErrorSource::Submission`) and is no refused mailbox sign-in. The worker
+  then stops the account ([connection state](sync.md#sync-worker-wiring-p814)).
 - **Limits:** every connection holds a `limits::Permit`. Per account: the preset bound (`account_cap`: IMAP
   connections; JMAP concurrent requests, else the session's `maxConcurrentRequests`, else 1). Per provider: the
   worker's configured bound (deployment configuration, no published value).

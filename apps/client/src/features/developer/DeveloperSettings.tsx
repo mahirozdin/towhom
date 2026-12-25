@@ -14,7 +14,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AgentAudience, AgentGrant, Webhook, WebhookDelivery } from '../../generated/api';
-import type { ServerIdentity } from '../../session/handshake';
+import { type ServerIdentity, offers } from '../../session/handshake';
 import {
   AGENT_SCOPES, type DeveloperProblem, type DeveloperSource, GRANT_EXPIRY_DAYS, type GrantExpiry, HIGH_RISK_SCOPES,
   WEBHOOK_EVENTS, canReplay, developerProblem, expiryFrom, grantInvalid, grantState, mcpEndpoints, webhookInvalid,
@@ -22,8 +22,8 @@ import {
 
 export interface DeveloperSettingsProps {
   source: DeveloperSource;
-  /** The server this device uses (for the MCP endpoint addresses). */
-  server: Pick<ServerIdentity, 'endpoint'>;
+  /** The server this device uses: the MCP endpoint addresses, and whether it offers AI (without it no AI scope, P21.11). */
+  server: Pick<ServerIdentity, 'endpoint' | 'features'>;
   /** The member's mailboxes a grant or endpoint can be limited to. */
   accounts: readonly { readonly id: string; readonly label: string }[];
   now?: () => Date;
@@ -69,7 +69,7 @@ export function DeveloperSettings({ source, server, accounts, now = () => new Da
     <div className="developer-settings" data-developer="root">
       <p>{t('developer.intro')}</p>
       <h3 id="developer-tokens-title">{t('developer.tokens.title')}</h3>
-      <GrantsPanel source={source} accounts={accounts} now={now} />
+      <GrantsPanel source={source} ai={offers(server, 'ai')} accounts={accounts} now={now} />
       <h3 id="developer-mcp-title">{t('developer.mcp.title')}</h3>
       <McpHelp server={server} />
       <h3 id="developer-webhooks-title">{t('developer.webhooks.title')}</h3>
@@ -100,7 +100,8 @@ function McpHelp({ server }: { server: Pick<ServerIdentity, 'endpoint'> }) {
   );
 }
 
-function GrantsPanel({ source, accounts, now }: {
+function GrantsPanel({ source, ai, accounts, now }: {
+  ai: boolean;
   source: DeveloperSource;
   accounts: DeveloperSettingsProps['accounts'];
   now: () => Date;
@@ -233,7 +234,7 @@ function GrantsPanel({ source, accounts, now }: {
         </fieldset>
         <fieldset data-developer="scopes">
           <legend>{t('developer.tokens.scopesLegend')}</legend>
-          {AGENT_SCOPES.map(scopeBox)}
+          {AGENT_SCOPES.filter((s) => ai || !s.startsWith('ai:')).map(scopeBox)}
         </fieldset>
         <fieldset data-developer="high-risk">
           <legend>{t('developer.tokens.highRisk')}</legend>

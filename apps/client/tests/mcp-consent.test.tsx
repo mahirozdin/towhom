@@ -127,6 +127,11 @@ describe('consent logic', () => {
     expect(l.get(ACC_A)).toBe('gmail (…a001)');
     expect(l.get(ACC_B)).toBe('gmail (…a002)');
     expect(l.get(ACC_OFF)).toBe('fastmail');
+    // P21.12: the own address names a mailbox; one address connected twice stays distinguishable
+    const two = [acc(ACC_A, 'gmail'), acc(ACC_B, 'gmail')];
+    expect([...mailboxLabels(two, new Map([[ACC_A, 'a@gmail.com']])).values()]).toEqual(['a@gmail.com', 'gmail']);
+    expect([...mailboxLabels(two, new Map([[ACC_A, 'a@gmail.com'], [ACC_B, 'a@gmail.com']])).values()])
+      .toEqual(['a@gmail.com (…a001)', 'a@gmail.com (…a002)']);
   });
 
   it('calls the contract operations: fresh Idempotency-Key per decision, unique lists, disabled mailboxes left out', async () => {
@@ -213,6 +218,7 @@ function fakeSource(over: Partial<McpConsentSource> = {}): McpConsentSource {
     load: vi.fn(async () => AUTH),
     organizations: vi.fn(async () => [PERSONAL]),
     accounts: vi.fn(async () => [acc(ACC_A, 'gmail'), acc(ACC_B, 'outlook')]),
+    address: vi.fn(async () => null),
     approve: vi.fn(async () => CLIENT_BACK),
     deny: vi.fn(async () => 'http://127.0.0.1:43117/callback?error=access_denied&state=s-1'),
     ...over,
@@ -265,6 +271,15 @@ describe('the consent screen', () => {
     expect(mailboxes?.textContent).toContain('gmail');
     expect(mailboxes?.textContent).toContain('outlook');
     expect([...s.el.querySelectorAll<HTMLInputElement>('input[name="consent-account"]')].every((i) => !i.checked)).toBe(true);
+  });
+
+  it('can be answered before the addresses of the mailboxes are known (P21.12)', async () => {
+    const source = fakeSource({ address: vi.fn(() => new Promise<string | null>(() => undefined)) });
+    const s = await mountScreen(source);
+    expect(s.q('[data-mcp-consent="accounts"]')?.textContent).toContain('gmail');
+    await s.press(`input[name="consent-account"][value="${ACC_A}"]`);
+    await s.press('[data-action="consent-approve"]');
+    expect(s.navigate).toHaveBeenCalledWith(CLIENT_BACK);
   });
 
   it('approves only with a mailbox, then sends the choice and goes to the client redirect', async () => {

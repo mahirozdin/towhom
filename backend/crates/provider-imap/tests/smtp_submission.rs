@@ -294,6 +294,8 @@ async fn checks_before_sending_anything() {
         }
     );
     assert_eq!(err.kind(), ProviderErrorKind::Unauthorized);
+    // P20.13: the submission server alone refuses; the mailbox sign-in was not refused.
+    assert!(!provider_core::ProviderError::from(err).sign_in_refused());
 
     let srv = start(
         SmtpScript::new(ServerTls::Implicit, &["SIZE 300", "AUTH PLAIN"]),

@@ -6,7 +6,7 @@
 //! `(account, mailbox, uidvalidity, uid)`, Gmail additionally `X-GM-MSGID`") and the P8 review finding: the
 //! service looks search hits up by exact key, so a Gmail hit without its `X-GM-MSGID` matches no synced
 //! message and is dropped. The search hit must therefore carry the message's `X-GM-MSGID` as the server
-//! reports it; a server without `X-GM-EXT-1` keeps keys without one (covered by `search_paging.rs`).
+//! reports it, and (P20.11, ADR-0031) name the one copy the row is stored under; a server without `X-GM-EXT-1` keeps keys without one (covered by `search_paging.rs`).
 
 mod support;
 
@@ -126,8 +126,20 @@ fn key(folder: FolderId, uidvalidity: u32, uid: u32, gm_msgid: u64) -> ProviderK
     })
 }
 
+/// The searches the server got, without their tags.
+fn searches(imap: &Server) -> Vec<String> {
+    imap.commands()
+        .into_iter()
+        .filter_map(|(_, l)| l.split_once(' ').map(|(_, r)| r.to_owned()))
+        .filter(|l| l.contains("SEARCH"))
+        .collect()
+}
+
+// P20.11 changed what both tests below expect: a message is one row under its All Mail key, so a hit of a label folder
+// carries that key and an account-wide search no longer returns one hit per label.
+
 #[tokio::test]
-async fn gmail_search_hits_carry_the_x_gm_msgid_sync_stored() {
+async fn a_folder_filter_is_a_label_condition_in_all_mail() {
     let (imap, adapter) = adapter().await;
     let mut q = ProviderQuery::new("invoice", 50);
     q.folder = Some(inbox_id());
@@ -135,11 +147,15 @@ async fn gmail_search_hits_carry_the_x_gm_msgid_sync_stored() {
     assert_eq!(
         result.hits,
         [
-            key(inbox_id(), 11, 39, 1_278_455_344_230_334_866),
-            key(inbox_id(), 11, 37, 1_278_455_344_230_334_865),
+            key(all_mail_id(), 12, 39, 1_278_455_344_230_334_866),
+            key(all_mail_id(), 12, 37, 1_278_455_344_230_334_865),
         ]
     );
     assert_eq!(result.next_page, None);
+    assert_eq!(
+        searches(&imap),
+        [r#"UID SEARCH (TEXT "invoice" X-GM-LABELS "\\Inbox")"#]
+    );
     // The identity read is read-only and never touches the message state (no FLAGS / BODY[] item).
     let fetches: Vec<String> = imap
         .commands()
@@ -155,8 +171,8 @@ async fn gmail_search_hits_carry_the_x_gm_msgid_sync_stored() {
 }
 
 #[tokio::test]
-async fn every_folder_of_an_account_wide_gmail_search_carries_x_gm_msgid() {
-    let (_imap, adapter) = adapter().await;
+async fn an_account_wide_gmail_search_reads_all_mail_not_each_label() {
+    let (imap, adapter) = adapter().await;
     let result = adapter
         .search(&account(), ProviderQuery::new("invoice", 50))
         .await
@@ -164,10 +180,9 @@ async fn every_folder_of_an_account_wide_gmail_search_carries_x_gm_msgid() {
     assert_eq!(
         result.hits,
         [
-            key(inbox_id(), 11, 39, 1_278_455_344_230_334_866),
-            key(inbox_id(), 11, 37, 1_278_455_344_230_334_865),
             key(all_mail_id(), 12, 39, 1_278_455_344_230_334_866),
             key(all_mail_id(), 12, 37, 1_278_455_344_230_334_865),
         ]
     );
+    assert_eq!(searches(&imap), [r#"UID SEARCH TEXT "invoice""#]);
 }

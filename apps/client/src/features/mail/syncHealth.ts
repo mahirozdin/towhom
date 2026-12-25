@@ -5,7 +5,7 @@
 // "offline" is a run that got no response, "server unavailable" a ToWhom backend that answered with an outage, a
 // provider outage is the backend's `degraded` connection state of that mailbox, "sign-in needed" its `auth_required`.
 import type { MailboxAccount } from '../../store/importance';
-import type { LocalDraft } from '../../store/drafts';
+import { type LocalDraft, scheduledLater } from '../../store/drafts';
 import type { SyncHealthRecord, SyncProblem } from '../../store/offlineScope';
 import { BLOCKING_STATES, ROLLED_BACK_STATES, type LocalAction } from '../../store/outboxApply';
 import type { RuntimeHealth } from '../../sync/runtime';
@@ -37,8 +37,10 @@ export interface SyncHealthView {
   retrying: number;
   /** Accepted by the server, waiting for the provider to confirm. */
   confirming: number;
-  /** Composed messages queued to send. */
+  /** Composed messages queued to send, or on their way (P21.06; one the server holds for a later time is neither). */
   queuedSends: number;
+  /** Composed messages that were not sent, or that nobody knows of whether they were (P21.06). */
+  failedSends: number;
   rolledBack: readonly LocalAction[];
   mailboxes: readonly MailboxHealth[];
 }
@@ -80,6 +82,8 @@ export function buildSyncHealth(i: HealthInputs): SyncHealthView {
       problem,
     };
   });
+  const sends = i.drafts.filter((d) => activeIds.has(d.accountId));
+  const failedSends = sends.filter((d) => d.status === 'failed' || d.status === 'unknown').length;
   const actions = i.actions.filter((a) => activeIds.has(a.accountId));
   const rolledBack = actions.filter((a) => ROLLED_BACK_STATES.includes(a.state));
   const waiting = actions.filter((a) => BLOCKING_STATES.includes(a.state));
@@ -90,7 +94,7 @@ export function buildSyncHealth(i: HealthInputs): SyncHealthView {
   else if (problems.has('server_unavailable')) level = 'server_unavailable';
   else if (problems.has('signed_out')) level = 'signed_out';
   else if (mailboxes.some((m) => m.issue === 'provider_outage')) level = 'provider_outage';
-  else if (rolledBack.length > 0 || problems.has('error') || mailboxes.some((m) => m.issue === 'sign_in')) level = 'attention';
+  else if (rolledBack.length > 0 || failedSends > 0 || problems.has('error') || mailboxes.some((m) => m.issue === 'sign_in')) level = 'attention';
   else if (running || mailboxes.some((m) => m.issue === 'connecting')) level = 'syncing';
   const lastSyncAt = mailboxes.length === 0 || mailboxes.some((m) => m.lastSuccessAt === null) ? null
     : mailboxes.reduce<string>((min, m) => (Date.parse(m.lastSuccessAt as string) < Date.parse(min) ? (m.lastSuccessAt as string) : min),
@@ -102,7 +106,8 @@ export function buildSyncHealth(i: HealthInputs): SyncHealthView {
     waiting: waiting.length,
     retrying: waiting.filter((a) => a.state === 'RETRY_WAIT').length,
     confirming: actions.filter((a) => a.state === 'ACCEPTED').length,
-    queuedSends: i.drafts.filter((d) => d.status === 'pending_send' && activeIds.has(d.accountId)).length,
+    queuedSends: sends.filter((d) => d.status === 'pending_send' || (d.status === 'sending' && !scheduledLater(d, Date.now()))).length,
+    failedSends,
     rolledBack,
     mailboxes,
   };

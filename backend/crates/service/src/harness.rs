@@ -870,6 +870,21 @@ impl FakeMail {
         );
     }
 
+    /// The next bulk header read of `account` fails with a transient provider error (P20.08).
+    pub fn fail_next_headers(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::FetchHeaders);
+    }
+
+    /// How often `account` was asked for one message, and for the headers of many (P20.08).
+    pub fn reads(&self, org: &str, account: &str) -> (u64, u64) {
+        use provider_core::fake::Op;
+        let account = Self::account(org, account);
+        (
+            self.provider.calls(&account, Op::Fetch),
+            self.provider.calls(&account, Op::FetchHeaders),
+        )
+    }
+
     /// The stream configuration over this provider with [`stream_keyring`] and `limits`.
     pub fn streams(
         &self,
@@ -897,6 +912,11 @@ impl FakeMail {
     /// Drafts held in the Drafts folder of `account` of `org`.
     pub fn draft_count(&self, org: &str, account: &str) -> usize {
         self.provider.draft_count(&Self::account(org, account))
+    }
+
+    /// Messages in the Trash folder of `account` of `org` (P21.05).
+    pub fn trash_count(&self, org: &str, account: &str) -> usize {
+        self.provider.trash_count(&Self::account(org, account))
     }
 
     /// P12.21: `account` of `org` offers these sender identities `(email, name)` (JMAP `Identity/get`).
@@ -951,6 +971,49 @@ impl FakeMail {
             Op::SaveDraft,
             ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
         );
+    }
+
+    /// The provider refuses the next draft save of `account` for its size (P21.06).
+    pub fn refuse_next_save_for_its_size(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::SaveDraft,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::MessageTooLarge),
+        );
+    }
+
+    /// The next mail action of `account` fails with a transient provider error (P21.05).
+    pub fn fail_next_apply(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::Apply);
+    }
+
+    /// The next mail action of `account` fails with `kind` (P21.13).
+    pub fn refuse_next_apply(
+        &self,
+        org: &str,
+        account: &str,
+        kind: domain::error::ProviderErrorKind,
+    ) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Apply,
+            ScriptedFailure::new(kind),
+        );
+    }
+
+    /// Another mail program moves the copy stored under `key` to Trash (P21.05).
+    pub async fn move_to_trash(&self, org: &str, account: &str, key: &str) {
+        use provider_core::{ProviderAction, ProviderAdapter as _, ProviderCommand, ProviderRef};
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key).expect("provider key");
+        let command = ProviderCommand::new(
+            domain::id::OperationId::from_uuid(crate::new_id().expect("id")),
+            ProviderRef::new(acct, key),
+            ProviderAction::Trash,
+        );
+        self.provider.apply(&command).await.expect("moved");
     }
 
     /// The raw provider copy of the message stored under `key` (`provider_drafts.provider_key` text).

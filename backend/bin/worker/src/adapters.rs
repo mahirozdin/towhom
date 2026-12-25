@@ -8,13 +8,14 @@
 //! returns for either protocol, with the preset's refinement of the reported capabilities (auth methods, sent
 //! copy, message bound).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use domain::id::{FolderId, OperationId};
 use egress::Resolve;
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
-    MessagePayload, OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef,
+    MessagePayload, OpaqueCursor, Progress, ProviderAdapter, ProviderCommand, ProviderDraftRef,
     ProviderError, ProviderKey, ProviderQuery, ProviderRef, SearchPage, SnapshotPage,
     SubmissionOutcome,
 };
@@ -42,6 +43,21 @@ pub fn imap_role(name: &str, special: Option<SpecialUse>) -> Option<FolderRole> 
     })
 }
 
+/// The IMAP special use of a stored folder role ([`imap_role`] backwards; INBOX has none).
+pub fn special_use(role: FolderRole) -> Option<SpecialUse> {
+    Some(match role {
+        FolderRole::Inbox => return None,
+        FolderRole::All => SpecialUse::All,
+        FolderRole::Archive => SpecialUse::Archive,
+        FolderRole::Drafts => SpecialUse::Drafts,
+        FolderRole::Flagged => SpecialUse::Flagged,
+        FolderRole::Junk => SpecialUse::Junk,
+        FolderRole::Sent => SpecialUse::Sent,
+        FolderRole::Trash => SpecialUse::Trash,
+        FolderRole::Important => SpecialUse::Important,
+    })
+}
+
 impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdapter<R, L> {
     async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
         Ok(ImapAdapter::list_folders(self, account)
@@ -60,8 +76,21 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
         ImapAdapter::use_folder_map(self, map.iter());
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>) {
+        ImapAdapter::use_stored_folders(
+            self,
+            map.iter().map(|(name, folder)| {
+                (name, folder, roles.get(name).copied().and_then(special_use))
+            }),
+        );
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         ImapAdapter::wait_for_change(self, max).await
+    }
+
+    fn progress(&self) -> Progress {
+        ImapAdapter::progress(self)
     }
 }
 
@@ -83,8 +112,20 @@ impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
         JmapAdapter::use_folder_map(self, map.iter());
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>) {
+        JmapAdapter::use_stored_folders(
+            self,
+            map.iter(),
+            roles.iter().map(|(id, role)| (role.code(), id.as_str())),
+        );
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         JmapAdapter::wait_for_change(self, max).await
+    }
+
+    fn progress(&self) -> Progress {
+        self.client().progress()
     }
 }
 
@@ -148,6 +189,13 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         delegate!(self, a => a.fetch_message(message, fields))
     }
 
+    async fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
+        delegate!(self, a => a.fetch_headers(messages))
+    }
+
     async fn search(
         &self,
         account: &AccountRef,
@@ -175,6 +223,36 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         key: OperationId,
     ) -> provider_core::Result<SubmissionOutcome> {
         delegate!(self, a => a.submit(draft, key))
+    }
+
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        delegate!(self, a => a.message_limit(account))
+    }
+
+    async fn outgoing_message_id(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        draft_headers: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        delegate!(self, a => a.outgoing_message_id(account, operation, draft_headers, draft_id))
+    }
+
+    async fn remove_draft(
+        &self,
+        draft: &ProviderDraftRef,
+        message_id: &str,
+    ) -> provider_core::Result<()> {
+        delegate!(self, a => a.remove_draft(draft, message_id))
+    }
+
+    async fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> provider_core::Result<()> {
+        delegate!(self, a => a.file_sent_copy(draft, operation))
     }
 
     async fn find_by_message_id(
@@ -207,6 +285,13 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapt
         self.preset.map_or("other", PresetId::key)
     }
 
+    fn progress(&self) -> Progress {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::progress(a.as_ref()),
+            Protocol::Jmap(a) => MailboxAdapter::progress(a.as_ref()),
+        }
+    }
+
     async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
         delegate!(self, a => MailboxAdapter::list_folders(a.as_ref(), account))
     }
@@ -218,7 +303,14 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapt
         }
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>) {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::use_stored_folders(a.as_ref(), map, roles),
+            Protocol::Jmap(a) => MailboxAdapter::use_stored_folders(a.as_ref(), map, roles),
+        }
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         delegate!(self, a => MailboxAdapter::wait_for_change(a.as_ref(), max))
     }
 }
@@ -243,6 +335,21 @@ mod tests {
             Some(FolderRole::All)
         );
         assert_eq!(imap_role("Projects", None), None);
+        // A stored role finds the special use it came from (P20.06).
+        for special in [
+            SpecialUse::All,
+            SpecialUse::Archive,
+            SpecialUse::Drafts,
+            SpecialUse::Flagged,
+            SpecialUse::Junk,
+            SpecialUse::Sent,
+            SpecialUse::Trash,
+            SpecialUse::Important,
+        ] {
+            let role = imap_role("x", Some(special)).expect("role");
+            assert_eq!(special_use(role), Some(special));
+        }
+        assert_eq!(special_use(FolderRole::Inbox), None);
     }
 
     #[test]

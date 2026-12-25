@@ -20,6 +20,13 @@
 //!   name, declared type, decoded size, inline) and nothing else; another tenant, an ungranted member, an unknown
 //!   message are 404.
 //!
+//! * P21.12 the body carries the top-level header fields in order, unfolded, at most 200 of at most 8 KiB and 64 KiB in
+//!   all, longer input cut and marked; `target=raw` opens the message byte for byte as a download, by its own grant and
+//!   under the same size limit; nothing of either is stored (I-06).
+//!
+//! * P21 review r1: the source holds the body and every attachment, so an agent opens it only with `mail:raw`,
+//!   `mail:body` and `mail:attachments`; else 403 `scope_required` for the grant and for the stream (I-11).
+//!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use axum::Router;
@@ -95,12 +102,23 @@ async fn get(app: &Router, path: &str, org: Option<&str>, user: Option<&str>) ->
 }
 
 async fn send(app: &Router, req: wire::Request, user: &str) -> Reply {
+    send_bearer(app, req, &token(user)).await
+}
+
+async fn send_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
-    let res = tower::ServiceExt::oneshot(app.clone(), b.body(Body::empty()).expect("request"))
+    b = b.header("authorization", format!("Bearer {bearer}"));
+    let body = match req.body {
+        Some(json) => {
+            b = b.header("content-type", "application/json");
+            Body::from(json)
+        }
+        None => Body::empty(),
+    };
+    let res = tower::ServiceExt::oneshot(app.clone(), b.body(body).expect("request"))
         .await
         .expect("infallible");
     let status = res.status().as_u16();
@@ -332,7 +350,8 @@ async fn grants_open_exactly_their_stream_for_their_caller() {
         "target=attachment&part_id=..%2F2",
         "target=attachment",
         "target=body&part_id=2",
-        "target=raw",
+        "target=mime",
+        "target=raw&part_id=2",
         "",
     ] {
         let path = format!("{base_a}/{}/stream-grant?{q}", MSG_A[0]);
@@ -509,4 +528,241 @@ async fn attachment_descriptors_are_listed_for_granted_callers_only() {
             "{user} {message}"
         );
     }
+}
+
+async fn raw_grant(app: &Router, user: &str, org: &str, account: &str, message: &str) -> Reply {
+    send(
+        app,
+        wire::get_stream_grant_request(account, message, "raw", None, None, Some(org)),
+        user,
+    )
+    .await
+}
+
+fn header_list(body: &wire::MessageBodyContent) -> Vec<(&str, &str)> {
+    let fields = body.headers.as_deref().unwrap_or_default();
+    fields
+        .iter()
+        .map(|h| (h.name.as_str(), h.value.as_str()))
+        .collect()
+}
+
+async fn body_of(app: &Router, message: &str) -> wire::MessageBodyContent {
+    let g = grant_url(app, U_OWNER_A, ORG_A, ACCT_A, message, None).await;
+    let r = get(app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    r.decode(wire::get_message_body_decode)
+}
+
+/// P21.12: the header fields of the body answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_body_carries_its_header_fields_in_order_and_bounded() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    let html = b"Received: from a (canaryhop)\r\n\tby b;\r\n  Fri, 25 Dec 2026\r\nAuthentication-Results: mx.example; dkim=pass\r\n\
+        From: a@example.test\r\nX-Odd: <img src=x onerror=alert(1)>\r\nno colon here\r\nX-Empty:\r\nReceived: second\r\n\
+        Content-Type: text/html\r\n\r\n<p>x</p>\r\nX-Not: a header\r\n";
+    mail.deliver(ORG_A, ACCT_A, "M0", html.to_vec());
+    // 300 fields; the first is over the limit of one field
+    let mut many = format!("X-Long: {}\r\n", "\u{11f}".repeat(5000)).into_bytes();
+    for i in 0..299 {
+        many.extend_from_slice(format!("X-{i}: v\r\n").as_bytes());
+    }
+    many.extend_from_slice(b"\r\nplain");
+    mail.deliver(ORG_A, ACCT_A, "M1", many);
+    let mut heavy = Vec::new();
+    for i in 0..20 {
+        heavy.extend_from_slice(format!("X-{i}: {}\r\n", "a".repeat(8000)).as_bytes());
+    }
+    heavy.extend_from_slice(b"\r\nplain");
+    mail.deliver(ORG_A, ACCT_A, "M2", heavy);
+    let app = app_with(&f, &mail, |_| {});
+
+    let body = body_of(&app, MSG_A[0]).await;
+    assert_eq!(
+        header_list(&body),
+        [
+            ("Received", "from a (canaryhop)\tby b;  Fri, 25 Dec 2026"),
+            ("Authentication-Results", "mx.example; dkim=pass"),
+            ("From", "a@example.test"),
+            ("X-Odd", "<img src=x onerror=alert(1)>"),
+            ("X-Empty", ""),
+            ("Received", "second"),
+            ("Content-Type", "text/html"),
+        ]
+    );
+    assert_eq!(body.headers_truncated, Some(false));
+
+    let body = body_of(&app, MSG_A[1]).await;
+    let list = header_list(&body);
+    assert_eq!(list.len(), 200);
+    assert_eq!(list[0].1, "\u{11f}".repeat(4096)); // 8 KiB, never half a character
+    assert_eq!(list[1], ("X-0", "v"));
+    assert_eq!(body.headers_truncated, Some(true));
+
+    let body = body_of(&app, MSG_A[2]).await;
+    let list = header_list(&body);
+    let total: usize = list.iter().map(|(n, v)| n.len() + v.len()).sum();
+    assert!(total <= 64 * 1024 && total > 60 * 1024, "{total}");
+    assert_eq!(list[7].1.len(), 8000);
+    assert_eq!(body.headers_truncated, Some(true));
+
+    let hits = f.canary_hits(&["canaryhop", "onerror=alert"]).await;
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// P21.12: the message source.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_source_needs_its_own_grant_and_honours_the_limit() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+    let app = app_with(&f, &mail, |_| {});
+    let r = raw_grant(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0]).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let g = r.decode(wire::get_stream_grant_decode);
+    let base = format!("/v1/accounts/{ACCT_A}/messages/{}", MSG_A[0]);
+    assert!(
+        g.url.starts_with(&format!("{base}/source?grant=")),
+        "{}",
+        g.url
+    );
+    let r = get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.decode(wire::get_message_source_decode), message());
+    for (name, value) in [
+        ("content-type", "application/octet-stream"),
+        (
+            "content-disposition",
+            "attachment; filename=\"message.eml\"; filename*=UTF-8''message.eml",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("cache-control", "no-store"),
+        ("content-security-policy", "default-src 'none'; sandbox"),
+        ("referrer-policy", "no-referrer"),
+    ] {
+        assert_eq!(r.header(name), value, "{name}");
+    }
+
+    // A body or attachment grant does not open it, nor does its grant open the body; nor another caller or tenant.
+    let body = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    let part = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], Some("3")).await;
+    for (path, user, org) in [
+        (
+            format!("{base}/source?grant={}", body.grant),
+            U_OWNER_A,
+            ORG_A,
+        ),
+        (
+            format!("{base}/source?grant={}", part.grant),
+            U_OWNER_A,
+            ORG_A,
+        ),
+        (format!("{base}/source"), U_OWNER_A, ORG_A),
+        (format!("{base}/body?grant={}", g.grant), U_OWNER_A, ORG_A),
+        (g.url.clone(), U_READER_A, ORG_A),
+        (g.url.clone(), U_OWNER_B, ORG_B),
+        (g.url.clone(), U_OWNER_B, ORG_A),
+    ] {
+        let r = get(&app, &path, Some(org), Some(user)).await;
+        assert_eq!((r.status, r.code().as_str()), (404, "not_found"), "{path}");
+    }
+    for (user, org, account, message) in [
+        (U_OWNER_B, ORG_B, ACCT_A, MSG_A[0]),
+        (U_NOGRANT_A, ORG_A, ACCT_A, MSG_A[0]),
+        (U_OWNER_A, ORG_A, ACCT_A, MSG_B),
+    ] {
+        let r = raw_grant(&app, user, org, account, message).await;
+        assert_eq!((r.status, r.code().as_str()), (404, "not_found"), "{user}");
+    }
+
+    // The stored size (2000) is over the limit: refused before the provider is asked.
+    let small = app_with(&f, &mail, |l| l.max_message_bytes = 1500);
+    let g = raw_grant(&small, U_OWNER_A, ORG_A, ACCT_A, MSG_A[1])
+        .await
+        .decode(wire::get_stream_grant_decode);
+    let r = get(&small, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (413, "too_large"));
+    let hits = f.canary_hits(&["boundary=", "Merhaba Ay"]).await;
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// Issues a REST agent grant of U_OWNER_A on ACCT_A with `scopes`; returns its token.
+async fn agent(app: &Router, key: &str, scopes: &[&str]) -> String {
+    let r = send(
+        app,
+        wire::create_agent_grant_request(
+            key,
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: format!("Source agent {key}"),
+                audience: wire::AgentAudience::Rest,
+                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    r.decode(wire::create_agent_grant_decode).token
+}
+
+/// P21 review r1 (I-11): one scope never stands in for another, so the source needs the scope of all it holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_opens_the_source_only_with_every_scope_it_holds() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+    let app = app_with(&f, &mail, |_| {});
+    let grant = |target: &'static str| {
+        wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, None, None, Some(ORG_A))
+    };
+    // The member's own grant: an agent acts for that member, so it matches the agent's stream request too.
+    let own = raw_grant(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0])
+        .await
+        .decode(wire::get_stream_grant_decode);
+    let source =
+        || wire::get_message_source_request(ACCT_A, MSG_A[0], &own.grant, None, Some(ORG_A));
+
+    for (key, scopes) in [
+        ("g-body", &["mail:body"][..]),
+        ("g-raw", &["mail:raw"]),
+        ("g-body-raw", &["mail:body", "mail:raw"]),
+        ("g-body-att", &["mail:body", "mail:attachments"]),
+        ("g-raw-att", &["mail:raw", "mail:attachments"]),
+    ] {
+        let token = agent(&app, key, scopes).await;
+        for req in [grant("raw"), source()] {
+            let r = send_bearer(&app, req, &token).await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (403, "scope_required"),
+                "{scopes:?}"
+            );
+        }
+        // Its body grant is as before.
+        let body = send_bearer(&app, grant("body"), &token).await.status;
+        let want = if scopes.contains(&"mail:body") {
+            200
+        } else {
+            403
+        };
+        assert_eq!(body, want, "{scopes:?}");
+    }
+
+    let all = agent(
+        &app,
+        "g-all",
+        &["mail:body", "mail:raw", "mail:attachments"],
+    )
+    .await;
+    let g = send_bearer(&app, grant("raw"), &all)
+        .await
+        .decode(wire::get_stream_grant_decode);
+    let req = wire::get_message_source_request(ACCT_A, MSG_A[0], &g.grant, None, Some(ORG_A));
+    let r = send_bearer(&app, req, &all).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.decode(wire::get_message_source_decode), message());
 }

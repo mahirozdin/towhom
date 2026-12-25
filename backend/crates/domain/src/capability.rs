@@ -48,7 +48,7 @@ pub enum ArchiveSemantics {
     None,
     /// Move to a folder with the `\Archive` special use (RFC 6154).
     ArchiveFolder,
-    /// Remove the Inbox label (Gmail "All Mail" semantics).
+    /// The message leaves the inbox and stays in "All Mail" (Gmail; over IMAP a move from INBOX to `\All`).
     RemoveInboxLabel,
 }
 

@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-19 — P17.12, P17.07, P17.06
+> Last updated: 2026-12-24 — P20.00, P17.12, P17.07, P17.06
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -90,6 +90,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
 | Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |
 | What does the accessibility audit cover (full axe, keyboard-only, modal focus trap), what did it fix, and which screen-reader scripts does the VoiceOver/TalkBack/NVDA pass (MV-04) follow? | [quality/accessibility-audit.md](quality/accessibility-audit.md) |
+| What worked and what failed in the live run against a real Gmail account, which Gmail behaviour is proven, and which privacy rules bind live runs? | [quality/live-gmail-2026-12-24.md](quality/live-gmail-2026-12-24.md) |
 | What is observed, alerted and backed up; what never appears in observability? | [operations/observability.md](operations/observability.md) |
 | What does an operator do when an alert fires? | [operations/runbooks.md](operations/runbooks.md) |
 
@@ -102,6 +103,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | How is work executed: `/isler`, `/faz`, the phase chain, review and fix loop? | [development/workflow.md](development/workflow.md) |
 | Which verification layer (K1–K4) and which gate runs when? | [development/verification.md](development/verification.md) |
 | I changed X — which documents must change in the same commit? | [development/doc-protocol.md](development/doc-protocol.md) |
+| What exactly must a live MVP task (P20–P23) do: scope, first red tests, acceptance? | P20 [trust](development/live-mvp/p20-trust.md) · P21 [wiring](development/live-mvp/p21-wiring.md) · P22 [design](development/live-mvp/p22-design.md) · P23 [live acceptance](development/live-mvp/p23-live-acceptance.md) |
 | What are the document rules, monorepo layout, engineering workflow and feature Definition of Done? | [development/conventions.md](development/conventions.md) |
 
 ## Reference and decisions

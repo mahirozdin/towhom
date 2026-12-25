@@ -77,7 +77,7 @@ async function seededStore() {
   const days = (d: number) => new Date(NOW.getTime() - d * 86_400_000).toISOString();
   for (const [id, d] of [['a1', 1], ['a40', 40], ['a50', 50]] as const) {
     await store.upsertMessages('acc-a', [message(id, days(d), ['a-in'])]);
-    await store.putBody(id, `gövde ${id}`, NOW.toISOString());
+    await store.putBody(id, { kind: 'text', text: `gövde ${id}` }, NOW.toISOString());
   }
   await store.upsertMessages('acc-b', [message('b1', days(3), ['b-in'])]);
   await store.recordSyncResult('acc-a', { ok: true, at: ago(5) });
@@ -207,14 +207,14 @@ describe('sync health panel (P11.09, UX-13)', () => {
     await ui.choose('acc-a', '30');
     expect(ui.text('.scope-confirm p')).toMatch(/^"Last 30 days" removes 2 messages \(.+\) from this device only\. Nothing changes on the server or at your mail provider\.$/);
     await ui.click('[data-action="scope-cancel"]');
-    expect(await store.getBody('a40')).toBe('gövde a40');
+    expect((await store.getBody('a40'))?.text).toBe('gövde a40');
     expect(ui.el.querySelector('.sync-health-scopes li[data-account-id="acc-a"]')?.getAttribute('data-scope')).toBe('full');
 
     await ui.choose('acc-a', '30');
     await ui.click('[data-action="scope-confirm"]');
     expect(ui.text('.scope-result')).toBe('Saved. 2 messages were removed from this device.');
     expect(await store.getBody('a40')).toBeNull();
-    expect(await store.getBody('a1')).toBe('gövde a1');
+    expect((await store.getBody('a1'))?.text).toBe('gövde a1');
     expect(ui.el.querySelector('.sync-health-scopes li[data-account-id="acc-a"]')?.getAttribute('data-scope')).toBe('30');
     expect(await store.listActions()).toEqual([]);
 

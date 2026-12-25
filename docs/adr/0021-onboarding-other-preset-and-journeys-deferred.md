@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-13
+- **Amended by:** [ADR-0030](0030-start-view-without-decision-model.md) (2026-12-24): onboarding shows the Important and AI steps only when the server reports the feature
 - **Sources:** blueprint §3.2 (onboarding), §19.2 (P4 exit gate); `TODO.md` P12.06, P12.09, P12.12
 - **Invariants:** I-03, I-04, I-10, I-11
 

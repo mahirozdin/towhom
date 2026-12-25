@@ -1,0 +1,325 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P21.09b — new mail is announced while the app is open (ADR-0030 "Without classification, every new unread INBOX
+// message is notified while the app is open"; docs/development/live-mvp/p21-wiring.md). Expected:
+//   * exactly one notification for a message that a change brought, unread, into the inbox and that was received after
+//     the mailbox was first complete here; none for the first snapshot, history that is filled in, a reset, a read
+//     message, another folder, a repeated change;
+//   * more than three at once are one "{count} new messages";
+//   * only with the device switch on, never asking for the permission by itself, not while the user looks at that inbox,
+//     and not on a server that sorts mail (there only Important is announced);
+//   * sender and subject only when the member and the policy allow it; the click opens the message.
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MailStoreCaller } from '../src/store/mailbox';
+import { ACC, ACC2, cleanUpApps, mailbox, notifications, openApp, type Mail, type Net } from './app-support';
+import { FakeLive } from './live-support';
+import { folder } from './store-support';
+
+cleanUpApps();
+
+const TIMEOUT = 30_000;
+let focused = false;
+beforeEach(() => {
+  focused = false;
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
+});
+afterEach(() => vi.restoreAllMocks());
+
+const FOLDERS = [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive')];
+let minute = 0;
+/** Received later than anything before it, and after the app was opened. */
+const later = () => new Date(Date.now() + 60_000 * ++minute).toISOString().replace(/\.\d+Z/, 'Z');
+const mail = (id: string, over: Partial<Mail> = {}): Mail => ({
+  id, receivedAt: later(), folders: ['f-inbox'], from: { name: 'Ayşe Yılmaz', address: 'ayse@example.com' }, subject: `Fatura ${id}`, snippet: 'Merhaba', ...over,
+});
+const OLD = '2026-11-01T09:00:00Z';
+const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
+
+interface Options {
+  on?: boolean;
+  permission?: string;
+  answer?: string;
+  features?: string[];
+  previews?: { granted: boolean; allowed_by_policy: boolean };
+}
+
+async function start(o: Options = {}) {
+  const net: Net = { online: true, accounts: [ACC], ...(o.features ? { features: o.features } : {}) };
+  const box = mailbox(net, ACC, { folders: FOLDERS, mails: [mail('m-1', { receivedAt: OLD })] });
+  if (o.previews) net.routes?.push({ method: 'GET', path: '/v1/me/notification-previews', answer: () => ({ ...o.previews, version: 'v1' }) });
+  const n = notifications(o.permission ?? 'granted', o.answer);
+  const live = new FakeLive();
+  const app = await openApp(net, { adapter: n.adapter, webSocket: live.ctor });
+  const store = app.store as unknown as MailStoreCaller;
+  const has = (s: string) => app.el.querySelector(s) !== null;
+  await app.until(() => has('.tree-item[data-view="all"]'));
+  await app.press('.tree-item[data-view="all"]');
+  await app.until(() => has(row('m-1')));
+  if (o.on !== false) await store.call('setSetting', 'notify.new_mail', true);
+  await app.settle();
+  /** The server announces the mailbox's changes; the app reads them. */
+  const sync = async (accountId = ACC) => {
+    await act(async () => live.last.push({ type: 'changed', account_id: accountId }));
+    await app.settle();
+  };
+  const arrives = async (...mails: Mail[]) => {
+    box.deliver(...mails);
+    await sync();
+    await app.until(() => mails.every((m) => !m.folders.includes('f-inbox') || has(row(m.id))));
+    await app.settle();
+  };
+  const titles = () => n.shown.map((s) => s.title);
+  /** Nothing so far, and the next new message is announced: the quiet had a reason. */
+  const quietUntilNow = async () => {
+    expect(titles()).toEqual([]);
+    await arrives(mail('m-proof'));
+    expect(n.shown.map((s) => s.tag)).toEqual(['m-proof']);
+  };
+  return Object.assign(app, { ...n, live, box, has, sync, arrives, titles, quietUntilNow, device: store });
+}
+
+describe('which mail is announced (P21.09b)', () => {
+  it('a new unread message in the inbox: once, opaque, also when its change comes twice', async () => {
+    const app = await start();
+    app.box.feed.faults = { duplicate: 1, lag: 0 };
+    await app.arrives(mail('m-2'));
+    await app.sync();
+    expect(app.shown).toHaveLength(1);
+    expect(app.shown[0]).toMatchObject({ title: 'New mail', tag: 'm-2' });
+    expect(app.shown[0]?.body).toBeUndefined();
+    app.box.feed.setFlags('m-2', { flagged: true });
+    await app.sync();
+    expect(app.shown).toHaveLength(1);
+    expect(app.state.asked).toBe(0);
+  }, TIMEOUT);
+
+  it('nothing of a first snapshot, not even mail with a time to come', async () => {
+    const app = await start();
+    const many = mailbox(app.net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: Array.from({ length: 50 }, (_, i) => mail(`n-${i}`, { folders: ['g-inbox'] })) });
+    app.net.accounts = [ACC, ACC2];
+    await act(async () => app.c.online());
+    await app.until(() => app.has(row('n-49')));
+    await app.settle();
+    expect(app.titles()).toEqual([]);
+    many.deliver(mail('n-new', { folders: ['g-inbox'] }));
+    await app.sync(ACC2);
+    await app.until(() => app.shown.length > 0);
+    expect(app.shown.map((s) => s.tag)).toEqual(['n-new']);
+  }, TIMEOUT);
+
+  it('not history that is filled in, not a read message, not another folder, not a draft', async () => {
+    const app = await start();
+    await app.arrives(mail('m-old', { receivedAt: '2025-12-20T09:00:00Z' }), mail('m-read', { seen: true }), mail('m-arch', { folders: ['f-archive'] }));
+    await app.quietUntilNow();
+  }, TIMEOUT);
+
+  it('not a message that was read elsewhere, or is gone, before the change was read here', async () => {
+    const app = await start();
+    app.box.deliver(mail('m-2'), mail('m-3'));
+    app.box.feed.setFlags('m-2', { seen: true });
+    app.box.feed.deleteMessage('m-3');
+    await app.sync();
+    await app.quietUntilNow();
+  }, TIMEOUT);
+
+  it('a reset announces nothing and keeps the point in time', async () => {
+    const app = await start();
+    const between = new Date().toISOString().replace(/\.\d+Z/, 'Z');
+    await act(() => new Promise((res) => setTimeout(res, 1100)));
+    app.box.deliver(mail('m-2'));
+    await act(async () => app.live.last.push({ type: 'reset_required', account_id: ACC }));
+    await app.until(() => app.has(row('m-2')));
+    await app.settle();
+    expect(app.titles()).toEqual([]);
+    // received before the reset, told by a change after it
+    await app.arrives(mail('m-late', { receivedAt: between }));
+    expect(app.shown.map((s) => s.tag)).toEqual(['m-late']);
+  }, TIMEOUT);
+
+  it('what a run brought before it broke off is announced', async () => {
+    const app = await start();
+    let asked = 0;
+    app.net.routes?.unshift({ method: 'GET', path: `/v1/accounts/${ACC}/changes`, async answer(s) {
+      if (asked++ > 0) return new Response('{}', { status: 503 });
+      const page = await app.box.feed.getAccountChanges({ accountId: ACC, cursor: new URL(s.path, 'https://x.example').searchParams.get('cursor') ?? '' });
+      return { ...page, has_more: true };
+    } });
+    app.box.deliver(mail('m-2'));
+    await app.sync();
+    await app.until(() => app.shown.length > 0);
+    expect(asked).toBe(2);
+    expect(app.shown.map((s) => s.tag)).toEqual(['m-2']);
+  }, TIMEOUT);
+
+  it('up to three one by one, more as one that says how many', async () => {
+    const app = await start();
+    await app.arrives(mail('a-1'), mail('a-2'), mail('a-3'));
+    expect(app.titles()).toEqual(['New mail', 'New mail', 'New mail']);
+    await app.arrives(mail('b-1'), mail('b-2'), mail('b-3'), mail('b-4'));
+    expect(app.titles().slice(3)).toEqual(['4 new messages']);
+  }, TIMEOUT);
+});
+
+describe('when nothing is announced (P21.09b)', () => {
+  it('the switch is off', async () => {
+    const app = await start({ on: false });
+    await app.arrives(mail('m-2'));
+    expect(app.titles()).toEqual([]);
+  }, TIMEOUT);
+
+  it('the permission is undecided: no notification and no question from the background', async () => {
+    const app = await start({ permission: 'default' });
+    await app.arrives(mail('m-2'));
+    expect(app.titles()).toEqual([]);
+    expect(app.state.asked).toBe(0);
+  }, TIMEOUT);
+
+  it('the window has the focus and shows that inbox; another view of it is announced', async () => {
+    const app = await start();
+    focused = true;
+    await app.arrives(mail('m-2'));
+    expect(app.titles()).toEqual([]);
+    await app.click('Settings');
+    app.box.deliver(mail('m-3'));
+    await app.sync();
+    await app.until(() => app.shown.length > 0);
+    expect(app.shown.map((s) => s.tag)).toEqual(['m-3']);
+  }, TIMEOUT);
+
+  it('the server sorts mail: this path is off', async () => {
+    const app = await start({ features: ['classification'] });
+    await app.arrives(mail('m-2'));
+    expect(app.titles()).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('what it says and does (P21.09b)', () => {
+  it.each([
+    ['not allowed by the member', { granted: false, allowed_by_policy: true }],
+    ['refused by the policy', { granted: true, allowed_by_policy: false }],
+    ['not known (the server did not answer)', undefined],
+  ])('no sender and no subject: %s', async (_name, previews) => {
+    const app = await start(previews ? { previews } : {});
+    await app.arrives(mail('m-2'));
+    expect(app.shown).toHaveLength(1);
+    expect(JSON.stringify(app.shown)).not.toMatch(/Ayşe|ayse|Fatura/);
+  }, TIMEOUT);
+
+  it('sender and subject once allowed, after waiting for the headers', async () => {
+    const app = await start({ previews: { granted: true, allowed_by_policy: true } });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => { release = res; });
+    app.net.routes?.unshift({ method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, async answer(s) {
+      await held;
+      return app.box.envelopes(s);
+    } });
+    await app.arrives(mail('m-2', { from: { name: 'Çağrı\u0007 Öz', address: 'cagri@example.com' } }));
+    expect(app.titles()).toEqual([]);
+    await act(async () => release());
+    await app.until(() => app.shown.length > 0);
+    expect(app.shown[0]).toMatchObject({ title: 'Çağrı Öz', body: 'Fatura m-2', tag: 'm-2' });
+  }, TIMEOUT);
+
+  it('without headers after 5 s it says only that there is new mail', async () => {
+    const app = await start({ previews: { granted: true, allowed_by_policy: true } });
+    app.net.routes?.unshift({ method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: () => new Response('{}', { status: 503 }) });
+    const from = Date.now();
+    await app.arrives(mail('m-2'));
+    for (let i = 0; i < 3 && app.shown.length === 0; i++) await app.until(() => app.shown.length > 0);
+    expect(app.titles()).toEqual(['New mail']);
+    expect(Date.now() - from).toBeGreaterThan(4500);
+  }, TIMEOUT);
+
+  it('the click brings the window forward and opens that message, also from Settings', async () => {
+    const app = await start();
+    await app.arrives(mail('m-2'));
+    await app.click('Settings');
+    await act(async () => app.shown[0]?.onclick?.());
+    await app.until(() => app.has('.reader-message[data-message-id="m-2"]'));
+    expect(app.has('.reader-message[data-message-id="m-2"]')).toBe(true);
+    expect(app.state.focus).toBe(1);
+    expect(app.el.querySelector('.workspace')?.contains(document.activeElement)).toBe(true);
+    // once: another visit to Mail does not open it again
+    await app.press('.tree-item[data-view="all"]');
+    await app.click('Settings');
+    await app.click('Mail');
+    await app.settle();
+    expect(app.has('.reader-message')).toBe(false);
+  }, TIMEOUT);
+
+  it('the click on a summary shows the inbox', async () => {
+    const app = await start();
+    await app.arrives(mail('b-1'), mail('b-2'), mail('b-3'), mail('b-4'));
+    await app.press('.tree-item[data-folder-id="f-archive"]');
+    await act(async () => app.shown[0]?.onclick?.());
+    await app.settle();
+    expect(app.has('.workspace[data-selection="view:all"]')).toBe(true);
+  }, TIMEOUT);
+});
+
+describe('onboarding (P21.09b)', () => {
+  it('"Turn on notifications" says when it works, asks, and switches it on', async () => {
+    const app = await start({ on: false, permission: 'default' });
+    await app.click('Gmail');
+    await app.type('#gmail-email', 'ayse@gmail.com');
+    await app.submit('#gmail-email');
+    for (const b of ['No', 'Yes, it is on', 'I copied the app password', 'I understand, continue']) await app.click(b);
+    await app.type('#gmail-secret', 'abcd efgh ijkl mnop');
+    await app.submit('#gmail-secret');
+    const step = () => app.el.querySelector('.onboarding-notify')?.textContent ?? '';
+    await app.until(() => step() !== '');
+    expect(step()).toContain('New mail is not announced while it is closed.');
+    await app.click('Turn on notifications');
+    await app.settle();
+    expect(app.state.asked).toBe(1);
+    expect(step()).toContain('Notifications are on.');
+    expect(await app.device.call('getSetting', 'notify.new_mail')).toBe(true);
+  }, TIMEOUT);
+});
+
+describe('the switch in Settings (P21.09b)', () => {
+  const box = 'input[name="notify-new-mail"]';
+  const text = (app: Awaited<ReturnType<typeof start>>) => app.el.querySelector('#settings-notifications')?.textContent ?? '';
+
+  it('its click asks for the permission; then new mail is announced; off is off', async () => {
+    const app = await start({ on: false, permission: 'default' });
+    await app.click('Settings');
+    await app.until(() => app.has(`${box}:not(:disabled)`));
+    expect(app.state.asked).toBe(0);
+    expect(text(app)).toContain('New mail is not announced while ToWhom is closed.');
+    await app.press(box);
+    await app.settle();
+    expect(app.state.asked).toBe(1);
+    expect(app.el.querySelector<HTMLInputElement>(box)?.checked).toBe(true);
+    app.shown.length = 0;
+    app.box.deliver(mail('m-2'));
+    await app.sync();
+    await app.until(() => app.shown.length > 0);
+    expect(app.titles()).toEqual(['New mail']);
+    await app.press(box);
+    await app.settle();
+    app.box.deliver(mail('m-3'));
+    await app.sync();
+    expect(app.shown).toHaveLength(1);
+  }, TIMEOUT);
+
+  it('a refused permission leaves it off and says so', async () => {
+    const app = await start({ on: false, permission: 'default', answer: 'denied' });
+    await app.click('Settings');
+    await app.until(() => app.has(`${box}:not(:disabled)`));
+    await app.press(box);
+    await app.settle();
+    expect(app.el.querySelector<HTMLInputElement>(box)?.checked).toBe(false);
+    expect(text(app)).toContain('Notifications were not allowed.');
+    expect(await app.device.call('getSetting', 'notify.new_mail')).not.toBe(true);
+  }, TIMEOUT);
+
+  it('is not offered by a server that sorts mail', async () => {
+    const app = await start({ features: ['classification'] });
+    await app.click('Settings');
+    await app.until(() => app.has('[data-push-mode]'));
+    await app.settle();
+    expect(app.has(box)).toBe(false);
+  }, TIMEOUT);
+});

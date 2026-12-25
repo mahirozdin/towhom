@@ -86,7 +86,7 @@ async function mount(server: ServerSearchSource, locale: Locale = 'en') {
   await act(async () => {
     root.render(
       <I18nProvider locale={locale}>
-        <MailWorkspace store={store} bodySource={unavailableBodySource} width={1280} search={{ server }} actions={{}} />
+        <MailWorkspace classification store={store} bodySource={unavailableBodySource} width={1280} search={{ server }} actions={{}} />
       </I18nProvider>,
     );
   });
@@ -126,7 +126,7 @@ describe('workspace search (UX-05)', () => {
     expect(cov?.getAttribute('data-server')).toBe('searching');
     expect(cov?.querySelector('[data-part="local"]')?.textContent)
       .toBe('2 found on this device, in 2 mailboxes with 3 messages. Full text is on this device for 0 of 3 messages.');
-    expect(server.mock.calls[0]?.[0]).toEqual({ account_ids: ['acc-a', 'acc-b'], text: 'isik', limit: 50 });
+    expect(server.mock.calls[0]?.[0]).toEqual({ account_ids: ['acc-a', 'acc-b'], text: 'isik', limit: 50, exclude_junk_trash: true });
     await act(async () => release());
     await settle();
     expect(rows()).toEqual(['a2', 'a1', 'old']);

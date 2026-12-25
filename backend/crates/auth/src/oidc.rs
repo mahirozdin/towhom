@@ -23,6 +23,9 @@ use crate::secret::{RandomnessUnavailable, Secret, ct_eq};
 pub const PENDING_LOGIN_TTL_S: i64 = 600;
 /// Clock-skew allowance for `exp`, `iat`, `nbf` and `auth_time` (seconds).
 pub const CLOCK_LEEWAY_S: i64 = 60;
+/// [`VerifiedIdentity::authenticated_at`] of an ID token that names no `auth_time`: older than every recent-authentication
+/// window, so such a session never passes a step-up (P20.15).
+pub const AUTH_TIME_UNKNOWN: i64 = 0;
 /// Accepted ID-token signature algorithms.
 pub const ALGORITHMS: &[&str] = &["RS256", "ES256", "EdDSA"];
 
@@ -160,6 +163,10 @@ impl OidcProvider {
 pub enum LoginPurpose {
     /// A sign-in (any identity of this provider).
     SignIn,
+    /// A sign-in the user started again for a high-risk action: the provider is asked to authenticate now
+    /// (`prompt=login`, `max_age=0`) and an `auth_time` from before it, or none, is refused. Any identity; what it
+    /// may do is decided by the new session's user.
+    FreshSignIn,
     /// A recent-authentication step-up for an existing session: the provider is asked to authenticate again
     /// (`prompt=login`, `max_age=0`) and the result must be this exact identity.
     StepUp {
@@ -222,7 +229,7 @@ pub fn begin(
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", pkce::METHOD),
     ];
-    if matches!(purpose, LoginPurpose::StepUp { .. }) {
+    if purpose != LoginPurpose::SignIn {
         params.push(("prompt", "login"));
         params.push(("max_age", "0"));
     }
@@ -319,7 +326,8 @@ pub struct VerifiedIdentity {
     pub issuer: String,
     /// `sub`.
     pub subject: String,
-    /// When the user authenticated at the provider (`auth_time`, else `iat`), Unix seconds.
+    /// When the user authenticated at the provider (`auth_time`), Unix seconds; [`AUTH_TIME_UNKNOWN`] when the
+    /// token does not say. The token's issue time proves no authentication: the provider may answer from an open session.
     pub authenticated_at: i64,
 }
 
@@ -374,10 +382,10 @@ impl CodeExchange {
             Some(exp) if now < exp + CLOCK_LEEWAY_S => {}
             _ => return Err(OidcError::Expired),
         }
-        let iat = match num_claim("iat") {
-            Some(iat) if iat <= now + CLOCK_LEEWAY_S => iat,
+        match num_claim("iat") {
+            Some(iat) if iat <= now + CLOCK_LEEWAY_S => {}
             _ => return Err(OidcError::NotYetValid),
-        };
+        }
         if let Some(nbf) = claims.get("nbf") {
             match as_seconds(nbf) {
                 Some(nbf) if nbf <= now + CLOCK_LEEWAY_S => {}
@@ -393,12 +401,14 @@ impl CodeExchange {
             _ => return Err(OidcError::Subject),
         };
         let auth_time = num_claim("auth_time");
+        // Whether the token says that the authentication happened after this login started (max_age=0).
+        let fresh = auth_time
+            .is_some_and(|t| t >= self.started_at - CLOCK_LEEWAY_S && t <= now + CLOCK_LEEWAY_S);
+        if self.purpose != LoginPurpose::SignIn && !fresh {
+            return Err(OidcError::AuthenticationNotFresh);
+        }
         if let LoginPurpose::StepUp { subject: expected } = &self.purpose {
-            // The re-authentication happened after this step-up started (max_age=0), by the same identity.
-            match auth_time {
-                Some(t) if t >= self.started_at - CLOCK_LEEWAY_S && t <= now + CLOCK_LEEWAY_S => {}
-                _ => return Err(OidcError::AuthenticationNotFresh),
-            }
+            // By the same identity.
             if !ct_eq(expected.as_bytes(), subject.as_bytes()) {
                 return Err(OidcError::IdentityMismatch);
             }
@@ -406,7 +416,7 @@ impl CodeExchange {
         Ok(VerifiedIdentity {
             issuer: self.provider.issuer,
             subject,
-            authenticated_at: auth_time.unwrap_or(iat).min(now),
+            authenticated_at: auth_time.unwrap_or(AUTH_TIME_UNKNOWN).min(now),
         })
     }
 }

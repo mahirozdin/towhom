@@ -31,7 +31,10 @@ const rules: [string, string[]][] = [
   ['.pane-kind', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
   ['.pane-kind[data-kind="view"]', ['color: var(--color-accent-text);']],
   ['.pane-spacer', ['flex: 1 1 auto;']],
-  ['.unified-filter', ['display: inline-flex;', 'align-items: center;', 'gap: var(--space-1);']],
+  ['.unified-filter', ['display: inline-flex;', 'align-items: center;', 'gap: var(--space-1);', 'max-inline-size: 100%;']],
+  // P21.12: mailboxes are named by address, which can be long.
+  ['.unified-filter select, .mail-search-filters select', ['min-inline-size: 0;', 'max-inline-size: 100%;']],
+  ['.tree-mailbox-name', ['min-inline-size: 0;', 'overflow-wrap: anywhere;']],
   ['.mailbox-tree', ['padding-block: var(--space-2);']],
   ['.tree-heading', [
     'margin: 0;', 'padding-block: var(--space-2) 0;', 'padding-inline: var(--density-row-padding-x);',
@@ -75,7 +78,16 @@ const rules: [string, string[]][] = [
     'box-sizing: border-box;', 'padding-inline: var(--density-row-padding-x);', 'border: 0;',
     'border-block-end: 1px solid var(--color-border);', 'background: transparent;', 'text-align: start;', 'cursor: pointer;',
   ]],
-  ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;']],
+  // P21.05 drafts: the same rows, not placed by index.
+  ['.draft-list', ['list-style: none;', 'margin: 0;', 'padding: 0;']],
+  ['.draft-list > li', ['display: flex;', 'align-items: center;', 'block-size: 64px;']],
+  ['.draft-row', ['flex: 1 1 auto;', 'min-inline-size: 0;']],
+  // P21.06 outgoing messages: one line each above the sections.
+  ['.outgoing', ['padding: var(--space-2) var(--density-row-padding-x);', 'border-block-end: 1px solid var(--color-border);', 'font-size: var(--font-size-sm);']],
+  ['.outgoing-list', ['list-style: none;', 'margin: 0;', 'padding: 0;', 'display: grid;', 'row-gap: var(--space-2);']],
+  ['.outgoing-hint', ['margin: 0;']],
+  ['.outgoing-about', ['overflow-wrap: anywhere;']],
+  ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;', 'max-inline-size: 9rem;', 'overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
   ['.inbox-sender', ['grid-column: 2;', 'grid-row: 1;']],
   ['.inbox-importance, .inbox-pending', ['grid-column: 3;', 'grid-row: 1;']],
   ['.inbox-subject', ['grid-column: 1 / -1;', 'grid-row: 2;']],
@@ -86,6 +98,19 @@ const rules: [string, string[]][] = [
   ['.inbox-sender, .inbox-subject, .inbox-snippet', ['overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
   ['.inbox-empty, .pane-empty', ['padding-inline: var(--density-row-padding-x);', 'color: var(--color-text-muted);']],
   ['.workspace-reader', ['padding-inline: var(--density-row-padding-x);']],
+  // P21.12 recipient suggestions, over what follows the field.
+  ['.recipient-field', ['position: relative;', 'display: inline-block;', 'max-inline-size: 100%;']],
+  ['.recipient-suggestions', [
+    'position: absolute;', 'z-index: 1;', 'inset-block-start: 100%;', 'inset-inline-start: 0;', 'min-inline-size: 100%;', 'max-inline-size: 80vw;', 'margin: 0;', 'padding: 0;',
+    'list-style: none;', 'background: var(--color-surface-raised);', 'color: var(--color-text);', 'border: 1px solid var(--color-border);',
+    'border-radius: var(--radius-sm);', 'font-size: var(--font-size-sm);',
+  ]],
+  ['.recipient-suggestions[hidden]', ['display: none;']],
+  ['.recipient-suggestions [role="option"]', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'column-gap: var(--space-2);', 'min-block-size: var(--density-control);',
+    'padding-inline: var(--space-2);', 'overflow-wrap: anywhere;', 'cursor: pointer;',
+  ]],
+  ['.recipient-suggestions [aria-selected="true"]', ['background: var(--color-accent);', 'color: var(--color-on-accent);']],
   // P11.03 reader: thread list, sender facts, notices, tools, headers, quoted history.
   ['.reader-thread', ['list-style: none;', 'margin: 0;', 'padding: 0;', 'display: grid;', 'row-gap: var(--space-2);']],
   ['.reader-message, .reader-collapsed', ['border-block-end: 1px solid var(--color-border);', 'padding-block: var(--space-2);']],
@@ -107,8 +132,10 @@ const rules: [string, string[]][] = [
   ]],
   ['.reader-remote p, .reader-unsubscribe p, .reader-note', ['margin: 0;']],
   ['.reader-note', ['font-size: var(--font-size-sm);', 'color: var(--color-text-muted);']],
+  ['.reader-details', ['margin-block: 0 var(--space-2);', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;']],
+  ['.reader-headers-title', ['margin: 0;', 'font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);']],
   ['.reader-headers', ['font-size: var(--font-size-xs);', 'max-block-size: 40vh;', 'overflow: auto;', 'overflow-wrap: anywhere;']],
-  ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
+  ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, 30%) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
   ['.reader-header dd', ['margin: 0;']],
   // P11.06 optimistic actions: selection, action bar, result/undo notice, mark-read preference.
   ['.inbox-select', ['flex: 0 0 auto;', 'margin-inline: var(--space-2) 0;', 'min-inline-size: 1.25rem;', 'min-block-size: 1.25rem;']],
@@ -128,7 +155,7 @@ const rules: [string, string[]][] = [
     'background: var(--color-surface-raised);', 'color: var(--color-text);', 'z-index: 10;',
   ]],
   ['.mail-notice-text', ['margin: 0;', 'font-size: var(--font-size-sm);']],
-  ['.mail-notice button', ['font: inherit;', 'color: inherit;', 'min-block-size: var(--density-control);', 'cursor: pointer;']],
+  ['.mail-notice button', ['font: inherit;', 'color: inherit;', 'background: transparent;', 'min-block-size: var(--density-control);', 'cursor: pointer;']],
   // P11.07 search: form and filters over the list, coverage line, server-added rows.
   ['.mail-search', [
     'display: grid;', 'row-gap: var(--space-2);', 'padding-block: var(--space-2);', 'padding-inline: var(--density-row-padding-x);',
@@ -195,6 +222,9 @@ const rules: [string, string[]][] = [
   ['.mailbox-last, .scope-held, .sync-health-scope-note, .sync-health-eviction', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
   ['.sync-health-scopes li', ['display: grid;', 'row-gap: var(--space-1);']],
   // P10.05 custom smart boxes (UX-07): list with drag reorder, form, preview with coverage and clarification.
+  // P21.11: the shell's own buttons keep the smallest allowed target size (WCAG 2.5.8); its design is P22
+  ['.signed-in > button, .mail-sections button, .onboarding button, [data-onboarding="done"] button, .settings button, .smart-boxes button', ['min-block-size: var(--density-control);']],
+  ['.settings nav a', ['display: inline-block;', 'min-block-size: var(--density-control);']],
   ['.smart-boxes', ['display: grid;', 'row-gap: var(--space-3);', 'padding-block-end: var(--space-3);']],
   ['.boxes-intro, .box-explain, .box-coverage, .boxes-empty, .box-why, .box-problem', [
     'margin: 0;', 'padding-inline: var(--density-row-padding-x);', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;',

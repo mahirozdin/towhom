@@ -39,7 +39,7 @@
 //!   [`ImapSession::delete_permanently`]): desired-state flags, `UID MOVE` or copy + safe delete with the
 //!   `COPYUID` mapping, never a global `EXPUNGE`; every call is bound to the caller's UIDVALIDITY. Only human
 //!   (or approved) actions use them; sync stays read-only (I-07).
-//! * **Archive map** ([`archive_target`]): preset/user folder, Gmail label removal, `\Archive` folder.
+//! * **Archive map** ([`archive_target`]): preset/user folder, Gmail's `\All` folder, `\Archive` folder.
 //! * **APPEND** ([`ImapSession::append`]) with `APPENDUID`; **search** ([`ImapSession::search`]): structured
 //!   `UID SEARCH` (values always IMAP strings, `CHARSET UTF-8` when needed, `SEARCH`/`ESEARCH`) or Gmail
 //!   `X-GM-RAW`.
@@ -69,6 +69,7 @@ pub mod error;
 pub mod fetch;
 #[cfg(test)]
 mod fuzz_smoke;
+mod gmail;
 pub mod idle;
 pub mod mailbox;
 pub mod mutate;

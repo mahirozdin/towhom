@@ -14,7 +14,8 @@ paths:
 - **Invariants:** I-03 (client talks only to backend), I-04 (IMAP/SMTP and JMAP only), I-07 (virtual state never mutates provider).
 - **Must:**
   - TLS only: IMAPS 993 or STARTTLS; SMTP submission 587 STARTTLS or 465 implicit TLS; no plaintext fallback.
-  - IMAP identity is `(account, mailbox, uidvalidity, uid)`, Gmail additionally `X-GM-MSGID`; provider IDs are opaque.
+  - IMAP identity is `(account, mailbox, uidvalidity, uid)`; provider IDs are opaque. Gmail: one `X-GM-MSGID` per account
+    is one message, its key is the canonical copy (Drafts, `\All`, Trash/Spam, …), its folders are locations (ADR-0031).
   - Cursor advance is atomic with the metadata + change-event commit; classification commits separately and only
     if `message_revision` and `model_version` still match.
   - Per-account `change_seq` is monotonic with gaps allowed; the client applies each page in one local SQLite
@@ -33,8 +34,9 @@ paths:
   - Change provider folders, labels or flags from classification, boxes, Screener or snooze (`snoozed_until` is virtual).
   - Merge threads across accounts or silently overwrite a draft body (draft conflicts keep both and ask).
 - **Traps:**
-  - No final reply after SMTP `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never
-    blind-retry; append to Sent exactly once only when the provider does not.
+  - No final reply after SMTP `DATA` = `ambiguous_submission`: reconcile against Sent by the outgoing Message-ID
+    (IMAP/SMTP: per operation, never the draft's; Gmail files no copy of a shared ID), never blind-retry; append to
+    Sent exactly once only when the provider does not (filed later only for `accepted`); the draft goes only after a confirmed Sent copy.
   - UIDVALIDITY change → scoped re-map of that folder + review of pending optimistic actions;
     `cannotCalculateChanges` → controlled snapshot; old client → `reset_required`.
   - IDLE, EventSource and push are hints: duplicate, out-of-order and lost events are normal; stale cursor →

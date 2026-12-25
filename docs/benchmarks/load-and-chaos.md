@@ -1,6 +1,6 @@
 # Load, capacity and chaos
 
-> Last updated: 2026-12-19 — P17.13, P17.01
+> Last updated: 2026-12-24 — P20.07
 > Source: blueprint §16.1 (backend budgets), §16.2 (capacity model), §17.1 (chaos), §5.6, ADR-0007 · Owner of: the backend load and chaos suites (`tests/load`, `tests/chaos`), the provider change → classified bench, what they assert, and their measurement records
 
 **Status: development-host measurements, not a reference server.** Debug build, loopback, one PostgreSQL
@@ -14,6 +14,7 @@ decision model's own `r` still needs a selected model (M15) on reference hardwar
 | [`tests/load/api.rs`](../../tests/load/api.rs) | `cargo test -p api --test load_api` | Real `towhom-api`, seeded corpus (10 000 messages, 300 changes), 8 concurrent clients for 5 s over `/v1/me`, folders, a 50-message page, the change feed and a snapshot page: every answer `200`, each endpoint p95 ≤ 150 ms (§16.1 backend metadata API). 200 `WS /v1/live` subscribers held together; one committed change wakes every one. RSS growth per held connection is measured, not asserted (no budget exists). |
 | [`tests/load/inference.rs`](../../tests/load/inference.rs) | `cargo test -p decision-engine --test load_inference` | Serving runtime with a test-double backend (constant scores, synthetic pass cost — never a model benchmark): the pool's own cost per message ≤ 1 % of the 250 ms decision budget; under a background flood that keeps the queue full, new mail is never refused, its p95 (queue + batch) is within 250 ms, and every background request settles exactly once (classified or `Overloaded` → visibly `pending`). |
 | [`tests/load/classified.rs`](../../tests/load/classified.rs) | `cargo test -p worker --test load_classified` | Provider change → classified (§16.1 ≤ 5 s p95, P17.13): a throwaway Stalwart (`stalwartlabs/stalwart:v1.2.4`) in Docker, the worker process loop (lease, folder map, snapshot, change notice, delta, transient body fetch) with the production IMAP and JMAP adapters behind the SSRF guard, and the decision runtime (pool, calibration, versioned commit; zero-cost test-double model, P9.10) on PostgreSQL. A second client `APPEND`s to the INBOX; the clock runs from just before the `APPEND` to the committed `classified` row. **IMAP IDLE** and **JMAP push** (EventSource): every message classified, p95 ≤ 5 s each (`endpoints`, gated). **Polling** (notices off, the worker's 30 s wait between cycles): every message classified within poll interval + 5 s, reported in `polling`, never judged against the push budget. |
+| [`tests/load/first_sync.rs`](../../tests/load/first_sync.rs) | `cargo test -p worker --test load_first_sync` | First sync of a large mailbox over a slow link (P20.07): a throwaway Stalwart INBOX, reached by the worker through an in-test proxy that delays every byte both ways, with the default worker settings (90 s lease, 60 s per IMAP command). Every message stored; `Live` in one snapshot generation, on one connection (no command timed out) and under one lease epoch (never lost). Small by default (1,200 messages, 10 ms). |
 | [`tests/chaos/api.rs`](../../tests/chaos/api.rs) | `cargo test -p api --test chaos_api` | **API crash:** SIGKILL under client load, restart on the same address: clients only fail to connect while it is down (never a wrong answer); a cursor of the dead process continues on the new one with exactly the changes committed meanwhile, in order, no duplicate. **Database outage** (an in-test TCP proxy cuts PostgreSQL): the process stays up, each metadata request answers fast with a typed `5xx` that leaks no URL, role or password, `/health` still answers; after the database returns requests succeed and the `LISTEN` session reconnects without a restart. |
 
 Shared support (process, corpus, HTTP client, proxy): [`tests/load/process.rs`](../../tests/load/process.rs). The API process logs
@@ -24,7 +25,7 @@ suite](../quality/testing.md#sync-chaos-and-property-tests) (P8.11); a crashing 
 availability test (P9.05). The suites run in K2 (`cargo test` of their packages) with the short defaults above;
 K1 maps a changed `tests/load` or `tests/chaos` file to its `[[test]]` target ([verification](../development/verification.md)).
 
-Knobs for a measurement run: `TOWHOM_LOAD_CLIENTS`, `TOWHOM_LOAD_SECONDS`, `TOWHOM_LOAD_MESSAGES`, `TOWHOM_LOAD_LIVE`; `TOWHOM_CHANGE_SAMPLES` (default 20 per push provider) and `TOWHOM_CHANGE_POLL_SAMPLES` (default 3) for `load_classified`.
+Knobs for a measurement run: `TOWHOM_LOAD_CLIENTS`, `TOWHOM_LOAD_SECONDS`, `TOWHOM_LOAD_MESSAGES`, `TOWHOM_LOAD_LIVE`; `TOWHOM_CHANGE_SAMPLES` (default 20 per push provider) and `TOWHOM_CHANGE_POLL_SAMPLES` (default 3) for `load_classified`; `TOWHOM_FIRST_SYNC_MESSAGES` and `TOWHOM_FIRST_SYNC_DELAY_MS` (one way) for `load_first_sync`, which prints `FIRST_SYNC_RECORD {json}` (no release-gate input).
 Each test prints one `LOAD_RECORD {json}` / `CHAOS_RECORD {json}` line with its setup and results.
 
 ## Records
@@ -105,6 +106,24 @@ own file, so the trees stand in for the worker's sources and build configuration
 files (up to `backend/`, `contracts/` and `tests/load/`) count too, so a checkout switched after the build that only
 deletes an input still makes the binary stale (P17 review r2). Otherwise the record says
 `unknown (the bench binary is older than its sources or build configuration)`.
+
+### First sync of a large mailbox (load_first_sync)
+
+| Messages | Delay one way | Lease | First rows | `Live` after | IMAP commands | Generations | Timeouts | Lost leases |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 40 000 | 250 ms | 90 s | 140.8 s | 332.4 s | 269 | 1 | 0 | 0 |
+
+Setup (P20.07, 2026-12-24): same host as above, debug build, base `0c3cd66` with the change uncommitted; Stalwart
+v1.2.4 and PostgreSQL 18.6 in Docker on loopback; one INBOX of small messages, each its own conversation; the proxy adds
+latency only, no bandwidth limit. Command: `TOWHOM_FIRST_SYNC_MESSAGES=40000 TOWHOM_FIRST_SYNC_DELAY_MS=250 cargo test
+-p worker --test load_first_sync -- --nocapture`. One run. **Not a Gmail speed:** no real provider was contacted. The
+first rows appear only after the whole folder is listed (longer than the lease here).
+
+The first runs of this suite found a second cause of a lost first sync, besides the lease and the command size: the
+thread lookup read every thread of the account for each new message, so page commits grew with the mailbox (the second
+page of 500 messages still ran after 70 s) while holding the lease row. Fixed in the same task and guarded without
+timing by `a_page_commit_reads_rows_in_proportion_to_the_page_not_the_mailbox` (`provider-sync`, `tests/pg_store.rs`:
+the tenth page of 200 messages read 380 700 rows before).
 
 ### Chaos (chaos_api)
 

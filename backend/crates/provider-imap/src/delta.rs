@@ -3,7 +3,10 @@
 //!
 //! * **QRESYNC** (RFC 7162 §3.2): `ENABLE QRESYNC`, then `EXAMINE box (QRESYNC (uidvalidity modseq known))`
 //!   returns `VANISHED (EARLIER)` for expunged UIDs and one `FETCH` per changed or new message.
-//! * **CONDSTORE** (RFC 7162 §3.1): `EXAMINE box (CONDSTORE)`, then `UID FETCH 1:* (…) (CHANGEDSINCE m)`.
+//!   Used while the answer to that one command stays small (500 known messages), else CONDSTORE.
+//! * **CONDSTORE** (RFC 7162 §3.1): `EXAMINE box (CONDSTORE)`, then `UID FETCH 1:* (…) (CHANGEDSINCE m)`; in a
+//!   folder of more than 500 messages the changed UIDs first (`UID SEARCH UID 1:* MODSEQ m+1`), then
+//!   their flags in chunks (P20.07b).
 //!   Expunges are found by count: when `EXISTS` = known + new, nothing vanished; otherwise the folder's UIDs
 //!   are listed and compared with the known ones.
 //! * **Full** (legacy IMAP4rev1, `NOMODSEQ`, or no cursor yet): every UID with its flags, compared with the
@@ -28,12 +31,15 @@ use crate::error::{ImapError, Result};
 use crate::mailbox::{MailboxName, MailboxState};
 use crate::parse::{Untagged, Value};
 use crate::session::{ImapSession, refusal};
-use crate::uidset::UidSet;
+use crate::uidset::{MAX_FETCH_UIDS, UidSet};
 use crate::wire::Arg;
 
-/// UIDs per `UID FETCH` window when listing a whole folder (keeps every command below
-/// [`crate::Limits::max_untagged`] on large folders such as Gmail's All Mail).
+/// UIDs per `UID SEARCH` window when listing a folder with more messages than this (one answer line per window,
+/// far below [`crate::Limits::max_response`]).
 const LIST_WINDOW: u32 = 20_000;
+/// The same for the changed messages, which are asked on every delta: one command for all but huge folders (80,000 UIDs
+/// of ten digits still fit the default [`crate::Limits::max_response`]).
+const CHANGED_WINDOW: u32 = 80_000;
 /// Most ranges per UID set sent in one command.
 const MAX_SET_RANGES: usize = 400;
 
@@ -99,7 +105,8 @@ impl FolderCursor {
 /// Which delta method to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeltaStrategy {
-    /// The best the server offers: QRESYNC, else CONDSTORE, else a full compare.
+    /// The best the server offers: QRESYNC (while at most 500 messages are known: its report is one
+    /// answer that cannot be split), else CONDSTORE, else a full compare.
     #[default]
     Auto,
     /// QRESYNC only (`unsupported` without it).
@@ -244,6 +251,15 @@ pub(crate) struct FetchData {
     pub(crate) gm_msgid: Option<u64>,
     pub(crate) gm_thrid: Option<u64>,
     pub(crate) message_id: Option<Vec<u8>>,
+}
+
+/// What [`ImapSession::listing_chunk`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListingItems {
+    /// The flags.
+    Flags,
+    /// Size, receive time and Gmail's ids.
+    Metadata,
 }
 
 fn flags_of(v: &Value) -> Result<MessageFlags> {
@@ -402,6 +418,13 @@ pub(crate) fn header_message_id(block: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// Whether more messages than one `UID FETCH` may name can have arrived from UID `from` on.
+fn many_arrivals(from: u32, state: &MailboxState) -> bool {
+    state
+        .uidnext
+        .is_some_and(|next| next.saturating_sub(from) > MAX_FETCH_UIDS)
+}
+
 impl ImapSession {
     fn key(
         &self,
@@ -455,51 +478,161 @@ impl ImapSession {
         Ok((data, other))
     }
 
-    /// Lists the whole folder in UID windows (the last one open-ended, so mail that arrived after
-    /// `EXAMINE` is included). The `n:*` rule is honoured by filtering each window.
-    async fn list_all(&mut self, items: &str, uidnext: Option<u32>) -> Result<Vec<FetchData>> {
-        self.list_from(items, NonZeroU32::MIN, uidnext).await
+    /// The UIDs of the selected folder from `first` on, asked with `UID SEARCH` (P20.07b): one command while the
+    /// folder holds at most [`LIST_WINDOW`] messages, however sparse its UIDs are, else one per UID window. With
+    /// `since`, only the messages changed after that modseq ([`CHANGED_WINDOW`]). The last
+    /// range is open-ended, so mail that arrived after `EXAMINE` is included; the `n:*` rule (it always names the
+    /// newest message) is honoured by filtering each answer. More UIDs than one command may answer with
+    /// ([`crate::Limits::max_untagged`]) are refused: a hostile range is never expanded.
+    pub(crate) async fn list_uids(
+        &mut self,
+        first: NonZeroU32,
+        since: Option<u64>,
+        state: &MailboxState,
+    ) -> Result<UidSet> {
+        let mut out = UidSet::default();
+        // The criterion names the lowest modseq that matches.
+        let (window, changed) = match since {
+            Some(m) => (CHANGED_WINDOW, format!(" MODSEQ {}", m.saturating_add(1))),
+            None => (LIST_WINDOW, String::new()),
+        };
+        let end = if state.exists <= window {
+            1
+        } else {
+            state.uidnext.unwrap_or(1)
+        };
+        let mut start = first.get();
+        loop {
+            let last = start.saturating_add(window - 1);
+            let open = last >= end.saturating_sub(1);
+            let set = if open {
+                format!("{start}:*{changed}")
+            } else {
+                format!("{start}:{last}{changed}")
+            };
+            let done = self
+                .command(&[Arg::Raw("UID SEARCH UID"), Arg::Raw(&set)])
+                .await?;
+            if done.status != crate::parse::Status::Ok {
+                return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+            }
+            let mut found = UidSet::default();
+            for u in &done.untagged {
+                match u {
+                    Untagged::Search(set)
+                    | Untagged::Esearch {
+                        uid: true,
+                        all: Some(set),
+                        ..
+                    } => found.extend(set),
+                    _ => {}
+                }
+            }
+            let found = found.within(start, if open { u32::MAX } else { last });
+            if found.len() > self.limits.max_untagged as u64 {
+                return Err(ImapError::ResponseTooLarge);
+            }
+            out.extend(&found);
+            if open {
+                return Ok(out);
+            }
+            start = last + 1;
+        }
     }
 
-    /// [`Self::list_all`] from UID `first` on.
+    /// `UID FETCH` of `uids` in chunks ([`UidSet::fetch_chunks`]); only the messages asked for are returned. A
+    /// message expunged meanwhile is absent.
+    pub(crate) async fn fetch_uids(
+        &mut self,
+        uids: &UidSet,
+        items: &str,
+        modifiers: Option<&str>,
+    ) -> Result<(Vec<FetchData>, Vec<Untagged>)> {
+        let mut out = Vec::new();
+        let mut other = Vec::new();
+        for chunk in uids.fetch_chunks() {
+            let (data, more) = self
+                .uid_fetch(&chunk, items, modifiers, (1, u32::MAX))
+                .await?;
+            out.extend(
+                data.into_iter()
+                    .filter(|d| d.uid.is_some_and(|u| uids.contains(u))),
+            );
+            other.extend(more);
+        }
+        Ok((out, other))
+    }
+
+    /// Lists the messages of the selected folder from UID `first` on with `items`: the UIDs first
+    /// ([`Self::list_uids`]), then a fetch in chunks.
     pub(crate) async fn list_from(
         &mut self,
         items: &str,
         first: NonZeroU32,
-        uidnext: Option<u32>,
+        state: &MailboxState,
     ) -> Result<Vec<FetchData>> {
-        let mut out = Vec::new();
-        let end = uidnext.unwrap_or(1).max(1);
-        let mut start = first.get();
-        loop {
-            let last = start.saturating_add(LIST_WINDOW - 1);
-            let (set, window) = if last >= end.saturating_sub(1) {
-                (format!("{start}:*"), (start, u32::MAX))
-            } else {
-                (format!("{start}:{last}"), (start, last))
-            };
-            let (data, _) = self.uid_fetch(&set, items, None, window).await?;
-            out.extend(data);
-            if window.1 == u32::MAX {
-                break;
-            }
-            start = last + 1;
-        }
+        let uids = self.list_uids(first, None, state).await?;
+        let (mut out, _) = self.fetch_uids(&uids, items, None).await?;
         out.sort_by_key(|d| d.uid);
         out.dedup_by_key(|d| d.uid);
         Ok(out)
     }
 
+    /// The messages from UID `from` on that changed after modseq `since` (arrivals). One command while at most
+    /// [`MAX_FETCH_UIDS`] UIDs can have arrived, else the UIDs first and a fetch in chunks.
+    async fn arrivals(
+        &mut self,
+        from: u32,
+        items: &str,
+        since: u64,
+        state: &MailboxState,
+    ) -> Result<(Vec<FetchData>, Vec<Untagged>)> {
+        let changed = format!("(CHANGEDSINCE {since})");
+        if !many_arrivals(from, state) {
+            let set = format!("{from}:*");
+            return self
+                .uid_fetch(&set, items, Some(&changed), (from, u32::MAX))
+                .await;
+        }
+        let first = NonZeroU32::new(from).ok_or(ImapError::Protocol)?;
+        let uids = self.list_uids(first, None, state).await?;
+        self.fetch_uids(&uids, items, Some(&changed)).await
+    }
+
+    /// Every message of the selected folder that changed after modseq `since`, arrivals included. One command while the
+    /// folder holds at most [`MAX_FETCH_UIDS`] messages, else the changed UIDs first and a fetch in chunks. A server
+    /// that refuses the `MODSEQ` search key gets every UID in chunks: slower, but each command stays bounded.
+    async fn changed(
+        &mut self,
+        items: &str,
+        since: u64,
+        state: &MailboxState,
+    ) -> Result<(Vec<FetchData>, Vec<Untagged>)> {
+        let modifier = format!("(CHANGEDSINCE {since})");
+        if state.exists <= MAX_FETCH_UIDS {
+            return self
+                .uid_fetch("1:*", items, Some(&modifier), (1, u32::MAX))
+                .await;
+        }
+        let uids = match self.list_uids(NonZeroU32::MIN, Some(since), state).await {
+            Err(ImapError::CommandRefused | ImapError::CommandRejected) => {
+                self.list_uids(NonZeroU32::MIN, None, state).await?
+            }
+            uids => uids?,
+        };
+        self.fetch_uids(&uids, items, Some(&modifier)).await
+    }
+
     /// Every message of the selected folder with its re-map evidence (UID, size, internal date, the
     /// `Message-ID` header via `BODY.PEEK` — never `\Seen`-setting — and `X-GM-MSGID` on Gmail).
-    pub(crate) async fn fingerprints(&mut self, uidnext: Option<u32>) -> Result<Vec<Fingerprint>> {
+    pub(crate) async fn fingerprints(&mut self, state: &MailboxState) -> Result<Vec<Fingerprint>> {
         let items = if self.caps.gmail() {
             "(UID RFC822.SIZE INTERNALDATE X-GM-MSGID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
         } else {
             "(UID RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
         };
         let gmail = self.caps.gmail();
-        self.list_all(items, uidnext)
+        self.list_from(items, NonZeroU32::MIN, state)
             .await?
             .into_iter()
             .map(|d| {
@@ -512,6 +645,67 @@ impl ImapSession {
                 })
             })
             .collect()
+    }
+
+    /// Opens `mailbox` read-only unless this connection still has it open in the epoch `uidvalidity` (P20.06): user
+    /// work may have opened another mailbox between two steps of a listing.
+    pub(crate) async fn reopen(
+        &mut self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+    ) -> Result<()> {
+        self.require_auth()?;
+        let epoch = match &self.selected {
+            Some((name, state)) if name == mailbox => state.uidvalidity,
+            _ => self.examine(mailbox).await?.uidvalidity,
+        };
+        if epoch == uidvalidity {
+            Ok(())
+        } else {
+            Err(ImapError::UidValidityMismatch)
+        }
+    }
+
+    /// The first step of a folder's first listing (P20.06): the cursor to commit with it and the UIDs to fetch with
+    /// [`Self::listing_chunk`]. The commands are those of [`Self::delta`] without a cursor.
+    pub(crate) async fn begin_listing(
+        &mut self,
+        mailbox: &MailboxName,
+    ) -> Result<(FolderCursor, UidSet)> {
+        self.require_auth()?;
+        let qresync = self.caps.has("QRESYNC");
+        let modseqs = qresync || self.caps.has("CONDSTORE");
+        let enabled = qresync && self.enable_qresync().await?;
+        let params = (modseqs && !enabled).then_some("(CONDSTORE)");
+        let (state, _) = self.examine_with(mailbox, params).await?;
+        let uids = self.list_uids(NonZeroU32::MIN, None, &state).await?;
+        let cursor = FolderCursor {
+            uidvalidity: state.uidvalidity,
+            highest_modseq: state.highest_modseq.filter(|_| modseqs),
+            uidnext: state.uidnext,
+        };
+        Ok((cursor, uids))
+    }
+
+    /// One command of a first listing: `items` of the messages in `chunk` (one of [`UidSet::fetch_chunks`]).
+    pub(crate) async fn listing_chunk(
+        &mut self,
+        mailbox: &MailboxName,
+        uidvalidity: NonZeroU32,
+        chunk: &str,
+        items: ListingItems,
+    ) -> Result<Vec<FetchData>> {
+        self.reopen(mailbox, uidvalidity).await?;
+        let items = match (items, self.caps.gmail()) {
+            (ListingItems::Flags, false) => "(UID FLAGS)",
+            (ListingItems::Flags, true) => "(UID FLAGS X-GM-MSGID)",
+            (ListingItems::Metadata, false) => "(UID RFC822.SIZE INTERNALDATE)",
+            (ListingItems::Metadata, true) => {
+                "(UID RFC822.SIZE INTERNALDATE X-GM-MSGID X-GM-THRID)"
+            }
+        };
+        let (data, _) = self.uid_fetch(chunk, items, None, (1, u32::MAX)).await?;
+        Ok(data)
     }
 
     async fn enable_qresync(&mut self) -> Result<bool> {
@@ -541,8 +735,15 @@ impl ImapSession {
         self.require_auth()?;
         let has_q = self.caps.has("QRESYNC");
         let has_c = self.caps.has("CONDSTORE") || has_q;
+        let since = cursor.and_then(|c| c.highest_modseq.map(|m| (c.uidvalidity, m)));
+        // The QRESYNC report is part of the EXAMINE answer, one line per changed message, so it cannot be split. It is
+        // bounded only by the known UIDs sent along (P20.07b).
+        let known_set = UidSet::from_uids(known.keys().copied());
+        let names_known = !known_set.is_empty() && known_set.range_count() <= MAX_SET_RANGES;
+        let small_report =
+            since.is_none() || (names_known && known_set.len() <= u64::from(MAX_FETCH_UIDS));
         let mut mode = match strategy {
-            DeltaStrategy::Auto if has_q => DeltaMode::Qresync,
+            DeltaStrategy::Auto if has_q && small_report => DeltaMode::Qresync,
             DeltaStrategy::Auto if has_c => DeltaMode::Condstore,
             DeltaStrategy::Auto | DeltaStrategy::Full => DeltaMode::Full,
             DeltaStrategy::Qresync if has_q => DeltaMode::Qresync,
@@ -557,14 +758,12 @@ impl ImapSession {
             }
             mode = DeltaMode::Condstore;
         }
-        let since = cursor.and_then(|c| c.highest_modseq.map(|m| (c.uidvalidity, m)));
         let params = match (mode, since) {
             (DeltaMode::Qresync, Some((uv, m))) => {
-                let set = UidSet::from_uids(known.keys().copied());
                 let mut p = format!("(QRESYNC ({uv} {m}");
-                if !set.is_empty() && set.range_count() <= MAX_SET_RANGES {
+                if names_known {
                     p.push(' ');
-                    p.push_str(&set.chunks(MAX_SET_RANGES)[0]);
+                    p.push_str(&known_set.chunks(MAX_SET_RANGES)[0]);
                 }
                 p.push_str("))");
                 Some(p)
@@ -588,7 +787,7 @@ impl ImapSession {
         if let Some(c) = cursor
             && c.uidvalidity != state.uidvalidity
         {
-            let fingerprints = self.fingerprints(state.uidnext).await?;
+            let fingerprints = self.fingerprints(&state).await?;
             return Ok(DeltaOutcome::UidValidityChanged {
                 previous: c.uidvalidity,
                 state,
@@ -606,11 +805,17 @@ impl ImapSession {
             (Some((_, old)), Some(now)) if mode != DeltaMode::Full && now >= old => Some(old),
             _ => None,
         };
+        // Where the arrivals since the cursor start.
+        let from = cursor
+            .and_then(|c| c.uidnext)
+            .or_else(|| known.keys().next_back().map(|u| u.get().saturating_add(1)))
+            .unwrap_or(1)
+            .max(1);
         let gmail = self.caps.gmail();
         let gm_items = if gmail { " X-GM-MSGID" } else { "" };
         let mut vanished_set = UidSet::default();
         let mut seen: Vec<FetchData> = Vec::new();
-        let mut server_uids: Option<BTreeSet<NonZeroU32>> = None;
+        let mut server_uids: Option<UidSet> = None;
         let used_mode;
 
         match (mode, incremental) {
@@ -633,20 +838,8 @@ impl ImapSession {
                 }
                 // A server may limit the resync report to the known UIDs (Stalwart does), so arrivals
                 // since the cursor's UIDNEXT are fetched explicitly (duplicates with the report are fine).
-                let from = cursor
-                    .and_then(|c| c.uidnext)
-                    .or_else(|| known.keys().next_back().map(|u| u.get().saturating_add(1)))
-                    .unwrap_or(1)
-                    .max(1);
                 let items = format!("(UID FLAGS MODSEQ{gm_items})");
-                let (arrived, other) = self
-                    .uid_fetch(
-                        &format!("{from}:*"),
-                        &items,
-                        Some(&format!("(CHANGEDSINCE {m})")),
-                        (from, u32::MAX),
-                    )
-                    .await?;
+                let (arrived, other) = self.arrivals(from, &items, m, &state).await?;
                 for u in other {
                     if let Untagged::Vanished { uids, .. } = u {
                         vanished_set.extend(&uids);
@@ -657,14 +850,7 @@ impl ImapSession {
             (DeltaMode::Condstore, Some(m)) => {
                 used_mode = DeltaMode::Condstore;
                 let items = format!("(UID FLAGS MODSEQ{gm_items})");
-                let (data, other) = self
-                    .uid_fetch(
-                        "1:*",
-                        &items,
-                        Some(&format!("(CHANGEDSINCE {m})")),
-                        (1, u32::MAX),
-                    )
-                    .await?;
+                let (data, other) = self.changed(&items, m, &state).await?;
                 let mut expunged_during = false;
                 let mut exists = state.exists;
                 for u in other {
@@ -684,15 +870,14 @@ impl ImapSession {
                     .count();
                 seen = data;
                 if expunged_during || exists as usize != known.len() + new_count {
-                    let all = self.list_all("(UID)", state.uidnext).await?;
-                    server_uids = Some(all.iter().filter_map(|d| d.uid).collect());
+                    server_uids = Some(self.list_uids(NonZeroU32::MIN, None, &state).await?);
                 }
             }
             _ => {
                 used_mode = DeltaMode::Full;
                 let items = format!("(UID FLAGS{gm_items})");
-                let all = self.list_all(&items, state.uidnext).await?;
-                server_uids = Some(all.iter().filter_map(|d| d.uid).collect());
+                let all = self.list_from(&items, NonZeroU32::MIN, &state).await?;
+                server_uids = Some(UidSet::from_uids(all.iter().filter_map(|d| d.uid)));
                 seen = all
                     .into_iter()
                     .filter(|d| {
@@ -708,7 +893,7 @@ impl ImapSession {
             .iter()
             .filter(|(uid, _)| {
                 vanished_set.contains(**uid)
-                    || server_uids.as_ref().is_some_and(|s| !s.contains(uid))
+                    || server_uids.as_ref().is_some_and(|s| !s.contains(**uid))
             })
             .map(|(uid, k)| self.key(target, state.uidvalidity, *uid, k.gm_msgid))
             .collect();
@@ -745,16 +930,11 @@ impl ImapSession {
             } else {
                 "(UID RFC822.SIZE INTERNALDATE)"
             };
-            let mut meta: BTreeMap<NonZeroU32, FetchData> = BTreeMap::new();
-            for chunk in new_uids.chunks(MAX_SET_RANGES) {
-                let (data, _) = self.uid_fetch(&chunk, items, None, (1, u32::MAX)).await?;
-                for d in data {
-                    let uid = d.uid.expect("filtered");
-                    if new_uids.contains(uid) {
-                        meta.insert(uid, d);
-                    }
-                }
-            }
+            let (data, _) = self.fetch_uids(&new_uids, items, None).await?;
+            let meta: BTreeMap<NonZeroU32, FetchData> = data
+                .into_iter()
+                .filter_map(|d| d.uid.map(|uid| (uid, d)))
+                .collect();
             changes.retain(|uid, change| {
                 if known.contains_key(uid) {
                     return true;

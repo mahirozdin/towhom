@@ -369,6 +369,18 @@ impl Service {
         self
     }
 
+    /// Whether this instance offers AI (the `ai` flag, ADR-0030): AI requests are configured and at least one registered
+    /// model has its provider here; a model for the member's own key also needs the key store. Configuration only: no
+    /// provider is called.
+    pub fn offers_ai(&self) -> bool {
+        self.ai.is_some()
+            && self.models.as_ref().is_some_and(|registry| {
+                registry.listing().models.iter().any(|m| {
+                    m.available && (m.entry.source != ModelSource::Byok || self.byok.is_some())
+                })
+            })
+    }
+
     /// `POST /v1/ai/requests` (module docs). `key` is the request's Idempotency-Key.
     pub async fn ai_request(
         &self,

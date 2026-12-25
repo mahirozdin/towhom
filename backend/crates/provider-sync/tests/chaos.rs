@@ -25,6 +25,8 @@
 //! * **No silent loss, no automatic duplicate send:** the provider never receives a second submission of a send
 //!   that may have been delivered; a delivered send is never reported cancelled, permanent or pending; a send
 //!   reported accepted was delivered; a cancelled one was not.
+//! * **A folder that refuses to open (P20.12)** is not empty: once or in every run, no row of it goes and its messages
+//!   keep their ids, the other folders keep syncing, and no snapshot is taken for it.
 //!
 //! The seed count defaults to 6; `TOWHOM_CHAOS_SEEDS=<n>` runs more. A failing seed is printed with every assert.
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -62,6 +64,10 @@ use storage::APP_ROLE;
 use storage::changes::{ChangePage as FeedPage, changes_after};
 use storage::field::FieldKeyring;
 use storage::harness::{self, TestServer};
+
+#[path = "support/gmail_account.rs"]
+mod gmail_account;
+use gmail_account::{GmailAccount, GmailBox, INBOX, LABEL, TRASH};
 
 const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
 const ACCT_A: &str = "01900000-0000-7000-8000-0000000000a1";
@@ -969,6 +975,7 @@ async fn chaos_run(seed: u64, db: PgPool) {
                     idempotency_key: k,
                     digest: [digest; 32],
                     requested_by: member(),
+                    undo_window_ms: None,
                 };
                 let now = Timestamp(world.now());
                 let r = if rng.chance(50) {
@@ -1258,4 +1265,139 @@ async fn chaos_run(seed: u64, db: PgPool) {
         delivered.len()
     );
     pool.close().await;
+}
+
+// ---------------------------------------------------------------- P20.12: a folder that refuses to open
+
+/// Live rows: provider key → (row id, folders).
+async fn placed(db: &PgPool) -> BTreeMap<String, (String, Vec<String>)> {
+    let (by_id, _) = backend_rows(db).await;
+    let ids: Vec<(String, String)> =
+        sqlx::query_as("SELECT provider_key, id::text FROM messages WHERE deleted_at IS NULL")
+            .fetch_all(db)
+            .await
+            .expect("ids");
+    ids.into_iter()
+        .map(|(key, id)| {
+            let folders = by_id[&id].2.clone();
+            (key, (id, folders))
+        })
+        .collect()
+}
+
+async fn refusing_store(db: &PgPool) -> (PgSyncStore, GmailAccount) {
+    setup(db).await;
+    let pool = app_pool(db).await;
+    let epoch = claim(&pool, "worker-1", T0).await.expect("lease");
+    let store = PgSyncStore::new(
+        pool,
+        FieldKeyring::derive(org(), &[(1, ROOT)], 1).expect("keyring"),
+        SyncLease {
+            organization: org(),
+            account: acct(),
+            owner: "worker-1".to_owned(),
+            epoch,
+        },
+    )
+    .with_clock(|| T0 + 1_000);
+    let mut g = GmailBox::default();
+    g.add(1, "fatura", &[INBOX, LABEL]);
+    g.add(2, "ba\u{15f}ka", &[INBOX]);
+    g.add(3, "silinen", &[TRASH]);
+    (store, GmailAccount::start(g, account()).await)
+}
+
+#[tokio::test]
+async fn one_refused_open_in_a_snapshot_removes_no_row() {
+    let server = TestServer::start().await.expect("test database");
+    for refused in [TRASH, INBOX, LABEL] {
+        let db = server.fresh_db().await.expect("db");
+        let (store, mail) = refusing_store(&db).await;
+        let (adapter, listed) = mail.adapter().await;
+        let (map, _) = store.sync_folders(&account(), &listed).await.expect("map");
+        adapter.use_folder_map(map.iter());
+        let config = SyncConfig::default();
+        let mut engine = InitialSync::resume(&adapter, &store, &NoBodies, account(), config)
+            .await
+            .expect("engine");
+        sync_until_caught_up(&mut engine, 10).await.expect("sync");
+        let before = placed(&db).await;
+        assert_eq!(before.len(), 3);
+        let events = event_total(&db).await;
+
+        // First the adapter that listed the folder before, then one that starts anew.
+        mail.refuse(refused, 1);
+        engine.reconcile();
+        sync_until_caught_up(&mut engine, 10).await.expect("known");
+        let fresh = mail.mapped(&map).await;
+        mail.refuse(refused, 1);
+        let mut engine = InitialSync::resume(&fresh, &store, &NoBodies, account(), config)
+            .await
+            .expect("engine");
+        engine.reconcile();
+        sync_until_caught_up(&mut engine, 10).await.expect("fresh");
+        assert_eq!(mail.refusals_left(), 0);
+        assert_eq!(placed(&db).await, before, "{refused}");
+        assert_eq!(event_total(&db).await, events, "{refused}");
+
+        // Deleted at the provider after all: gone within one run.
+        mail.server().mails.retain(|m| m.id != 3);
+        engine.step().await.expect("delta");
+        assert_eq!(placed(&db).await.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_refuses_every_run_stops_neither_the_account_nor_starts_snapshots() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    let (store, mail) = refusing_store(&db).await;
+    let (adapter, listed) = mail.adapter().await;
+    let (map, _) = store.sync_folders(&account(), &listed).await.expect("map");
+    adapter.use_folder_map(map.iter());
+    let mut engine = InitialSync::resume(
+        &adapter,
+        &store,
+        &NoBodies,
+        account(),
+        SyncConfig::default(),
+    )
+    .await
+    .expect("engine");
+    sync_until_caught_up(&mut engine, 10).await.expect("sync");
+    let before = placed(&db).await;
+    let generation = engine.checkpoint().generation;
+    let label = map.get(LABEL).expect("label").to_string();
+
+    mail.refuse(LABEL, 1_000);
+    for run in 1..=10u64 {
+        // Every third new message carries the label too.
+        let to: &[&'static str] = if run % 3 == 0 {
+            &[INBOX, LABEL]
+        } else {
+            &[INBOX]
+        };
+        mail.server().add(100 + run, "yeni", to);
+        let r = sync_until_caught_up(&mut engine, 10).await.expect("run");
+        assert!(!r.restarted && r.caught_up, "run {run}: {r:?}");
+        assert_eq!(engine.checkpoint().generation, generation);
+        let now = placed(&db).await;
+        assert_eq!(now.len(), 3 + usize::try_from(run).expect("small"));
+        assert!(before.iter().all(|(k, row)| now.get(k) == Some(row)));
+    }
+    assert_eq!(mail.refusals_left(), 1_000 - 10);
+
+    // It opens again: what happened there meanwhile arrives with the next run.
+    mail.end_refusals();
+    mail.server().take(1, LABEL);
+    sync_until_caught_up(&mut engine, 10).await.expect("run");
+    let labelled: Vec<String> = placed(&db)
+        .await
+        .into_iter()
+        .filter(|(_, (_, folders))| folders.contains(&label))
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(labelled.len(), 3, "{labelled:?}");
+    assert!(labelled.iter().all(|k| k.contains(":10")), "{labelled:?}");
+    assert_eq!(engine.checkpoint().generation, generation);
 }

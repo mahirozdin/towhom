@@ -58,12 +58,18 @@ storage = { path = "../../crates/storage", features = ["harness"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 
 # P17.13: the provider change → classified bench lives in the repository's `tests/load`
 # (docs/benchmarks/load-and-chaos.md).
 [[test]]
 name = "load_classified"
 path = "../../../tests/load/classified.rs"
+
+# P20.07: the first sync of a large mailbox over a slow link (same document).
+[[test]]
+name = "load_first_sync"
+path = "../../../tests/load/first_sync.rs"
 
 [lints]
 workspace = true

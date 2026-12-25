@@ -27,7 +27,7 @@
 //!
 //! Cursor strings are an internal detail of this adapter; they stay on the backend (I-03).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard};
@@ -40,7 +40,7 @@ use domain::mail::{MessageFlags, Timestamp, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueCursor, ProviderKey};
 
 use crate::{
-    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, ErrorSource, FetchFields, MessagePayload,
     ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
     ProviderQuery, ProviderRef, RemoteChange, RemoteMessage, Result, SearchPage, SenderIdentity,
     SnapshotPage, SubmissionOutcome, ThreadHeaders,
@@ -57,6 +57,8 @@ pub enum Op {
     Changes,
     /// `fetch_message`.
     Fetch,
+    /// `fetch_headers` (P20.08): one call, whatever the number of messages.
+    FetchHeaders,
     /// `search`.
     Search,
     /// `apply`.
@@ -65,6 +67,8 @@ pub enum Op {
     SaveDraft,
     /// `submit`.
     Submit,
+    /// `file_sent_copy` (P20.20).
+    FileSentCopy,
     /// `find_by_message_id`.
     FindByMessageId,
     /// `sender_identities` (P12.21).
@@ -96,6 +100,14 @@ impl ScriptedFailure {
         Self {
             error: ProviderError::new(kind),
             effect: Effect::Before,
+        }
+    }
+
+    /// The submission server reports it, not the mailbox server.
+    pub fn from_submission(self) -> Self {
+        Self {
+            error: self.error.from_source(ErrorSource::Submission),
+            ..self
         }
     }
 
@@ -178,6 +190,8 @@ struct AccountState {
     submissions: BTreeMap<OperationId, ProviderKey>,
     sent: u64,
     script: VecDeque<(Op, ScriptedFailure)>,
+    /// Calls so far, refused ones included.
+    calls: HashMap<Op, u64>,
     /// P12.21: the identities offered (`None` = the protocol has none: `unsupported`).
     identities: Option<Vec<SenderIdentity>>,
     /// P12.21: senders the submission server refuses (lowercase).
@@ -277,6 +291,7 @@ impl FakeProvider {
                 submissions: BTreeMap::new(),
                 sent: 0,
                 script: VecDeque::new(),
+                calls: HashMap::new(),
                 identities: None,
                 refused_senders: Vec::new(),
                 sender_checks: Vec::new(),
@@ -360,6 +375,16 @@ impl FakeProvider {
         })
     }
 
+    /// Messages currently in the account's Trash folder.
+    pub fn trash_count(&self, account: &AccountRef) -> usize {
+        self.with_setup(account, |s| {
+            s.messages
+                .values()
+                .filter(|m| m.meta.locations.contains(&s.config.trash))
+                .count()
+        })
+    }
+
     /// P12.21: the account offers these sender identities (a JMAP account's `Identity/get`).
     pub fn set_identities(&self, account: &AccountRef, identities: Vec<SenderIdentity>) {
         self.with_setup(account, |s| s.identities = Some(identities));
@@ -387,6 +412,7 @@ impl FakeProvider {
             .get_mut(&account.account())
             .filter(|s| s.config.organization == account.organization())
             .ok_or_else(not_found)?;
+        *state.calls.entry(op).or_default() += 1;
         let failure = state.take_failure(op);
         if let Some(ScriptedFailure {
             error,
@@ -438,11 +464,13 @@ impl FakeProvider {
                         s.config.account, s.epoch
                     ))),
                     delta_cursor: None,
+                    unreadable: Vec::new(),
                 },
                 _ => SnapshotPage {
                     messages,
                     next_page: None,
                     delta_cursor: Some(s.delta_cursor(logpos as usize)),
+                    unreadable: Vec::new(),
                 },
             })
         })
@@ -461,6 +489,7 @@ impl FakeProvider {
                 changes: s.log[pos..end].to_vec(),
                 cursor: s.delta_cursor(end),
                 more: end < s.log.len(),
+                unreadable: Vec::new(),
             })
         })
     }
@@ -474,14 +503,7 @@ impl FakeProvider {
             let stored = &s.messages[&seq];
             let raw = match fields {
                 FetchFields::Full => stored.raw.clone(),
-                FetchFields::Headers => {
-                    let end = stored
-                        .raw
-                        .windows(4)
-                        .position(|w| w == b"\r\n\r\n")
-                        .map_or(stored.raw.len(), |i| i + 4);
-                    stored.raw[..end].to_vec()
-                }
+                FetchFields::Headers => header_block(&stored.raw).to_vec(),
             };
             Ok(MessagePayload::new(
                 stored.meta.key.clone(),
@@ -489,6 +511,33 @@ impl FakeProvider {
                 raw,
             ))
         })
+    }
+
+    fn do_fetch_headers(&self, messages: &[ProviderRef]) -> Result<Vec<Option<MessagePayload>>> {
+        let Some(first) = messages.first() else {
+            return Ok(Vec::new());
+        };
+        self.call(first.account(), Op::FetchHeaders, |s, _| {
+            Ok(messages
+                .iter()
+                .map(|m| {
+                    if m.account() != first.account() || !m.is_consistent() {
+                        return None;
+                    }
+                    let stored = &s.messages[&s.find(m.key())?];
+                    Some(MessagePayload::new(
+                        stored.meta.key.clone(),
+                        stored.meta.flags,
+                        header_block(&stored.raw).to_vec(),
+                    ))
+                })
+                .collect())
+        })
+    }
+
+    /// How often `op` was called for `account` (tests).
+    pub fn calls(&self, account: &AccountRef, op: Op) -> u64 {
+        self.with_setup(account, |s| s.calls.get(&op).copied().unwrap_or(0))
     }
 
     fn do_search(&self, account: &AccountRef, query: ProviderQuery) -> Result<SearchPage> {
@@ -678,6 +727,13 @@ impl FakeProvider {
         })
     }
 
+    /// Only the failures and the missing draft: the fake has no Sent folder of its own.
+    fn do_file_sent_copy(&self, draft: &ProviderDraftRef) -> Result<()> {
+        self.call(draft.account(), Op::FileSentCopy, |s, _| {
+            s.find(draft.key()).map(|_| ()).ok_or_else(not_found)
+        })
+    }
+
     fn do_sender_identities(&self, account: &AccountRef) -> Result<Vec<SenderIdentity>> {
         self.call(account, Op::SenderIdentities, |s, _| {
             s.identities.clone().ok_or_else(unsupported)
@@ -767,12 +823,30 @@ fn set_location(locations: &mut Vec<FolderId>, folder: FolderId, present: bool) 
     }
 }
 
+/// The header block of `raw` with its closing empty line.
+fn header_block(raw: &[u8]) -> &[u8] {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(raw.len(), |i| i + 4);
+    &raw[..end]
+}
+
 impl ProviderAdapter for FakeProvider {
     fn capabilities(
         &self,
         account: &AccountRef,
     ) -> impl Future<Output = Result<Capabilities>> + Send {
         ready(self.call(account, Op::Capabilities, |s, _| Ok(s.config.capabilities)))
+    }
+
+    fn message_limit(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        ready(self.call(account, Op::Capabilities, |s, _| {
+            Ok(s.config.capabilities.attachment_size_limit)
+        }))
     }
 
     fn bootstrap(
@@ -797,6 +871,13 @@ impl ProviderAdapter for FakeProvider {
         fields: FetchFields,
     ) -> impl Future<Output = Result<MessagePayload>> + Send {
         ready(self.do_fetch(message, fields))
+    }
+
+    fn fetch_headers(
+        &self,
+        messages: &[ProviderRef],
+    ) -> impl Future<Output = Result<Vec<Option<MessagePayload>>>> + Send {
+        ready(self.do_fetch_headers(messages))
     }
 
     fn search(
@@ -829,6 +910,14 @@ impl ProviderAdapter for FakeProvider {
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
         ready(self.do_submit(draft, key))
+    }
+
+    fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        _: OperationId,
+    ) -> impl Future<Output = Result<()>> + Send {
+        ready(self.do_file_sent_copy(draft))
     }
 
     fn find_by_message_id(

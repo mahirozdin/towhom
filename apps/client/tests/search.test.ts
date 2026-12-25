@@ -11,7 +11,7 @@
 //   * coverage per mailbox; local results first, the server only for the mailboxes the device cannot fully answer,
 //     server hits deduplicated, limited to the asked mailboxes; unavailable/failed server says so.
 import { describe, expect, it, vi } from 'vitest';
-import { runSearch, serverOnly, ServerSearchUnavailableError, type ServerSearchSource, type SearchView } from '../src/features/mail/mailSearch';
+import { MailSearch, serverOnly, ServerSearchUnavailableError, type ServerSearchSource, type SearchView } from '../src/features/mail/mailSearch';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
 import type { MailStoreCaller } from '../src/store/mailbox';
@@ -71,9 +71,9 @@ async function fixture(db?: MemDb, keyStore = new MemoryKeyStore()) {
   await store.putEnvelope('e2', { sender: 'Alice', subject: 'Lunch', snippet: '', hasAttachments: false }, [{ role: 'to', address: 'bob@example.com' }]);
   await store.putEnvelope('e3', { sender: 'Newsletter', subject: 'Weekly invoice digest', snippet: '', hasAttachments: false }, [{ role: 'to', address: 'list@example.com' }]);
   await store.putEnvelope('x1', { sender: 'Ayşe Yılmaz', subject: 'IŞIK faturası', snippet: '' });
-  await store.putBody('t1', 'Çağrı merkezi İSTANBUL şubesi', '2026-11-03T10:00:00Z');
-  await store.putBody('t3', 'istanbul deposundan', '2026-11-20T10:00:00Z');
-  await store.putBody('e1', 'The invoice is attached', '2026-11-15T10:00:00Z');
+  await store.putBody('t1', { kind: 'text', text: 'Çağrı merkezi İSTANBUL şubesi' }, '2026-11-03T10:00:00Z');
+  await store.putBody('t3', { kind: 'text', text: 'istanbul deposundan' }, '2026-11-20T10:00:00Z');
+  await store.putBody('e1', { kind: 'text', text: 'The invoice is attached' }, '2026-11-15T10:00:00Z');
   for (const a of ['acc-tr', 'acc-en', 'acc-off']) await store.setCursor(a, 'c-1', '2026-12-09T00:00:00Z');
   return store;
 }
@@ -141,6 +141,52 @@ describe('search filters (UX-05)', () => {
     expect(await find(store, { unread: true, accountId: 'acc-en' })).toEqual(['e1']);
   });
 
+  it('finds a Gmail message with four labels once, in the whole mailbox and in each label (P20.11)', async () => {
+    const store = await fixture();
+    await store.upsertAccount(account('acc-g'));
+    const roles = [['g-in', 'inbox'], ['g-all', 'all'], ['g-imp', 'important'], ['g-l', undefined]] as const;
+    await store.upsertFolders('acc-g', roles.map(([id, role]) => folder(id, id, role)));
+    await store.upsertMessages('acc-g', [message('g1', '2026-12-05T09:00:00Z', roles.map(([id]) => id))]);
+    await store.putEnvelope('g1', { sender: 'Ece', subject: 'Kira sözleşmesi', snippet: '' });
+    expect(await find(store, { text: 'kira' })).toEqual(['g1']);
+    for (const [folderId] of roles) expect(await find(store, { text: 'kira', accountId: 'acc-g', folderId })).toEqual(['g1']);
+  });
+
+  it('leaves out mail that is only in Spam or Trash, unless that folder or all of it is asked for (P21.03)', async () => {
+    const store = await fixture();
+    await store.upsertFolders('acc-tr', [folder('tr-junk', 'Spam', 'junk'), folder('tr-bin', 'Çöp', 'trash')]);
+    const at = (d: number) => `2026-12-1${d}T09:00:00Z`;
+    await store.upsertMessages('acc-tr', [
+      message('s1', at(1), ['tr-junk']), message('s2', at(2), ['tr-bin']), message('s3', at(3), ['tr-junk', 'tr-bin']),
+      message('s4', at(4), ['tr-in', 'tr-junk']), message('s5', at(5), []),
+    ]);
+    for (const id of ['s1', 's2', 's3', 's4', 's5']) await store.putEnvelope(id, { sender: 'Piyango', subject: 'Büyük ödül', snippet: '' });
+    expect(await find(store, { text: 'ödül' })).toEqual(['s5', 's4']);
+    expect(await find(store, { unread: true, after: at(0) })).toEqual(['s5', 's4']);
+    expect(await find(store, { text: 'ödül', includeJunkTrash: true })).toEqual(['s5', 's4', 's3', 's2', 's1']);
+    expect(await find(store, { text: 'ödül', accountId: 'acc-tr', folderId: 'tr-junk' })).toEqual(['s4', 's3', 's1']);
+    // what an action just did counts at once, before the provider did it
+    await store.enqueueAction({ accountId: 'acc-tr', kind: 'trash', messageIds: ['s4'] }, at(6));
+    await store.enqueueAction({ accountId: 'acc-tr', kind: 'move', messageIds: ['s2'], targetFolderId: 'tr-in' }, at(6));
+    expect(await find(store, { text: 'ödül' })).toEqual(['s5', 's2']);
+    expect(checkSearchQuery({ text: 'x', accountId: 'a', folderId: 'f', includeJunkTrash: true })).toEqual({ text: 'x', accountId: 'a', folderId: 'f', limit: 50 });
+  });
+
+  it('says which hits of the server it holds, and shows those that fit the filters here (P21.03)', async () => {
+    const store = await fixture();
+    const asked = ['t2', 'nowhere', 't4', 'x1', 't4'];
+    const of = async (q: SearchQuery) => {
+      const r = await store.matchHeld(q, asked);
+      return { held: [...r.held].sort(), rows: ids(r.messages) };
+    };
+    // held although the device could not match the text itself; x1 is in a disabled mailbox
+    expect(await of({ text: 'yalnız gövdede' })).toEqual({ held: ['t2', 't4', 'x1'], rows: ['t4', 't2'] });
+    expect(await of({ text: 'a', unread: true })).toEqual({ held: ['t2', 't4', 'x1'], rows: ['t4'] });
+    // the server checked the attachment; here it may not be known yet
+    expect(await of({ hasAttachment: true })).toEqual({ held: ['t2', 't4', 'x1'], rows: ['t4', 't2'] });
+    expect(await store.matchHeld({ text: 'a' }, [])).toEqual({ held: [], messages: [] });
+  });
+
   it('refuses empty and inconsistent queries; FTS syntax in user text is only text', async () => {
     const store = await fixture();
     const code = async (q: SearchQuery) => store.searchMail(q).then(() => 'ok', (e: unknown) => (e instanceof SearchQueryInvalid ? e.code : String(e)));
@@ -180,6 +226,21 @@ describe('search filters (UX-05)', () => {
     expect(db.selectValue("SELECT count(*) FROM settings WHERE k = '_fts_reindex'")).toBe(0);
   });
 });
+
+/** One search until the server step is over. */
+async function runSearch(store: MailStoreCaller, source: ServerSearchSource, query: SearchQuery, onUpdate: (v: SearchView) => void, signal?: AbortSignal) {
+  let last: SearchView | undefined;
+  const search = new MailSearch(store, source, query, (v) => {
+    last = v;
+    onUpdate(v);
+  });
+  signal?.addEventListener('abort', () => search.stop());
+  await search.refresh();
+  await vi.waitFor(() => {
+    if (!signal?.aborted && last?.serverPhase === 'searching') throw new Error('still searching');
+  });
+  return last as SearchView;
+}
 
 describe('coverage and server completion (local first)', () => {
   const caller = (store: LocalStore): MailStoreCaller => ({
@@ -271,7 +332,7 @@ describe('coverage and server completion (local first)', () => {
       ['done', ['t2', 't1'], ['old-1']],
     ]);
     expect(server).toHaveBeenCalledTimes(1);
-    expect(server.mock.calls[0]?.[0]).toEqual({ account_ids: ['acc-tr'], text: 'ışık', limit: 50 });
+    expect(server.mock.calls[0]?.[0]).toEqual({ account_ids: ['acc-tr'], text: 'ışık', limit: 50, exclude_junk_trash: true });
     expect(final.server[0]).toMatchObject({ accountId: 'acc-tr', flags: { seen: false }, envelope: { sender: 'Ayşe', subject: 'Eski ışık faturası', snippet: '' } });
     expect(final.serverComplete).toBe(true);
   });

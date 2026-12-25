@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-19 — P16.21, P10.11
+> Last updated: 2026-12-25 — P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -89,10 +89,16 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
   page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
-  redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
-  refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
+  redeemed with the verifier; `SessionTokens` keeps the access token in memory and refreshes single-flight 30 s before expiry (the refresh token is also stored sealed, P20.03 below).
+  Only a definite refusal (400, 401) ends the session: `onSignedOut(end)` says why (`SessionEnd`, P20.02); after any other failure (no answer within 15 s, 403, 429, 5xx, a
+  malformed answer) session, tokens and store stay and the refresh is retried with the same token and
+  `Idempotency-Key` after 1 s doubling to 60 s [PROPOSED] with jitter, never before `Retry-After`, at once on `online`
+  (P20.01, [ADR-0029](../adr/0029-product-session-persists-sealed.md)). Callers get the access token while it is valid;
+  without one `sync/network.ts` sends nothing and rejects with `SessionUnavailableError`. A resource's
+  `401 unauthorized` renews the token and replays the same request once; `step_up_required` is never replayed. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
   P6.11: the authorize URL comes from the generated `authorizeSignInUrl`, and the production `TokenEndpoint` is
-  `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, fresh `Idempotency-Key`, the
+  `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, a fresh `Idempotency-Key` per code
+  exchange and the caller's key per refresh, the
   answer's shape checked) over the backend endpoints ([REST → product sign-in](../api/rest.md#product-sign-in)); the screen is
   mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
   P6 review r1: the shipped app completes it — the authorize request carries `PlatformAdapter.devicePlatform()` and a
@@ -107,9 +113,13 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
   (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,
-  de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
-  cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
-  text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
+  de-duplicated, single-flight; the next page loads within 10 rows of the end). The list reports its rendered rows
+  (`onVisible`), and the runtimes fetch their previews first; a pending preview shows nothing, and an open message takes
+  its attachments over when they arrive (P20.08, [sync](sync.md#message-envelopes-p1622)). `MessageReader` opens from the local
+  cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed
+  with its HTML ([Local storage and offline](#local-storage-and-offline)). A refresh keeps the loaded rows until it has read as many, and at
+  least down to the last one, and replaces them in one step; an error keeps them; `InboxList` holds the first visible
+  row at its place (`anchoredScrollTop`), and a list at the very top stays there (P21.08). The production body source is the scoped body
   stream (engine P8.08; endpoints and the production `createBodySource` in `src/sync/streams.ts`, P8.15: grant, then body, inline `cid:` PNG/JPEG/GIF/WebP as data: URLs); a refused stream (`not_found`, `too_large`, `provider_unavailable`) reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
@@ -131,12 +141,18 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
-  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
+  `mailSearch.ts` (class `MailSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
   production `createServerSearchSource` in `sync/search.ts` (P8.21), `unavailableServerSearch` without a backend — only for the mailboxes `mailboxComplete` says the device cannot answer;
   server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
   `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
-  `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
-  a store refresh. `InboxList` `rowBadge` marks server rows.
+  `LocalStore.searchMail` (in the Worker). A newer search ends the older one; after an action or
+  a store refresh this device is read again. `InboxList` `rowBadge` marks server rows.
+- **Search in the shipped app (P21.03):** `mailArea.tsx` hands over the server search and `createEnvelopeReader`
+  (`sync/envelopes.ts`). The server is asked once per submitted search and mailbox; a refresh keeps its answer and a
+  request on its way, and repeats only a failed one. `LocalStore.matchHeld` says which hits the device holds: those are
+  ordinary rows, filtered by their state here. The others are `StoredMessage.remoteOnly`: the body comes through the
+  backend and is not kept (`putBody` answers `false`), the headers are read once and held in memory, and actions,
+  snooze, selection and the unsubscribe offer are left out until the message arrives by sync.
 - **Attachments and contacts (P11.08, UX-11):** `src/features/mail/AttachmentExplorer.tsx` (explorer: name words,
   kind, mailbox), `ContactsExplorer.tsx` (correspondents → history with roles, keyset-paged, + the files they sent),
   `Attachments.tsx` (`AttachmentItem`: preview / save / open message; `AttachmentList` in `MessageCard`, inline parts
@@ -145,9 +161,12 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   bytes; `previewDocument` = `readerDocument` under `READER_CSP` in an iframe with `READER_SANDBOX`; `downloadSaver`
   saves an `application/octet-stream` Blob under `saveName`). Pure rules: `src/store/attachments.ts`
   (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).
-  Store: `LocalStore.listAttachments` / `listContacts` / `contactHistory` over the v6 tables (data-model). Bytes are
+  Store: `LocalStore.listAttachments` / `listContacts` / `contactHistory` over the v6 tables (data-model); `recipientBook`
+  (P21.12) lists the same people for the composer's suggestions, who are matched there by the start of a word. Bytes are
   never cached by these views; no "open" action exists (mime-reader rule: never auto-open executables).
-  `MailWorkspace` passes `attachmentFiles` to the reader.
+  `MailWorkspace` passes `attachmentFiles` and `remoteContent` to the reader; `mailArea.tsx` builds both over the
+  session's client and `surface.saveFile` (P21.04). `saveFile` on the web falls back to a download link when the browser
+  refuses the save dialog (it opens after the bytes arrived); only the user's own cancel is `cancelled`.
 - **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
   `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
   and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,
@@ -207,6 +226,17 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   **Implementation (P6.06):** the instance ID of a profile is the canonical absolute REST base of the verified server
   (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
   distinct server address opens its own store and key pair.
+- **Body cache (P21.08, [ADR-0034](../adr/0034-client-caches-sanitized-html.md)):** `body_cache` holds a body's text (the only source for
+  search and reply quoting), its kind and, for HTML mail, the HTML as the backend returned it plus the descriptors of its
+  inline parts, each sealed on its own (`src/store/bodyCache.ts`, `putBody` / `getBody`). Images are never kept: an open from the
+  cache asks for the `cid:` parts again (`BodySource.inline`) and leaves remote images blocked. HTML over
+  `MAX_CACHED_HTML_BYTES` = 512 KiB [PROPOSED] keeps only its text: such a message shows its text at once, is fetched
+  again online, and says that it is the simplified version when that fails. A row from before (unknown kind) is fetched
+  once more. The bounded header fields are kept with text and HTML alike (P21.12), with the authentication result
+  the backend vouches for (`checks`, P21.14; a copy from before it asks once when Details opens); the raw source
+  (`BodySource.source`) is asked for on a click and never kept. Measured on 2026-12-25 (UTF-8 bytes of `tests/html-corpus/`, 13 synthetic messages): the 11 HTML messages inside the size
+  bound have 217 to 2,381 bytes, the over-limit one 2,703,360. The corpus therefore sets no lower bound for real
+  mail; 512 KiB leaves room for one embedded `data:` image of the largest allowed size (256 KiB) and has to be checked against real mailboxes.
 - **Implementation (P11.09):** `src/store/offlineScope.ts` (`OFFLINE_SCOPES`, `defaultOfflineScope(capabilities)` —
   `tray` = desktop → 90 days, else 30 —, `scopeCutoff`, `isNarrower`). The scope governs the **local copies** of a
   mailbox's messages — cached bodies, attachment bytes and the body words in the search index — of messages received
@@ -216,16 +246,69 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   `setOfflineScope` (one transaction: the choice + purge of older copies, search text rewritten without the body; no
   outbox action), `enforceOfflineScopes` (the window moves: run by `MailRuntime` after each successful run);
   `putBody` does not keep a body outside the scope (returns false). The app shell states the surface default when it
-  opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.requestPersistentStorage()`.
+  opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.storageStatus()`, which only reads
+  it (P21.02); `requestPersistentStorage()` asks the browser to keep the storage.
 - **Sync health (P11.09, UX-13):** `MailRuntime` classifies a failed run (`classifySyncError`: no response → offline,
   5xx/429/retryable → server unavailable, 401/403 → signed out, else error), exposes `health` + `subscribe`, and
   records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed
   runs and restarts). `src/features/mail/syncHealth.ts` (`buildSyncHealth`: level, stalest last sync, waiting /
   retrying / confirming / queued sends, rolled-back actions, per-mailbox issue from `connection_state`) and
   `SyncHealth.tsx` (`SyncHealthPanel`; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
+- **Session record and start (P20.03, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):**
+  `src/session/sessionRecord.ts` keeps one row per backend instance in the IndexedDB database `towhom-session`, sealed
+  with AES-GCM and bound to the instance: refresh token, its expiry, the pending `Idempotency-Key`, the server identity and
+  the organization ID; never the access token. Its key has its own name in the surface's `KeyStore` (`sessionKeyName`), so
+  it is replaced independently of the mail profile's. No record and no key exist for a "public computer" sign-in or
+  without `secureKeyStorage`. `SessionTokens` writes key and token before it uses them; a write that fails or takes over
+  3 s leaves the session in memory. The start in `App.tsx`: become the active tab → redeem a sign-in callback, if any →
+  else read the record of the configured server only → else the sign-in form; `StartScreen` is neutral until then. A
+  restored session opens its organization's store and runs the cached accounts without the network
+  (`startMailRuntimes({ organizationId })`); handshake, refresh and `GET /v1/me` follow, and another organization in the
+  answer closes that profile and opens the named one. An unreadable record or a lost key ends at the sign-in form and
+  leaves the mail store alone; a key store that fails offers "Try again". A failed callback leaves the session and shows
+  the error as a notice. A restored session starts behind the app lock when one is set. Tests:
+  `apps/client/tests/session-record.test.tsx`, `apps/client/e2e/session.spec.ts`, `apps/client/e2e/offline.spec.ts`.
+- **One active tab (P20.03):** `src/platform/activeTab.ts` (`PlatformAdapter.activeTab`, null without Web Locks: a
+  single window) holds one exclusive Web Lock per origin for the life of the page; only its holder reads the record,
+  refreshes and opens the store. A new tab waits 500 ms for it (a reload), then shows "Use here", which asks the holder over
+  a `BroadcastChannel`. The holder saves the open composers as local drafts (`src/composer/openDrafts.ts`; an address still
+  being typed stays as typed, P21.05) and, since they stay writable meanwhile, saves again until no change is unsaved; it closes them
+  in the same turn, before it waits for anything else (P20-R2-1). It then closes the store and its OPFS files (`releasablePool`), then lets go. When a composer could not be saved it answers `kept` and
+  goes on, and the asking tab says so instead of taking the lock; the same when saving takes longer than 10 s (the asking
+  tab withdraws, and the holder goes on; when the save ended just before that message arrived, the holder has closed for
+  nobody and opens the mail again, with the text in its draft, unless another tab holds the lock by then, P20.16). An asking
+  tab that is closed, reloaded or crashes says nothing (no `pagehide` listener): the holder saves, closes and lets go, hears
+  no `held` for 1 s [PROPOSED], asks for the lock again and opens the mail (P20.22). Only an asking app that unmounts in a
+  living page (`ActiveTab.stop`) withdraws; a holder that is still saving then just goes on. A session without a record (public computer, no secure key storage)
+  exists only in the holder's page: it stays there unseen, a public computer's in-memory store open, until a tab that got
+  the lock says `held`; only then is it dropped. Once everything is saved the holder says `closing`. Without any answer in 3 s,
+  or 10 s after `closing`, the lock is taken (`steal`) [PROPOSED times]. A mailbox-connect redirect never takes over: it hands its
+  URL to the active tab. Tests: `apps/client/tests/session-tabs.test.tsx`, `session-tabs-late-typing.test.tsx`,
+  `apps/client/e2e/session.spec.ts`.
+- **What a session's end does to the local store (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md);
+  `wipesStore` in `src/session/signIn.ts`, applied by `App.tsx`):** `user` (Sign out, server switch, this device in the
+  device list), `revoked` (`401 session_revoked`) and `account_deleted` wipe it; `expired`, `lockout` (app lock screen)
+  and `replaced` (another sign-in finished meanwhile) only close it, so the same user's profile opens again with its
+  drafts and queue. Before a `user` end the open composers are saved (P21.05), then `unsentWork` (`src/app/mailRuntimes.ts`) counts drafts, queued sends and actions
+  the backend has not accepted; any, or a count that fails or takes over 3 s, opens `SignOutQuestion`. The rule that a
+  sign-out with an unknown organization wipes every profile of the server does not apply to `revoked`. `wipeDevice` is the
+  sign-in screen's "Remove data from this device". The session record is
+  deleted at every end except `replaced`, where the new session writes its own (P20.03). Tests:
+  `apps/client/tests/app-mail-runtimes.test.tsx`.
+- **A wipe is finished (P20.18):** a wiping end first marks its profile in `src/store/knownProfiles.ts` (`markWipe`: with an
+  unknown organization every profile of the server, none for `revoked`), then removes the session record; only a finished
+  wipe drops the entry. A mark that is left (failed wipe, closed page, runtimes module never loaded) is finished by
+  `finishWipes` at the next start, once the tab holds the lock and before a store opens, and `startMailRuntimes` wipes a
+  marked profile before it opens it. While that fails, that profile's mail does not open. `MailRuntimes.closed` says
+  whether the wipe worked; until then the sign-in screen does not say "removed". `expired`, `lockout` and `replaced` never
+  mark; a public computer has no entry. Tests: `apps/client/tests/app-mail-runtimes.test.tsx`.
+- **The mailbox list follows the server by itself (P20.05):** `App.tsx` kicks the mail runtimes (`MailRuntimes.kick`) when
+  onboarding connected a mailbox (`onConnected`, step 3 → 4), when Settings changed the store, and, through `MailArea` and
+  `SignedInMail`, when the workspace's composer queues a Send (`onHeld` at the start of the undo delay, `onQueued` at its
+  end). Rules: [sync](sync.md#client-outbox-p605). Test: `apps/client/tests/app-signed-in-mail.test.tsx`.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 - **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys; the OPFS pool is installed on the first persistent open only, so this mode also opens where OPFS sync access handles are unavailable (Playwright WebKit on Linux; P11.06). A failed install (another same-origin tab holds the pool) is retried on the next persistent open: the Worker forgets the rejection (`lazy.ts`, P8 review r1) and `store/opfsPool.ts` passes SQLite's `forceReinitIfPreviouslyFailed` so the library does not return its cached rejection either, plus `preserveOnInitFailure` so the failed attempt never deletes the pool the other tab uses (P8.37; test `apps/client/tests/store-opfs-reinit.test.ts`). Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
-- **Device security (P12.07):** `apps/client/src/features/security/` — the signed-in view lists the member's devices (`GET /v1/sessions`) with a sign-out per device (`DELETE /v1/sessions/{id}`; this device's = `current`, also called by the app's sign-out before the in-memory tokens are dropped). The optional app lock keeps only a salted PBKDF2-SHA-256 hash (600 000 iterations) per server in `localStorage`, never the passcode; after the chosen idle time (1/5/15/60 min, default 5) `AppLockGate` unmounts the signed-in content behind a passcode screen, and five wrong passcodes sign out. It guards an unattended open app and is not encryption. "Public computer" is a sign-in screen choice carried through the redirect in session storage: the sign-in uses a one-off device ID that is never stored, no app lock is offered, and the session's store opens only through `openSessionStore(client, profile, { publicComputer })` (`src/store/client.ts`): in memory with memory keys for a public computer. The app shell starts and opens the store in P12.13 ([ADR-0022](../adr/0022-public-computer-store-open-with-app-shell-store.md)); the server address setting itself is still remembered.
+- **Device security (P12.07):** `apps/client/src/features/security/` — the signed-in view lists the member's devices (`GET /v1/sessions`) with a sign-out per device (`DELETE /v1/sessions/{id}`; this device's = `current`, also called by the app's sign-out before the tokens are dropped). The optional app lock keeps only a salted PBKDF2-SHA-256 hash (600 000 iterations) per server in `localStorage`, never the passcode; after the chosen idle time (1/5/15/60 min, default 5) `AppLockGate` unmounts the signed-in content behind a passcode screen, and five wrong passcodes, or its sign-out, end the session and keep the local store (P20.02); the wrong tries are counted in `localStorage` before each check, so a reload gives no new ones, and the right passcode, a change of the lock or a new sign-in clears them (P20.03). `AppLockStore.state()` tells `off`, `on` and `unreadable` apart (P20.18): with a record that cannot be read a restored session stays on the lock screen, which then offers only the sign-out (data kept), and the panel can replace the record or turn the lock off. It guards an unattended open app and is not encryption. "Public computer" is a sign-in screen choice carried through the redirect in session storage: the sign-in uses a one-off device ID that is never stored, no app lock is offered, and the session's store opens only through `openSessionStore(client, profile, { publicComputer })` (`src/store/client.ts`): in memory with memory keys for a public computer. The app shell starts and opens the store in P12.13 ([ADR-0022](../adr/0022-public-computer-store-open-with-app-shell-store.md)); the server address setting itself is still remembered.
 - **Approval queue (P14.03, UX-16):** `apps/client/src/features/approvals/` — the signed-in view lists the agent requests (`GET /v1/approvals`) with their state; "Review" loads the exact preview (`GET /v1/approvals/{id}`: from, to, cc, subject and the plain-text body shown as text — never rendered, no image or link) and "Approve" sends the payload hash of that preview (`POST /v1/approvals/{id}/decide`); a draft that changed after the request (409) cannot be approved, only denied. Nothing is stored on the device.
 
 <sub>Blueprint §6.4</sub>
@@ -246,7 +329,11 @@ policy hooks; remote resources removed and counted, `cid:` resolved only to smal
 `frame.ts` (srcdoc document with the reader CSP as the first element, `no-referrer`) and `ReaderFrame.tsx` (the only
 component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
-`noopener,noreferrer`; the app page never navigates). Remote images stay blocked until the user loads them (P11.04).
+`noopener,noreferrer`; the app page never navigates). A key pressed inside the frame is dispatched again on the frame element, so shortcuts
+work there (P21.10); mail has no scripts to send one. Remote images stay blocked until the user loads them (P11.04).
+
+**From the cache (P21.08):** cached HTML is as untrusted as fetched HTML. It is the output of the server pass, and every render
+runs the bounds, the client pass and the sandboxed frame again; the output of the client pass is never stored.
 
 **Server pass (P7.02):** `mime::sanitize_html` runs the same URL/CSS policy and bounds on the backend before the
 client sees the HTML; a remote image arrives as `<img data-towhom-remote="n">` (no `src`) indexing the remote URL list
@@ -286,6 +373,28 @@ P14.31) is not `{"allowed": true}`, the sender
 sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
 {"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push (P16.05
 sender, built by the worker from the instance's VAPID identity, P10.13); APNs/FCM wait for M07/M08.
+
+**New mail while the app is open (P21.09, [ADR-0030](../adr/0030-start-view-without-decision-model.md),
+`src/app/newMail.ts`).** On a server without the `classification` feature every new message is announced by a local
+notification; with the feature this path is off and only `important` mail is announced, by push.
+
+- **Which messages:** `applyChangePageTx` returns the messages a change inserted that are unread, no draft and in a folder
+  with the inbox role, and were received after the mailbox's first complete snapshot on this device
+  (`sync_cursors.notify_since`, device clock). So the first snapshot, history backfill, a resync and a repeated change
+  announce nothing; a reset keeps the point. Mail that arrived while the app was closed is announced when it is read from
+  the change feed after the start.
+- **How many:** one per message (tag = message ID); more than three from one run become one "{count} new messages"
+  [PROPOSED]. None while the window has the focus and shows that inbox (All Inbox, or the mailbox's inbox folder).
+- **Text:** "New mail". Sender and subject (control characters removed, cut to 100 / 200) only when
+  `GET /v1/me/notification-previews` says both `granted` and `allowed_by_policy`; the headers are then waited for at most
+  5 s [PROPOSED], else the text stays opaque.
+- **Switch and permission:** the profile setting `notify.new_mail`, off until the user turns it on in Settings or
+  onboarding; it goes with a sign-out. Only that click asks for the permission: a new message uses
+  `PlatformAdapter.notify({ background: true })`, which never asks.
+- **Click:** brings the window forward and opens the message; a summary opens All Inbox. Where the browser shows
+  notifications only through a service worker (Chrome on Android) the click brings the app forward without opening the
+  message. The Capacitor shell has no local notifications, so it offers no switch.
+- **Tests:** `apps/client/tests/{app-notify,platform-web}.test.ts(x)`.
 
 **Push wake-up on the client (P10.13, `src/sync/push.ts`, `src/sw.ts`).** Turning notifications on is a user action
 in context — the onboarding "Turn on notifications" button or the Settings switch — and only then does the browser

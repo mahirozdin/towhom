@@ -88,7 +88,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} width={1280} actionViews={actionViews} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={unavailableBodySource} width={1280} actionViews={actionViews} /> : null}
       </I18nProvider>
     </main>
   );

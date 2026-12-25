@@ -9,11 +9,15 @@
 //!
 //! * **Drafts** ([`Service::create_draft`], [`Service::update_draft`], [`Service::get_draft`]): a draft grant
 //!   (`draft`, `send_as`, `send_on_behalf` or `manage`). The plain-text [`DraftContent`] is composed into an
-//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`, or the content's
+//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`, with the name its
+//!   owner chose (P21.07, [`Sender`]), or the content's
 //!   `from` when it is one of the account's usable sender addresses (P12.21, [`crate::aliases`]); headers cannot be
 //!   injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
 //!   (I-06); the backend keeps the provider key and a revision. An edit names its base revision: stale →
 //!   `conflict`, a draft held by a send → `conflict`, both before the provider is touched.
+//! * **Delete** ([`Service::delete_draft`], P21.05): a human's action (I-08) with a draft grant: the provider copy moves
+//!   to Trash, then the reference goes. A draft held by a send is `conflict`; a copy the provider no longer has drops the
+//!   reference and is `not_found`.
 //! * **Threading** (P12.18): a Reply / Reply all / Forward names its original by canonical message ID. The backend
 //!   keeps no RFC `Message-ID`, so it reads the original's header block from the provider when composing (after the
 //!   transaction, transient, never stored or logged; I-06) and writes `In-Reply-To` and `References`
@@ -45,7 +49,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use domain::id::{DraftId, MailboxAccountId, MessageId, OperationId};
+use domain::id::{DraftId, MailboxAccountId, MembershipId, MessageId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{AccountRef, DraftMessage, ProviderAdapter, ProviderRef};
 use provider_sync::key::parse_key;
@@ -340,6 +344,85 @@ pub const MAX_REFERENCES: usize = 20;
 /// Longest id written (a longer one could break the 998-byte line limit; it is dropped, never cut).
 const MAX_THREAD_ID_BYTES: usize = 900;
 
+/// The field-encryption context of [`Sender::name`] of an account (P21.07).
+pub(crate) const SENDER_NAME_FIELD: &str = "mailbox_accounts.sender_name_enc";
+
+/// Longest sender name (characters, the contract's limit).
+pub const MAX_SENDER_NAME_CHARS: usize = 256;
+
+/// The name a user typed for their sender address (P21.07): trimmed, `None` = no name. A line break or another control
+/// character could start a header of its own and is refused, as is a name over [`MAX_SENDER_NAME_CHARS`].
+pub fn parse_sender_name(name: &str) -> Result<Option<String>, ServiceError> {
+    let name = name.trim();
+    if name.chars().count() > MAX_SENDER_NAME_CHARS {
+        return Err(ServiceError::BadRequest(
+            "name must be at most 256 characters",
+        ));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(ServiceError::BadRequest(
+            "name must not hold line breaks or control characters",
+        ));
+    }
+    Ok((!name.is_empty()).then(|| name.to_owned()))
+}
+
+/// Who a message is from: a bare address ([`is_address`]) and the name recipients see (P21.07). `Debug` hides both.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sender {
+    /// The bare address: `From`, the envelope sender and the `Message-ID` domain.
+    pub address: String,
+    /// The display name; `None` = the bare address.
+    pub name: Option<String>,
+}
+
+impl Sender {
+    /// `address` without a name.
+    pub fn bare(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            name: None,
+        }
+    }
+
+    /// The `From` value: `address`, or the name as a quoted-string (printable ASCII) or as encoded-words (anything
+    /// else, and text a reader could take for an encoded-word), then `<address>`. A provider's identity name is
+    /// untrusted: its control characters become spaces.
+    fn header_value(&self) -> String {
+        let clean: String = self
+            .name
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let name = clean.trim();
+        if name.is_empty() {
+            return self.address.clone();
+        }
+        let plain = name.len() <= MAX_SENDER_NAME_CHARS
+            && name.bytes().all(|b| (0x20..0x7f).contains(&b))
+            && !name.contains("=?");
+        if plain {
+            let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{quoted}\" <{}>", self.address)
+        } else {
+            format!("{}\r\n <{}>", encoded_words(name), self.address)
+        }
+    }
+}
+
+impl fmt::Debug for Sender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sender")
+            .field("name", &self.name.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Threading headers of a reply or forward (P12.18): transient, composed into the draft and never stored (I-06).
 /// `Debug` shows only counts.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -446,7 +529,15 @@ pub fn compose_threaded(
     message_id: &str,
     threading: &Threading,
 ) -> Vec<u8> {
-    compose_with_parts(from, content, date_ms, message_id, threading, &[], "")
+    compose_with_parts(
+        &Sender::bare(from),
+        content,
+        date_ms,
+        message_id,
+        threading,
+        &[],
+        "",
+    )
 }
 
 /// [`compose_threaded`] with attachment parts (P12.19): without parts the message is exactly the plain-text one;
@@ -457,7 +548,7 @@ pub fn compose_threaded(
 /// `Content-Disposition: inline`) inside a `multipart/related` when it has any; the nested boundaries are
 /// `alt-<boundary>` and `rel-<boundary>`, so no delimiter is a prefix of another.
 pub fn compose_with_parts(
-    from: &str,
+    from: &Sender,
     content: &DraftContent,
     date_ms: i64,
     message_id: &str,
@@ -466,7 +557,7 @@ pub fn compose_with_parts(
     boundary: &str,
 ) -> Vec<u8> {
     let mut out = String::new();
-    out += &format!("From: {from}\r\n");
+    out += &format!("From: {}\r\n", from.header_value());
     for (name, list) in [
         ("To", &content.to),
         ("Cc", &content.cc),
@@ -558,15 +649,18 @@ fn body_entity(content: &DraftContent, boundary: &str) -> String {
     )
 }
 
-/// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading` and
+/// The provider copy of `content` from `from` (a fresh `Message-ID` in the address's domain) with `threading` and
 /// the attachment `parts`; a copy over [`MAX_DRAFT_BYTES`] is `too_large`.
 pub(crate) fn compose_from(
-    from: &str,
+    from: &Sender,
     content: &DraftContent,
     threading: &Threading,
     parts: &[DraftPart],
 ) -> Result<DraftMessage, ServiceError> {
-    let domain = from.rsplit_once('@').map_or("towhom.invalid", |(_, d)| d);
+    let domain = from
+        .address
+        .rsplit_once('@')
+        .map_or("towhom.invalid", |(_, d)| d);
     let message_id = format!("{}@{domain}", new_id()?);
     let boundary = format!("towhom-part-{}", new_id()?);
     let raw = compose_with_parts(
@@ -736,18 +830,27 @@ pub trait DraftPort: Send + Sync {
         &'a self,
         account: &'a AccountRef,
         id: DraftId,
-        created_by: domain::id::MembershipId,
+        created_by: MembershipId,
         draft: &'a DraftMessage,
     ) -> DraftFuture<'a, DraftRecord>;
 
-    /// Saves an edit made from `expected` (next revision).
+    /// Saves an edit made from `expected` (next revision); `mark` is the digest of the request that made it.
     fn update<'a>(
         &'a self,
         account: &'a AccountRef,
         id: DraftId,
         expected: i64,
         draft: &'a DraftMessage,
+        mark: &'a [u8; 32],
     ) -> DraftFuture<'a, DraftRecord>;
+
+    /// Moves the draft's provider copy to Trash and drops the draft (P21.05); `operation` names the provider command.
+    fn delete<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        operation: OperationId,
+    ) -> DraftFuture<'a, ()>;
 
     /// The draft and whether a send holds it.
     fn draft<'a>(
@@ -826,7 +929,7 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
         &'a self,
         account: &'a AccountRef,
         id: DraftId,
-        created_by: domain::id::MembershipId,
+        created_by: MembershipId,
         draft: &'a DraftMessage,
     ) -> DraftFuture<'a, DraftRecord> {
         Box::pin(async move {
@@ -842,10 +945,24 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
         id: DraftId,
         expected: i64,
         draft: &'a DraftMessage,
+        mark: &'a [u8; 32],
     ) -> DraftFuture<'a, DraftRecord> {
         Box::pin(async move {
             SendEngine::new(&*self.adapter, &self.store, self.config)
-                .update_draft(account, id, expected, draft)
+                .update_draft_marked(account, id, expected, draft, Some(mark))
+                .await
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        operation: OperationId,
+    ) -> DraftFuture<'a, ()> {
+        Box::pin(async move {
+            SendEngine::new(&*self.adapter, &self.store, self.config)
+                .delete_draft(account, id, operation)
                 .await
         })
     }
@@ -1001,29 +1118,67 @@ fn view(record: &DraftRecord, held: bool) -> DraftView {
 /// P12.34: SHA-256 of an upload request — the member, its Idempotency-Key, the draft, the base revision and the file
 /// (name, type and bytes, each length-prefixed). Only the digest is stored, never the key or the file (I-06).
 fn upload_digest(
-    membership: domain::id::MembershipId,
+    membership: MembershipId,
     key: &str,
     draft: DraftId,
     base_revision: i64,
     file: &DraftPart,
 ) -> [u8; 32] {
+    let fields: [&[u8]; 3] = [
+        file.filename.as_bytes(),
+        file.content_type.as_bytes(),
+        &file.bytes,
+    ];
+    request_digest(
+        b"towhom.draft-upload.v1",
+        membership,
+        key,
+        draft,
+        base_revision,
+        &fields,
+    )
+}
+
+/// P21.15: SHA-256 of an update request — the member, its Idempotency-Key, the draft and the base revision. The content
+/// is left out: it only tells whose save a revision is and replays nothing.
+pub(crate) fn save_digest(
+    membership: MembershipId,
+    key: &str,
+    draft: DraftId,
+    base_revision: i64,
+) -> [u8; 32] {
+    request_digest(
+        b"towhom.draft-save.v1",
+        membership,
+        key,
+        draft,
+        base_revision,
+        &[],
+    )
+}
+
+fn request_digest(
+    domain: &[u8],
+    membership: MembershipId,
+    key: &str,
+    draft: DraftId,
+    base_revision: i64,
+    more: &[&[u8]],
+) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"towhom.draft-upload.v1");
+    h.update(domain);
     let (membership, draft, base) = (
         membership.to_string(),
         draft.to_string(),
         base_revision.to_be_bytes(),
     );
-    let fields: [&[u8]; 7] = [
+    let fields: [&[u8]; 4] = [
         membership.as_bytes(),
         key.as_bytes(),
         draft.as_bytes(),
         &base,
-        file.filename.as_bytes(),
-        file.content_type.as_bytes(),
-        &file.bytes,
     ];
-    for field in fields {
+    for field in fields.iter().chain(more) {
         h.update((field.len() as u64).to_be_bytes());
         h.update(field);
     }
@@ -1044,6 +1199,10 @@ pub(crate) fn send_error(e: SendError) -> ServiceError {
         SendError::NotFound => ServiceError::NotFound,
         SendError::TooLate => ServiceError::TooLate,
         SendError::WaitingForSync => ServiceError::WaitingForSync,
+        // P21.06: sending the same draft again cannot help.
+        SendError::Provider(e) if e.kind() == domain::error::ProviderErrorKind::MessageTooLarge => {
+            ServiceError::TooLarge
+        }
         SendError::Provider(_) => ServiceError::Unavailable,
         SendError::Unavailable => ServiceError::Internal("send_store"),
         // The service's store has no lease fence; a fenced store is the worker's.
@@ -1051,7 +1210,28 @@ pub(crate) fn send_error(e: SendError) -> ServiceError {
     }
 }
 
-/// Digest of a send request: the same key with another draft, revision or time is a conflict.
+/// [`send_error`] of a delete. A refusal that a retry cannot change (P21.13: the mailbox has no Trash folder, or the
+/// provider does not allow the move) is final, so the client lists the draft again instead of asking on every run.
+fn delete_error(e: SendError) -> ServiceError {
+    use domain::error::ProviderErrorKind as Kind;
+    match e {
+        SendError::Provider(e)
+            if matches!(
+                e.kind(),
+                Kind::Unsupported | Kind::PermissionDenied | Kind::Permanent
+            ) =>
+        {
+            ServiceError::BadRequest("The mail provider refused to move the draft to Trash")
+        }
+        e => send_error(e),
+    }
+}
+
+/// Longest undo window a send request may name (P20.06).
+pub const MAX_UNDO_WINDOW_SECONDS: i64 = 30;
+
+/// Digest of a send request: the same key with another draft, revision or time is a conflict. The undo window is not
+/// part of it.
 pub fn send_digest(
     account: MailboxAccountId,
     draft: DraftId,
@@ -1197,34 +1377,35 @@ impl Service {
             .transpose()
     }
 
-    /// The account's own address (`From`), decrypted from `email_enc`.
-    pub(crate) async fn account_address(
+    /// The account's own address and the name its owner chose (P21.07), decrypted from `email_enc` and
+    /// `sender_name_enc`.
+    pub(crate) async fn account_sender(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,
-    ) -> Result<String, ServiceError> {
-        let accounts = self.accounts_config()?;
-        let enc: Vec<u8> =
-            sqlx::query_scalar("SELECT email_enc FROM mailbox_accounts WHERE id = $1::uuid")
-                .bind(account.to_string())
-                .fetch_optional(&mut *auth.tx)
-                .await?
-                .ok_or(ServiceError::NotFound)?;
-        let plain = accounts
-            .keyring(auth.context.organization)?
-            .decrypt(
-                &FieldContext::new("mailbox_accounts.email_enc", account.uuid()),
-                &enc,
-            )
-            .map_err(|_| ServiceError::Internal("field_decrypt"))?;
-        let address = std::str::from_utf8(&plain)
-            .map_err(|_| ServiceError::Internal("field_decrypt"))?
-            .to_owned();
-        if is_address(&address) {
-            Ok(address)
-        } else {
-            Err(ServiceError::Internal("account_address"))
+    ) -> Result<Sender, ServiceError> {
+        let (email, name): (Vec<u8>, Option<Vec<u8>>) = sqlx::query_as(
+            "SELECT email_enc, sender_name_enc FROM mailbox_accounts WHERE id = $1::uuid",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?
+        .ok_or(ServiceError::NotFound)?;
+        let keys = self.accounts_config()?.keyring(auth.context.organization)?;
+        let open = |column: &'static str, enc: &[u8]| {
+            keys.decrypt(&FieldContext::new(column, account.uuid()), enc)
+                .ok()
+                .and_then(|plain| String::from_utf8(plain.to_vec()).ok())
+                .ok_or(ServiceError::Internal("field_decrypt"))
+        };
+        let address = open("mailbox_accounts.email_enc", &email)?;
+        if !is_address(&address) {
+            return Err(ServiceError::Internal("account_address"));
         }
+        Ok(Sender {
+            address,
+            name: name.map(|enc| open(SENDER_NAME_FIELD, &enc)).transpose()?,
+        })
     }
 
     /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open (the
@@ -1365,7 +1546,7 @@ impl Service {
         config: &DraftsConfig,
         reference: &AccountRef,
         draft: DraftId,
-        membership: domain::id::MembershipId,
+        membership: MembershipId,
         content: &DraftContent,
         threading: &Threading,
         attachments: &[AttachmentRef],
@@ -1493,12 +1674,18 @@ impl Service {
         Ok(raw)
     }
 
-    /// `GET /v1/drafts/{draft}`.
+    /// `GET /v1/drafts/{draft}`. `save_key` (P21.15): the Idempotency-Key of an update whose answer the caller lost.
+    /// When that request of the same member made the current revision, the answer names the copy's attachment parts;
+    /// otherwise (another editor's save, a later write) it has none. Nothing is written.
     pub async fn get_draft(
         &self,
         caller: &Caller,
         draft: DraftId,
+        save_key: Option<&str>,
     ) -> Result<DraftView, ServiceError> {
+        if let Some(key) = save_key {
+            validate_key(key)?;
+        }
         let config = self.drafts_config()?;
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         let account = Self::draft_account(&mut auth, draft)
@@ -1507,6 +1694,7 @@ impl Service {
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
         self.charge(&auth, Some(account))?;
         let reference = AccountRef::new(auth.context.organization, account);
+        let membership = auth.context.membership;
         drop(auth);
         let (record, held) = config
             .port
@@ -1514,7 +1702,38 @@ impl Service {
             .await
             .map_err(send_error)?
             .ok_or(ServiceError::NotFound)?;
-        Ok(view(&record, held))
+        let Some(key) = save_key.filter(|_| !held) else {
+            return Ok(view(&record, held));
+        };
+        let mark = save_digest(membership, key, draft, record.revision.saturating_sub(1));
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        let own: Option<bool> = sqlx::query_scalar(
+            "SELECT upload_digest = $2 AND upload_revision = $3 FROM draft_upload_marks WHERE id = $1::uuid",
+        )
+        .bind(draft.to_string())
+        .bind(mark.as_slice())
+        .bind(record.revision)
+        .fetch_optional(&mut *auth.tx)
+        .await?
+        .flatten();
+        drop(auth);
+        if own != Some(true) {
+            return Ok(view(&record, held));
+        }
+        match Self::current_copy(&config, &reference, draft, record.revision).await {
+            Ok(raw) => Ok(composed(&record, &all_parts(&raw, true)?)),
+            // It moved, or a send took it, while the copy was read: what it is now.
+            Err(ServiceError::DraftConflict | ServiceError::DraftBusy) => {
+                let (record, held) = config
+                    .port
+                    .draft(&reference, draft)
+                    .await
+                    .map_err(send_error)?
+                    .ok_or(ServiceError::NotFound)?;
+                Ok(view(&record, held))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// `PATCH /v1/drafts/{draft}`: the edit made from `base_revision` (composed anew: `original` as in
@@ -1562,6 +1781,7 @@ impl Service {
             .sender_plan(&mut auth, account, content.from.as_deref())
             .await?;
         let reference = AccountRef::new(auth.context.organization, account);
+        let mark = save_digest(auth.context.membership, key, draft, base_revision);
         drop(auth);
         let from = crate::aliases::finish_sender(&config, &reference, plan).await?;
         let current_needed = keep_bcc
@@ -1599,12 +1819,38 @@ impl Service {
         }
         drop(current);
         let message = compose_from(&from, content, &threading, &parts)?;
-        let record = config
-            .port
-            .update(&reference, draft, base_revision, &message)
-            .await
-            .map_err(send_error)?;
+        let record =
+            Self::save_edit(&config, reference, draft, base_revision, message, mark).await?;
         Ok(composed(&record, &parts))
+    }
+
+    /// `DELETE /v1/drafts/{draft}` (P21.05): the provider copy moves to Trash and the draft is gone. A human's action
+    /// only (I-08): deleting mail is never an agent's. `Idempotency-Key`: format only, a repeat is `not_found`. A move
+    /// the provider refuses for good is `bad_request` and changes nothing (P21.13).
+    pub async fn delete_draft(
+        &self,
+        caller: &Caller,
+        key: &str,
+        draft: DraftId,
+    ) -> Result<(), ServiceError> {
+        if crate::agents::current_agent().is_some() {
+            return Err(ServiceError::ScopeRequired);
+        }
+        validate_key(key)?;
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let account = Self::draft_account(&mut auth, draft)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
+        Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        drop(auth);
+        config
+            .port
+            .delete(&reference, draft, OperationId::from_uuid(new_id()?))
+            .await
+            .map_err(delete_error)
     }
 
     /// `POST /v1/drafts/{draft}/attachments` (P12.19): the draft's current copy at `base_revision`, composed anew
@@ -1649,44 +1895,32 @@ impl Service {
         parts.push(file);
         let message = DraftMessage::new(with_parts(&current, &parts)?);
         drop(current);
-        let record = config
-            .port
-            .update(&reference, draft, base_revision, &message)
-            .await
-            .map_err(send_error)?;
-        // P12.34: the provider holds the new copy; remember which request made it so a retry whose first answer was
-        // lost is answered instead of refused. Best effort: the upload itself succeeded, so a failure here only means
-        // that a retry would be a conflict (the behaviour before P12.34), never a second copy of the file.
-        let _ = self
-            .mark_upload(caller, draft, record.revision, &digest)
-            .await;
+        // P12.34: the mark says which request made the revision, so a retry whose first answer was lost is answered.
+        let record =
+            Self::save_edit(&config, reference, draft, base_revision, message, digest).await?;
         Ok(composed(&record, &parts))
     }
 
-    /// P12.34: records that `digest` (an upload request, [`upload_digest`]) saved `revision` of `draft`.
-    async fn mark_upload(
-        &self,
-        caller: &Caller,
+    /// Saves the next revision of `draft` with its `mark` in a task of its own: a caller whose connection drops cannot
+    /// stop the save between the provider and the store, which would leave a second copy in Drafts (P21.15).
+    pub(crate) async fn save_edit(
+        config: &Arc<DraftsConfig>,
+        reference: AccountRef,
         draft: DraftId,
-        revision: i64,
-        digest: &[u8; 32],
-    ) -> Result<(), ServiceError> {
-        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
-        let organization = auth.context.organization;
-        sqlx::query(
-            "INSERT INTO draft_upload_marks (id, organization_id, upload_digest, upload_revision)
-             VALUES ($1::uuid, $2::uuid, $3, $4)
-             ON CONFLICT (id) DO UPDATE SET upload_digest = EXCLUDED.upload_digest,
-                                            upload_revision = EXCLUDED.upload_revision",
-        )
-        .bind(draft.to_string())
-        .bind(organization.to_string())
-        .bind(digest.as_slice())
-        .bind(revision)
-        .execute(&mut *auth.tx)
-        .await?;
-        auth.tx.commit().await?;
-        Ok(())
+        base_revision: i64,
+        message: DraftMessage,
+        mark: [u8; 32],
+    ) -> Result<DraftRecord, ServiceError> {
+        let config = config.clone();
+        tokio::spawn(async move {
+            config
+                .port
+                .update(&reference, draft, base_revision, &message, &mark)
+                .await
+        })
+        .await
+        .map_err(|_| ServiceError::Internal("draft_save"))?
+        .map_err(send_error)
     }
 
     /// P12.34: the retry of an upload whose answer was lost. When the draft's current revision is the one this same
@@ -1734,7 +1968,9 @@ impl Service {
     }
 
     /// `POST /v1/drafts/{draft}/send` with `Idempotency-Key: key`: Send of `revision` after the undo window, or
-    /// scheduled for `send_at` (Unix ms).
+    /// scheduled for `send_at` (Unix ms). `undo_window_seconds` (0–[`MAX_UNDO_WINDOW_SECONDS`]) replaces the engine's
+    /// undo window for this send of a human (P20.06); a scheduled or an agent send refuses it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_draft(
         &self,
         caller: &Caller,
@@ -1742,6 +1978,7 @@ impl Service {
         draft: DraftId,
         revision: i64,
         send_at: Option<i64>,
+        undo_window_seconds: Option<i64>,
         approval: Option<domain::id::Uuid>,
     ) -> Result<Operation, ServiceError> {
         validate_key(key)?;
@@ -1760,6 +1997,18 @@ impl Service {
             }
             (Some(_), None) => return Err(ServiceError::ScopeRequired),
             _ => {}
+        }
+        if let Some(window) = undo_window_seconds {
+            if !(0..=MAX_UNDO_WINDOW_SECONDS).contains(&window) {
+                return Err(ServiceError::BadRequest(
+                    "undo_window_seconds must be between 0 and 30",
+                ));
+            }
+            if send_at.is_some() || agent.is_some() {
+                return Err(ServiceError::BadRequest(
+                    "undo_window_seconds is only for an immediate first-party send",
+                ));
+            }
         }
         let config = self.drafts_config()?;
         // What an invisible draft answers: like the engine for a draft it does not hold.
@@ -1832,6 +2081,7 @@ impl Service {
             idempotency_key: key.to_owned(),
             digest: send_digest(account, draft, revision, send_at),
             requested_by: membership,
+            undo_window_ms: undo_window_seconds.map(|s| s * 1_000),
         };
         let reference = AccountRef::new(organization, account);
         let sent = config
@@ -2025,6 +2275,99 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, "Merhaba,\r\nyarın görüşelim.\r\n".as_bytes());
         assert!(text.lines().all(|l| l.len() <= 998));
+    }
+
+    /// A message from `name` at `address`, and its `From` as a mail reader sees it.
+    fn from_named(address: &str, name: Option<&str>) -> (String, mime::Mailbox) {
+        let sender = Sender {
+            address: address.into(),
+            name: name.map(str::to_owned),
+        };
+        let c = content(&["b@example.test"], "s", "x");
+        let raw = compose_with_parts(&sender, &c, 0, "m@x.test", &Threading::default(), &[], "");
+        let parsed = mime::parse(&raw, &mime::Limits::default()).unwrap();
+        assert_eq!(parsed.headers.from.len(), 1, "one sender");
+        assert_eq!(parsed.headers.to.len(), 1, "no other header was opened");
+        assert!(parsed.headers.bcc.is_empty(), "no other header was opened");
+        let from = parsed.headers.from[0].clone();
+        (String::from_utf8(raw).unwrap(), from)
+    }
+
+    #[test]
+    fn the_sender_name_is_written_so_that_every_reader_reads_it_back() {
+        let long = "Çok Uzun Bir Şirket Adı ".repeat(10);
+        for name in [
+            "Ayşe Yılmaz",
+            "Doe, \"J\"",
+            "Back\\slash (Sales) <x@y.test>",
+            "=?UTF-8?B?eA==?=",
+            "東京 📮",
+            long.trim(),
+        ] {
+            let (raw, from) = from_named("ayse@example.test", Some(name));
+            assert_eq!(from.name.as_deref(), Some(name), "{raw}");
+            assert_eq!(from.address.as_deref(), Some("ayse@example.test"), "{raw}");
+            assert!(raw.lines().all(|l| l.len() <= 998));
+        }
+        let (raw, _) = from_named("a@example.test", Some("Ayşe Yılmaz"));
+        assert!(raw.starts_with("From: =?UTF-8?B?"), "{raw}");
+        let (raw, _) = from_named("a@example.test", Some("Doe, \"J\""));
+        assert!(
+            raw.starts_with("From: \"Doe, \\\"J\\\"\" <a@example.test>\r\n"),
+            "{raw}"
+        );
+        // No name: the bare address, as before.
+        for none in [None, Some(""), Some("  ")] {
+            let (raw, _) = from_named("a@example.test", none);
+            assert!(raw.starts_with("From: a@example.test\r\n"), "{raw}");
+        }
+        // A provider's identity name is not checked by us: it cannot open a header either.
+        for bad in ["Evil\r\nBcc: x@evil.test", "Kötü\r\nBcc: x@evil.test"] {
+            let (raw, from) = from_named("a@example.test", Some(bad));
+            assert!(!raw.contains("\nBcc:"), "{raw}");
+            assert_eq!(from.address.as_deref(), Some("a@example.test"));
+        }
+    }
+
+    #[test]
+    fn a_sender_name_is_refused_when_it_could_open_a_header_or_is_too_long() {
+        assert_eq!(
+            parse_sender_name("  Ayşe Yılmaz ").unwrap().as_deref(),
+            Some("Ayşe Yılmaz")
+        );
+        assert_eq!(parse_sender_name("   ").unwrap(), None);
+        assert!(parse_sender_name(&"ş".repeat(256)).is_ok(), "characters");
+        for bad in [
+            "Ayşe\r\nBcc: x@evil.test",
+            "a\nb",
+            "a\rb",
+            "a\0b",
+            "a\tb",
+            "a\u{7f}b",
+            "a\u{85}b",
+            "a\u{2028}b",
+            &"a".repeat(257),
+        ] {
+            assert!(parse_sender_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_message_id_domain_is_the_domain_of_the_address_with_and_without_a_name() {
+        for name in [None, Some("Ayşe Yılmaz"), Some("me@elsewhere.test")] {
+            let sender = Sender {
+                address: "a@example.test".into(),
+                name: name.map(str::to_owned),
+            };
+            let c = content(&["b@example.test"], "s", "x");
+            let m = compose_from(&sender, &c, &Threading::default(), &[]).expect("compose");
+            let raw = String::from_utf8_lossy(m.raw()).into_owned();
+            let id = raw
+                .lines()
+                .find_map(|l| l.strip_prefix("Message-ID: <"))
+                .expect("id");
+            assert!(id.ends_with("@example.test>"), "{name:?}: {id}");
+        }
     }
 
     #[test]
@@ -2364,7 +2707,7 @@ mod tests {
     fn a_rich_draft_is_multipart_alternative_with_its_inline_images() {
         let html = "<p dir=\"auto\">Merhaba <strong>dünya</strong></p><p dir=\"auto\"><img src=\"cid:pasted-1@towhom.invalid\"></p>";
         let raw = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich(html, vec![png()]),
             0,
             "m@example.test",
@@ -2408,7 +2751,7 @@ mod tests {
 
         // Without inline images there is no multipart/related.
         let raw = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich("<p>x</p>", Vec::new()),
             0,
             "m@example.test",
@@ -2430,7 +2773,7 @@ mod tests {
         };
         let html = "<p>Ek <em>burada</em></p><img src=\"cid:pasted-1@towhom.invalid\">";
         let raw = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich(html, vec![png()]),
             0,
             "m@example.test",
@@ -2463,7 +2806,7 @@ mod tests {
         );
         // A rich copy without attachments, uploaded to: the alternative is part 1 as a whole (not only its text).
         let plain_rich = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich(html, vec![png()]),
             0,
             "m@example.test",

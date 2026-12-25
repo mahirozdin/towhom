@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The production TokenEndpoint (P6.11): `POST /v1/auth/token` through the generated contract client, so it runs
 // over the backend-only network layer (I-03, I-16). authorization_code redeems the one-time code with the PKCE
-// verifier and the exact redirect URI; refresh_token rotates the pair. Every call carries a fresh Idempotency-Key
-// (the convention for mutations; a retry of a lost answer with the same key is a retry on the backend, not reuse).
+// verifier and the exact redirect URI; refresh_token rotates the pair. The code exchange carries a fresh
+// Idempotency-Key; a refresh carries its caller's (SessionTokens), so that a retry of a lost answer is a retry on the
+// backend, not reuse (P20.01).
 // An answer that does not have the contract's shape is refused, so SessionTokens never stores a malformed token.
 import type { ApiClient, TokenRequest, TokenResponse as WireTokenResponse } from '../generated/api';
 import type { TokenEndpoint, TokenResponse } from './signIn';
@@ -39,11 +40,12 @@ export function createTokenEndpoint(
   client: Pick<ApiClient, 'requestToken'>,
   newKey: () => string = () => crypto.randomUUID(),
 ): TokenEndpoint {
-  const call = async (body: TokenRequest): Promise<TokenResponse> =>
-    checked(await client.requestToken({ idempotencyKey: newKey(), body }));
+  const call = async (body: TokenRequest, idempotencyKey: string, signal?: AbortSignal): Promise<TokenResponse> =>
+    checked(await client.requestToken({ idempotencyKey, body, ...(signal ? { signal } : {}) }));
   return {
     exchangeCode: ({ code, codeVerifier, redirectUri }) =>
-      call({ grant_type: 'authorization_code', code, code_verifier: codeVerifier, redirect_uri: redirectUri }),
-    refresh: (refreshToken) => call({ grant_type: 'refresh_token', refresh_token: refreshToken }),
+      call({ grant_type: 'authorization_code', code, code_verifier: codeVerifier, redirect_uri: redirectUri }, newKey()),
+    refresh: (refreshToken, { idempotencyKey, signal }) =>
+      call({ grant_type: 'refresh_token', refresh_token: refreshToken }, idempotencyKey, signal),
   };
 }

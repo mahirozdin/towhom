@@ -209,11 +209,13 @@ class ContractLint(unittest.TestCase):
             self.assertEqual((ops[op_id]['method'], ops[op_id]['path'], ops[op_id]['redirect']),
                              (method, path, redirect), op_id)
             self.assertTrue(ops[op_id]['public'], op_id)
-        # P16.10 adds the optional `bootstrap_code` (the admin bootstrap code of a fresh instance, KR42).
+        # P16.10 adds the optional `bootstrap_code` (the admin bootstrap code of a fresh instance, KR42), P20 review
+        # r1 the optional `prompt` ("Sign in again" for a step-up).
         self.assertEqual([p['name'] for p in ops['authorizeSignIn']['query']],
                          ['response_type', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state',
-                          'device_id', 'platform', 'bootstrap_code'])
-        self.assertFalse(ops['authorizeSignIn']['query'][-1].get('required', False))
+                          'device_id', 'platform', 'bootstrap_code', 'prompt'])
+        for optional in ops['authorizeSignIn']['query'][-2:]:
+            self.assertFalse(optional.get('required', False))
         self.assertEqual(ops['requestToken']['body'], 'TokenRequest')
         self.assertEqual(ops['requestToken']['result'], 'TokenResponse')
 

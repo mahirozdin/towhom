@@ -22,7 +22,7 @@
 //! | `TOWHOM_STREAM_KEYS_FILE` | stream grant signing keys, one `<id>:<64 hex>` per line, first signs (like the cursor keys) |
 //! | `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW` | provider egress, the worker's values (`worker::config::parse_egress`): `self_hosted` (default) or `official_cloud`, and the self-hosted private-network allow list (CIDRs) |
 //! | `TOWHOM_MAIL_CA_FILE` | the worker's value (`worker::config::parse_ca_file`, P16.17): PEM file of the operator's private CA certificates, added to the public roots of every IMAP / SMTP / JMAP connection and of the JMAP autodiscovery probe, never replacing them |
-//! | `TOWHOM_TRUSTED_AUTHSERV_IDS` | authserv-ids whose topmost `Authentication-Results` the unsubscribe DKIM check trusts, space or comma separated (unset: none) |
+//! | `TOWHOM_TRUSTED_AUTHSERV_IDS` | authserv-ids whose topmost `Authentication-Results` the unsubscribe DKIM check and the message details trust, space or comma separated (unset: none) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's mailbox OAuth client (`worker::config::parse_mailbox_oauth`) |
 //! | `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | the ToWhom clients' exact return addresses after a mailbox authorization; required with the OAuth client |
 //!

@@ -9,6 +9,7 @@
 //     verified, a refused one says the provider refused it and can be verified again; Remove calls the backend once and
 //     an alias already gone counts as removed;
 //   * backend refusals say why (invalid address, duplicate, no permission, provider unreachable);
+//   * P21.07: the name recipients see is empty until the member writes one, is shown in a preview, and can be removed;
 //   * every mutation carries an Idempotency-Key; the section is part of Settings only with its source; EN + TR.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -37,16 +38,18 @@ const apiError = (status: number, code: ApiError['code']) =>
 
 const own = (address: string): SenderAddress => ({ address, source: 'account', status: 'verified', usable: true });
 
-function fakeApi(opts: { verifyAs?: 'verified' | 'failed'; addError?: ApiError; verifyError?: ApiError; removeError?: ApiError } = {}) {
+function fakeApi(opts: { verifyAs?: 'verified' | 'failed'; addError?: ApiError; verifyError?: ApiError; removeError?: ApiError; nameError?: ApiError } = {}) {
   const aliases = new Map<string, SenderAddress[]>([
     [IMAP, [{ alias_id: ALIAS_ID, address: 'satis@acme.com.tr', source: 'declared', status: 'unverified', usable: false }]],
   ]);
   let next = 2;
+  let name = '';
+  const named = (a: SenderAddress): SenderAddress => (name ? { ...a, name } : a);
   const keys: string[] = [];
   const api = {
     listSenderAddresses: vi.fn((o: Parameters<SenderAliasApi['listSenderAddresses']>[0]) => Promise.resolve(o.accountId === JMAP
       ? { declarable: false, addresses: [own('can@fastmail.test'), { address: 'destek@fastmail.test', name: 'Destek', source: 'provider', status: 'verified', usable: true } as SenderAddress] }
-      : { declarable: true, addresses: [own(OWN), ...(aliases.get(o.accountId) ?? [])] })),
+      : { declarable: true, addresses: [named(own(OWN)), ...(aliases.get(o.accountId) ?? [])] })),
     addSenderAlias: vi.fn((o: Parameters<SenderAliasApi['addSenderAlias']>[0]) => {
       keys.push(o.idempotencyKey);
       if (opts.addError) return Promise.reject(opts.addError);
@@ -70,6 +73,12 @@ function fakeApi(opts: { verifyAs?: 'verified' | 'failed'; addError?: ApiError; 
       if (opts.removeError) return Promise.reject(opts.removeError);
       aliases.set(o.accountId, (aliases.get(o.accountId) ?? []).filter((x) => x.alias_id !== o.aliasId));
       return Promise.resolve({ alias_id: o.aliasId });
+    }),
+    setSenderName: vi.fn((o: Parameters<SenderAliasApi['setSenderName']>[0]) => {
+      keys.push(o.idempotencyKey);
+      if (opts.nameError) return Promise.reject(opts.nameError);
+      name = o.body.name;
+      return Promise.resolve(named(own(OWN)));
     }),
   };
   return { api, keys };
@@ -130,7 +139,7 @@ describe('Sender addresses in Settings', () => {
     expect(v.q(`${imap} li[data-sender="declared"][data-status="unverified"]`)?.textContent).toContain('Not verified yet');
     expect(v.q(`${imap} form.settings-senders-add`)).not.toBeNull();
     expect(v.q(`${jmap} li[data-sender="provider"]`)?.textContent).toContain('destek@fastmail.test');
-    expect(v.q(`${jmap} form`)).toBeNull();
+    expect(v.q(`${jmap} form.settings-senders-add`)).toBeNull();
     expect(v.text(jmap)).toContain(t('settings.senders.providerManaged'));
     // Own and provider addresses have no Verify/Remove.
     expect(v.el.querySelectorAll('[data-action="sender-remove"]')).toHaveLength(1);
@@ -155,6 +164,36 @@ describe('Sender addresses in Settings', () => {
     expect(li?.getAttribute('data-status')).toBe('verified');
     expect(li?.querySelector('[data-action="sender-verify"]')).toBeNull();
     expect(new Set(keys).size).toBe(2);
+  });
+
+  it('the name recipients see: empty at first, previewed, saved with one call, removed by saving it empty', async () => {
+    const { api, keys } = fakeApi();
+    const v = await mount(<SenderAliases source={createSenderAliasSource(api)} accounts={[ONLY_IMAP]} />, 'tr');
+    const field = `${imap} input[name="sender-name"]`;
+    const save = () => v.q<HTMLButtonElement>(`${imap} [data-action="sender-name"]`);
+    expect(v.q<HTMLInputElement>(field)?.value).toBe('');
+    expect(v.text(`${imap} [data-part="sender-preview"]`)).toBe(`Alıcılar şunu görür: ${OWN}`);
+    expect(save()?.disabled).toBe(true);
+    await v.type(field, '  Ayşe Yılmaz ');
+    expect(v.text(`${imap} [data-part="sender-preview"]`)).toBe(`Alıcılar şunu görür: Ayşe Yılmaz <${OWN}>`);
+    await v.click(`${imap} [data-action="sender-name"]`);
+    expect(api.setSenderName.mock.calls.map((c) => c[0])).toMatchObject([{ accountId: IMAP, body: { name: 'Ayşe Yılmaz' } }]);
+    expect(v.text('[data-sender-notice="named"]')).toBe(`Alıcılar artık ${OWN} adresiyle birlikte bu adı görür.`);
+    expect(v.q<HTMLInputElement>(field)?.value).toBe('Ayşe Yılmaz');
+    await v.type(field, '');
+    await v.click(`${imap} [data-action="sender-name"]`);
+    expect(api.setSenderName.mock.calls[1]?.[0]).toMatchObject({ body: { name: '' } });
+    expect(v.q('[data-sender-notice="unnamed"]')).not.toBeNull();
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it('a refused name says that it is the name, and stays in the field', async () => {
+    const { api } = fakeApi({ nameError: apiError(400, 'bad_request') });
+    const v = await mount(<SenderAliases source={createSenderAliasSource(api)} accounts={[ONLY_IMAP]} />);
+    await v.type(`${imap} input[name="sender-name"]`, 'A');
+    await v.click(`${imap} [data-action="sender-name"]`);
+    expect(v.text('[data-sender-problem="bad_name"]')).toBe(t('settings.senders.problem.bad_name'));
+    expect(v.q<HTMLInputElement>(`${imap} input[name="sender-name"]`)?.value).toBe('A');
   });
 
   it('a refused alias says so and stays verifiable', async () => {

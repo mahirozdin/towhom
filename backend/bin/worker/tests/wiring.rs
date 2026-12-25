@@ -18,10 +18,22 @@
 //!   (`credentials_revoked`);
 //! * a backfill job steps through stored metadata, keeps its state only field-encrypted in the job record (no
 //!   content, I-06) and completes;
+//! * a call longer than the lease keeps the account (heartbeat); a hung one loses it, also when no other worker
+//!   exists; a running submission is never cut; a sink that wants no bodies costs no fetch (P20.07);
+//! * the worker writes the connection state (P20.13, ADR-0033): `connected` after a sync that succeeded, `auth_required`
+//!   after one refused mailbox sign-in, which also ends every attempt and costs the waiting work nothing, `degraded`
+//!   after three provider failures in a row; the API process signs in neither for such an account;
+//! * a message that ToWhom moved keeps its row (P20.10, ADR-0031): the row takes the provider's new key and folder with
+//!   the operation's result, so the next sync neither deletes nor creates anything and an undo names the new place;
+//! * a Gmail message is one row whatever its labels (P20.11): archive, delete and their undo keep it, before and after
+//!   a sync, through the real IMAP adapter against a scripted Gmail account;
+//! * a folder that refuses to open once, or is missing from one list, loses nothing: the archive is tried again and only
+//!   a folder missing from two lists in a row is deleted (P20.12);
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,19 +45,20 @@ use domain::id::{
     DraftId, FolderId, MailboxAccountId, MembershipId, OperationId, OrganizationId, Uuid,
 };
 use domain::mail::{MessageFlags, Timestamp};
-use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+use domain::provider::{ImapKey, JmapKey, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
-    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery,
-    ProviderRef, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+    OpaqueCursor, Progress, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
+    ProviderQuery, ProviderRef, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome,
+    ThreadHeaders,
 };
-use provider_sync::BodySink;
 use provider_sync::backfill::{BackfillPlan, BackfillState, BackfillStatus, Position};
 use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 use provider_sync::pg::PgSendStore;
 use provider_sync::pipeline::ReconcilePolicy;
 use provider_sync::send::{SendConfig, SendEngine, SendRequest, SendStore};
+use provider_sync::{BodySink, NoBodies};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor, Row};
 use storage::APP_ROLE;
@@ -53,12 +66,15 @@ use storage::harness::{self, TestServer};
 use storage::jobs::{self, Lane, NewJob};
 use tokio::sync::{Notify, watch};
 use worker::WorkerError;
-use worker::account::{AccountConfig, AccountWorker, Clock};
+use worker::account::{AccountConfig, AccountWorker, Clock, CycleReport};
 use worker::actions::ActionResult;
 use worker::connector::{ConnectError, Connector, MailboxAdapter};
 use worker::jobs::{decode_backfill, encode_backfill, enqueue_backfill};
 use worker::keys::FieldRoots;
 use worker::process::{Ended, Worker, WorkerConfig};
+
+#[path = "../../../crates/provider-imap/tests/support/mod.rs"]
+mod imap_support;
 
 const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
 const ACCT_A: &str = "01900000-0000-7000-8000-0000000000a1";
@@ -120,6 +136,155 @@ struct TestAdapter {
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
+    calls: Calls,
+    imap_ids: Arc<AtomicBool>,
+    removals: Removals,
+    list_down: Arc<AtomicBool>,
+    lists: Lists,
+    password: Password,
+    imap: Imap,
+}
+
+/// The mailbox lists to answer with next instead of the whole one.
+type Lists = Arc<Mutex<std::collections::VecDeque<Vec<RemoteFolder>>>>;
+
+/// The provider as an IMAP account shows itself (P20.10): messages carry IMAP keys, so a move gives a new one, and a
+/// snapshot is one listing that is served in pages; a message moved since is left out of the pages not served yet.
+#[derive(Clone, Default)]
+struct Imap {
+    on: Arc<AtomicBool>,
+    listing: Arc<Mutex<Vec<RemoteMessage>>>,
+    delta: Arc<Mutex<Option<OpaqueCursor>>>,
+    /// The keys the commands named, in order.
+    named: Arc<Mutex<Vec<ProviderKey>>>,
+    /// The keys that moves replaced.
+    gone: Arc<Mutex<Vec<ProviderKey>>>,
+    /// The new key to report instead of the real one for the next command.
+    answer: Arc<Mutex<Option<Option<ProviderKey>>>>,
+    /// Each runs once: after the folders were listed, when a page is ready to be returned, before the next delta is
+    /// read, and after the provider did a command.
+    on_listed: Arc<Mutex<Option<SubmitHook>>>,
+    on_page: Arc<Mutex<Option<SubmitHook>>>,
+    on_changes: Arc<Mutex<Option<SubmitHook>>>,
+    on_applied: Arc<Mutex<Option<SubmitHook>>>,
+}
+
+async fn run_hook(hook: &Mutex<Option<SubmitHook>>) {
+    let hook = hook.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook().await;
+    }
+}
+
+impl Imap {
+    async fn bootstrap(
+        &self,
+        fake: &FakeProvider,
+        a: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> provider_core::Result<SnapshotPage> {
+        const PAGE: usize = 4;
+        let from = match page {
+            Some(token) => token.expose().parse().expect("a page token"),
+            None => {
+                let mut all = Vec::new();
+                let mut p = fake.bootstrap(a, None).await?;
+                loop {
+                    all.append(&mut p.messages);
+                    let Some(next) = p.next_page else { break };
+                    p = fake.bootstrap(a, Some(next)).await?;
+                }
+                *self.listing.lock().unwrap() = all;
+                *self.delta.lock().unwrap() = p.delta_cursor;
+                run_hook(&self.on_listed).await;
+                0
+            }
+        };
+        let page = {
+            let all = self.listing.lock().unwrap();
+            let gone = self.gone.lock().unwrap();
+            let to = (from + PAGE).min(all.len());
+            let more = to < all.len();
+            SnapshotPage {
+                messages: all[from..to]
+                    .iter()
+                    .filter(|m| !gone.contains(&m.key))
+                    .cloned()
+                    .collect(),
+                next_page: more.then(|| OpaqueCursor::new(to.to_string()).unwrap()),
+                delta_cursor: self.delta.lock().unwrap().clone().filter(|_| !more),
+                unreadable: Vec::new(),
+            }
+        };
+        run_hook(&self.on_page).await;
+        Ok(page)
+    }
+}
+
+/// Whether the provider refuses the account's password, and how often it was presented since (P20.13). The adapter
+/// has no memory of its own here: every refused call counts as a sign-in.
+#[derive(Clone, Default)]
+struct Password {
+    refused: Arc<AtomicBool>,
+    logins: Arc<AtomicU64>,
+    /// The refusal comes from the token store: the OAuth grant was withdrawn.
+    withdrawn: Arc<AtomicBool>,
+}
+
+impl Password {
+    fn refuse(&self, refuse: bool) {
+        self.logins.store(0, Ordering::SeqCst);
+        self.refused.store(refuse, Ordering::SeqCst);
+    }
+    fn check(&self) -> Result<(), ProviderError> {
+        if !self.refused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.logins.fetch_add(1, Ordering::SeqCst);
+        let source = if self.withdrawn.load(Ordering::SeqCst) {
+            provider_core::ErrorSource::Vault
+        } else {
+            provider_core::ErrorSource::Mailbox
+        };
+        Err(ProviderError::new(ProviderErrorKind::Unauthorized).from_source(source))
+    }
+    fn logins(&self) -> u64 {
+        self.logins.load(Ordering::SeqCst)
+    }
+}
+
+/// What reached the provider: snapshots started (`bootstrap(None)`), messages fetched, commands answered (P20.07),
+/// change notices waited for, and the order of the listing, delta and user calls (P20.06).
+#[derive(Clone, Default)]
+struct Calls {
+    snapshots: Arc<AtomicU64>,
+    fetches: Arc<AtomicU64>,
+    answered: Progress,
+    waits: Arc<AtomicU64>,
+    log: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Calls {
+    fn note(&self, call: &'static str) {
+        self.log.lock().unwrap().push(call);
+    }
+    /// The calls since the last look.
+    fn take(&self) -> Vec<&'static str> {
+        std::mem::take(&mut *self.log.lock().unwrap())
+    }
+}
+
+/// The `remove_draft` calls that reached the provider, and the failures to answer the next ones with (P20.04).
+#[derive(Clone, Default)]
+struct Removals {
+    calls: Arc<Mutex<Vec<ProviderKey>>>,
+    failures: Arc<Mutex<Vec<ProviderErrorKind>>>,
+}
+
+/// The id a mail of `op` carries when [`Env::with_imap_ids`] is on (without angle brackets).
+fn outgoing_id(op: OperationId) -> String {
+    format!("out-{op}@example.test")
 }
 
 /// Runs once, when the next submission reaches the provider (before it is accepted).
@@ -132,33 +297,77 @@ impl ProviderAdapter for TestAdapter {
     ) -> impl Future<Output = provider_core::Result<Capabilities>> + Send {
         self.fake.capabilities(a)
     }
+    fn message_limit(
+        &self,
+        _: &AccountRef,
+    ) -> impl Future<Output = provider_core::Result<Option<u64>>> + Send {
+        self.calls.note("message_limit");
+        std::future::ready(Ok(Some(35_000_000)))
+    }
     fn bootstrap(
         &self,
         a: &AccountRef,
         p: Option<OpaqueCursor>,
     ) -> impl Future<Output = provider_core::Result<SnapshotPage>> + Send {
-        self.fake.bootstrap(a, p)
+        self.calls.note("bootstrap");
+        if p.is_none() {
+            self.calls.snapshots.fetch_add(1, Ordering::SeqCst);
+        }
+        let hook = self.on_bootstrap.lock().unwrap().take();
+        let (fake, a) = (self.fake.clone(), *a);
+        let password = self.password.clone();
+        let imap = self.imap.clone();
+        async move {
+            if let Some(hook) = hook {
+                hook().await;
+            }
+            password.check()?;
+            if imap.on.load(Ordering::SeqCst) {
+                return imap.bootstrap(&fake, &a, p).await;
+            }
+            fake.bootstrap(&a, p).await
+        }
     }
     fn changes(
         &self,
         a: &AccountRef,
         c: OpaqueCursor,
     ) -> impl Future<Output = provider_core::Result<ChangePage>> + Send {
-        self.fake.changes(a, c)
+        self.calls.note("changes");
+        let refused = self.password.check();
+        let (fake, a, imap) = (self.fake.clone(), *a, self.imap.clone());
+        async move {
+            refused?;
+            run_hook(&imap.on_changes).await;
+            fake.changes(&a, c).await
+        }
     }
     fn fetch_message(
         &self,
         m: &ProviderRef,
         f: FetchFields,
     ) -> impl Future<Output = provider_core::Result<MessagePayload>> + Send {
+        self.calls.fetches.fetch_add(1, Ordering::SeqCst);
         let hook = self.on_fetch.lock().unwrap().take();
         let fake = self.fake.clone();
         let m = m.clone();
+        let password = self.password.clone();
         async move {
             if let Some(hook) = hook {
                 hook().await;
             }
+            password.check()?;
             fake.fetch_message(&m, f).await
+        }
+    }
+    fn fetch_headers(
+        &self,
+        m: &[ProviderRef],
+    ) -> impl Future<Output = provider_core::Result<Vec<Option<MessagePayload>>>> + Send {
+        let (refused, headers) = (self.password.check(), self.fake.fetch_headers(m));
+        async move {
+            refused?;
+            headers.await
         }
     }
     fn search(
@@ -172,7 +381,24 @@ impl ProviderAdapter for TestAdapter {
         &self,
         c: &ProviderCommand,
     ) -> impl Future<Output = provider_core::Result<CommandOutcome>> + Send {
-        self.fake.apply(c)
+        self.calls.note("apply");
+        let refused = self.password.check();
+        let applied = refused.is_ok().then(|| self.fake.apply(c));
+        let imap = self.imap.clone();
+        let named = c.target.key().clone();
+        async move {
+            refused?;
+            imap.named.lock().unwrap().push(named.clone());
+            let mut outcome = applied.expect("not refused").await?;
+            if outcome.new_key.is_some() {
+                imap.gone.lock().unwrap().push(named);
+            }
+            if let Some(answer) = imap.answer.lock().unwrap().take() {
+                outcome.new_key = answer;
+            }
+            run_hook(&imap.on_applied).await;
+            Ok(outcome)
+        }
     }
     fn save_draft(
         &self,
@@ -187,13 +413,16 @@ impl ProviderAdapter for TestAdapter {
         d: &ProviderDraftRef,
         k: OperationId,
     ) -> impl Future<Output = provider_core::Result<SubmissionOutcome>> + Send {
+        self.calls.note("submit");
         let hook = self.on_submit.lock().unwrap().take();
         let fake = self.fake.clone();
         let d = d.clone();
+        let password = self.password.clone();
         async move {
             if let Some(hook) = hook {
                 hook().await;
             }
+            password.check()?;
             fake.submit(&d, k).await
         }
     }
@@ -205,10 +434,78 @@ impl ProviderAdapter for TestAdapter {
     ) -> impl Future<Output = provider_core::Result<Vec<ProviderKey>>> + Send {
         self.fake.find_by_message_id(a, f, id)
     }
+    async fn outgoing_message_id(
+        &self,
+        _: &AccountRef,
+        op: OperationId,
+        _: &[u8],
+        draft_id: &str,
+    ) -> provider_core::Result<String> {
+        Ok(if self.imap_ids.load(Ordering::SeqCst) {
+            outgoing_id(op)
+        } else {
+            draft_id.to_owned()
+        })
+    }
+    async fn remove_draft(&self, d: &ProviderDraftRef, id: &str) -> provider_core::Result<()> {
+        if !self.imap_ids.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.removals.calls.lock().unwrap().push(d.key().clone());
+        if let Some(kind) = self.removals.failures.lock().unwrap().pop() {
+            return Err(ProviderError::new(kind));
+        }
+        assert!(
+            id.starts_with('m') && id.ends_with("@example.test"),
+            "the draft's own id, not the mail's: {id}"
+        );
+        self.fake.vanish(d.account(), d.key());
+        Ok(())
+    }
+    /// Like IMAP on a server that keeps no copy: one with [`outgoing_id`] in Sent, unless it is there.
+    async fn file_sent_copy(
+        &self,
+        d: &ProviderDraftRef,
+        op: OperationId,
+    ) -> provider_core::Result<()> {
+        if !self.imap_ids.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.calls.note("file_sent_copy");
+        self.fake.file_sent_copy(d, op).await?;
+        let sent = self.map.lock().unwrap().as_ref().unwrap().get("sent");
+        let (sent, id) = (sent.expect("Sent"), outgoing_id(op));
+        let there = self.fake.find_by_message_id(d.account(), sent, &id).await?;
+        if there.is_empty() {
+            let n = 9_000 + u32::from(op.uuid().as_bytes()[15]);
+            let copy = RemoteMessage {
+                key: key(n),
+                thread: None,
+                locations: vec![sent],
+                flags: MessageFlags::default(),
+                received_at: Timestamp(T0),
+                size: 1,
+                headers: ThreadHeaders {
+                    message_id: Some(id),
+                    ..ThreadHeaders::default()
+                },
+            };
+            self.fake.deliver(d.account(), copy, b"x".to_vec());
+        }
+        Ok(())
+    }
 }
 
 impl MailboxAdapter for TestAdapter {
     async fn list_folders(&self, _: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
+        self.calls.note("list");
+        if self.list_down.load(Ordering::SeqCst) {
+            return Err(ProviderError::new(ProviderErrorKind::Transient));
+        }
+        self.password.check()?;
+        if let Some(list) = self.lists.lock().unwrap().pop_front() {
+            return Ok(list);
+        }
         let created = self.created.lock().unwrap().clone();
         Ok(self.folders.iter().cloned().chain(created).collect())
     }
@@ -234,10 +531,22 @@ impl MailboxAdapter for TestAdapter {
         *held = Some(map.clone());
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
-        tokio::time::timeout(max, self.notice.notified())
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>) {
+        assert_eq!(roles.get("drafts"), Some(&FolderRole::Drafts), "{roles:?}");
+        assert_eq!(roles.get("trash"), Some(&FolderRole::Trash), "{roles:?}");
+        self.use_folder_map(map);
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
+        self.calls.waits.fetch_add(1, Ordering::SeqCst);
+        self.password.check()?;
+        Ok(tokio::time::timeout(max, self.notice.notified())
             .await
-            .is_ok()
+            .is_ok())
+    }
+
+    fn progress(&self) -> Progress {
+        self.calls.answered.clone()
     }
 }
 
@@ -248,9 +557,22 @@ struct Env {
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    /// Runs once, inside the next snapshot call (the account's folder map is known by then).
+    on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
+    calls: Calls,
     extra: Vec<RemoteFolder>,
     /// Mailboxes created at the provider after the adapters were made (another client), shared by all of them.
     created: Arc<Mutex<Vec<RemoteFolder>>>,
+    /// `list_folders` fails (transient) while this is set.
+    list_down: Arc<AtomicBool>,
+    lists: Lists,
+    /// The submitted mail gets a `Message-ID` of its own and drafts are removed on request (IMAP/SMTP, P20.04).
+    imap_ids: Arc<AtomicBool>,
+    removals: Removals,
+    password: Password,
+    imap: Imap,
+    /// The connector answers with this error while it is set.
+    connect_fails: Arc<Mutex<Option<ConnectError>>>,
 }
 
 impl Env {
@@ -261,9 +583,23 @@ impl Env {
             notice: Arc::new(Notify::new()),
             on_submit: Arc::new(Mutex::new(None)),
             on_fetch: Arc::new(Mutex::new(None)),
+            on_bootstrap: Arc::new(Mutex::new(None)),
+            calls: Calls::default(),
             extra: Vec::new(),
             created: Arc::new(Mutex::new(Vec::new())),
+            imap_ids: Arc::new(AtomicBool::new(false)),
+            removals: Removals::default(),
+            list_down: Arc::new(AtomicBool::new(false)),
+            lists: Lists::default(),
+            password: Password::default(),
+            imap: Imap::default(),
+            connect_fails: Arc::default(),
         }
+    }
+    /// The account submits like IMAP/SMTP: the mail carries [`outgoing_id`].
+    fn with_imap_ids(self) -> Self {
+        self.imap_ids.store(true, Ordering::SeqCst);
+        self
     }
     /// The account also has a Sent mailbox.
     fn with_sent(mut self) -> Self {
@@ -286,15 +622,39 @@ impl Env {
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
             on_fetch: self.on_fetch.clone(),
+            on_bootstrap: self.on_bootstrap.clone(),
+            calls: self.calls.clone(),
+            imap_ids: self.imap_ids.clone(),
+            removals: self.removals.clone(),
+            list_down: self.list_down.clone(),
+            lists: self.lists.clone(),
+            password: self.password.clone(),
+            imap: self.imap.clone(),
         }
+    }
+    /// The account is an IMAP one ([`Imap`]).
+    fn imap(self) -> Self {
+        self.imap.on.store(true, Ordering::SeqCst);
+        self
     }
     fn folder(&self, p: &str) -> FolderId {
         self.map.lock().unwrap().as_ref().unwrap().get(p).unwrap()
     }
+    /// The IMAP key of UID `uid` in the folder `p`.
+    fn uid(&self, p: &str, uid: u32) -> ProviderKey {
+        ProviderKey::Imap(ImapKey {
+            account: acct(),
+            folder: self.folder(p),
+            uidvalidity: 1.try_into().unwrap(),
+            uid: uid.try_into().unwrap(),
+            gm_msgid: None,
+        })
+    }
     fn msg(&self, n: u32) -> RemoteMessage {
+        let imap = self.imap.on.load(Ordering::SeqCst);
         RemoteMessage {
-            key: key(n),
-            thread: Some(OpaqueId::new(format!("t{n}")).unwrap()),
+            key: if imap { self.uid("inbox", n) } else { key(n) },
+            thread: (!imap).then(|| OpaqueId::new(format!("t{n}")).unwrap()),
             locations: vec![self.folder("inbox")],
             flags: MessageFlags::default(),
             received_at: Timestamp(T0 - 3_600_000 * i64::from(n)),
@@ -319,6 +679,9 @@ struct TestConnector {
 impl Connector for TestConnector {
     type Adapter = TestAdapter;
     async fn connect(&self, _: &AccountRef) -> Result<TestAdapter, ConnectError> {
+        if let Some(e) = *self.env.connect_fails.lock().unwrap() {
+            return Err(e);
+        }
         if self.revoked.load(Ordering::SeqCst) {
             Err(ConnectError::Revoked)
         } else {
@@ -386,7 +749,17 @@ fn config() -> AccountConfig {
             retry_max_ms: 8_000,
         },
         backfill_steps: 1,
+        // Only between the phases and pages, unless a test asks for more ([`quick`]).
+        user_work_every: Duration::from_secs(3_600),
         ..AccountConfig::default()
+    }
+}
+
+/// [`config`] that looks for due user work every few real milliseconds (P20.06).
+fn quick() -> AccountConfig {
+    AccountConfig {
+        user_work_every: Duration::from_millis(5),
+        ..config()
     }
 }
 
@@ -407,6 +780,18 @@ fn account_worker(
     bodies: CountingBodies,
     clock: Clock,
 ) -> AccountWorker<TestAdapter, CountingBodies> {
+    account_worker_with(pool, owner, lease, env, bodies, clock, config())
+}
+
+fn account_worker_with(
+    pool: &PgPool,
+    owner: &str,
+    lease: connection_manager::lease::AccountLease,
+    env: &Env,
+    bodies: CountingBodies,
+    clock: Clock,
+    config: AccountConfig,
+) -> AccountWorker<TestAdapter, CountingBodies> {
     let r = roots();
     AccountWorker::new(
         pool.clone(),
@@ -416,7 +801,7 @@ fn account_worker(
         bodies,
         r.keyring(org()).unwrap(),
         r.keyring(org()).unwrap(),
-        config(),
+        config,
         clock,
     )
     .expect("worker")
@@ -444,6 +829,17 @@ async fn record_action_with(
     now: i64,
     max_attempts: u32,
 ) -> Uuid {
+    record(pool, op, (action, value, None), messages, now, max_attempts).await
+}
+
+async fn record(
+    pool: &PgPool,
+    op: Uuid,
+    (action, value, target): (&str, Option<bool>, Option<FolderId>),
+    messages: &[Uuid],
+    now: i64,
+    max_attempts: u32,
+) -> Uuid {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
         .bind(ORG_A)
@@ -453,8 +849,8 @@ async fn record_action_with(
     let ids: Vec<String> = messages.iter().map(|m| m.to_string()).collect();
     sqlx::query(
         "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, action,
-                                       message_ids, desired_value, requested_by_membership_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid)",
+                                       message_ids, desired_value, requested_by_membership_id, target_folder_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid, $10::uuid)",
     )
     .bind(op.to_string())
     .bind(ORG_A)
@@ -465,6 +861,7 @@ async fn record_action_with(
     .bind(&ids)
     .bind(value)
     .bind(MEMBER_A)
+    .bind(target.map(|f| f.to_string()))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -814,6 +1211,7 @@ async fn vanished_scheduled_draft_pauses_and_notifies_and_revocation_cancels() {
             idempotency_key: format!("s{n}"),
             digest: [n as u8; 32],
             requested_by: member,
+            undo_window_ms: None,
         };
         scheduled.push(
             engine
@@ -894,6 +1292,9 @@ async fn vanished_scheduled_draft_pauses_and_notifies_and_revocation_cancels() {
     .await
     .unwrap();
     assert_eq!(owner, None, "lease released");
+    // P20.13: without a credential nobody claims the account again until the user reconnects it.
+    assert_eq!(state(&db).await, "auth_required");
+    assert!(process.claim().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1111,14 +1512,25 @@ async fn synced(
     now: &Arc<AtomicI64>,
     n: u32,
 ) -> AccountWorker<TestAdapter, CountingBodies> {
+    synced_with(pool, env, now, n, config()).await
+}
+
+async fn synced_with(
+    pool: &PgPool,
+    env: &Env,
+    now: &Arc<AtomicI64>,
+    n: u32,
+    config: AccountConfig,
+) -> AccountWorker<TestAdapter, CountingBodies> {
     let lease = claim(pool, "worker-a", T0).await;
-    let mut w = account_worker(
+    let mut w = account_worker_with(
         pool,
         "worker-a",
         lease,
         env,
         CountingBodies::default(),
         clock(now),
+        config,
     );
     w.start().await.unwrap();
     for i in 1..=n {
@@ -1361,6 +1773,7 @@ async fn immediate_send(pool: &PgPool, env: &Env, n: u64, now: i64) -> Operation
         idempotency_key: format!("now{n}"),
         digest: [n as u8; 32],
         requested_by: member,
+        undo_window_ms: None,
     };
     engine
         .request_send(&account(), &req, Timestamp(now))
@@ -1560,6 +1973,7 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
         idempotency_key: "later".to_owned(),
         digest: [9; 32],
         requested_by: member,
+        undo_window_ms: None,
     };
     let at = T0 + 60_000;
     let scheduled = engine
@@ -1597,9 +2011,14 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
 
 /// A message `n` in the Sent mailbox carrying `Message-ID: <m{id}@example.test>`.
 fn sent_copy(env: &Env, n: u32, id: u64) {
+    sent_copy_of(env, n, format!("m{id}@example.test"));
+}
+
+/// A message `n` in the Sent mailbox carrying the `Message-ID` `id`.
+fn sent_copy_of(env: &Env, n: u32, id: String) {
     let mut copy = env.msg(n);
     copy.locations = vec![env.folder("sent")];
-    copy.headers.message_id = Some(format!("m{id}@example.test"));
+    copy.headers.message_id = Some(id);
     env.fake.deliver(&account(), copy, b"x".to_vec());
 }
 
@@ -1932,6 +2351,413 @@ async fn an_older_sent_copy_whose_message_id_differs_only_in_case_never_confirms
     );
 }
 
+// ---------------------------------------------------------------- the mail's own Message-ID (P20.04, ADR-0031)
+
+/// What the send record of `op` keeps of the removal of its draft: settled, tries.
+async fn removal(db: &PgPool, op: OperationId) -> (bool, i32) {
+    sqlx::query_as(
+        "SELECT draft_removed_at IS NOT NULL, draft_remove_attempts FROM operation_dedupe WHERE id = $1::uuid",
+    )
+    .bind(op.to_string())
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_sent_check_and_the_reconciliation_use_the_mails_own_message_id() {
+    // Sent already holds a message with the *draft's* id (Gmail shows a draft's id only there when an older client
+    // submitted it): it says nothing about this mail. The check is clear, the outcome after DATA is unknown, and only
+    // the copy with the mail's id confirms it. Nothing is submitted twice.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    sent_copy(&env, 61, 1);
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission)
+            .effect(provider_core::fake::Effect::After),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::UnknownOutcome);
+    let checked: bool = sqlx::query_scalar(
+        "SELECT message_id_hash IS NOT NULL AND sent_checked_at IS NOT NULL
+                AND draft_message_id_hash <> message_id_hash FROM operation_dedupe WHERE id = $1::uuid",
+    )
+    .bind(op.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(checked, "the check was clear and recorded the mail's id");
+
+    // The older message (synced now) and a later one with the draft's id confirm nothing; the draft stays.
+    sent_copy(&env, 62, 1);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.confirmed.is_empty());
+    assert_eq!(env.fake.draft_count(&a), 1);
+    assert!(env.removals.calls.lock().unwrap().is_empty());
+
+    sent_copy_of(&env, 63, outgoing_id(op));
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.confirmed.len(), 1);
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+    assert_eq!(env.fake.sent_count(&a), 1, "never submitted again");
+}
+
+#[tokio::test]
+async fn every_attempt_of_a_send_checks_and_records_the_same_message_id() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let a = account();
+    let op = immediate_send(&pool, &env, 2, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    let mut hashes: Vec<Vec<u8>> = Vec::new();
+    for (at, state) in [
+        (T0 + 11_000, SendState::RetryWait),
+        (T0 + 12_000, SendState::Accepted),
+    ] {
+        now.store(at, Ordering::SeqCst);
+        assert_eq!(w.run_sends().await.unwrap()[0].state, state);
+        hashes.push(
+            sqlx::query_scalar("SELECT message_id_hash FROM operation_dedupe WHERE id = $1::uuid")
+                .bind(op.to_string())
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(hashes[0], hashes[1]);
+    sent_copy_of(&env, 64, outgoing_id(op));
+    w.hint();
+    assert_eq!(w.cycle().await.unwrap().confirmed.len(), 1);
+}
+
+#[tokio::test]
+async fn the_draft_goes_once_when_the_sent_copy_appears_later_and_restarts_do_not_repeat_it() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let arrives = immediate_send(&pool, &env, 1, T0).await;
+    let never = immediate_send(&pool, &env, 2, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    assert_eq!(w.cycle().await.unwrap().submitted.len(), 2);
+    // No Sent copy yet: both drafts stay.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(env.fake.draft_count(&a), 2);
+
+    // The copy of the first mail arrives; the first removal fails, the next cycle removes the draft.
+    let key = store.send(&a, arrives).await.unwrap().unwrap().draft_key;
+    env.removals
+        .failures
+        .lock()
+        .unwrap()
+        .push(ProviderErrorKind::Transient);
+    sent_copy_of(&env, 65, outgoing_id(arrives));
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!((r.confirmed.len(), r.drafts_settled), (1, 0));
+    assert_eq!(env.fake.draft_count(&a), 2);
+    assert_eq!(removal(&db, arrives).await, (false, 1));
+    let state = || async { store.send(&a, arrives).await.unwrap().unwrap().state };
+    assert_eq!(state().await, SendState::SentReconciled);
+    assert_eq!(w.cycle().await.unwrap().drafts_settled, 1);
+    assert_eq!(env.fake.draft_count(&a), 1, "only the unconfirmed draft");
+    assert_eq!(removal(&db, arrives).await, (true, 2));
+    assert_eq!(*env.removals.calls.lock().unwrap(), [key.clone(), key]);
+
+    // Two restarts: no further removal; the send still answers and its draft row stays.
+    for (n, owner) in [(1, "worker-b"), (2, "worker-c")] {
+        let at = T0 + n * 700_000;
+        now.store(at, Ordering::SeqCst);
+        let lease = claim(&pool, owner, at).await;
+        let mut next = account_worker(
+            &pool,
+            owner,
+            lease,
+            &env,
+            CountingBodies::default(),
+            clock(&now),
+        );
+        next.start().await.unwrap();
+        next.hint();
+        assert_eq!(next.cycle().await.unwrap().drafts_settled, 0);
+    }
+    assert_eq!(env.removals.calls.lock().unwrap().len(), 2);
+    assert_eq!(state().await, SendState::SentReconciled);
+    assert_eq!(
+        store.send(&a, never).await.unwrap().unwrap().state,
+        SendState::Accepted
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM provider_drafts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+}
+
+#[tokio::test]
+async fn a_draft_removal_is_tried_five_times_and_spares_what_is_not_the_draft() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let mut ops = Vec::new();
+    for n in 1..=4 {
+        ops.push(immediate_send(&pool, &env, n, T0).await);
+    }
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    assert_eq!(w.cycle().await.unwrap().submitted.len(), 4);
+    let key = |op: OperationId| {
+        let store = &store;
+        async move { store.send(&a, op).await.unwrap().unwrap().draft_key }
+    };
+    // 1 keeps failing; 2 was deleted by the user; another message has the key of 3; 4 was sent by an older version
+    // (no recorded draft id).
+    env.fake.vanish(&a, &key(ops[1]).await);
+    let mut other = env.msg(70);
+    other.key = key(ops[2]).await;
+    other.locations = vec![env.folder("drafts")];
+    env.fake.deliver(
+        &a,
+        other,
+        b"Message-ID: <another@example.test>\r\n\r\n".to_vec(),
+    );
+    db.execute(AssertSqlSafe(format!(
+        "UPDATE operation_dedupe SET draft_message_id_hash = NULL WHERE id = '{}'",
+        ops[3]
+    )))
+    .await
+    .unwrap();
+    *env.removals.failures.lock().unwrap() = vec![ProviderErrorKind::Transient; 9];
+    for (n, op) in ops.iter().enumerate() {
+        sent_copy_of(&env, 71 + n as u32, outgoing_id(*op));
+    }
+    w.hint();
+    assert_eq!(w.cycle().await.unwrap().confirmed.len(), 4);
+    for _ in 0..8 {
+        w.cycle().await.unwrap();
+    }
+    let failing = key(ops[0]).await;
+    assert_eq!(*env.removals.calls.lock().unwrap(), vec![failing; 5]);
+    assert_eq!(removal(&db, ops[0]).await, (false, 5));
+    for op in &ops[1..] {
+        assert!(removal(&db, *op).await.0, "settled without a removal");
+    }
+    for op in &ops {
+        assert_eq!(
+            store.send(&a, *op).await.unwrap().unwrap().state,
+            SendState::SentReconciled
+        );
+    }
+    // Drafts 1, 3 (now another message) and 4 are still there.
+    assert_eq!(env.fake.draft_count(&a), 3);
+}
+
+// ---------------------------------------------------------------- the missing Sent copy (P20.20)
+
+/// The Sent checks of all sends were made `minutes` ago.
+async fn checked_ago(db: &PgPool, minutes: u32) {
+    db.execute(AssertSqlSafe(format!(
+        "UPDATE operation_dedupe SET sent_checked_at = now() - interval '{minutes} minutes'
+          WHERE sent_checked_at IS NOT NULL"
+    )))
+    .await
+    .unwrap();
+}
+
+async fn copy_attempts(db: &PgPool, op: OperationId) -> i32 {
+    sqlx::query_scalar("SELECT sent_copy_attempts FROM operation_dedupe WHERE id = $1::uuid")
+        .bind(op.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// How often a copy was asked for since the last look.
+fn filings(env: &Env) -> usize {
+    let calls = env.calls.take();
+    calls.iter().filter(|c| **c == "file_sent_copy").count()
+}
+
+async fn copies(env: &Env, op: OperationId) -> usize {
+    env.fake
+        .find_by_message_id(&account(), env.folder("sent"), &outgoing_id(op))
+        .await
+        .unwrap()
+        .len()
+}
+
+#[tokio::test]
+async fn a_missing_sent_copy_is_filed_later_and_the_mail_is_never_sent_again() {
+    // The provider accepted the mail, then the connection was lost: no copy in Sent, the draft still in Drafts.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    assert_eq!(
+        w.cycle().await.unwrap().submitted[0].state,
+        SendState::Accepted
+    );
+    w.cycle().await.unwrap();
+    assert_eq!(filings(&env), 0, "a fresh send is left alone");
+
+    // The first try fails too; the second one waits longer.
+    checked_ago(&db, 4).await;
+    env.fake.script(
+        &a,
+        Op::FileSentCopy,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    assert_eq!(w.cycle().await.unwrap().copies_settled, 0);
+    assert_eq!((filings(&env), copy_attempts(&db, op).await), (1, 1));
+    w.cycle().await.unwrap();
+    assert_eq!(filings(&env), 0, "not again at once");
+    checked_ago(&db, 7).await;
+    assert_eq!(w.cycle().await.unwrap().copies_settled, 1);
+    assert_eq!((filings(&env), copies(&env, op).await), (1, 1));
+
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!((r.confirmed.len(), r.drafts_settled), (1, 1));
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+    assert_eq!(env.fake.draft_count(&a), 0);
+
+    checked_ago(&db, 600).await;
+    now.store(T0 + 700_000, Ordering::SeqCst);
+    let lease = claim(&pool, "worker-b", T0 + 700_000).await;
+    let bodies = CountingBodies::default();
+    let mut next = account_worker(&pool, "worker-b", lease, &env, bodies, clock(&now));
+    next.start().await.unwrap();
+    next.hint();
+    next.cycle().await.unwrap();
+    assert_eq!((filings(&env), copies(&env, op).await), (0, 1));
+    assert_eq!(env.fake.sent_count(&a), 1, "submitted once");
+}
+
+#[tokio::test]
+async fn a_sent_copy_is_filed_only_for_an_accepted_send_with_the_same_draft_and_five_times_at_most()
+{
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    // The reply after DATA was lost: nobody knows whether this mail left.
+    let unknown = immediate_send(&pool, &env, 1, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::UnknownOutcome);
+    let mut ops = Vec::new();
+    for n in 2..=6 {
+        ops.push(immediate_send(&pool, &env, n, T0).await);
+    }
+    assert_eq!(w.cycle().await.unwrap().submitted.len(), 5);
+    let [gone, other_draft, other_mail, older, failing] = ops[..] else {
+        unreachable!()
+    };
+    let draft = store.send(&a, gone).await.unwrap().unwrap().draft_key;
+    env.fake.vanish(&a, &draft);
+    for (column, value, op) in [
+        (
+            "draft_message_id_hash",
+            "decode(repeat('ab', 32), 'hex')",
+            other_draft,
+        ),
+        (
+            "message_id_hash",
+            "decode(repeat('ab', 32), 'hex')",
+            other_mail,
+        ),
+        // Sent by a version that recorded no draft id.
+        ("draft_message_id_hash", "NULL", older),
+    ] {
+        db.execute(AssertSqlSafe(format!(
+            "UPDATE operation_dedupe SET {column} = {value} WHERE id = '{op}'"
+        )))
+        .await
+        .unwrap();
+    }
+    for _ in 0..9 {
+        env.fake.script(
+            &a,
+            Op::FileSentCopy,
+            ScriptedFailure::new(ProviderErrorKind::Transient),
+        );
+    }
+    checked_ago(&db, 600).await;
+    filings(&env);
+    let mut settled = 0;
+    for _ in 0..9 {
+        settled += w.cycle().await.unwrap().copies_settled;
+    }
+    assert_eq!(settled, 3, "gone, another draft, another mail");
+    assert_eq!(filings(&env), 5, "only the failing one, five times");
+    for op in ops.iter().chain([&unknown]) {
+        assert_eq!(copies(&env, *op).await, 0);
+    }
+    assert_eq!(copy_attempts(&db, unknown).await, 0);
+    assert_eq!(copy_attempts(&db, failing).await, 5);
+    assert_eq!(
+        store.send(&a, failing).await.unwrap().unwrap().state,
+        SendState::Accepted
+    );
+    assert_eq!(env.fake.draft_count(&a), 5, "every other draft stays");
+}
+
 // ---------------------------------------------------------------- API provider port (P8 review r1)
 
 struct CountingConnector {
@@ -2009,6 +2835,19 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
         .await
         .expect("message fetched through the open account");
     assert!(String::from_utf8_lossy(body.raw()).contains(CANARY));
+    // P20.08: the bulk header read stays one call to the adapter, not one per message.
+    env.deliver(2);
+    let refs = [1, 2, 999].map(|n| ProviderRef::new(account(), key(n)));
+    let headers = port.fetch_headers(&refs).await.expect("headers");
+    assert_eq!(
+        headers.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    assert_eq!(
+        env.fake
+            .calls(&account(), provider_core::fake::Op::FetchHeaders),
+        1
+    );
     port.capabilities(&account()).await.expect("capabilities");
     assert_eq!(
         connects.load(Ordering::SeqCst),
@@ -2228,4 +3067,2145 @@ async fn due_reminders_are_pushed_through_the_process_gateways() {
     // At most once: the next pass sends nothing.
     let pass = w.run_reminders().await.expect("pass");
     assert_eq!((pass.notified, gw.sent().len()), (0, 1));
+}
+
+// ---------------------------------------------------------------- P20.07: the first sync survives
+
+type Process<B> = Worker<TestConnector, B>;
+
+/// A worker process on a moved clock: its heartbeat looks every few real milliseconds.
+fn process<B: BodySink + Send + Sync + 'static>(
+    pool: &PgPool,
+    owner: &str,
+    env: &Env,
+    now: &Arc<AtomicI64>,
+    bodies: B,
+) -> Arc<Process<B>> {
+    process_with(pool, owner, env, now, bodies, Duration::from_millis(10))
+}
+
+/// [`process`] with the pause before a failed account is tried again.
+fn process_with<B: BodySink + Send + Sync + 'static>(
+    pool: &PgPool,
+    owner: &str,
+    env: &Env,
+    now: &Arc<AtomicI64>,
+    bodies: B,
+    retry_after: Duration,
+) -> Arc<Process<B>> {
+    let connector = TestConnector {
+        env: env.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let config = WorkerConfig {
+        claim_every: Duration::from_millis(20),
+        poll: Duration::from_millis(20),
+        retry_after,
+        heartbeat: Duration::from_millis(5),
+        account: quick(),
+        ..WorkerConfig::default()
+    };
+    Arc::new(
+        Worker::new(
+            pool.clone(),
+            owner,
+            connector,
+            bodies,
+            roots(),
+            config,
+            clock(now),
+        )
+        .unwrap(),
+    )
+}
+
+/// `(owner, epoch, expiry in Unix ms)` of the account's lease row.
+async fn lease_row(db: &PgPool) -> (Option<String>, i64, i64) {
+    sqlx::query_as(
+        "SELECT lease_owner, lease_epoch, COALESCE((extract(epoch FROM lease_expires_at) * 1000)::bigint, 0)
+           FROM connection_leases WHERE mailbox_account_id = $1::uuid",
+    )
+    .bind(ACCT_A)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Polls `check` (real time, bounded) until it holds.
+async fn eventually<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
+    for _ in 0..1_000 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+/// Moves the clock by `secs` in steps of 10 s; before each next step the heartbeat has renewed whatever was due
+/// (a renewal is due after a third of 90 s, so more than 60 s are left then).
+async fn advance_renewed(db: &PgPool, now: &AtomicI64, secs: i64, each: impl Fn()) {
+    for _ in 0..secs / 10 {
+        let at = now.fetch_add(10_000, Ordering::SeqCst) + 10_000;
+        each();
+        eventually("the heartbeat renews the lease", || async move {
+            lease_row(db).await.2 - at > 60_000
+        })
+        .await;
+    }
+}
+
+async fn wait_synced(db: &PgPool, n: usize) {
+    eventually("the messages are stored", || async move {
+        live_keys(db).await.len() == n
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_first_sync_longer_than_the_lease_keeps_the_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let (env_h, db_h, pool_h, now_h) = (env.clone(), db.clone(), pool.clone(), now.clone());
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            env_h.deliver(1);
+            env_h.deliver(2);
+            // 100 s without a sign of life from the provider, longer than the 90 s lease.
+            advance_renewed(&db_h, &now_h, 100, || {}).await;
+            let b =
+                connection_manager::lease::LeaseManager::new(pool_h.clone(), "worker-b").unwrap();
+            let taken = b.claim(10, 90_000, now_h.load(Ordering::SeqCst)).await;
+            assert_eq!(taken, Ok(vec![]), "the account is still driven");
+            // Ten more minutes in which the provider keeps answering commands: slow is not hung.
+            let answered = env_h.calls.answered.clone();
+            advance_renewed(&db_h, &now_h, 600, move || answered.tick()).await;
+        })
+    }));
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    wait_synced(&db, 2).await;
+    assert_eq!(env.calls.snapshots.load(Ordering::SeqCst), 1);
+    let (owner, epoch, _) = lease_row(&db).await;
+    assert_eq!((owner.as_deref(), epoch), (Some("worker-a"), 1));
+
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+    // The task is over: nothing renews (or takes back) the lease.
+    now.fetch_add(60_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(lease_row(&db).await, (None, 1, 0));
+}
+
+/// Lets the next snapshot call hang for good.
+fn hang_next_snapshot(env: &Env) {
+    let env_h = env.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            env_h.deliver(1);
+            std::future::pending::<()>().await;
+        })
+    }));
+}
+
+/// Waits until the hanging snapshot runs, then moves the clock past the watchdog and the lease that follows.
+async fn hang_past_the_lease(db: &PgPool, env: &Env, now: &AtomicI64) {
+    eventually("the snapshot runs", || async {
+        env.calls.snapshots.load(Ordering::SeqCst) == 1
+            && env.on_bootstrap.lock().unwrap().is_none()
+    })
+    .await;
+    // Up to 5 minutes without progress the lease is renewed.
+    advance_renewed(db, now, 270, || {}).await;
+    // Then no longer: the last renewal was at most 5 minutes after the start and lasts 90 s.
+    for _ in 0..13 {
+        now.fetch_add(10_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_hung_account_goes_to_another_worker_and_the_first_writes_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    hang_next_snapshot(&env);
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let (a, stopped) = (a.clone(), stopped.clone());
+        async move { a.drive(lease, stopped).await }
+    });
+    hang_past_the_lease(&db, &env, &now).await;
+
+    let b = process(&pool, "worker-b", &env, &now, CountingBodies::default());
+    let lease_b = b.claim().await.unwrap().pop().expect("taken over");
+    assert_eq!(lease_b.epoch, 2);
+    let ended = tokio::time::timeout(Duration::from_secs(10), driven).await;
+    assert_eq!(ended.expect("the hung task ends").unwrap(), Ended::Stalled);
+    assert!(live_keys(&db).await.is_empty());
+    let checkpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_states")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(checkpoints, 0, "the first worker wrote nothing");
+
+    let driven = tokio::spawn({
+        let b = b.clone();
+        async move { b.drive(lease_b, stopped).await }
+    });
+    wait_synced(&db, 1).await;
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+}
+
+#[tokio::test]
+async fn a_single_worker_ends_its_hung_task_and_claims_the_account_again() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    hang_next_snapshot(&env);
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let (stop, stopped) = watch::channel(false);
+    let run = tokio::spawn({
+        let a = a.clone();
+        async move { a.run(stopped).await }
+    });
+    hang_past_the_lease(&db, &env, &now).await;
+    wait_synced(&db, 1).await;
+    let (owner, epoch, _) = lease_row(&db).await;
+    assert_eq!((owner.as_deref(), epoch), (Some("worker-a"), 2));
+    stop.send(true).unwrap();
+    run.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_never_claims_an_account_it_still_drives() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    // The lease ran out (no heartbeat: the task has not started yet), but this process still has the account.
+    now.fetch_add(100_000, Ordering::SeqCst);
+    assert_eq!(a.claim().await.unwrap(), vec![]);
+    assert_eq!(lease_row(&db).await.1, lease.epoch, "the epoch stays");
+    // Another worker takes it; then the task of the first ends and the account is free for it again.
+    let b = process(&pool, "worker-b", &env, &now, CountingBodies::default());
+    assert_eq!(b.claim().await.unwrap().pop().expect("lease").epoch, 2);
+    let (_stop, stopped) = watch::channel(false);
+    assert_eq!(a.drive(lease, stopped).await, Ended::LeaseLost);
+    now.fetch_add(100_000, Ordering::SeqCst);
+    assert_eq!(a.claim().await.unwrap().pop().expect("lease").epoch, 3);
+}
+
+#[tokio::test]
+async fn a_submission_running_during_a_takeover_ends_normally_and_is_not_repeated() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let a = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven_a = tokio::spawn({
+        let (a, stopped) = (a.clone(), stopped.clone());
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the folder map is known", || async {
+        env.map.lock().unwrap().is_some()
+    })
+    .await;
+    let (submitting, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (s, w) = (submitting.clone(), answer.clone());
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            s.notify_one();
+            w.notified().await;
+        })
+    }));
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.fetch_add(11_000, Ordering::SeqCst);
+    submitting.notified().await;
+
+    // The server does not answer the submission for longer than the watchdog and the lease.
+    for _ in 0..45 {
+        now.fetch_add(10_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let b = process(&pool, "worker-b", &env, &now, CountingBodies::default());
+    let lease_b = b.claim().await.unwrap().pop().expect("taken over");
+    let driven_b = tokio::spawn({
+        let b = b.clone();
+        async move { b.drive(lease_b, stopped).await }
+    });
+    let (db_s, op_s) = (&db, op.to_string());
+    let state = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT send_state FROM operation_dedupe WHERE id = $1::uuid",
+        )
+        .bind(&op_s)
+        .fetch_one(db_s)
+        .await
+        .unwrap()
+    };
+    eventually("the new holder records the unknown outcome", || async {
+        state().await == "unknown_outcome"
+    })
+    .await;
+    assert!(!driven_a.is_finished(), "a running submission is never cut");
+
+    answer.notify_one();
+    let ended = tokio::time::timeout(Duration::from_secs(10), driven_a).await;
+    assert_eq!(ended.expect("ends").unwrap(), Ended::LeaseLost);
+    assert_eq!(env.fake.sent_count(&account()), 1, "submitted once");
+    assert_eq!(state().await, "unknown_outcome", "the old holder is fenced");
+    stop.send(true).unwrap();
+    assert_eq!(driven_b.await.unwrap(), Ended::Shutdown);
+    assert_eq!(env.fake.sent_count(&account()), 1);
+}
+
+/// Syncs three messages and runs a backfill through a worker process with `bodies`; the messages fetched.
+async fn fetches_with<B: BodySink + Send + Sync + 'static>(server: &TestServer, bodies: B) -> u64 {
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let env_h = env.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { (1..=3).for_each(|n| env_h.deliver(n)) })
+    }));
+    let a = process(&pool, "worker-a", &env, &now, bodies);
+    let (stop, stopped) = watch::channel(false);
+    let run = tokio::spawn({
+        let a = a.clone();
+        async move { a.run(stopped).await }
+    });
+    wait_synced(&db, 3).await;
+    let keys = roots().keyring(org()).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let plan = BackfillPlan::new(Timestamp(T0 - 30 * 86_400_000));
+    let job = enqueue_backfill(&mut tx, &keys, acct(), &plan, T0)
+        .await
+        .unwrap()
+        .id;
+    tx.commit().await.unwrap();
+    let db_j = &db;
+    eventually("the backfill is done", || async move {
+        job_row(db_j, job).await.0 == "done"
+    })
+    .await;
+    stop.send(true).unwrap();
+    run.await.unwrap().unwrap();
+    env.calls.fetches.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_worker_whose_sink_wants_no_bodies_downloads_none() {
+    let server = TestServer::start().await.expect("test database");
+    assert_eq!(fetches_with(&server, NoBodies).await, 0);
+    // A real sink gets the three prefetched and the three backfilled ones.
+    assert_eq!(fetches_with(&server, CountingBodies::default()).await, 6);
+}
+
+// ---------------------------------------------------------------- P20.06: user work first
+
+/// `(send_state, attempts)` of a send.
+async fn send_row(db: &PgPool, op: OperationId) -> (String, i32) {
+    sqlx::query_as("SELECT send_state, attempts FROM operation_dedupe WHERE id = $1::uuid")
+        .bind(op.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_failing_delta_does_not_hold_back_a_due_send() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 1).await;
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    env.fake.script(
+        &account(),
+        Op::Changes,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    w.hint();
+    assert_eq!(
+        w.cycle().await.unwrap_err(),
+        WorkerError::Provider(ProviderErrorKind::Transient),
+        "the cycle still reports the sync error"
+    );
+    assert_eq!(env.fake.sent_count(&account()), 1);
+    assert_eq!(send_row(&db, op).await.0, "accepted");
+}
+
+#[tokio::test]
+async fn actions_and_sends_reach_the_provider_before_the_delta() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 1).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    let m = message_id(&db, 1).await;
+    record_action(&pool, uuid(0xa601), "set_read", &[m], Some(true), T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    env.calls.take();
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(env.calls.take(), ["apply", "submit", "list", "changes"]);
+    assert_eq!(r.actions, [ActionResult::Applied]);
+    assert_eq!(r.submitted.len(), 1);
+}
+
+#[tokio::test]
+async fn a_send_that_falls_due_during_a_snapshot_leaves_before_the_next_page() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 9).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    // A refused cursor lists the messages again, in three pages of four; the send falls due while the first one is read.
+    now.store(T0 + 5_000, Ordering::SeqCst);
+    let n = now.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { n.store(T0 + 11_000, Ordering::SeqCst) })
+    }));
+    env.fake.invalidate_cursors(&account());
+    env.calls.take();
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.delta.expect("delta ran").caught_up);
+    assert_eq!(
+        env.calls.take(),
+        [
+            "list",
+            "changes",
+            "bootstrap",
+            "submit",
+            "bootstrap",
+            "bootstrap",
+            "changes",
+            "list"
+        ]
+    );
+    assert_eq!(env.fake.sent_count(&account()), 1);
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_its_lease_between_two_pages_reads_no_further_page() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 9).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 5_000, Ordering::SeqCst);
+    let n = now.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { n.store(T0 + 11_000, Ordering::SeqCst) })
+    }));
+    // The takeover happens while the send of the pause between page 1 and page 2 is submitted.
+    let (pool_b, now_b) = (pool.clone(), now.clone());
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            now_b.store(T0 + 601_000, Ordering::SeqCst);
+            claim(&pool_b, "worker-b", T0 + 601_000).await;
+        })
+    }));
+    env.fake.invalidate_cursors(&account());
+    env.calls.take();
+    w.hint();
+    assert_eq!(w.cycle().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(env.calls.take(), ["list", "changes", "bootstrap", "submit"]);
+    assert_eq!(env.fake.sent_count(&account()), 1);
+}
+
+/// Records a send of draft `n` scheduled for `at`; its record.
+async fn scheduled_send(
+    pool: &PgPool,
+    env: &Env,
+    n: u64,
+    at: i64,
+) -> provider_sync::send::SendRecord {
+    let store = PgSendStore::new(pool.clone());
+    let adapter = env.adapter();
+    let engine = SendEngine::new(&adapter, &store, config().send);
+    let member: MembershipId = MEMBER_A.parse().unwrap();
+    let draft = DraftId::from_uuid(uuid(0xd600 + n));
+    let raw = format!("Message-ID: <m{n}@example.test>\r\nSubject: d{n}\r\n\r\n{CANARY}\r\n");
+    engine
+        .create_draft(
+            &account(),
+            draft,
+            member,
+            &DraftMessage::new(raw.into_bytes()),
+        )
+        .await
+        .unwrap();
+    let req = SendRequest {
+        operation: OperationId::from_uuid(uuid(0xe600 + n)),
+        draft,
+        draft_revision: 1,
+        idempotency_key: format!("later{n}"),
+        digest: [n as u8; 32],
+        requested_by: member,
+        undo_window_ms: None,
+    };
+    engine
+        .schedule_send(&account(), &req, Timestamp(at), Timestamp(T0))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_due_scheduled_send_whose_draft_vanished_unsynced_is_paused_and_told_once() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let send = scheduled_send(&pool, &env, 1, T0 + 60_000).await;
+    w.hint();
+    w.cycle().await.unwrap();
+    // Another client replaced the draft; the send falls due before the next delta reports it.
+    env.fake.vanish(&account(), &send.draft_key);
+    now.store(T0 + 60_000, Ordering::SeqCst);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(env.fake.sent_count(&account()), 0);
+    assert_eq!(send_row(&db, send.operation).await.0, "provider_draft");
+    assert_eq!(r.paused.len(), 1);
+    let told: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT entity_id::text, safe_payload->>'result_code' FROM change_log WHERE kind = 'operation.updated'",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        told,
+        [(send.operation.to_string(), Some("draft_changed".to_owned()))]
+    );
+}
+
+#[tokio::test]
+async fn sends_leave_while_the_folder_listing_fails() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    // The account was synced once; then the provider answers no LIST any more.
+    let w = synced(&pool, &env, &now, 1).await;
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), "worker-a").unwrap();
+    leases.release(w.lease()).await.unwrap();
+    drop(w);
+    immediate_send(&pool, &env, 1, T0).await;
+    immediate_send(&pool, &env, 2, T0 + 60_000).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    env.list_down.store(true, Ordering::SeqCst);
+    env.calls.take();
+    let a = process_with(
+        &pool,
+        "worker-a",
+        &env,
+        &now,
+        CountingBodies::default(),
+        Duration::from_secs(600),
+    );
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the due send leaves", || async {
+        env.fake.sent_count(&account()) == 1
+    })
+    .await;
+    // The second one falls due while the task pauses before its retry.
+    now.store(T0 + 71_000, Ordering::SeqCst);
+    eventually("the later send leaves during the pause", || async {
+        env.fake.sent_count(&account()) == 2
+    })
+    .await;
+    assert_eq!(env.calls.take(), ["list", "submit", "submit"]);
+    stop.send(true).unwrap();
+    assert_eq!(
+        driven.await.unwrap(),
+        Ended::Failed(WorkerError::Provider(ProviderErrorKind::Transient)),
+        "the listing error is reported"
+    );
+}
+
+#[test]
+fn user_work_is_looked_for_every_two_seconds_at_most() {
+    assert!(AccountConfig::default().user_work_every <= Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn an_idle_worker_sends_and_acts_without_a_notice_and_without_a_delta() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced_with(&pool, &env, &now, 1, quick()).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    let m = message_id(&db, 1).await;
+    env.calls.take();
+    let mut report = CycleReport::default();
+    let user = async {
+        // Nothing is due yet: the waiting worker leaves the provider alone.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(env.calls.take().is_empty());
+        now.store(T0 + 10_000, Ordering::SeqCst);
+        eventually("the due send leaves", || async {
+            env.fake.sent_count(&account()) == 1
+        })
+        .await;
+        let op = uuid(0xa602);
+        record_action(&pool, op, "set_read", &[m], Some(true), T0).await;
+        let db = &db;
+        eventually("the action is applied", || async move {
+            op_state(db, op).await.0 == "applied"
+        })
+        .await;
+        assert_eq!(env.calls.take(), ["submit", "apply"]);
+        assert_eq!(
+            env.calls.waits.load(Ordering::SeqCst),
+            1,
+            "the running wait was kept (an IMAP IDLE must not be dropped)"
+        );
+        // The same wait still hears a later notice.
+        env.notice.notify_one();
+    };
+    let wait = w.wait(Duration::from_secs(60), std::future::pending(), &mut report);
+    let (notice, ()) = tokio::join!(wait, user);
+    assert_eq!(notice, Ok(true));
+    assert_eq!((report.submitted.len(), report.actions.len()), (1, 1));
+    // The notice asked for the delta, the user work did not.
+    assert!(w.cycle().await.unwrap().delta.is_some());
+}
+
+#[tokio::test]
+async fn a_shutdown_during_the_wait_lets_a_running_submission_finish() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let w = synced_with(&pool, &env, &now, 0, quick()).await;
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    // The shutdown arrives while the provider still thinks about the submission.
+    let (stop, stopped) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (s, heard) = (stop.clone(), stopped.clone());
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            s.notify_one();
+            heard.notified().await;
+        })
+    }));
+    let stop = async {
+        stop.notified().await;
+        stopped.notify_one();
+    };
+    let mut report = CycleReport::default();
+    let waited = w.wait(Duration::from_secs(60), stop, &mut report).await;
+    assert_eq!(waited, Ok(false));
+    assert_eq!(env.fake.sent_count(&account()), 1);
+    assert_eq!(send_row(&db, op).await.0, "accepted");
+}
+
+#[tokio::test]
+async fn an_outage_of_the_provider_uses_up_no_attempt() {
+    // Listing, header read and action all fail: the user's work waits as it is until the provider answers again,
+    // however long that takes. Before P20.06 it was not tried at all while the sync failed.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    drop(synced(&pool, &env, &now, 1).await);
+    let send = immediate_send(&pool, &env, 1, T0).await;
+    let m = message_id(&db, 1).await;
+    let act = uuid(0xa603);
+    let job = record_action(&pool, act, "set_read", &[m], Some(true), T0).await;
+    env.list_down.store(true, Ordering::SeqCst);
+    // More rounds than a send or an action has attempts.
+    for round in 1..=10 {
+        let at = T0 + round * 700_000;
+        now.store(at, Ordering::SeqCst);
+        for op in [Op::Apply, Op::Fetch] {
+            env.fake.script(
+                &account(),
+                op,
+                ScriptedFailure::new(ProviderErrorKind::Transient),
+            );
+        }
+        let lease = claim(&pool, "worker-a", at).await;
+        let mut w = account_worker(
+            &pool,
+            "worker-a",
+            lease,
+            &env,
+            CountingBodies::default(),
+            clock(&now),
+        );
+        assert_eq!(
+            w.start().await.unwrap_err(),
+            WorkerError::Provider(ProviderErrorKind::Transient)
+        );
+        assert_eq!(env.fake.pending_failures(&account()), 0, "both were tried");
+    }
+    assert_eq!(send_row(&db, send).await, ("pending_undo".to_owned(), 0));
+    assert_eq!(op_state(&db, act).await.0, "pending");
+    assert_eq!(job_row(&db, job).await.0, "ready");
+
+    env.list_down.store(false, Ordering::SeqCst);
+    let at = T0 + 8_000_000;
+    now.store(at, Ordering::SeqCst);
+    let lease = claim(&pool, "worker-a", at).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-a",
+        lease,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    w.start().await.unwrap();
+    w.cycle().await.unwrap();
+    assert_eq!(send_row(&db, send).await, ("accepted".to_owned(), 1));
+    assert_eq!(op_state(&db, act).await.0, "applied");
+}
+
+/// Lets the next snapshot call wait until the returned notifier releases it.
+fn hold_next_snapshot(env: &Env) -> Arc<Notify> {
+    let release = Arc::new(Notify::new());
+    let held = release.clone();
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { held.notified().await })
+    }));
+    release
+}
+
+#[tokio::test]
+async fn user_work_leaves_during_one_long_listing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced_with(&pool, &env, &now, 5, quick()).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    let m = message_id(&db, 1).await;
+    let op = uuid(0xa604);
+    env.fake.invalidate_cursors(&account());
+    let release = hold_next_snapshot(&env);
+    w.hint();
+    env.calls.take();
+    let user = async {
+        eventually("the listing runs", || async {
+            env.on_bootstrap.lock().unwrap().is_none()
+        })
+        .await;
+        record_action(&pool, op, "trash", &[m], None, T0).await;
+        now.store(T0 + 11_000, Ordering::SeqCst);
+        eventually("the send leaves", || async {
+            env.fake.sent_count(&account()) == 1
+        })
+        .await;
+        let db = &db;
+        eventually("the action is applied", || async move {
+            op_state(db, op).await.0 == "applied"
+        })
+        .await;
+        let calls = env.calls.take();
+        assert_eq!(calls[..3], ["list", "changes", "bootstrap"]);
+        assert_eq!(calls.len(), 5, "one submission, one action: {calls:?}");
+        release.notify_one();
+    };
+    let (report, ()) = tokio::join!(w.cycle(), user);
+    let report = report.unwrap();
+    assert!(report.delta.expect("delta ran").caught_up);
+    assert_eq!((report.submitted.len(), report.actions.len()), (1, 1));
+    // The message trashed meanwhile is in the trash only, and still there once.
+    assert_eq!(locations(&db, 1).await, [env.folder("trash").to_string()]);
+}
+
+#[tokio::test]
+async fn a_lease_lost_during_one_long_listing_stops_both_sides() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced_with(&pool, &env, &now, 5, quick()).await;
+    for n in 1..=2 {
+        immediate_send(&pool, &env, n, T0).await;
+    }
+    env.fake.invalidate_cursors(&account());
+    // The listing never answers. Another worker takes the account while the first of two due sends is submitted: that
+    // submission ends normally, the second never starts and the listing is given up.
+    let _held = hold_next_snapshot(&env);
+    let (pool_b, now_b) = (pool.clone(), now.clone());
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            now_b.store(T0 + 601_000, Ordering::SeqCst);
+            claim(&pool_b, "worker-b", T0 + 601_000).await;
+        })
+    }));
+    w.hint();
+    env.calls.take();
+    let due = async {
+        eventually("the listing runs", || async {
+            env.on_bootstrap.lock().unwrap().is_none()
+        })
+        .await;
+        now.store(T0 + 11_000, Ordering::SeqCst);
+    };
+    let (report, ()) = tokio::join!(w.cycle(), due);
+    assert_eq!(report.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(env.calls.take(), ["list", "changes", "bootstrap", "submit"]);
+    assert_eq!(env.fake.sent_count(&account()), 1);
+}
+
+// ---------------------------------------------------------------- P20.13: connection state
+
+async fn state(db: &PgPool) -> String {
+    sqlx::query_scalar("SELECT connection_state FROM mailbox_accounts WHERE id = $1::uuid")
+        .bind(ACCT_A)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn set_state(db: &PgPool, to: &str) {
+    sqlx::query("UPDATE mailbox_accounts SET connection_state = $2 WHERE id = $1::uuid")
+        .bind(ACCT_A)
+        .bind(to)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// The announced states: the `account.updated` changes, whose payload is the code and nothing else.
+async fn announced(db: &PgPool) -> Vec<String> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT entity_id::text, safe_payload::text, entity_revision FROM change_log
+          WHERE kind = 'account.updated' ORDER BY seq",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    let mut last = 1;
+    rows.into_iter()
+        .map(|(entity, payload, revision)| {
+            assert_eq!(entity, ACCT_A);
+            assert!(revision > last, "the client applies only a newer revision");
+            last = revision;
+            payload
+                .strip_prefix("{\"connection_state\": \"")
+                .and_then(|p| p.strip_suffix("\"}"))
+                .unwrap_or_else(|| panic!("only the code: {payload}"))
+                .to_owned()
+        })
+        .collect()
+}
+
+/// An organization with a webhook endpoint, so that webhook events are written.
+async fn webhook_endpoint(db: &PgPool) {
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO webhook_endpoints (id, organization_id, membership_id, url_enc, secret_ref, filters, enabled)
+         VALUES ('01900000-0000-7000-8000-0000000000e1', '{ORG_A}', '{MEMBER_A}',
+                 decode('01' || repeat('ab', 48), 'hex'), 'derived:v1', '{{}}', true)"
+    )))
+    .await
+    .expect("endpoint");
+}
+
+async fn webhooks(db: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT data::text FROM webhook_events WHERE event_type = 'account.sync_state_changed' ORDER BY sequence",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+/// Claims the account for `process` and drives it to its end (nobody shuts it down).
+async fn drive_once(process: &Process<CountingBodies>) -> Ended {
+    let lease = process.claim().await.unwrap().pop().expect("claimable");
+    let (_stop, stopped) = watch::channel(false);
+    tokio::time::timeout(Duration::from_secs(20), process.drive(lease, stopped))
+        .await
+        .expect("the task ends")
+}
+
+/// A process whose failed account is tried again at once.
+fn impatient(pool: &PgPool, env: &Env, now: &Arc<AtomicI64>) -> Arc<Process<CountingBodies>> {
+    process_with(
+        pool,
+        "worker-a",
+        env,
+        now,
+        CountingBodies::default(),
+        Duration::from_millis(1),
+    )
+}
+
+async fn give_back(pool: &PgPool, w: AccountWorker<TestAdapter, CountingBodies>) {
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), "worker-a").unwrap();
+    leases.release(w.lease()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_successful_sync_says_connected_once_and_user_work_alone_says_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    set_state(&db, "pending").await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    // Waits for a notice until the end of the poll interval: no further delta by itself.
+    let config = WorkerConfig {
+        poll: Duration::from_secs(3_600),
+        heartbeat: Duration::from_millis(5),
+        account: quick(),
+        ..WorkerConfig::default()
+    };
+    let connector = TestConnector {
+        env: env.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let a = Arc::new(
+        Worker::new(
+            pool.clone(),
+            "worker-a",
+            connector,
+            CountingBodies::default(),
+            roots(),
+            config,
+            clock(&now),
+        )
+        .unwrap(),
+    );
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the first sync says connected", || async {
+        state(&db).await == "connected"
+    })
+    .await;
+    assert_eq!(announced(&db).await, ["connected"]);
+    assert_eq!(webhooks(&db).await, ["{\"state\": \"connected\"}"]);
+    // P21.06: after that first sync the worker also learned how large a message the server takes.
+    eventually("the announced message limit is stored", || async {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT (capabilities->>'message_bytes')::int8 FROM mailbox_accounts WHERE id = $1::uuid",
+        )
+        .bind(ACCT_A)
+        .fetch_one(&db)
+        .await
+        .unwrap()
+            == Some(35_000_000)
+    })
+    .await;
+
+    // Only user work: a send that falls due during the wait proves nothing about the sync.
+    set_state(&db, "pending").await;
+    immediate_send(&pool, &env, 1, T0 - 11_000).await;
+    eventually("the due send leaves", || async {
+        env.fake.sent_count(&account()) == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(&db).await, "pending");
+    set_state(&db, "connected").await;
+
+    // Further syncs of a connected account change nothing.
+    for _ in 0..3 {
+        let waits = env.calls.waits.load(Ordering::SeqCst);
+        env.notice.notify_one();
+        eventually("another cycle ran", || async {
+            env.calls.waits.load(Ordering::SeqCst) > waits
+        })
+        .await;
+    }
+    assert_eq!(announced(&db).await, ["connected"]);
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+}
+
+#[tokio::test]
+async fn a_refused_password_costs_one_login_and_no_attempt_of_the_waiting_work() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let w = synced(&pool, &env, &now, 2).await;
+    let m = message_id(&db, 1).await;
+    let job = record_action(&pool, uuid(0xa610), "set_read", &[m], Some(true), T0).await;
+    let newer = record_action(&pool, uuid(0xa611), "set_flagged", &[m], Some(true), T0).await;
+    let due = [
+        immediate_send(&pool, &env, 1, T0).await,
+        immediate_send(&pool, &env, 2, T0).await,
+    ];
+    let later = scheduled_send(&pool, &env, 3, T0 + 3_600_000).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+
+    env.password.refuse(true);
+    give_back(&pool, w).await;
+    let a = impatient(&pool, &env, &now);
+    assert_eq!(drive_once(&a).await, Ended::SignInRefused);
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(state(&db).await, "auth_required");
+    assert_eq!(announced(&db).await, ["auth_required"]);
+    assert_eq!(webhooks(&db).await, ["{\"state\": \"auth_required\"}"]);
+    assert_eq!(lease_row(&db).await.0, None, "the lease is released");
+    assert!(a.claim().await.unwrap().is_empty(), "nobody tries again");
+
+    // The waiting work is as it was, the scheduled send too; the new password lets it go on.
+    for op in due {
+        assert_eq!(send_row(&db, op).await, ("pending_undo".to_owned(), 0));
+    }
+    assert_eq!(
+        send_row(&db, later.operation).await,
+        ("scheduled".to_owned(), 0)
+    );
+    for job in [job, newer] {
+        assert_eq!(job_attempts(&db, job).await, ("ready".to_owned(), 0));
+    }
+    env.password.refuse(false);
+    set_state(&db, "pending").await;
+    let lease = claim(&pool, "worker-a", T0 + 11_000).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-a",
+        lease,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    w.start().await.unwrap();
+    let report = w.cycle().await.unwrap();
+    assert_eq!(
+        report.actions,
+        [ActionResult::Applied, ActionResult::Applied]
+    );
+    assert_eq!(env.fake.sent_count(&account()), 2);
+}
+
+async fn job_attempts(db: &PgPool, id: Uuid) -> (String, i32) {
+    sqlx::query_as("SELECT status, attempts FROM jobs WHERE id = $1::uuid")
+        .bind(id.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Whatever meets the refusal first (an action, the Sent check, the submission, the wait for a notice) reports it.
+#[tokio::test]
+async fn user_work_and_the_wait_report_a_refused_password_at_once() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let refused = WorkerError::Provider(ProviderErrorKind::Unauthorized);
+    let mut w = synced(&pool, &env, &now, 2).await;
+    let m = message_id(&db, 1).await;
+    let act = uuid(0xa620);
+    let job = record_action(&pool, act, "set_read", &[m], Some(true), T0).await;
+    let send = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+
+    env.password.refuse(true);
+    assert_eq!(w.cycle().await.unwrap_err(), refused, "the action");
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(job_attempts(&db, job).await, ("ready".to_owned(), 0));
+    assert_eq!(op_state(&db, act).await.0, "pending");
+    env.password.refuse(false);
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+
+    env.password.refuse(true);
+    assert_eq!(w.run_sends().await.unwrap_err(), refused, "the Sent check");
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(send_row(&db, send).await, ("pending_undo".to_owned(), 0));
+
+    // The password is withdrawn between the check and the submission.
+    env.password.refuse(false);
+    let password = env.password.clone();
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { password.refuse(true) })
+    }));
+    assert_eq!(w.run_sends().await.unwrap_err(), refused, "the submission");
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(send_row(&db, send).await, ("retry_wait".to_owned(), 0));
+    assert_eq!(env.fake.sent_count(&account()), 0);
+
+    env.password.refuse(true);
+    let waited = w
+        .wait(
+            Duration::from_secs(3_600),
+            std::future::pending(),
+            &mut CycleReport::default(),
+        )
+        .await;
+    assert_eq!(waited.unwrap_err(), refused, "the wait for a notice");
+    assert_eq!(env.password.logins(), 1);
+
+    // Nothing was charged, so the send leaves at once with the new password.
+    env.password.refuse(false);
+    assert_eq!(w.run_sends().await.unwrap().len(), 1);
+    assert_eq!(send_row(&db, send).await, ("accepted".to_owned(), 1));
+}
+
+/// A refusal that user work meets during the pause after another failure ends the account too.
+#[tokio::test]
+async fn a_password_refused_during_the_pause_stops_the_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let w = synced(&pool, &env, &now, 1).await;
+    give_back(&pool, w).await;
+    immediate_send(&pool, &env, 1, T0).await;
+    env.list_down.store(true, Ordering::SeqCst);
+    let a = process_with(
+        &pool,
+        "worker-a",
+        &env,
+        &now,
+        CountingBodies::default(),
+        Duration::from_secs(3_600),
+    );
+    let lease = a.claim().await.unwrap().pop().expect("lease");
+    let (_stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the listing failed", || async {
+        env.calls.log.lock().unwrap().contains(&"list")
+    })
+    .await;
+    env.password.refuse(true);
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let ended = tokio::time::timeout(Duration::from_secs(20), driven).await;
+    assert_eq!(ended.expect("ends").unwrap(), Ended::SignInRefused);
+    assert_eq!(env.password.logins(), 1);
+    assert_eq!(state(&db).await, "auth_required");
+}
+
+#[tokio::test]
+async fn a_refusal_by_the_submission_server_alone_leaves_the_account_as_it_is() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 1).await;
+    let send = immediate_send(&pool, &env, 1, T0).await;
+    env.fake.script(
+        &account(),
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::Unauthorized).from_submission(),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    w.hint();
+    w.cycle().await.expect("the sync goes on");
+    assert_eq!(send_row(&db, send).await, ("retry_wait".to_owned(), 1));
+    assert_eq!(state(&db).await, "connected");
+    assert!(announced(&db).await.is_empty());
+}
+
+#[tokio::test]
+async fn three_provider_failures_in_a_row_say_degraded_and_a_success_says_connected() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
+    let a = impatient(&pool, &env, &now);
+    let failed = |kind| Ended::Failed(WorkerError::Provider(kind));
+    let throttled = ProviderError::new(ProviderErrorKind::RateLimited);
+
+    env.list_down.store(true, Ordering::SeqCst);
+    assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::Transient));
+    // Throttled while connecting (JMAP opens its session there).
+    *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(throttled));
+    assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::RateLimited));
+    assert_eq!(state(&db).await, "connected", "two failures say nothing");
+    *env.connect_fails.lock().unwrap() = None;
+    assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::Transient));
+    assert_eq!(state(&db).await, "degraded");
+    drive_once(&a).await;
+    assert_eq!(
+        announced(&db).await,
+        ["degraded"],
+        "said once, still retried"
+    );
+
+    // The provider answers again; the count starts from zero afterwards.
+    env.list_down.store(false, Ordering::SeqCst);
+    let lease = a.claim().await.unwrap().pop().expect("still claimed");
+    let (stop, stopped) = watch::channel(false);
+    let driven = tokio::spawn({
+        let a = a.clone();
+        async move { a.drive(lease, stopped).await }
+    });
+    eventually("the sync says connected", || async {
+        state(&db).await == "connected"
+    })
+    .await;
+    stop.send(true).unwrap();
+    assert_eq!(driven.await.unwrap(), Ended::Shutdown);
+    env.list_down.store(true, Ordering::SeqCst);
+    drive_once(&a).await;
+    drive_once(&a).await;
+    assert_eq!(announced(&db).await, ["degraded", "connected"]);
+}
+
+#[tokio::test]
+async fn a_vault_failure_says_nothing_and_a_refusal_while_connecting_stops_the_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
+    let a = impatient(&pool, &env, &now);
+    let vault = ProviderError::new(ProviderErrorKind::Transient)
+        .from_source(provider_core::ErrorSource::Vault);
+    *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(vault));
+    for _ in 0..5 {
+        assert_eq!(drive_once(&a).await, Ended::Failed(WorkerError::Vault));
+    }
+    assert_eq!(state(&db).await, "connected");
+    assert!(announced(&db).await.is_empty());
+
+    // JMAP signs in while connecting.
+    let refused = ProviderError::new(ProviderErrorKind::Unauthorized);
+    *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(refused));
+    assert_eq!(drive_once(&a).await, Ended::SignInRefused);
+    assert_eq!(announced(&db).await, ["auth_required"]);
+    assert!(a.claim().await.unwrap().is_empty());
+}
+
+/// An OAuth grant withdrawn in mid-life is found by the next sign-in, not by the connector: the scheduled sends are
+/// cancelled all the same.
+#[tokio::test]
+async fn a_grant_withdrawn_in_mid_life_cancels_the_scheduled_sends() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
+    let send = scheduled_send(&pool, &env, 1, T0 + 3_600_000).await;
+    env.password.withdrawn.store(true, Ordering::SeqCst);
+    env.password.refuse(true);
+    let a = impatient(&pool, &env, &now);
+    assert_eq!(drive_once(&a).await, Ended::Revoked);
+    assert_eq!(send_row(&db, send.operation).await.0, "cancelled");
+    assert_eq!(announced(&db).await, ["auth_required"]);
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_the_lease_writes_no_state() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let (db_h, password) = (db.clone(), env.password.clone());
+    *env.on_bootstrap.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            db_h.execute("UPDATE connection_leases SET lease_epoch = lease_epoch + 1")
+                .await
+                .unwrap();
+            password.refuse(true);
+        })
+    }));
+    let a = impatient(&pool, &env, &now);
+    assert_eq!(drive_once(&a).await, Ended::LeaseLost);
+    assert_eq!(state(&db).await, "connected");
+    assert!(announced(&db).await.is_empty());
+}
+
+/// Three envelope reads at a time through the API process's provider port; how many succeeded.
+async fn envelopes(port: &worker::routing::ConnectedAccounts<CountingConnector>) -> usize {
+    let refs = [ProviderRef::new(account(), key(1))];
+    let (a, b, c) = tokio::join!(
+        port.fetch_headers(&refs),
+        port.fetch_headers(&refs),
+        port.fetch_headers(&refs),
+    );
+    [a, b, c]
+        .into_iter()
+        .filter(|r| match r {
+            Ok(_) => true,
+            Err(e) => {
+                assert_eq!(e.kind(), ProviderErrorKind::Unauthorized);
+                false
+            }
+        })
+        .count()
+}
+
+/// P20.13a: the API process does not present a refused password either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_never_repeats_a_refused_sign_in() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    synced(&pool, &env, &now, 1).await;
+    let connects = Arc::new(AtomicU64::new(0));
+    let connector = || CountingConnector {
+        env: env.clone(),
+        connects: connects.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let count = || connects.swap(0, Ordering::SeqCst);
+    let port = worker::routing::ConnectedAccounts::new(connector(), pool.clone());
+
+    set_state(&db, "auth_required").await;
+    assert_eq!(envelopes(&port).await, 0);
+    assert_eq!(count(), 0, "no network call at all");
+
+    // The worker has not noticed yet: this process meets the refusal first.
+    set_state(&db, "connected").await;
+    env.password.refuse(true);
+    assert_eq!(envelopes(&port).await + envelopes(&port).await, 0);
+    assert_eq!((count(), env.password.logins()), (1, 1));
+
+    // Renewed: the state moved, so the new password is tried at once.
+    env.password.refuse(false);
+    set_state(&db, "auth_required").await;
+    set_state(&db, "pending").await;
+    assert_eq!(envelopes(&port).await, 3);
+    assert_eq!(count(), 1);
+
+    // An account that was open during the renewal is opened again with the new credential.
+    set_state(&db, "auth_required").await;
+    set_state(&db, "pending").await;
+    assert_eq!(envelopes(&port).await, 3);
+    assert_eq!(count(), 1);
+
+    // Withdrawn while the account is open.
+    env.password.refuse(true);
+    assert_eq!(envelopes(&port).await, 0);
+    assert_eq!(envelopes(&port).await, 0);
+    assert_eq!(count(), 0);
+
+    // Without a change of state the pause ends by itself.
+    let port = worker::routing::ConnectedAccounts::new(connector(), pool)
+        .with_refusal_pause(Duration::ZERO);
+    let refs = [ProviderRef::new(account(), key(1))];
+    assert!(port.fetch_headers(&refs).await.is_err());
+    env.password.refuse(false);
+    assert!(port.fetch_headers(&refs).await.is_ok());
+}
+
+// ---------------------------------------------------------------- P20.10: a moved message keeps its row
+
+/// The message row `id`: its key text, whether it is live, and its places (folder, UID).
+async fn row_of(db: &PgPool, id: Uuid) -> (String, bool, Vec<(String, Option<i64>)>) {
+    let r =
+        sqlx::query("SELECT provider_key, deleted_at IS NULL FROM messages WHERE id = $1::uuid")
+            .bind(id.to_string())
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let places = sqlx::query_as(
+        "SELECT folder_id::text, provider_uid FROM message_locations WHERE message_id = $1::uuid ORDER BY 1",
+    )
+    .bind(id.to_string())
+    .fetch_all(db)
+    .await
+    .unwrap();
+    (r.get(0), r.get(1), places)
+}
+
+/// What [`row_of`] shows of a live row at `key`.
+fn at(key: &ProviderKey) -> (String, bool, Vec<(String, Option<i64>)>) {
+    let ProviderKey::Imap(k) = key else {
+        panic!("an IMAP key")
+    };
+    (
+        provider_sync::key::key_text(key),
+        true,
+        vec![(k.folder.to_string(), Some(i64::from(k.uid.get())))],
+    )
+}
+
+/// The live row of UID `n` of the inbox.
+async fn inbox_row(db: &PgPool, env: &Env, n: u32) -> Uuid {
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE provider_key = $1 AND deleted_at IS NULL",
+    )
+    .bind(provider_sync::key::key_text(&env.uid("inbox", n)))
+    .fetch_one(db)
+    .await
+    .unwrap();
+    id.parse().unwrap()
+}
+
+/// `message.created`, `message.updated`, `message.deleted` changes.
+async fn message_events(db: &PgPool) -> [i64; 3] {
+    [
+        events(db, "message.created").await,
+        events(db, "message.updated").await,
+        events(db, "message.deleted").await,
+    ]
+}
+
+async fn hook_count(db: &PgPool, event_type: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM webhook_events WHERE event_type = $1")
+        .bind(event_type)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Trash, then the move back, with or without a sync in between.
+async fn there_and_back(server: &TestServer, sync_between: bool) {
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let mut w = synced(&pool, &env, &now, 2).await;
+    let id = inbox_row(&db, &env, 1).await;
+    let received = hook_count(&db, "message.received").await;
+    assert_eq!(message_events(&db).await, [2, 0, 0]);
+
+    record_action(&pool, uuid(0xaa01), "trash", &[id], None, T0).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    let trashed = env.uid("trash", 3);
+    assert_eq!(row_of(&db, id).await, at(&trashed));
+    assert_eq!(message_events(&db).await, [2, 1, 0]);
+    assert_eq!(hook_count(&db, "message.updated").await, 1);
+    let (payload, revision, stored): (String, i64, i64) = sqlx::query_as(
+        "SELECT c.safe_payload::text, c.entity_revision, m.revision FROM change_log c
+           JOIN messages m ON m.id = c.entity_id WHERE c.kind = 'message.updated'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(
+        payload.contains(&env.folder("trash").to_string()),
+        "{payload}"
+    );
+    assert!(
+        !payload.contains(&env.folder("inbox").to_string()),
+        "{payload}"
+    );
+    assert_eq!(revision, stored, "the change names the row's revision");
+
+    if sync_between {
+        w.hint();
+        w.cycle().await.unwrap();
+        assert_eq!(row_of(&db, id).await, at(&trashed));
+        assert_eq!(message_events(&db).await, [2, 1, 0], "nothing new to say");
+    }
+
+    let back = ("move", None, Some(env.folder("inbox")));
+    record(&pool, uuid(0xaa02), back, &[id], T0, 8).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert_eq!(
+        *env.imap.named.lock().unwrap(),
+        [env.uid("inbox", 1), trashed],
+        "the undo names the message in Trash"
+    );
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(row_of(&db, id).await, at(&env.uid("inbox", 4)));
+    assert_eq!(message_events(&db).await, [2, 2, 0]);
+    assert_eq!(hook_count(&db, "message.received").await, received);
+}
+
+#[tokio::test]
+async fn a_trashed_message_keeps_its_row_and_comes_back_after_a_sync() {
+    let server = TestServer::start().await.expect("test database");
+    there_and_back(&server, true).await;
+}
+
+#[tokio::test]
+async fn a_trashed_message_comes_back_before_the_next_sync() {
+    let server = TestServer::start().await.expect("test database");
+    there_and_back(&server, false).await;
+}
+
+#[tokio::test]
+async fn a_move_without_a_usable_new_key_is_applied_and_leaves_the_row() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let mut w = synced(&pool, &env, &now, 3).await;
+    // The key of another live row (Gmail's All Mail copy), no mapping, and a folder the account does not have.
+    let unmapped = ProviderKey::Imap(ImapKey {
+        account: acct(),
+        folder: FolderId::from_uuid(uuid(0xffff)),
+        uidvalidity: 1.try_into().unwrap(),
+        uid: 9.try_into().unwrap(),
+        gm_msgid: None,
+    });
+    let answers = [Some(env.uid("inbox", 3)), None, Some(unmapped)];
+    for (n, answer) in (1..).zip(answers) {
+        let id = inbox_row(&db, &env, n).await;
+        let before = row_of(&db, id).await;
+        *env.imap.answer.lock().unwrap() = Some(answer);
+        let op = uuid(0xaa10 + u64::from(n));
+        record_action(&pool, op, "trash", &[id], None, T0).await;
+        assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+        assert_eq!(op_state(&db, op).await, ("applied".to_owned(), None));
+        assert_eq!(row_of(&db, id).await, before, "answer {n}");
+    }
+    assert_eq!(message_events(&db).await, [3, 0, 0]);
+    // The next sync says where the messages are, as rows of their own.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(message_events(&db).await, [6, 0, 3]);
+}
+
+/// The first message moved, then the account refused: the retry must not look for it under its old key.
+#[tokio::test]
+async fn a_batch_cut_short_keeps_the_new_keys_of_what_did_move() {
+    let server = TestServer::start().await.expect("test database");
+    for sign_in in [false, true] {
+        let db = server.fresh_db().await.expect("db");
+        setup(&db).await;
+        let pool = app_pool(&db).await;
+        let now = Arc::new(AtomicI64::new(T0));
+        let env = Env::new().imap();
+        let w = synced(&pool, &env, &now, 2).await;
+        let (one, two) = (inbox_row(&db, &env, 1).await, inbox_row(&db, &env, 2).await);
+        let (fake, password) = (env.fake.clone(), env.password.clone());
+        *env.imap.on_applied.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                if sign_in {
+                    password.refuse(true);
+                } else {
+                    let limited = ScriptedFailure::new(ProviderErrorKind::RateLimited)
+                        .retry_after(Duration::from_secs(30));
+                    fake.script(&account(), Op::Apply, limited);
+                }
+            })
+        }));
+        let op = uuid(0xaa20);
+        record_action(&pool, op, "trash", &[one, two], None, T0).await;
+        let first = w.run_actions().await;
+        if sign_in {
+            let refused = WorkerError::Provider(ProviderErrorKind::Unauthorized);
+            assert_eq!(first.unwrap_err(), refused);
+        } else {
+            assert!(matches!(
+                first.unwrap()[..],
+                [ActionResult::Deferred { .. }]
+            ));
+        }
+        assert_eq!(op_state(&db, op).await.0, "pending");
+        assert_eq!(row_of(&db, one).await, at(&env.uid("trash", 3)));
+        assert_eq!(row_of(&db, two).await, at(&env.uid("inbox", 2)));
+
+        env.password.refuse(false);
+        env.imap.named.lock().unwrap().clear();
+        now.store(T0 + 300_000, Ordering::SeqCst);
+        assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+        assert_eq!(
+            *env.imap.named.lock().unwrap(),
+            [env.uid("trash", 3), env.uid("inbox", 2)]
+        );
+        assert_eq!(row_of(&db, one).await, at(&env.uid("trash", 3)));
+        assert_eq!(row_of(&db, two).await, at(&env.uid("trash", 4)));
+        assert_eq!(message_events(&db).await, [2, 2, 0]);
+    }
+}
+
+/// Where a snapshot of two pages is when the user trashes a message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moment {
+    /// Page 1 (UIDs 6 to 3) is read and committed right after; the action runs before page 2.
+    BetweenPages,
+    /// `bootstrap(None)` listed the folders and has not answered: no page of this generation is stored.
+    Listing,
+    /// Page 1 holds the message under its old key and is not committed yet.
+    PageOnItsWay,
+}
+
+#[tokio::test]
+async fn a_message_moved_during_a_snapshot_survives_its_sweep_as_one_row() {
+    let server = TestServer::start().await.expect("test database");
+    for (moment, uid) in [
+        (Moment::BetweenPages, 1),
+        (Moment::BetweenPages, 6),
+        (Moment::Listing, 1),
+        (Moment::Listing, 6),
+        (Moment::PageOnItsWay, 6),
+    ] {
+        let db = server.fresh_db().await.expect("db");
+        setup(&db).await;
+        let pool = app_pool(&db).await;
+        let now = Arc::new(AtomicI64::new(T0));
+        let env = Env::new().imap();
+        let config = if moment == Moment::BetweenPages {
+            config()
+        } else {
+            quick()
+        };
+        let mut w = synced_with(&pool, &env, &now, 6, config).await;
+        let id = inbox_row(&db, &env, uid).await;
+        let op = uuid(0xaa30);
+        env.fake.invalidate_cursors(&account());
+        let (pool_, db_) = (pool.clone(), db.clone());
+        let hook: SubmitHook = Box::new(move || {
+            Box::pin(async move {
+                record_action(&pool_, op, "trash", &[id], None, T0).await;
+                if moment != Moment::BetweenPages {
+                    let db = &db_;
+                    eventually("the action is applied", || async move {
+                        op_state(db, op).await.0 == "applied"
+                    })
+                    .await;
+                }
+            })
+        });
+        let slot = if moment == Moment::Listing {
+            &env.imap.on_listed
+        } else {
+            &env.imap.on_page
+        };
+        *slot.lock().unwrap() = Some(hook);
+        w.hint();
+        let report = w.cycle().await.unwrap();
+        assert!(
+            report.delta.expect("a delta").restarted,
+            "{moment:?}: a new snapshot"
+        );
+        assert_eq!(report.actions, [ActionResult::Applied], "{moment:?}");
+        assert_eq!(
+            row_of(&db, id).await,
+            at(&env.uid("trash", 7)),
+            "{moment:?} {uid}"
+        );
+        assert_eq!(message_events(&db).await, [6, 1, 0], "{moment:?} {uid}");
+    }
+}
+
+/// The delta sees both ends of the move before the action is written down.
+#[tokio::test]
+async fn a_delta_that_overtakes_the_action_does_not_replace_the_row() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let mut w = synced_with(&pool, &env, &now, 2, quick()).await;
+    w.hint();
+    w.cycle().await.unwrap();
+    let id = inbox_row(&db, &env, 1).await;
+    record_action(&pool, uuid(0xaa40), "trash", &[id], None, T0 + 1_000).await;
+    let moved = Arc::new(Notify::new());
+    let seen = moved.clone();
+    *env.imap.on_changes.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move { seen.notified().await })
+    }));
+    *env.imap.on_applied.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            moved.notify_one();
+            // Long enough for the page to be read and, if nothing holds it, committed.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+    }));
+    w.hint();
+    let due = async {
+        eventually("the delta reads", || async {
+            env.imap.on_changes.lock().unwrap().is_none()
+        })
+        .await;
+        now.store(T0 + 2_000, Ordering::SeqCst);
+    };
+    let (report, ()) = tokio::join!(w.cycle(), due);
+    assert_eq!(report.unwrap().actions, [ActionResult::Applied]);
+    assert_eq!(row_of(&db, id).await, at(&env.uid("trash", 3)));
+    assert_eq!(message_events(&db).await, [2, 1, 0]);
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_the_lease_during_the_move_rewrites_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().imap();
+    let w = synced(&pool, &env, &now, 1).await;
+    let id = inbox_row(&db, &env, 1).await;
+    let op = uuid(0xaa50);
+    record_action(&pool, op, "trash", &[id], None, T0).await;
+    let (pool_b, now_b) = (pool.clone(), now.clone());
+    *env.imap.on_applied.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            now_b.store(T0 + 601_000, Ordering::SeqCst);
+            claim(&pool_b, "worker-b", T0 + 601_000).await;
+        })
+    }));
+    assert_eq!(w.run_actions().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(row_of(&db, id).await, at(&env.uid("inbox", 1)));
+    assert_eq!(message_events(&db).await, [1, 0, 0]);
+    assert_eq!(op_state(&db, op).await.0, "pending");
+}
+
+// ---------------------------------------------------------------- P20.11: one Gmail message is one row
+
+struct GmailLogin;
+
+impl provider_imap::LoginSource for GmailLogin {
+    async fn login(&self) -> Result<provider_imap::Login, ProviderError> {
+        Ok(provider_imap::Login::Password(
+            provider_imap::Credentials::password("alice@example.test", "correct horse"),
+        ))
+    }
+}
+
+const GM: u64 = 1_278_455_344_230_334_865;
+
+/// A worker on the real adapter and a scripted Gmail account with the message [`GM`] in INBOX and a label, and message 2
+/// in INBOX. `once`: see [`imap_support::Script::once`].
+struct GmailEnv {
+    db: PgPool,
+    pool: PgPool,
+    gmail: Arc<Mutex<imap_support::gmail::GmailBox>>,
+    once: Arc<Mutex<Vec<(String, String, String)>>>,
+    now: Arc<AtomicI64>,
+    w: AccountWorker<
+        provider_imap::ImapAdapter<imap_support::Loopback, GmailLogin>,
+        CountingBodies,
+    >,
+    _srv: imap_support::Server,
+}
+
+async fn gmail_env(server: &TestServer) -> GmailEnv {
+    use imap_support::gmail::{CAPS, GmailBox, INBOX, LABEL};
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    webhook_endpoint(&db).await;
+    let pool = app_pool(&db).await;
+    let gmail = Arc::new(Mutex::new(GmailBox::default()));
+    gmail.lock().unwrap().add(GM, "fatura", &[INBOX, LABEL]);
+    gmail.lock().unwrap().add(2, "ba\u{15f}ka", &[INBOX]);
+    let mut script = imap_support::Script::new(imap_support::ServerTls::Implicit, CAPS);
+    script.gmail = Some(gmail.clone());
+    let once = script.once.clone();
+    let now = Arc::new(AtomicI64::new(T0));
+    let cert = imap_support::test_cert(&["imap.gmail.test"]);
+    let srv = imap_support::start(script, &cert).await;
+    let mut config = provider_imap::AdapterConfig::new(
+        provider_imap::ImapServer {
+            host: "imap.gmail.test".into(),
+            port: srv.port,
+            security: provider_imap::Security::ImplicitTls,
+        },
+        None,
+    );
+    config.trust = cert.trust();
+    let guard = Arc::new(imap_support::loopback_guard());
+    let adapter = provider_imap::ImapAdapter::new(account(), guard, config, GmailLogin);
+    let r = roots();
+    let mut w = AccountWorker::new(
+        pool.clone(),
+        "worker-a",
+        claim(&pool, "worker-a", T0).await,
+        adapter,
+        CountingBodies::default(),
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        self::config(),
+        clock(&now),
+    )
+    .expect("worker");
+    w.start().await.unwrap();
+    w.hint();
+    w.cycle().await.unwrap();
+    GmailEnv {
+        db,
+        pool,
+        gmail,
+        once,
+        now,
+        w,
+        _srv: srv,
+    }
+}
+
+/// Archive (`trash`: delete) and undo of one Gmail message through the worker and the real adapter.
+async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bool) {
+    use imap_support::gmail::{ALL, FOLDERS, INBOX, LABEL, TRASH};
+    let GmailEnv {
+        db,
+        pool,
+        gmail,
+        mut w,
+        _srv,
+        ..
+    } = gmail_env(server).await;
+
+    // One row per message, whatever its labels.
+    assert_eq!(message_events(&db).await, [2, 0, 0]);
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE deleted_at IS NULL AND provider_key LIKE '%:' || $1::text",
+    )
+    .bind(GM.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let id: Uuid = id.parse().unwrap();
+    let folder_ids: Vec<(String, String)> =
+        sqlx::query_as("SELECT provider_id, id::text FROM folders")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(folder_ids.len(), FOLDERS.len());
+    let folder = |name: &str| {
+        let found = folder_ids.iter().find(|(n, _)| n == name);
+        found.expect("folder").1.clone()
+    };
+    let places = |names: &[&str]| {
+        let mut v: Vec<String> = names.iter().map(|n| folder(n)).collect();
+        v.sort();
+        v
+    };
+    let stored = async || -> (bool, Vec<String>) {
+        let (_, live, at) = row_of(&db, id).await;
+        (live, at.into_iter().map(|(f, _)| f).collect())
+    };
+    assert_eq!(stored().await, (true, places(&[INBOX, ALL, LABEL])));
+    let received = hook_count(&db, "message.received").await;
+
+    let there = if trash { "trash" } else { "archive" };
+    record_action(&pool, uuid(0xab01), there, &[id], None, T0).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    let on_server = |f: &str| gmail.lock().unwrap().mail(GM).copies.contains_key(f);
+    assert!(!on_server(INBOX));
+    assert_eq!(on_server(TRASH), trash);
+    // Trash takes the other copies along, archive only the INBOX one, and the row says so with the operation.
+    let now = if trash { vec![TRASH] } else { vec![ALL, LABEL] };
+    assert_eq!(stored().await, (true, places(&now)));
+    if sync_between {
+        w.hint();
+        w.cycle().await.unwrap();
+        assert_eq!(stored().await, (true, places(&now)));
+    }
+
+    let inbox = FolderId::from_uuid(folder(INBOX).parse().unwrap());
+    let back = ("move", None, Some(inbox));
+    record(&pool, uuid(0xab02), back, &[id], T0, 8).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert!(on_server(INBOX) && !on_server(TRASH));
+    // After Trash the key names the All Mail copy; INBOX is known from the action, the label from the next sync.
+    let now = if trash {
+        vec![INBOX, ALL]
+    } else {
+        vec![INBOX, ALL, LABEL]
+    };
+    assert_eq!(stored().await, (true, places(&now)));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(stored().await, (true, places(&[INBOX, ALL, LABEL])));
+    let [created, _, deleted] = message_events(&db).await;
+    assert_eq!((created, deleted), (2, 0));
+    assert_eq!(hook_count(&db, "message.received").await, received);
+}
+
+#[tokio::test]
+async fn an_archived_gmail_message_keeps_its_row_and_comes_back() {
+    let server = TestServer::start().await.expect("test database");
+    for sync_between in [true, false] {
+        gmail_there_and_back(&server, false, sync_between).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_gmail_message_keeps_its_row_and_comes_back() {
+    let server = TestServer::start().await.expect("test database");
+    for sync_between in [true, false] {
+        gmail_there_and_back(&server, true, sync_between).await;
+    }
+}
+
+// ---------------------------------------------------------------- P20.12: a temporary error empties and drops nothing
+
+#[tokio::test]
+async fn an_archive_is_tried_again_when_the_folder_refuses_once() {
+    use imap_support::gmail::INBOX;
+    let server = TestServer::start().await.expect("test database");
+    let GmailEnv {
+        db,
+        pool,
+        gmail,
+        once,
+        now,
+        w,
+        _srv,
+    } = gmail_env(&server).await;
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE deleted_at IS NULL AND provider_key LIKE '%:' || $1::text",
+    )
+    .bind(GM.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let op = uuid(0xac01);
+    record_action(&pool, op, "archive", &[id.parse().unwrap()], None, T0).await;
+    once.lock().unwrap().push((
+        "SELECT \"INBOX\"".into(),
+        String::new(),
+        "NO [SERVERBUG] try later".into(),
+    ));
+    let first = w.run_actions().await.unwrap();
+    assert!(
+        matches!(
+            first[..],
+            [ActionResult::Deferred {
+                code: "transient",
+                ..
+            }]
+        ),
+        "{first:?}"
+    );
+    assert_eq!(op_state(&db, op).await, ("pending".to_owned(), None));
+    now.store(T0 + 300_000, Ordering::SeqCst);
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert_eq!(op_state(&db, op).await.0, "applied");
+    assert!(!gmail.lock().unwrap().mail(GM).copies.contains_key(INBOX));
+}
+
+/// The account's folders as [`TestAdapter`] lists them, without those named in `missing`.
+fn list_without(missing: &[&str]) -> Vec<RemoteFolder> {
+    [
+        remote("inbox", "Inbox", FolderRole::Inbox),
+        remote("trash", "Trash", FolderRole::Trash),
+        remote("drafts", "Drafts", FolderRole::Drafts),
+        user_folder("projects", "Projekte \u{130}\u{15f}"),
+    ]
+    .into_iter()
+    .filter(|f| !missing.contains(&f.provider_id.as_str()))
+    .collect()
+}
+
+/// A worker whose account has the folder `projects` with message 9 in it, and message 1 in INBOX.
+async fn with_projects(
+    db: &PgPool,
+    pool: &PgPool,
+    env: &Env,
+) -> AccountWorker<TestAdapter, CountingBodies> {
+    let now = Arc::new(AtomicI64::new(T0));
+    let mut w = synced(pool, env, &now, 1).await;
+    let mut m = env.msg(9);
+    m.locations = vec![env.folder("projects")];
+    env.fake
+        .deliver(&account(), m, b"Subject: s9\r\n\r\nx\r\n".to_vec());
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(folder_count(db).await, 4);
+    assert_eq!(live_keys(db).await.len(), 2);
+    w
+}
+
+#[tokio::test]
+async fn an_empty_folder_list_deletes_nothing_and_fails_the_cycle() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    env.lists.lock().unwrap().extend([Vec::new(), Vec::new()]);
+    w.hint();
+    assert_eq!(
+        w.cycle().await.unwrap_err(),
+        WorkerError::Provider(ProviderErrorKind::Transient)
+    );
+    assert_eq!(folder_count(&db).await, 4);
+    assert_eq!(live_keys(&db).await.len(), 2);
+    assert_eq!(events(&db, "folder.deleted").await, 0);
+    // The next run goes on from there.
+    w.hint();
+    assert!(!w.cycle().await.unwrap().delta.expect("delta").restarted);
+    assert_eq!(live_keys(&db).await.len(), 2);
+}
+
+#[tokio::test]
+async fn only_a_folder_missing_from_two_lists_in_a_row_is_deleted() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let projects = env.folder("projects");
+    let short = || list_without(&["projects"]);
+
+    // Missing once: asked again in the same run and kept. Two short lists that miss different folders delete none.
+    for lists in [
+        vec![short()],
+        vec![Vec::new()],
+        vec![short(), list_without(&["trash"])],
+    ] {
+        let asked = lists.len().max(2);
+        env.lists.lock().unwrap().extend(lists);
+        env.calls.take();
+        w.hint();
+        w.cycle().await.unwrap();
+        let calls = env.calls.take();
+        assert_eq!(calls.iter().filter(|c| **c == "list").count(), asked);
+        assert_eq!(folder_count(&db).await, 4);
+        assert_eq!(env.folder("projects"), projects);
+        assert_eq!(locations(&db, 9).await, vec![projects.to_string()]);
+    }
+    assert_eq!(events(&db, "folder.deleted").await, 0);
+
+    // Missing twice: deleted within the run.
+    env.lists.lock().unwrap().extend([short(), short()]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(folder_count(&db).await, 3);
+    assert_eq!(events(&db, "folder.deleted").await, 1);
+}
+
+#[tokio::test]
+async fn a_renamed_folder_is_replaced_within_one_run() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let mut renamed = list_without(&["projects"]);
+    renamed.push(user_folder("archive-2026", "Ar\u{15f}iv 2026"));
+    env.lists.lock().unwrap().extend([renamed.clone(), renamed]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(folder_count(&db).await, 4);
+    let map = env.map.lock().unwrap().clone().unwrap();
+    assert!(map.get("projects").is_none() && map.get("archive-2026").is_some());
+}
+
+/// The API process hands its adapter the stored map, so a short list there costs a special-use folder its role: it asks
+/// again too, and it never deletes a folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_asks_again_after_a_short_list_and_deletes_nothing() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    drop(with_projects(&db, &pool, &env).await);
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: Arc::default(),
+            revoked: AtomicBool::new(false),
+        },
+        pool.clone(),
+    );
+    env.calls.take();
+    let short = || list_without(&["projects"]);
+    env.lists.lock().unwrap().extend([short(), short()]);
+    port.capabilities(&account()).await.expect("opened");
+    assert_eq!(env.calls.take(), ["list", "list"]);
+    assert_eq!(folder_count(&db).await, 4);
+    env.lists.lock().unwrap().extend([Vec::new(), Vec::new()]);
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: Arc::default(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    );
+    let e = port.capabilities(&account()).await.unwrap_err();
+    assert_eq!(e.kind(), ProviderErrorKind::Transient);
+    assert_eq!(folder_count(&db).await, 4);
 }

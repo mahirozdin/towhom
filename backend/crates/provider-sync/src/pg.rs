@@ -24,7 +24,7 @@
 //! A row's location outside the folder map is left out until the next mailbox enumeration; the next
 //! reconciliation then reports it as a change.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -187,6 +187,26 @@ fn decode(bytes: &[u8]) -> Option<Checkpoint> {
     Some(Checkpoint { generation, stage })
 }
 
+/// Threading headers holding only an own `Message-ID`.
+fn id_only(id: &str) -> provider_core::ThreadHeaders {
+    provider_core::ThreadHeaders {
+        message_id: Some(id.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// What one page commit knows beside its messages.
+struct Page {
+    /// The account's live folders.
+    folders: BTreeSet<Uuid>,
+    /// Those that could not be read for this page (P20.12).
+    unreadable: BTreeSet<Uuid>,
+    /// The snapshot generation being written.
+    generation: i64,
+    /// The messages arrived through the delta (they are announced), not in a snapshot.
+    live: bool,
+}
+
 /// The stored state of one live message row.
 struct StoredRow {
     id: Uuid,
@@ -221,8 +241,21 @@ impl PgSyncStore {
         let parsed = mime::parse(header_block, &mime::Limits::default()).ok()?;
         let headers = crate::threading::thread_headers(&parsed.headers);
         let id = headers.message_id.clone()?;
-        let hash = ThreadKeys::derive(&self.keys, &headers).own?;
+        let hash = self.message_id_hash(&id)?;
         Some((id, hash))
+    }
+
+    /// The keyed hash of a `Message-ID` (with or without angle brackets), as [`Self::own_message_id`] makes it.
+    pub fn message_id_hash(&self, id: &str) -> Option<storage::field::KeyedHash> {
+        ThreadKeys::derive(&self.keys, &id_only(id)).own
+    }
+
+    /// Whether `digest` is the keyed hash of the `Message-ID` `id` under any key version this store holds.
+    pub fn is_message_id(&self, id: &str, digest: &[u8]) -> bool {
+        ThreadKeys::derive(&self.keys, &id_only(id))
+            .lookup
+            .iter()
+            .any(|d| d.as_slice() == digest)
     }
 
     /// Replaces the clock (Unix ms) used for the lease fence and `last_ok_at` (tests).
@@ -319,6 +352,12 @@ impl PgSyncStore {
         expected: Option<&Checkpoint>,
     ) -> Result<Transaction<'static, Postgres>, StoreError> {
         let mut tx = self.fenced(account).await?;
+        // A first sync fills empty tables faster than they are analyzed: a plan made (and cached) while they were
+        // empty scans them whole for every message. Every lookup of a commit has its index (P20.07).
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
         let (stored, epoch) = self.read_checkpoint(&mut tx, true).await?;
         if epoch > self.lease.epoch {
             return Err(StoreError::Fenced);
@@ -554,20 +593,36 @@ impl PgSyncStore {
             };
         }
         if !keys.lookup.is_empty() {
-            let linked = sqlx::query(
-                "SELECT t.id::text, t.confidence FROM threads t
-                  WHERE t.mailbox_account_id = $1::uuid AND t.deleted_at IS NULL AND t.provider_thread_id IS NULL
-                    AND EXISTS (SELECT 1 FROM message_thread_keys k JOIN messages m ON m.id = k.message_id
-                                 WHERE k.mailbox_account_id = $1::uuid AND k.key_hash = ANY($2)
-                                   AND m.thread_id = t.id AND m.deleted_at IS NULL)
-                  ORDER BY t.created_at, t.id
-                  FOR UPDATE OF t",
+            // Two steps from the keys to their threads (P20.07): as one statement the planner walked every thread of
+            // the account per message, so a page commit of a large mailbox outlasted the lease.
+            // The message lookup is a scalar subquery so that it can only run by primary key, once per found key.
+            let threads: Vec<Option<String>> = sqlx::query_scalar(
+                "SELECT (SELECT m.thread_id::text FROM messages m WHERE m.id = k.message_id AND m.deleted_at IS NULL)
+                   FROM message_thread_keys k
+                  WHERE k.mailbox_account_id = $1::uuid AND k.key_hash = ANY($2)",
             )
             .bind(&account)
             .bind(keys.lookup.iter().map(|d| d.to_vec()).collect::<Vec<_>>())
             .fetch_all(&mut *conn)
             .await
             .map_err(unavailable)?;
+            let threads: Vec<String> = threads.into_iter().flatten().collect();
+            let linked = if threads.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query(
+                    "SELECT id::text, confidence FROM threads
+                      WHERE id = ANY($2::text[]::uuid[]) AND (mailbox_account_id = $1::uuid) IS TRUE
+                        AND deleted_at IS NULL AND provider_thread_id IS NULL
+                      ORDER BY created_at, id
+                      FOR UPDATE",
+                )
+                .bind(&account)
+                .bind(&threads)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(unavailable)?
+            };
             if let Some(first) = linked.first() {
                 let winner = parse_uuid(first.get::<&str, _>(0))?;
                 let mut confidence = Confidence::Medium;
@@ -715,16 +770,8 @@ impl PgSyncStore {
                 flags,
                 &folders,
             );
-            self.event(conn, &event, "message.updated", id, revision, payload)
+            self.message_updated(conn, id, revision, &event, payload)
                 .await?;
-            self.hook(
-                conn,
-                "message.updated",
-                WebhookData::new()
-                    .id("message_id", id)
-                    .int("revision", revision.max(1)),
-            )
-            .await?;
             applied.updated += 1;
         }
         sqlx::query(
@@ -797,7 +844,8 @@ impl PgSyncStore {
         &self,
         conn: &mut PgConnection,
         message: Uuid,
-        meta: &RemoteMessage,
+        key: &ProviderKey,
+        bits: i16,
         folders: &[Uuid],
     ) -> Result<(), StoreError> {
         let ids: Vec<String> = folders.iter().map(ToString::to_string).collect();
@@ -810,9 +858,8 @@ impl PgSyncStore {
         .await
         .map_err(unavailable)?;
         // A kept location takes the message's current flags (a read/flag change without a move, P8.18).
-        let bits = flag_bits(meta.flags);
         for folder in folders {
-            let uid = match &meta.key {
+            let uid = match key {
                 ProviderKey::Imap(k) if k.folder.uuid() == *folder => Some(i64::from(k.uid.get())),
                 _ => None,
             };
@@ -820,8 +867,12 @@ impl PgSyncStore {
                 "INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id,
                                                 provider_uid, flags)
                  VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
-                 ON CONFLICT (folder_id, message_id) DO UPDATE SET flags = EXCLUDED.flags
-                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags",
+                 ON CONFLICT (folder_id, message_id) DO UPDATE
+                    SET flags = EXCLUDED.flags,
+                        provider_uid = coalesce(EXCLUDED.provider_uid, message_locations.provider_uid)
+                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags
+                     OR message_locations.provider_uid IS DISTINCT FROM
+                        coalesce(EXCLUDED.provider_uid, message_locations.provider_uid)",
             )
             .bind(self.lease.organization.to_string())
             .bind(self.lease.account.to_string())
@@ -870,29 +921,34 @@ impl PgSyncStore {
     async fn upsert(
         &self,
         conn: &mut PgConnection,
-        known_folders: &BTreeSet<Uuid>,
+        page: &Page,
         meta: &RemoteMessage,
-        generation: i64,
-        live: bool,
         applied: &mut Applied,
     ) -> Result<(), StoreError> {
         if meta.key.account() != self.lease.account {
             // A key of another account never lands here (threads and rows never span accounts).
             return Err(StoreError::Unavailable);
         }
+        let Page {
+            generation, live, ..
+        } = *page;
         let key = key_text(&meta.key);
-        let folders: Vec<Uuid> = meta
+        let mut folders: BTreeSet<Uuid> = meta
             .locations
             .iter()
             .map(FolderId::uuid)
-            .filter(|f| known_folders.contains(f))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
+            .filter(|f| page.folders.contains(f))
             .collect();
         let bits = flag_bits(meta.flags);
         let size = i64::try_from(meta.size).map_err(|_| StoreError::Unavailable)?;
         let keys = ThreadKeys::derive(&self.keys, &meta.headers);
-        match self.stored_row(conn, &key).await? {
+        let stored = self.stored_row(conn, &key).await?;
+        if let Some(row) = &stored {
+            // Nobody could look into these folders, so the message is not known to have left them (P20.12).
+            folders.extend(row.folders.iter().filter(|f| page.unreadable.contains(f)));
+        }
+        let folders: Vec<Uuid> = folders.into_iter().collect();
+        match stored {
             Some(row) => {
                 let thread_same = match &meta.thread {
                     Some(t) => row.provider_thread.as_deref() == Some(t.as_str()),
@@ -938,28 +994,15 @@ impl PgSyncStore {
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(unavailable)?;
-                self.set_locations(conn, row.id, meta, &folders).await?;
+                self.set_locations(conn, row.id, &meta.key, bits, &folders)
+                    .await?;
                 self.record_keys(conn, row.id, &keys).await?;
                 self.touch_thread(conn, thread, meta.received_at).await?;
                 let revision: i64 = r.get(0);
                 let event: String = r.get(1);
-                self.event(
-                    conn,
-                    &event,
-                    "message.updated",
-                    row.id,
-                    revision,
-                    Self::message_payload(meta, thread, &folders),
-                )
-                .await?;
-                self.hook(
-                    conn,
-                    "message.updated",
-                    WebhookData::new()
-                        .id("message_id", row.id)
-                        .int("revision", revision.max(1)),
-                )
-                .await?;
+                let payload = Self::message_payload(meta, thread, &folders);
+                self.message_updated(conn, row.id, revision, &event, payload)
+                    .await?;
                 if thread != row.thread {
                     self.thread_updated(conn, row.thread).await?;
                     self.thread_updated(conn, thread).await?;
@@ -987,7 +1030,8 @@ impl PgSyncStore {
                 .await
                 .map_err(unavailable)?;
                 let id = parse_uuid(r.get::<&str, _>(0))?;
-                self.set_locations(conn, id, meta, &folders).await?;
+                self.set_locations(conn, id, &meta.key, bits, &folders)
+                    .await?;
                 self.record_keys(conn, id, &keys).await?;
                 self.touch_thread(conn, thread, meta.received_at).await?;
                 let revision: i64 = r.get(1);
@@ -1008,6 +1052,145 @@ impl PgSyncStore {
             }
         }
         Ok(())
+    }
+
+    /// Messages that an action of ToWhom moved keep their row (P20.10, ADR-0031): in `conn`'s transaction (already
+    /// scoped to the tenant and behind the lease fence) the row of each old key takes the new key and folder, with
+    /// one `message.updated` change and webhook event. The next delta then finds the row under the new key and none
+    /// under the old one.
+    ///
+    /// On Gmail (P20.11) the row is in several folders. `to` is the one the user moved the message to, when there is one:
+    /// the message is there and in the folder of its key. It is out of INBOX unless that is `to`, and in Trash or Spam it
+    /// is nowhere else. An archive or a move to a label usually keeps the key (`old` = `new`): only the folders change
+    /// then, so the client's base follows with the operation and not a sync later.
+    ///
+    /// A row is left as it is when the old key has no live row, the new key already belongs to a live row or its folder
+    /// is not a live one: the next delta tells the truth then.
+    ///
+    /// `generation` is the snapshot generation being written, which the store does not know before that snapshot's
+    /// first page (`None`: no engine runs, the stored one holds). The rows get it, or the sweep would drop them: the
+    /// listing was made without the new key.
+    pub async fn rekey_moved(
+        &self,
+        conn: &mut PgConnection,
+        moved: &[(ProviderKey, ProviderKey)],
+        to: Option<FolderId>,
+        generation: Option<u64>,
+    ) -> Result<(), StoreError> {
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let live = self.live_folders(conn).await?;
+        let (mut inbox, mut alone) = (BTreeSet::new(), BTreeSet::new());
+        let roles: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id::text, role FROM folders
+              WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND role IN ('inbox', 'trash', 'junk')",
+        )
+        .bind(self.lease.account.to_string())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        for (id, role) in roles {
+            let ids = if role == FolderRole::Inbox.code() {
+                &mut inbox
+            } else {
+                &mut alone
+            };
+            ids.insert(parse_uuid(&id)?);
+        }
+        let to = to.map(|f| f.uuid()).filter(|f| live.contains(f));
+        let generation = match generation {
+            Some(g) => i64::try_from(g).map_err(|_| StoreError::Unavailable)?,
+            None => sqlx::query_scalar(
+                "SELECT generation FROM sync_states WHERE mailbox_account_id = $1::uuid AND folder_scope = $2",
+            )
+            .bind(self.lease.account.to_string())
+            .bind(ACCOUNT_SCOPE)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(unavailable)?
+            .unwrap_or(0),
+        };
+        for (old, new) in moved {
+            let (ProviderKey::Imap(from), ProviderKey::Imap(at)) = (old, new) else {
+                continue;
+            };
+            let target = at.folder.uuid();
+            if at.account != self.lease.account || !live.contains(&target) {
+                continue;
+            }
+            let Some(row) = self.stored_row(conn, &key_text(old)).await? else {
+                continue;
+            };
+            let gmail = at.gm_msgid.is_some();
+            if old == new {
+                // The adapter did not learn the new key of a copy that did leave: the next delta does.
+                let left = |f: &Uuid| alone.contains(f) || inbox.contains(f);
+                if !gmail || left(&target) || to.is_some_and(|f| alone.contains(&f)) {
+                    continue;
+                }
+            } else if self.stored_row(conn, &key_text(new)).await?.is_some() {
+                continue;
+            }
+            let folders: Vec<Uuid> = row
+                .folders
+                .iter()
+                .copied()
+                .filter(|f| *f != from.folder.uuid())
+                .filter(|f| !(gmail && (inbox.contains(f) || alone.contains(&target))))
+                .chain([target])
+                .chain(to)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if old == new && folders == row.folders {
+                continue;
+            }
+            let r = sqlx::query(
+                "UPDATE messages SET provider_key = $2, sync_generation = greatest(sync_generation, $3)
+                  WHERE id = $1::uuid
+                 RETURNING revision, uuidv7()::text",
+            )
+            .bind(row.id.to_string())
+            .bind(key_text(new))
+            .bind(generation)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+            self.set_locations(conn, row.id, new, row.flags, &folders)
+                .await?;
+            let payload = Self::payload(
+                row.thread,
+                row.received_ms,
+                u64::try_from(row.size).unwrap_or(0),
+                row.flags,
+                &folders,
+            );
+            self.message_updated(conn, row.id, r.get(0), r.get(1), payload)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// One `message.updated` change with its webhook event.
+    async fn message_updated(
+        &self,
+        conn: &mut PgConnection,
+        message: Uuid,
+        revision: i64,
+        event: &str,
+        payload: SafePayload,
+    ) -> Result<(), StoreError> {
+        self.event(conn, event, "message.updated", message, revision, payload)
+            .await?;
+        self.hook(
+            conn,
+            "message.updated",
+            WebhookData::new()
+                .id("message_id", message)
+                .int("revision", revision.max(1)),
+        )
+        .await
     }
 
     async fn tombstone(
@@ -1187,6 +1370,30 @@ impl PgSyncStore {
         Ok((map, changes))
     }
 
+    /// The special-use roles of the account's live folders, by provider mailbox id.
+    pub async fn folder_roles(
+        &self,
+        account: &AccountRef,
+    ) -> Result<BTreeMap<String, FolderRole>, StoreError> {
+        if !self.covers(account) {
+            return Err(StoreError::Fenced);
+        }
+        let mut tx = self.scoped().await?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT provider_id, role FROM folders
+              WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND role IS NOT NULL",
+        )
+        .bind(self.lease.account.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, role)| Some((id, FolderRole::parse(&role)?)))
+            .collect())
+    }
+
     /// The account's current folder map (live folders).
     pub async fn folder_map(&self, account: &AccountRef) -> Result<FolderMap, StoreError> {
         if !self.covers(account) {
@@ -1228,27 +1435,40 @@ impl SyncStore for PgSyncStore {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         messages: &[RemoteMessage],
+        unreadable: &[FolderId],
         next: &Checkpoint,
         sweep: bool,
     ) -> Result<Applied, StoreError> {
         let generation = i64::try_from(next.generation).map_err(|_| StoreError::Unavailable)?;
         let mut tx = self.open_commit(account, expected).await?;
-        let folders = self.live_folders(&mut tx).await?;
+        // A snapshot page holds the account's existing mail, not mail that just arrived: it is not announced
+        // as `message.received` (a newly connected account would otherwise replay its whole history).
+        let page = Page {
+            folders: self.live_folders(&mut tx).await?,
+            unreadable: unreadable.iter().map(FolderId::uuid).collect(),
+            generation,
+            live: false,
+        };
         let mut applied = Applied::default();
         for m in messages {
-            // A snapshot page holds the account's existing mail, not mail that just arrived: it is not announced
-            // as `message.received` (a newly connected account would otherwise replay its whole history).
-            self.upsert(&mut tx, &folders, m, generation, false, &mut applied)
-                .await?;
+            self.upsert(&mut tx, &page, m, &mut applied).await?;
         }
         if sweep {
             let rows = sqlx::query(
                 "UPDATE messages SET deleted_at = now()
                   WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND sync_generation < $2
+                    AND NOT EXISTS (SELECT 1 FROM message_locations l
+                                     WHERE l.message_id = messages.id AND l.folder_id = ANY($3::text[]::uuid[]))
                  RETURNING id::text, revision, uuidv7()::text, thread_id::text",
             )
             .bind(self.lease.account.to_string())
             .bind(generation)
+            .bind(
+                page.unreadable
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            )
             .fetch_all(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -1264,17 +1484,22 @@ impl SyncStore for PgSyncStore {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         changes: &[RemoteChange],
+        unreadable: &[FolderId],
         next: &Checkpoint,
     ) -> Result<Applied, StoreError> {
         let generation = i64::try_from(next.generation).map_err(|_| StoreError::Unavailable)?;
         let mut tx = self.open_commit(account, expected).await?;
-        let folders = self.live_folders(&mut tx).await?;
+        let page = Page {
+            folders: self.live_folders(&mut tx).await?,
+            unreadable: unreadable.iter().map(FolderId::uuid).collect(),
+            generation,
+            live: true,
+        };
         let mut applied = Applied::default();
         for change in changes {
             match change {
                 RemoteChange::Upsert(m) => {
-                    self.upsert(&mut tx, &folders, m, generation, true, &mut applied)
-                        .await?
+                    self.upsert(&mut tx, &page, m, &mut applied).await?;
                 }
                 RemoteChange::Vanished(key) => self.remove(&mut tx, key, &mut applied).await?,
             }

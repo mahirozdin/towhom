@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-17 — P10.11
+> Last updated: 2026-12-25 — P21.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -21,6 +21,10 @@ This is invariant **I-07** ([ADR-0019](../adr/0019-virtual-boxes-never-mutate-pr
 | Smart | Personal, Business, Finance & Invoices, Security & Accounts, Incidents & Outages, Orders & Deliveries, Promotions, Newsletters, Social, Support, Legal — one per taxonomy v1 category ([ADR-0025](../adr/0025-smart-group-follows-taxonomy-v1.md)) |
 | Library | Attachments, Contacts / Company history, Custom Boxes |
 | System | Sent, Drafts, Scheduled, Snoozed, Archive, Spam/Junk, Trash, provider-specific folders |
+
+Only a server with a decision model (`classification` in its capabilities) has Important, Needs review, Action Required,
+Awaiting Reply, Possibly missed and the Smart group; without one All Inbox is the default and custom boxes can only be
+deleted ([ADR-0030](../adr/0030-start-view-without-decision-model.md), P21.11).
 
 Users can hide, reorder and rename boxes. Spam and Trash are excluded from Important by default. Boxes filter; they never delete.
 

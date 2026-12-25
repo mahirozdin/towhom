@@ -31,7 +31,7 @@ export interface SyncHealthPanelProps {
   runtimes: readonly HealthRuntime[];
   /** Mailbox labels by account ID (default: the provider preset). */
   labels?: ReadonlyMap<string, string>;
-  /** The surface's storage status (PlatformAdapter.requestPersistentStorage); omitted = not reported. */
+  /** The surface's storage status (PlatformAdapter.storageStatus: it only reads); omitted = not reported. */
   storage?: () => Promise<StorageStatus>;
   /** A new value reloads (the store changed underneath). */
   refreshKey?: number;
@@ -171,6 +171,7 @@ export function SyncHealthPanel({ store, runtimes, labels, storage, refreshKey, 
             <li data-count="retrying">{t('mail.health.retryingCount', { count: view.retrying })}</li>
             <li data-count="confirming">{t('mail.health.confirming', { count: view.confirming })}</li>
             <li data-count="sends">{t('mail.health.queuedSends', { count: view.queuedSends })}</li>
+            {view.failedSends > 0 ? <li data-count="failed-sends">{t('mail.health.failedSends', { count: view.failedSends })}</li> : null}
           </ul>
           {view.rolledBack.length > 0 ? (
             <>

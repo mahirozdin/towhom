@@ -354,12 +354,22 @@ where
         Ok(self.state.progress(&self.plan, stage_total))
     }
 
-    /// Fetches the next batch. Paused, cancelled or done: nothing happens. A provider failure other
+    /// Fetches the next batch. Paused, cancelled or done: nothing happens. A sink that wants no bodies
+    /// ([`BodySink::wants_bodies`]): done at once, with no provider call. A provider failure other
     /// than a vanished message stops the step with the position of the last handled item kept, so the
     /// retry continues there.
     pub async fn step(&mut self) -> Result<BackfillStep, SyncError> {
         let mut report = BackfillStep::default();
         if self.state.status != BackfillStatus::Running {
+            return Ok(report);
+        }
+        if !self.bodies.wants_bodies() {
+            // P20.07c: nobody reads the bodies, so there is nothing to download and nothing left to do.
+            self.state.stage = self.plan.stages().len();
+            self.state.after = None;
+            self.state.stage_done = 0;
+            self.state.status = BackfillStatus::Done;
+            report.stage_finished = true;
             return Ok(report);
         }
         let Some(stage) = self.current_stage() else {

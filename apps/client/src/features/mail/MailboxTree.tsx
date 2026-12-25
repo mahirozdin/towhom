@@ -4,13 +4,14 @@
 //   - Views: computed by ToWhom from the local store (Important, Needs review, All Inbox; Action Required, Awaiting
 //     Reply and Possibly missed with P10.07), shown in their own labelled
 //     section, each marked "View";
-//   - Mailboxes: one section per active mailbox under its identity, listing the provider's folders with the provider's
-//     own names, each marked "Provider folder" — a provider folder called "Important" stays a provider folder.
+//   - Mailboxes: one section per active mailbox under its identity, listing the provider's folders under their names on
+//     screen (folderNames.ts), each marked "Provider folder" — a provider folder called "Important" stays one.
 // Selecting an entry only changes what the list shows; nothing here writes provider state.
 // P10.11 (blueprint §4.1, docs/product/smart-boxes.md "Box groups"): the views come in groups — Focus (the views
 // above), Smart (one box per taxonomy category, shown once categories are decided: owner decision KR41, ADR-0025),
 // Library (Custom boxes, when the host wires it) and System (each mailbox's provider folders). Focus and Smart counts
 // come from one store read (`boxCounts`).
+// P20.13: a mailbox whose provider refused the sign-in offers "Reconnect" under its name (features/mailboxes).
 import { useId } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -19,6 +20,7 @@ import {
   type BoxCounts, type InboxCounts, type InboxView, type MailboxAccount, SMART_CATEGORIES, type SmartCategory, categoryView,
 } from '../../store/importance';
 import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
+import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 
 export type MailboxSelection =
   | { kind: 'view'; view: InboxView }
@@ -33,12 +35,13 @@ export interface TreeView {
 export interface TreeMailbox {
   accountId: string;
   label: string;
+  providerPreset: string;
   connectionState: ConnectionState;
   folders: MailboxFolder[];
 }
 
-/** Library entries (P10.11): places beside the mail lists, opened by the host. */
-export const LIBRARY_ENTRIES = ['boxes'] as const;
+/** Library entries (P10.11): places beside the mail lists, opened by the host; `drafts` (P21.05) by the workspace. */
+export const LIBRARY_ENTRIES = ['drafts', 'boxes'] as const;
 export type LibraryEntry = (typeof LIBRARY_ENTRIES)[number];
 
 export interface MailboxTreeModel {
@@ -55,22 +58,25 @@ export interface MailboxTreeModel {
 /**
  * The tree of the active mailboxes; folders of mailboxes that are not active are dropped. `actionViews` (P10.07): the
  * Action Required, Awaiting Reply and Possibly missed views, shown when the workspace can correct them (UX-08).
+ * Without `classification` (the server sorts no mail, ADR-0030) there is no view that only a decision model fills.
  */
 export function buildMailboxTree(
   accounts: readonly MailboxAccount[], folders: readonly MailboxFolder[], counts: InboxCounts | BoxCounts, labels: ReadonlyMap<string, string>,
-  actionViews = false, library: readonly LibraryEntry[] = [],
+  classification: boolean, actionViews = false, library: readonly LibraryEntry[] = [],
 ): MailboxTreeModel {
   const active = new Set(accounts.map((a) => a.accountId));
   const box: Partial<BoxCounts> = counts;
   // All Inbox: from the same read as the other views when the store gave it (P10.11), else the folders' unread.
   const inboxUnread = box.allUnread
     ?? folders.filter((f) => active.has(f.accountId) && f.role === 'inbox').reduce((n, f) => n + f.unread, 0);
-  const categories = box.categories ?? null;
+  const categories = classification ? box.categories ?? null : null;
   return {
     views: [
-      { view: 'important', count: counts.importantUnread },
-      { view: 'review', count: counts.review },
-      ...(actionViews ? [
+      ...(classification ? [
+        { view: 'important' as const, count: counts.importantUnread },
+        { view: 'review' as const, count: counts.review },
+      ] : []),
+      ...(classification && actionViews ? [
         { view: 'action_required' as const, count: box.actionRequired ?? 0 },
         { view: 'awaiting_reply' as const, count: box.awaitingReply ?? 0 },
         { view: 'possibly_missed' as const, count: box.possiblyMissed ?? 0 },
@@ -87,14 +93,19 @@ export function buildMailboxTree(
     mailboxes: accounts.map((a) => ({
       accountId: a.accountId,
       label: labels.get(a.accountId) ?? a.providerPreset,
+      providerPreset: a.providerPreset,
       connectionState: a.connectionState,
       folders: sortFolders(folders.filter((f) => f.accountId === a.accountId)),
     })),
   };
 }
 
-export const sameSelection = (a: MailboxSelection, b: MailboxSelection): boolean =>
-  a.kind === 'view' ? b.kind === 'view' && a.view === b.view
+/** The views that depend on the user or the provider; a decision model fills every other one (ADR-0030). */
+const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'screener', 'screened_out']);
+export const needsModel = (view: InboxView): boolean => !WITHOUT_MODEL.has(view);
+
+export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
+  a === null ? false : a.kind === 'view' ? b.kind === 'view' && a.view === b.view
     : b.kind === 'folder' && a.accountId === b.accountId && a.folderId === b.folderId;
 
 const CATEGORY_TITLE = Object.fromEntries(
@@ -115,19 +126,25 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
 
 export interface MailboxTreeProps {
   tree: MailboxTreeModel;
-  selected: MailboxSelection;
+  /** Null while a Library entry is open. */
+  selected: MailboxSelection | null;
+  /** P21.05: the Library entry shown in the list pane. */
+  openEntry?: LibraryEntry | null;
+  /** P21.05: unfinished drafts on this device. */
+  draftCount?: number;
   onSelect(selection: MailboxSelection): void;
   /** Opens a Library entry (P10.11). */
   onLibrary?(entry: LibraryEntry): void;
 }
 
-const LIBRARY_TITLE: Record<LibraryEntry, MessageKey> = { boxes: 'mail.tree.library.boxes' };
+const LIBRARY_TITLE: Record<LibraryEntry, MessageKey> = { drafts: 'mail.drafts.title', boxes: 'mail.tree.library.boxes' };
 
-export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTreeProps) {
+export function MailboxTree({ tree, selected, openEntry = null, draftCount = 0, onSelect, onLibrary }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
   const label = (n: number, kind: string) => kind === 'review' ? t('mail.unified.reviewCount', { count: n })
-    : kind === 'screener' ? t('mail.screener.waitingCount', { count: n }) : t('mail.unified.unread', { count: n });
+    : kind === 'screener' ? t('mail.screener.waitingCount', { count: n })
+      : kind === 'drafts' ? t('mail.drafts.count', { count: n }) : t('mail.unified.unread', { count: n });
   const count = (n: number, kind: string) => n > 0 ? (
     <span className="tree-count" data-count={kind} aria-label={label(n, kind)}>{n}</span>
   ) : null;
@@ -181,8 +198,10 @@ export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTree
           <ul className="tree-items">
             {tree.library.map((e) => (
               <li key={e}>
-                <button type="button" className="tree-item" data-kind="library" data-library={e} onClick={() => onLibrary(e)}>
+                <button type="button" className="tree-item" data-kind="library" data-library={e}
+                  {...(openEntry === e ? { 'aria-current': 'page' as const } : {})} onClick={() => onLibrary(e)}>
                   <span className="tree-name">{t(LIBRARY_TITLE[e])}</span>
+                  {e === 'drafts' ? count(draftCount, 'drafts') : null}
                 </button>
               </li>
             ))}
@@ -200,6 +219,7 @@ export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTree
               <span className="tree-state">{t(`mail.tree.state.${m.connectionState}` as MessageKey)}</span>
             )}
           </h3>
+          <ReconnectMailbox accountId={m.accountId} providerPreset={m.providerPreset} state={m.connectionState} />
           <ul className="tree-items">
             {m.folders.map((f) => {
               const current = sameSelection(selected, { kind: 'folder', accountId: f.accountId, folderId: f.folderId });

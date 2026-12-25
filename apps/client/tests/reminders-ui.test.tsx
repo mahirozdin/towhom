@@ -4,7 +4,7 @@
 // Follow-ups views: capability-aware; state and cancel visible"; blueprint §8.5 snooze is virtual and "When due, the
 // message returns to the virtual view"; follow-up "a matching reply closes it; uncertain thread matches are shown as
 // uncertain"; scheduled send "paused when the draft changed externally"):
-//   * Snooze on the open message (button or the H shortcut) opens a picker; a preset creates one snooze for that message
+//   * Snooze on the open message (button or the B shortcut) opens a picker; a preset creates one snooze for that message
 //     at the preset time and the row leaves the list without any mail action queued (I-07: no enqueueAction);
 //   * the row comes back when its snooze ends, also without a server round trip;
 //   * Escape closes the picker without a change; a custom time in the past is refused with a message;
@@ -50,7 +50,7 @@ function storeFixture() {
     setSetting: (...a: never[]) => {
       saved[a[0] as unknown as string] = a[1];
     },
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [],
@@ -145,7 +145,7 @@ async function mount(opts: { locale?: Locale; source?: ReturnType<typeof sourceF
   const reminders = { source: s.source, pushAvailable: opts.push ?? false, now: () => new Date(clock.t) };
   const render = (refreshKey: number) => root.render(
     <I18nProvider locale={opts.locale ?? 'en'}>
-      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
+      <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
         commands={{ device: 'web' }} reminders={reminders} refreshKey={refreshKey} />
     </I18nProvider>,
   );
@@ -196,11 +196,11 @@ describe('snooze and follow up on a message (UX-09)', () => {
     expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
   });
 
-  it('the H shortcut opens the snooze picker; Escape closes it without a change', async () => {
+  it('the B shortcut opens the snooze picker; Escape closes it without a change', async () => {
     const r = await mount();
     await r.click('.inbox-row[data-message-id="m1"]');
     (document.activeElement as HTMLElement | null)?.blur();
-    await r.press('h', document.body);
+    await r.press('b', document.body);
     expect(r.picker()).not.toBeNull();
     await r.press('Escape', r.picker() as Element);
     expect(r.picker()).toBeNull();

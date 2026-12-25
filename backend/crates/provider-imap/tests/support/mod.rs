@@ -6,12 +6,14 @@
 
 #![allow(dead_code)]
 
+pub mod gmail;
 pub mod smtp;
 
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use egress::{Deployment, EgressGuard, EgressPolicy, Resolve};
 use provider_imap::{CertificateDer, TlsTrust};
@@ -98,6 +100,8 @@ pub enum ServerTls {
 pub enum IdleMode {
     /// Sends these CRLF-terminated lines at once, then waits for `DONE`.
     Push(String),
+    /// Sends these lines after this long, unless `DONE` comes first.
+    Later(Duration, String),
     /// Sends nothing until `DONE`.
     Silent,
     /// Closes the TCP connection without a word (NAT drop, server crash).
@@ -129,8 +133,210 @@ pub struct Script {
     pub replies: Vec<(String, String, String)>,
     /// Replies that take precedence from the second connection on (state after a reconnect).
     pub later_replies: Vec<(String, String, String)>,
+    /// Each answers one command with its prefix, before everything else and on any connection; the first match goes
+    /// first. A test may add more while the server runs.
+    pub once: Arc<Mutex<Vec<(String, String, String)>>>,
     /// IDLE behaviour per connection (index = connection number from 0; the last entry repeats).
     pub idle: Vec<IdleMode>,
+    /// Answers `EXAMINE`, `UID SEARCH UID` and `UID FETCH` from this folder (before `replies`).
+    pub folder: Option<ScriptFolder>,
+    /// Answers every mailbox command from this Gmail account (before `replies`).
+    pub gmail: Option<Arc<Mutex<gmail::GmailBox>>>,
+    /// A slow link: a pause after every this many response lines.
+    pub pace: Option<(usize, Duration)>,
+}
+
+/// A folder the scripted server really evaluates UID sets against (UIDVALIDITY 9; every message has the flags
+/// `\Seen`, size 100, one date and the Message-ID `<m{uid}@example.test>`).
+#[derive(Clone, Debug, Default)]
+pub struct ScriptFolder {
+    /// The messages when the folder is opened.
+    pub uids: Vec<u32>,
+    /// A message that arrives after `EXAMINE` answered.
+    pub arrives: Option<u32>,
+    /// CONDSTORE: these messages have MODSEQ 20 (`HIGHESTMODSEQ`), every other one 10. `None`: no mod-sequences.
+    pub changed: Option<Vec<u32>>,
+    /// The server refuses `UID SEARCH … MODSEQ`.
+    pub refuses_modseq_search: bool,
+    /// Messages whose body sections the server answers with `NIL`.
+    pub unreadable: Vec<u32>,
+    /// What the test changes while the server runs.
+    pub live: Arc<Mutex<LiveFolder>>,
+}
+
+/// Changes of a [`ScriptFolder`] while the server runs (P20.08).
+#[derive(Clone, Debug, Default)]
+pub struct LiveFolder {
+    /// Messages a session sees only once it opens the folder again.
+    pub waiting: Vec<u32>,
+    /// Messages that arrived after the server started.
+    pub arrived: Vec<u32>,
+    /// Expunged messages.
+    pub gone: Vec<u32>,
+    /// The UIDVALIDITY the next `EXAMINE` reports (default 9).
+    pub epoch: Option<u32>,
+    /// The connection closes instead of answering a `UID FETCH`.
+    pub hang_up: bool,
+}
+
+impl ScriptFolder {
+    fn select(&self, set: &str) -> Vec<(usize, u32)> {
+        let live = self.live.lock().unwrap().clone();
+        let mut all = self.uids.clone();
+        all.extend(live.arrived.iter().copied().chain(self.arrives));
+        all.retain(|u| !live.gone.contains(u));
+        let max = all.last().copied().unwrap_or(0);
+        let num = |s: &str| if s == "*" { max } else { s.parse().unwrap() };
+        let ranges: Vec<(u32, u32)> = set
+            .split(',')
+            .map(|p| p.split_once(':').unwrap_or((p, p)))
+            .map(|(a, b)| (num(a).min(num(b)), num(a).max(num(b))))
+            .collect();
+        all.into_iter()
+            .enumerate()
+            .filter(|(_, u)| ranges.iter().any(|(a, b)| (a..=b).contains(&u)))
+            .map(|(i, u)| (i + 1, u))
+            .collect()
+    }
+
+    fn modseq(&self, uid: u32) -> u64 {
+        match &self.changed {
+            Some(c) if c.contains(&uid) => 20,
+            _ => 10,
+        }
+    }
+
+    fn answer(&self, upper: &str) -> Option<String> {
+        if upper.starts_with("EXAMINE") {
+            let (epoch, arrived, gone) = {
+                let mut live = self.live.lock().unwrap();
+                let waiting = std::mem::take(&mut live.waiting);
+                live.arrived.extend(waiting);
+                (
+                    live.epoch.unwrap_or(9),
+                    live.arrived.clone(),
+                    live.gone.len(),
+                )
+            };
+            let next = arrived.last().or(self.uids.last()).map_or(1, |u| u + 1);
+            let mut out = format!(
+                "* {} EXISTS\r\n* OK [UIDVALIDITY {epoch}] ok\r\n* OK [UIDNEXT {next}] ok\r\n",
+                self.uids.len() + arrived.len() - gone
+            );
+            if self.changed.is_some() {
+                out += "* OK [HIGHESTMODSEQ 20] ok\r\n";
+            }
+            // The resync report: one FETCH per changed message, all in the answer of this one command.
+            if let Some((_, resync)) = upper.split_once("(QRESYNC (") {
+                let since: u64 = resync.split([' ', ')']).nth(1).unwrap().parse().unwrap();
+                out += &self.answer(&format!(
+                    "UID FETCH 1:* (UID FLAGS MODSEQ) (CHANGEDSINCE {since})"
+                ))?;
+            }
+            return Some(out);
+        }
+        if let Some(criteria) = upper.strip_prefix("UID SEARCH UID ") {
+            let (set, least) = match criteria.split_once(" MODSEQ ") {
+                Some(_) if self.refuses_modseq_search => return None,
+                Some((set, n)) => (set, n.parse().unwrap()),
+                None => (criteria, 0),
+            };
+            let found: String = self
+                .select(set)
+                .iter()
+                .filter(|(_, u)| self.modseq(*u) >= least)
+                .map(|(_, u)| format!(" {u}"))
+                .collect();
+            return Some(format!("* SEARCH{found}\r\n"));
+        }
+        let (set, items) = upper.strip_prefix("UID FETCH ")?.split_once(' ')?;
+        let since: Option<u64> = items
+            .split_once("(CHANGEDSINCE ")
+            .map(|(_, n)| n.trim_end_matches(')').parse().unwrap());
+        Some(
+            self.select(set)
+                .iter()
+                .filter(|(_, u)| since.is_none_or(|n| self.modseq(*u) > n))
+                .map(|(seq, u)| {
+                    let mut line = format!("* {seq} FETCH (UID {u}");
+                    if items.contains("FLAGS") {
+                        line += " FLAGS (\\Seen)";
+                    }
+                    if items.contains("MODSEQ") {
+                        line += &format!(" MODSEQ ({})", self.modseq(*u));
+                    }
+                    if items.contains("RFC822.SIZE") {
+                        line += " RFC822.SIZE 100 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\"";
+                    }
+                    if let Some(section) = envelope_section(items) {
+                        if self.unreadable.contains(u) {
+                            return line + &format!(" BODY[{section}] NIL)\r\n");
+                        }
+                        let h = script_message(*u, section);
+                        line += &format!(" BODY[{section}] {{{}}}\r\n{h}", h.len());
+                    } else if items.contains("BODY.PEEK[HEADER.FIELDS") {
+                        let h = format!("Message-ID: <m{u}@example.test>\r\n\r\n");
+                        line +=
+                            &format!(" BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{h}", h.len());
+                    }
+                    line + ")\r\n"
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The section of an envelope read (`BODY.PEEK[…]`): the whole message, its header or the envelope fields.
+fn envelope_section(items: &str) -> Option<&str> {
+    let (_, rest) = items.split_once("BODY.PEEK[")?;
+    let (section, _) = rest.split_once(']')?;
+    (matches!(section, "" | "HEADER") || section.starts_with("HEADER.FIELDS (FROM"))
+        .then_some(section)
+}
+
+/// What section `section` of the scripted message `uid` holds.
+fn script_message(uid: u32, section: &str) -> String {
+    let head = format!("From: Ali <ali{uid}@example.test>\r\nSubject: Konu {uid}\r\n\r\n");
+    if section.is_empty() {
+        head + "Merhaba\r\n"
+    } else {
+        head
+    }
+}
+
+/// The compressed set text (`1:3,7`) of ascending `uids`.
+fn uid_set(uids: &[u32]) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for u in uids {
+        match ranges.last_mut() {
+            Some(r) if r.1 + 1 == *u => r.1 = *u,
+            _ => ranges.push((*u, *u)),
+        }
+    }
+    let text = |(a, b): &(u32, u32)| {
+        if a == b {
+            a.to_string()
+        } else {
+            format!("{a}:{b}")
+        }
+    };
+    ranges.iter().map(text).collect::<Vec<_>>().join(",")
+}
+
+/// The UIDs named in FETCH `lines`, ascending.
+fn uids_in(lines: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = lines
+        .lines()
+        .filter(|l| l.starts_with("* ") && l.contains(" FETCH "))
+        .filter_map(|l| l.split_once("UID ").map(|(_, r)| r))
+        .filter_map(|r| {
+            r.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse().ok())
+        })
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 impl Script {
@@ -148,14 +354,57 @@ impl Script {
             xoauth2_challenge: Some(r#"{"status":"401","schemes":"bearer","scope":"imap"}"#.into()),
             replies: Vec::new(),
             later_replies: Vec::new(),
+            once: Arc::default(),
             idle: vec![IdleMode::Silent],
+            folder: None,
+            gmail: None,
+            pace: None,
         }
+    }
+
+    /// A folder listing from UID `first` on (P20.07b): `UID SEARCH UID first:*` names the UIDs of `lines`, and the
+    /// `UID FETCH` of exactly those UIDs with `items` answers `lines`.
+    pub fn listing(self, first: u32, items: &str, lines: &str) -> Self {
+        let uids = uids_in(lines);
+        let found: String = uids.iter().map(|u| format!(" {u}")).collect();
+        let s = self.reply(
+            &format!("UID SEARCH UID {first}:*"),
+            &format!("* SEARCH{found}\r\n"),
+            "OK SEARCH completed",
+        );
+        if uids.is_empty() {
+            return s;
+        }
+        s.reply(
+            &format!("UID FETCH {} {items}", uid_set(&uids)),
+            lines,
+            "OK UID FETCH completed",
+        )
     }
 
     pub fn reply(mut self, prefix: &str, untagged: &str, tagged: &str) -> Self {
         self.replies
             .push((prefix.to_ascii_uppercase(), untagged.into(), tagged.into()));
         self
+    }
+
+    /// The next command with this prefix gets this answer, the one after it the usual one.
+    pub fn once(self, prefix: &str, untagged: &str, tagged: &str) -> Self {
+        self.once.lock().unwrap().push((
+            prefix.to_ascii_uppercase(),
+            untagged.into(),
+            tagged.into(),
+        ));
+        self
+    }
+
+    fn take_once(&self, upper: &str) -> Option<(String, String)> {
+        let mut once = self.once.lock().unwrap();
+        let i = once
+            .iter()
+            .position(|(p, ..)| upper.starts_with(p.as_str()))?;
+        let (_, untagged, tagged) = once.remove(i);
+        Some((untagged, tagged))
     }
 
     pub fn later(mut self, prefix: &str, untagged: &str, tagged: &str) -> Self {
@@ -168,15 +417,23 @@ impl Script {
 /// One received command: `(over_tls, line)`; literals are appended to the line as `<literal n>`.
 pub type Log = Arc<Mutex<Vec<(bool, String)>>>;
 
+/// Every literal received (an `APPEND`ed message), in order.
+pub type Literals = Arc<Mutex<Vec<Vec<u8>>>>;
+
 pub struct Server {
     pub port: u16,
     pub log: Log,
+    pub literals: Literals,
     pub accepted: Arc<AtomicUsize>,
 }
 
 impl Server {
     pub fn commands(&self) -> Vec<(bool, String)> {
         self.log.lock().unwrap().clone()
+    }
+
+    pub fn literals(&self) -> Vec<Vec<u8>> {
+        self.literals.lock().unwrap().clone()
     }
 
     pub fn accepted(&self) -> usize {
@@ -189,9 +446,10 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let log: Log = Arc::default();
+    let literals: Literals = Arc::default();
     let accepted = Arc::new(AtomicUsize::new(0));
     let acceptor = cert.acceptor();
-    let (l2, a2) = (log.clone(), accepted.clone());
+    let (l2, a2, literals2) = (log.clone(), accepted.clone(), literals.clone());
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
@@ -199,28 +457,30 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
             };
             let conn = a2.fetch_add(1, Ordering::SeqCst);
             let (script, log, acceptor) = (script.clone(), l2.clone(), acceptor.clone());
+            let lits = literals2.clone();
             tokio::spawn(async move {
                 match script.tls {
                     ServerTls::Implicit => {
                         if let Ok(tls) = acceptor.accept(tcp).await {
                             let mut s = BufReader::new(tls);
                             let _ = greet(&mut s, &script).await;
-                            let _ = serve(&mut s, &script, &log, true, conn).await;
+                            let _ = serve(&mut s, &script, (&log, &lits), true, conn).await;
                         }
                     }
                     ServerTls::Plaintext => {
                         let mut s = BufReader::new(tcp);
                         let _ = greet(&mut s, &script).await;
-                        let _ = serve(&mut s, &script, &log, false, conn).await;
+                        let _ = serve(&mut s, &script, (&log, &lits), false, conn).await;
                     }
                     ServerTls::StartTls { .. } => {
                         let mut s = BufReader::new(tcp);
                         let _ = greet(&mut s, &script).await;
-                        if let Ok(Phase::Upgrade) = serve(&mut s, &script, &log, false, conn).await
+                        if let Ok(Phase::Upgrade) =
+                            serve(&mut s, &script, (&log, &lits), false, conn).await
                             && let Ok(tls) = acceptor.accept(s.into_inner()).await
                         {
                             let mut s = BufReader::new(tls);
-                            let _ = serve(&mut s, &script, &log, true, conn).await;
+                            let _ = serve(&mut s, &script, (&log, &lits), true, conn).await;
                         }
                     }
                 }
@@ -230,6 +490,7 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
     Server {
         port,
         log,
+        literals,
         accepted,
     }
 }
@@ -295,16 +556,19 @@ async fn read_command<S: AsyncRead + AsyncWrite + Unpin>(
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut BufReader<S>,
     script: &Script,
-    log: &Log,
+    (log, lits): (&Log, &Literals),
     tls: bool,
     conn: usize,
 ) -> io::Result<Phase> {
     let mut authed = script.greeting.starts_with("* PREAUTH");
+    let mut selected = None;
     while let Some((line, literals)) = read_command(s).await? {
         log.lock().unwrap().push((tls, line.clone()));
         let (tag, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let upper = rest.to_ascii_uppercase();
-        let out = if upper == "CAPABILITY" {
+        let out = if let Some((untagged, tagged)) = script.take_once(&upper) {
+            format!("{untagged}{tag} {tagged}\r\n")
+        } else if upper == "CAPABILITY" {
             let caps = if !tls {
                 &script.caps_plain
             } else if authed {
@@ -399,6 +663,13 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     return Ok(Phase::Closed);
                 }
                 IdleMode::Push(lines) => s.get_mut().write_all(lines.as_bytes()).await?,
+                IdleMode::Later(after, lines) => {
+                    // `fill_buf` takes nothing out of the stream, so it may be dropped.
+                    let quiet = tokio::time::timeout(after, s.fill_buf()).await.is_err();
+                    if quiet {
+                        s.get_mut().write_all(lines.as_bytes()).await?;
+                    }
+                }
                 IdleMode::Silent => {}
             }
             let mut done = String::new();
@@ -407,6 +678,21 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             }
             log.lock().unwrap().push((tls, done.trim_end().to_string()));
             format!("{tag} OK IDLE terminated\r\n")
+        } else if upper.starts_with("UID FETCH")
+            && script
+                .folder
+                .as_ref()
+                .is_some_and(|f| f.live.lock().unwrap().hang_up)
+        {
+            return Ok(Phase::Closed);
+        } else if let Some(answer) = script
+            .gmail
+            .as_ref()
+            .and_then(|g| g.lock().unwrap().answer(&mut selected, rest, &literals))
+        {
+            answer.replace("<tag>", tag)
+        } else if let Some(untagged) = script.folder.as_ref().and_then(|f| f.answer(&upper)) {
+            format!("{untagged}{tag} OK done\r\n")
         } else if let Some((_, untagged, tagged)) = (if conn > 0 {
             script
                 .later_replies
@@ -423,12 +709,23 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 .filter(|(p, _, _)| upper.starts_with(p.as_str()))
                 .max_by_key(|(p, _, _)| p.len())
         }) {
-            let _ = &literals;
+            lits.lock().unwrap().extend(literals);
             format!("{untagged}{tag} {tagged}\r\n")
         } else {
             format!("{tag} BAD unknown command\r\n")
         };
-        s.get_mut().write_all(out.as_bytes()).await?;
+        let Some((lines, pause)) = script.pace else {
+            s.get_mut().write_all(out.as_bytes()).await?;
+            continue;
+        };
+        let out: Vec<&str> = out.split_inclusive("\r\n").collect();
+        for (i, part) in out.chunks(lines).enumerate() {
+            if i > 0 {
+                tokio::time::sleep(pause).await;
+            }
+            s.get_mut().write_all(part.concat().as_bytes()).await?;
+            s.get_mut().flush().await?;
+        }
     }
     Ok(Phase::Closed)
 }

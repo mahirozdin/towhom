@@ -3,28 +3,48 @@
 //!
 //! [`Worker::run`] claims free or expired account leases on every tick and runs one task per claimed account
 //! ([`Worker::drive`]): connect → [`AccountWorker::start`] → cycles, each followed by a lease renewal and a wait for
-//! a provider notice or the poll interval. Inside a cycle the account worker renews the lease before every phase,
+//! a provider notice or the poll interval, during which the user's due actions and sends still run (P20.06). Inside a cycle the account worker renews the lease before every phase,
 //! action job, backfill step and submission ([`AccountWorker::keep_lease`]), so a cycle longer than the lease never
 //! keeps calling the provider after another worker took the account. A lost lease ends the task without another write (every write is
 //! fenced); a revoked credential cancels the account's scheduled sends; a shutdown releases the lease so another
 //! worker can take the account at once.
+//!
+//! **Heartbeat (P20.07a).** Beside the task a heartbeat renews the lease every third of its length, start included, so
+//! one long provider call (the first listing of a large mailbox) does not lose the account. A lease it finds lost is
+//! only flagged; no running call is cancelled, because a cut submission would have an unknown outcome. **Watchdog:**
+//! without any sign of progress for [`WorkerConfig::stalled_after_ms`] it stops renewing, so a hung task loses the
+//! account; once the lease is gone and no submission is running, the task is ended ([`Ended::Stalled`]) and this
+//! process may claim the account again. Accounts it still drives are left out of its claims, so their epoch stays.
+//!
+//! **Connection state (P20.13, ADR-0033).** The task's result says whether the account is connected, not the connector: the
+//! sign-in runs with the first command. A cycle whose sync succeeded writes `connected`, [`DEGRADED_AFTER`] provider
+//! failures in a row write `degraded` (still retried), and one refused mailbox sign-in writes `auth_required`, which ends
+//! the task and every further claim until the credential is renewed. Only a change of state is written, behind the lease
+//! fence. A vault, key or database failure says nothing about the provider and writes nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use connection_manager::lease::{AccountLease, LeaseManager};
+use connection_manager::lease::{AccountLease, LeaseError, LeaseManager};
 use domain::id::MailboxAccountId;
-use provider_core::AccountRef;
+use provider_core::{AccountRef, ProviderAdapter};
 use provider_sync::BodySink;
 use provider_sync::pg::{PgSendStore, SyncLease};
 use sqlx::postgres::PgPool;
 use tokio::sync::watch;
 
 use crate::WorkerError;
-use crate::account::{AccountConfig, AccountWorker, Clock, revoke};
-use crate::connector::{ConnectError, Connector, MailboxAdapter};
+use crate::account::{AccountConfig, AccountWorker, Clock, CycleReport, revoke};
+use crate::connector::{Connector, MailboxAdapter};
+use crate::jobs::{fence, tenant_tx};
 use crate::keys::FieldRoots;
+use crate::vitals::Vitals;
+
+/// Failed attempts in a row after which the account is `degraded` [PROPOSED].
+pub const DEGRADED_AFTER: u32 = 3;
+/// Longest wait for what the account's server says about the size of a message (P21.06).
+const LIMIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Process settings.
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +59,10 @@ pub struct WorkerConfig {
     pub poll: Duration,
     /// Pause before a failed account is tried again (the lease is released meanwhile).
     pub retry_after: Duration,
+    /// How often the heartbeat of a driven account looks (P20.07a); it renews once a third of the lease has passed.
+    pub heartbeat: Duration,
+    /// No sign of progress for this long [TARGET]: the heartbeat stops renewing, so a hung task loses the account (ms).
+    pub stalled_after_ms: i64,
     /// Per-account settings.
     pub account: AccountConfig,
 }
@@ -51,6 +75,8 @@ impl Default for WorkerConfig {
             claim_every: Duration::from_secs(5),
             poll: Duration::from_secs(60),
             retry_after: Duration::from_secs(30),
+            heartbeat: Duration::from_secs(5),
+            stalled_after_ms: 300_000,
             account: AccountConfig::default(),
         }
     }
@@ -63,8 +89,15 @@ pub enum Ended {
     Shutdown,
     /// The lease was lost (another worker took the account).
     LeaseLost,
-    /// The credential is revoked; scheduled sends were cancelled and the lease released.
+    /// The account made no progress for [`WorkerConfig::stalled_after_ms`] and its lease expired: the hung task was
+    /// ended, and any worker (this one included) can claim the account again.
+    Stalled,
+    /// The credential is revoked; scheduled sends were cancelled, the account became `auth_required` and the lease was
+    /// released.
     Revoked,
+    /// The provider refused the mailbox sign-in (P20.13): the account became `auth_required` and the lease was released.
+    /// Its actions and sends wait for a new credential.
+    SignInRefused,
     /// The account failed (provider or database); the lease was released for a later retry.
     Failed(WorkerError),
 }
@@ -79,6 +112,8 @@ pub struct Worker<C, B> {
     config: WorkerConfig,
     clock: Clock,
     running: Arc<Mutex<BTreeSet<MailboxAccountId>>>,
+    /// Provider failures in a row, per account; a success or a refused sign-in clears them.
+    failures: Arc<Mutex<BTreeMap<MailboxAccountId, u32>>>,
     decisions: Option<crate::decide::Decisions>,
     push: service::reminders::PushGateways,
     metrics: crate::metrics::WorkerMetrics,
@@ -93,10 +128,26 @@ impl<C, B> std::fmt::Debug for Worker<C, B> {
     }
 }
 
+/// An account this process drives; dropping it takes the account out of the running set.
+struct Running<'r>(&'r Mutex<BTreeSet<MailboxAccountId>>, MailboxAccountId);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
 /// A body sink shared by the account tasks.
 struct Shared<B>(Arc<B>);
 
 impl<B: BodySink> BodySink for Shared<B> {
+    fn wants_bodies(&self) -> bool {
+        self.0.wants_bodies()
+    }
+
     fn accept(&self, message: &provider_core::ProviderRef, payload: provider_core::MessagePayload) {
         self.0.accept(message, payload);
     }
@@ -122,6 +173,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             config,
             clock,
             running: Arc::new(Mutex::new(BTreeSet::new())),
+            failures: Arc::default(),
             decisions: None,
             push: service::reminders::PushGateways::default(),
             metrics: crate::metrics::WorkerMetrics::unconfigured()?,
@@ -195,6 +247,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             config: self.config,
             clock: self.clock.clone(),
             running: self.running.clone(),
+            failures: self.failures.clone(),
             decisions: self.decisions.clone(),
             push: self.push.clone(),
             metrics: self.metrics.clone(),
@@ -203,12 +256,17 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
 
     /// Claims accounts not already driven by this process.
     pub async fn claim(&self) -> Result<Vec<AccountLease>, WorkerError> {
+        let driven: Vec<MailboxAccountId> = {
+            let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            running.iter().copied().collect()
+        };
         let leases = self
             .leases
-            .claim(
+            .claim_except(
                 self.config.claim_limit,
                 self.config.lease_ms,
                 (self.clock)(),
+                &driven,
             )
             .await?;
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,23 +276,82 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             .collect())
     }
 
-    /// Drives one claimed account until shutdown, lease loss or failure.
+    /// Drives one claimed account until shutdown, lease loss, failure or a hang the watchdog ends.
     pub async fn drive(&self, lease: AccountLease, shutdown: watch::Receiver<bool>) -> Ended {
-        let account = lease.account;
-        let ended = self.drive_inner(lease, shutdown).await;
+        // Dropped last, also on a panic: the account can be claimed again only once its task is gone.
+        let _running = Running(&self.running, lease.account);
+        let vitals = Arc::new(Vitals::default());
+        // One future: when either side ends, the other is dropped with it, so no renewal outlives the task.
+        let ended = tokio::select! {
+            ended = self.drive_inner(lease.clone(), shutdown, vitals.clone()) => ended,
+            () = self.heartbeat(&lease, &vitals) => Ended::Stalled,
+        };
         self.metrics.record_ended(&ended);
-        self.running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&account);
         ended
+    }
+
+    /// Renews `lease` while its task shows signs of progress (see the module docs). Returns only when the task hangs,
+    /// its lease is gone and no submission is running.
+    async fn heartbeat(&self, lease: &AccountLease, vitals: &Vitals) {
+        let third = self.config.lease_ms / 3;
+        let every = i64::try_from(third).unwrap_or(i64::MAX);
+        let mut held = lease.clone();
+        let mut renewed_at = (self.clock)();
+        let (mut seen, mut seen_at) = (vitals.count(), renewed_at);
+        loop {
+            tokio::time::sleep(self.config.heartbeat).await;
+            let now = (self.clock)();
+            let count = vitals.count();
+            if count != seen {
+                (seen, seen_at) = (count, now);
+            }
+            if now.saturating_sub(seen_at) >= self.config.stalled_after_ms {
+                let gone = vitals.lost() || self.lease_gone(lease, now).await;
+                // The task may have moved on while the lease was looked up: then it ends by itself.
+                if gone && !vitals.submitting() && vitals.count() == seen {
+                    return;
+                }
+                continue;
+            }
+            if vitals.lost() || now.saturating_sub(renewed_at) < every {
+                continue;
+            }
+            // Bounded: a renewal that waits for a row lock must not stop the watchdog.
+            let renewal = self.leases.renew(&mut held, self.config.lease_ms, now);
+            match tokio::time::timeout(Duration::from_millis(third), renewal).await {
+                Ok(Ok(())) => renewed_at = now,
+                Ok(Err(LeaseError::Lost)) => vitals.lose(),
+                // The database is unavailable: the next look tries again.
+                Ok(Err(_)) | Err(_) => {}
+            }
+        }
+    }
+
+    /// Whether the database says that `lease` expired or was taken over (`false` when it cannot be asked).
+    async fn lease_gone(&self, lease: &AccountLease, now: i64) -> bool {
+        let check = async {
+            let mut tx = tenant_tx(&self.pool, lease.organization).await?;
+            fence(&mut tx, self.leases.owner(), lease, now).await?;
+            tx.rollback().await?;
+            Ok::<(), WorkerError>(())
+        };
+        let limit = Duration::from_millis(self.config.lease_ms / 3);
+        matches!(
+            tokio::time::timeout(limit, check).await,
+            Ok(Err(WorkerError::LeaseLost))
+        )
     }
 
     async fn release(&self, lease: &AccountLease) {
         let _ = self.leases.release(lease).await;
     }
 
-    async fn drive_inner(&self, lease: AccountLease, mut shutdown: watch::Receiver<bool>) -> Ended {
+    async fn drive_inner(
+        &self,
+        lease: AccountLease,
+        mut shutdown: watch::Receiver<bool>,
+        vitals: Arc<Vitals>,
+    ) -> Ended {
         let account = AccountRef::new(lease.organization, lease.account);
         let owner = self.leases.owner().to_owned();
         let connected = self.connector.connect(&account).await;
@@ -243,38 +360,18 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
         }
         let adapter = match connected {
             Ok(a) => a,
-            Err(ConnectError::Revoked) => {
-                let clock = self.clock.clone();
-                let sends = PgSendStore::new(self.pool.clone()).fenced(
-                    SyncLease {
-                        organization: lease.organization,
-                        account: lease.account,
-                        owner: owner.clone(),
-                        epoch: lease.epoch,
-                    },
-                    move || clock(),
-                );
-                let r = revoke(
-                    &self.pool,
-                    &owner,
-                    &lease,
-                    &sends,
-                    self.config.account.send,
-                    (self.clock)(),
-                )
-                .await;
+            Err(e) => {
+                let e = WorkerError::from(provider_core::ProviderError::from(e));
+                if e.sign_in_refused() {
+                    return self.stop_signing_in(&lease, e, &mut shutdown).await;
+                }
+                self.count_failure(&lease, e).await;
                 self.release(&lease).await;
-                return match r {
-                    Ok(_) => Ended::Revoked,
-                    Err(WorkerError::LeaseLost) => Ended::LeaseLost,
-                    Err(e) => Ended::Failed(e),
-                };
-            }
-            Err(ConnectError::Unavailable(e)) => {
-                self.release(&lease).await;
-                return Ended::Failed(WorkerError::Provider(e.kind()));
+                return Ended::Failed(e);
             }
         };
+        vitals.tick();
+        vitals.watch_provider(adapter.progress());
         let preset = adapter.preset_key();
         let _connected = self.metrics.connected(preset);
         let keys = (
@@ -299,6 +396,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             Ok(w) => {
                 let w = w
                     .with_lease_renewal(self.leases.clone(), self.config.lease_ms)
+                    .with_vitals(vitals.clone())
                     .with_push(self.push.clone());
                 match &self.decisions {
                     Some(d) => w.with_decisions(d.clone()),
@@ -309,25 +407,43 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
         };
         let outcome = async {
             worker.start().await?;
+            vitals.tick();
             worker.hint();
+            let mut limit_asked = false;
             loop {
                 let report = worker.cycle().await?;
                 self.metrics.record_cycle(preset, &report);
+                if report.delta.is_some() {
+                    self.failures().remove(&account.account());
+                    self.set_state(worker.lease(), &["pending", "degraded"], "connected")
+                        .await?;
+                    if !limit_asked {
+                        limit_asked = true;
+                        self.learn_message_limit(worker.lease(), worker.adapter())
+                            .await;
+                    }
+                }
                 let mut lease = worker.lease().clone();
                 self.leases
                     .renew(&mut lease, self.config.lease_ms, (self.clock)())
                     .await?;
                 worker.set_lease(lease);
+                vitals.tick();
                 let wait = self
                     .config
                     .poll
                     .min(Duration::from_millis(self.config.lease_ms / 3));
-                tokio::select! {
-                    _ = worker.wait(wait) => {}
-                    _ = shutdown.changed() => return Ok::<Ended, WorkerError>(Ended::Shutdown),
-                }
-                if *shutdown.borrow() {
-                    return Ok(Ended::Shutdown);
+                let mut stopped = false;
+                let stop = async {
+                    let _ = shutdown.changed().await;
+                    stopped = true;
+                };
+                // A shutdown ends the wait, never a submission that runs beside it.
+                let mut report = CycleReport::default();
+                worker.wait(wait, stop, &mut report).await?;
+                self.metrics.record_cycle(preset, &report);
+                if stopped || *shutdown.borrow() {
+                    return Ok::<Ended, WorkerError>(Ended::Shutdown);
                 }
             }
         }
@@ -338,16 +454,169 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
                 e
             }
             Err(WorkerError::LeaseLost) => Ended::LeaseLost,
+            Err(e) if e.sign_in_refused() => {
+                self.stop_signing_in(worker.lease(), e, &mut shutdown).await
+            }
             Err(e) => {
+                self.count_failure(worker.lease(), e).await;
                 // Back off while still holding the lease (it expires on its own if this process dies), then give
-                // it back; the next claim retries. A rejected credential is re-checked by the next connect.
-                tokio::select! {
-                    _ = tokio::time::sleep(self.config.retry_after) => {}
-                    _ = shutdown.changed() => {}
+                // it back; the next claim retries. The user's due actions and sends still leave during the pause
+                // (P20.06).
+                let stop = async {
+                    let _ = shutdown.changed().await;
+                };
+                match worker.pause(self.config.retry_after, stop).await {
+                    Err(end) if end.sign_in_refused() => {
+                        return self
+                            .stop_signing_in(worker.lease(), end, &mut shutdown)
+                            .await;
+                    }
+                    _ => {}
                 }
                 self.release(worker.lease()).await;
                 Ended::Failed(e)
             }
         }
+    }
+
+    fn failures(&self) -> std::sync::MutexGuard<'_, BTreeMap<MailboxAccountId, u32>> {
+        self.failures.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Writes and announces the account's connection state behind the lease fence, if it is one of `from`.
+    async fn set_state(
+        &self,
+        lease: &AccountLease,
+        from: &[&str],
+        to: &'static str,
+    ) -> Result<(), WorkerError> {
+        let mut tx = tenant_tx(&self.pool, lease.organization).await?;
+        fence(&mut tx, self.leases.owner(), lease, (self.clock)()).await?;
+        service::accounts::set_connection_state(
+            &mut tx,
+            lease.organization,
+            lease.account,
+            from,
+            to,
+        )
+        .await
+        .map_err(|_| WorkerError::Database)?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// P21.06: records the largest message the account's server says it takes, once per lease and after the first delta run:
+    /// the composer then knows it before Send. Best effort: without an answer in time the stored value stays.
+    async fn learn_message_limit(&self, lease: &AccountLease, adapter: &C::Adapter) {
+        let account = AccountRef::new(lease.organization, lease.account);
+        let asked = tokio::time::timeout(LIMIT_TIMEOUT, adapter.message_limit(&account)).await;
+        let Ok(Ok(limit)) = asked else {
+            return;
+        };
+        let written = async {
+            let mut tx = tenant_tx(&self.pool, lease.organization).await?;
+            fence(&mut tx, self.leases.owner(), lease, (self.clock)()).await?;
+            service::accounts::set_announced_message_limit(
+                &mut tx,
+                lease.organization,
+                lease.account,
+                limit.and_then(|n| i64::try_from(n).ok()),
+            )
+            .await
+            .map_err(|_| WorkerError::Database)?;
+            tx.commit().await?;
+            Ok::<(), WorkerError>(())
+        };
+        let _ = written.await;
+    }
+
+    /// Counts a failed attempt; the [`DEGRADED_AFTER`]th provider failure in a row makes the account `degraded`.
+    async fn count_failure(&self, lease: &AccountLease, e: WorkerError) {
+        if !matches!(e, WorkerError::Provider(_)) {
+            return;
+        }
+        let count = {
+            let mut failures = self.failures();
+            let n = failures.entry(lease.account).or_default();
+            *n = n.saturating_add(1);
+            *n
+        };
+        if count >= DEGRADED_AFTER {
+            // Best effort: the next failure writes it.
+            let _ = self
+                .set_state(lease, &["pending", "connected"], "degraded")
+                .await;
+        }
+    }
+
+    /// The mailbox sign-in was refused, or its credential is gone (`e`): the account becomes `auth_required` and its lease
+    /// is released, so nobody signs in again before the credential is renewed. A credential that is gone also cancels the
+    /// scheduled sends; after a refusal they wait. While the database does not take the state the lease is kept: giving
+    /// it back would present the refused password again.
+    async fn stop_signing_in(
+        &self,
+        lease: &AccountLease,
+        e: WorkerError,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Ended {
+        self.failures().remove(&lease.account);
+        loop {
+            let written = async {
+                if e == WorkerError::Revoked {
+                    self.cancel_scheduled(lease).await?;
+                }
+                self.set_state(
+                    lease,
+                    &["pending", "connected", "degraded"],
+                    "auth_required",
+                )
+                .await
+            }
+            .await;
+            match written {
+                Ok(()) => {
+                    self.release(lease).await;
+                    return match e {
+                        WorkerError::Revoked => Ended::Revoked,
+                        _ => Ended::SignInRefused,
+                    };
+                }
+                Err(WorkerError::LeaseLost) => return Ended::LeaseLost,
+                Err(_) => {}
+            }
+            if !*shutdown.borrow() {
+                tokio::select! {
+                    _ = shutdown.changed() => {}
+                    () = tokio::time::sleep(self.config.retry_after) => {}
+                }
+            }
+            if *shutdown.borrow() {
+                self.release(lease).await;
+                return Ended::Failed(e);
+            }
+        }
+    }
+
+    async fn cancel_scheduled(&self, lease: &AccountLease) -> Result<(), WorkerError> {
+        let clock = self.clock.clone();
+        let sends = PgSendStore::new(self.pool.clone()).fenced(
+            SyncLease {
+                organization: lease.organization,
+                account: lease.account,
+                owner: self.leases.owner().to_owned(),
+                epoch: lease.epoch,
+            },
+            move || clock(),
+        );
+        revoke(
+            &self.pool,
+            self.leases.owner(),
+            lease,
+            &sends,
+            self.config.account.send,
+            (self.clock)(),
+        )
+        .await?;
+        Ok(())
     }
 }

@@ -96,7 +96,7 @@ async function seed(): Promise<void> {
   }
   timings['seedMs'] = performance.now() - t0;
   const text = CORPUS.find((c) => c.id === 'receipt')?.body() ?? '';
-  for (let i = 0; i < CACHED; i += 2) await store.call('putBody', messageId(i), `${text.replace(/<[^>]+>/g, ' ')}\nmessage ${i}`, '2026-12-01T12:00:00Z');
+  for (let i = 0; i < CACHED; i += 2) await store.call('putBody', messageId(i), { kind: 'text', text: `${text.replace(/<[^>]+>/g, ' ')}\nmessage ${i}` }, '2026-12-01T12:00:00Z');
   await store.call('setCursor', acct.account_id, 'c-1', '2026-12-09T00:00:00Z');
 }
 
@@ -122,7 +122,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale="en">
-        {ready ? <MailWorkspace store={store} bodySource={bodySource} search={SEARCH} width={1280} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} search={SEARCH} width={1280} /> : null}
       </I18nProvider>
     </main>
   );

@@ -3,6 +3,7 @@
 // index (no mail word in the file), Turkish/CJK search, one store and one key pair per instance + organization,
 // transactional purge with crypto-erase, wipe on lost/mismatched keys, revision ordering, keyset paging.
 import { describe, expect, it } from 'vitest';
+import { MAX_CACHED_HTML_BYTES } from '../src/store/bodyCache';
 import { generateLocalKeys, unseal } from '../src/store/crypto';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore, ProfileMismatchError, StoreClosedError } from '../src/store/localStore';
@@ -10,6 +11,7 @@ import { DATA_TABLES } from '../src/store/migrations';
 import { InvalidProfileError, profileKey, type LocalProfile } from '../src/store/profile';
 import type { SqlDb } from '../src/store/sql';
 import { account, containsText, fileBytes, folder, memDb, message, wrapDb, type MemDb } from './store-support';
+import { identitySetting } from '../src/store/mailboxes';
 
 const A: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
 const B: LocalProfile = { instanceId: 'https://other.example.net', organizationId: 'org-1' };
@@ -28,7 +30,7 @@ async function seeded(profile = A, keyStore = new MemoryKeyStore(), db?: MemDb) 
     [{ role: 'from', address: 'ayse@example.com' }]);
   await store.putEnvelope('m2', { sender: 'Bob', subject: 'Quarterly invoice', snippet: 'Please see attached' });
   await store.putEnvelope('m3', { sender: '山田', subject: '東京会議の議事録', snippet: '확인 부탁드립니다' });
-  await store.putBody('m2', 'The meeting moved to İstanbul next week.', '2026-12-02T11:00:00Z');
+  await store.putBody('m2', { kind: 'text', text: 'The meeting moved to İstanbul next week.' }, '2026-12-02T11:00:00Z');
   return { db: d, store, keyStore };
 }
 
@@ -42,7 +44,7 @@ describe('LocalStore (P6.01)', () => {
     expect(m1?.envelope).toEqual({ sender: 'Ayşe Yılmaz', subject: 'KIRMIZI elbise faturası', snippet: 'Toplantı notları ektedir' });
     expect(m1?.folderIds).toEqual(['f-in']);
     expect(await store.getParticipants('m1')).toEqual([{ role: 'from', address: 'ayse@example.com' }]);
-    expect(await store.getBody('m2')).toBe('The meeting moved to İstanbul next week.');
+    expect((await store.getBody('m2'))?.text).toBe('The meeting moved to İstanbul next week.');
     expect(await store.getBody('m1')).toBeNull();
     expect((await store.listFolders('acc-1')).map((f) => f.name)).toEqual(['Gelen Kutusu', 'Projeler/Kırmızı']);
   });
@@ -55,6 +57,76 @@ describe('LocalStore (P6.01)', () => {
       'meeting', 'stanbul', 'istanbul', 'ayse@example.com', 'Gelen Kutusu', 'Projeler', 'Saygılarımla', '東京', '확인']) {
       expect(containsText(bytes, probe), probe).toBe(false);
     }
+  });
+
+  it('keeps the HTML of a body sealed beside its text, bound to its message and its field (P21.08, ADR-0034)', async () => {
+    const { db, store } = await seeded();
+    const html = '<table><tr><td>Gizemli çilek</td></tr></table>';
+    const parts = [{ contentId: 'logo@kargo', partId: '2', type: 'image/png', size: 9 }];
+    expect(await store.putBody('m1', { kind: 'html', text: 'Gizemli çilek', html, parts }, '2026-12-02T11:00:00Z')).toBe(true);
+    expect(await store.getBody('m1')).toEqual({ kind: 'html', text: 'Gizemli çilek', html, parts });
+    const bytes = await fileBytes(db);
+    for (const probe of ['Gizemli', 'ilek', '<table', '<td>', 'logo@kargo', 'image/png']) expect(containsText(bytes, probe), probe).toBe(false);
+    // the text is what is searched, never the markup
+    expect(ids(await store.search('gizemli'))).toEqual(['m1']);
+    expect(ids(await store.search('table'))).toEqual([]);
+    db.exec("UPDATE body_cache SET html = body WHERE message = (SELECT id FROM messages WHERE message_id = 'm1')");
+    await expect(store.getBody('m1')).rejects.toThrow();
+  });
+
+  it('keeps the header fields sealed with the body, for text too, counted and gone with it (P21.12, ADR-0034)', async () => {
+    const { db, store } = await seeded();
+    const headers = { fields: [{ name: 'X-Gizli', value: 'mx.ornek; dkim=pass' }, { name: 'X-Gizli', value: '' }], cut: true };
+    expect(await store.putBody('m1', { kind: 'text', text: 'abc', headers }, '2026-12-02T11:00:00Z')).toBe(true);
+    expect(await store.getBody('m1')).toEqual({ kind: 'text', text: 'abc', headers });
+    const bytes = await fileBytes(db);
+    for (const probe of ['X-Gizli', 'mx.ornek', 'dkim=pass']) expect(containsText(bytes, probe), probe).toBe(false);
+    expect(ids(await store.search('gizli'))).toEqual([]);
+    await store.putBody('m2', { kind: 'text', text: 'abc' }, '2026-12-02T11:00:00Z');
+    const size = 6 + JSON.stringify(headers).length;
+    expect(await store.listOfflineScopes()).toEqual([expect.objectContaining({ cachedBodies: 2, cachedBytes: size })]);
+    // a later body without them does not keep the old ones
+    await store.putBody('m1', { kind: 'text', text: 'abc' }, '2026-12-02T12:00:00Z');
+    expect(await store.getBody('m1')).toEqual({ kind: 'text', text: 'abc' });
+    await store.putBody('m1', { kind: 'text', text: 'abc', headers }, '2026-12-02T12:00:00Z');
+    db.exec("UPDATE body_cache SET headers = body WHERE message = (SELECT id FROM messages WHERE message_id = 'm1')");
+    await expect(store.getBody('m1')).rejects.toThrow();
+  });
+
+  it('counts text and HTML, and narrowing the offline scope removes both (P21.08)', async () => {
+    const { db, store } = await seeded();
+    const text = 'çilek';
+    const html = '<b>çilek</b>';
+    await store.putBody('m1', { kind: 'html', text, html }, '2026-12-02T11:00:00Z');
+    await store.putBody('m2', { kind: 'text', text: 'abc' }, '2026-12-02T11:00:00Z');
+    const size = 6 + 13 + 3; // UTF-8 bytes: ç is two
+    expect(await store.listOfflineScopes()).toEqual([expect.objectContaining({ cachedBodies: 2, cachedBytes: size })]);
+    expect(await store.setOfflineScope('acc-1', 7, '2027-01-01T00:00:00Z')).toMatchObject({ purgedBodies: 2, purgedBytes: size });
+    expect(count(db, 'body_cache')).toBe(0);
+    expect(await store.getBody('m1')).toBeNull();
+    // outside the scope nothing is stored
+    expect(await store.putBody('m1', { kind: 'html', text, html }, '2027-01-01T00:00:00Z')).toBe(false);
+    expect(count(db, 'body_cache')).toBe(0);
+  });
+
+  it('keeps only the text of HTML over the limit (P21.08)', async () => {
+    const { store } = await seeded();
+    const parts = [{ contentId: 'a', partId: '2', type: 'image/png', size: 9 }];
+    const at = '2026-12-02T11:00:00Z';
+    const exact = 'ç'.repeat(MAX_CACHED_HTML_BYTES / 2);
+    await store.putBody('m1', { kind: 'html', text: 'x', html: exact }, at);
+    expect((await store.getBody('m1'))?.html).toBe(exact);
+    await store.putBody('m1', { kind: 'html', text: 'kısa', html: `${exact}a`, parts }, at);
+    expect(await store.getBody('m1')).toEqual({ kind: 'html', text: 'kısa' });
+  });
+
+  it('does not keep the body of a message it does not hold, and does not fail (P21.03)', async () => {
+    const { db, store } = await seeded();
+    const before = count(db, 'body_cache');
+    expect(await store.putBody('m-unknown', { kind: 'text', text: 'Eski fatura' }, '2026-12-02T11:00:00Z')).toBe(false);
+    expect(count(db, 'body_cache')).toBe(before);
+    expect(await store.getBody('m-unknown')).toBeNull();
+    expect(ids(await store.search('eski'))).toEqual([]);
   });
 
   it('searches with the ADR-0002 tokenizer: Turkish case/diacritic folding, CJK substrings, body text', async () => {
@@ -206,10 +278,39 @@ describe('LocalStore (P6.01)', () => {
     await store.upsertAccount(account('acc-2'));
     await store.upsertMessages('acc-2', [message('z1', '2026-12-04T10:00:00Z', [])]);
     await store.putEnvelope('z1', { sender: 'Zed', subject: 'invoice two', snippet: '' });
+    for (const id of ['acc-1', 'acc-2']) await store.setSetting(identitySetting(id), { address: `${id}@example.org` });
     await store.purgeAccount('acc-1');
     expect(ids(await store.search('invoice'))).toEqual(['z1']);
+    // its own address goes with it (P21.07)
+    expect(await store.getSetting(identitySetting('acc-1'))).toBeNull();
+    expect(await store.getSetting(identitySetting('acc-2'))).toEqual({ address: 'acc-2@example.org' });
     expect(count(db, 'folders')).toBe(0);
     expect(count(db, 'messages')).toBe(1);
+  });
+
+  it('takes over the account list: tells what changed, hides an unlisted account and keeps its data (P20.05b)', async () => {
+    const { store } = await seeded();
+    const D = '01900000-0000-7000-8000-0000000de0b5';
+    await store.saveDraft({ draftId: D, accountId: 'acc-1', to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın' });
+    const listed = async () => (await store.listAccounts()).map((a) => a.accountId);
+    expect(await store.applyAccountList([account('acc-1')])).toBe(false); // nothing new
+    expect(await store.applyAccountList([account('acc-1'), account('acc-2')])).toBe(true);
+    expect(await listed()).toEqual(['acc-1', 'acc-2']);
+    expect(await store.applyAccountList([{ ...account('acc-1', 2), connection_state: 'auth_required' }, account('acc-2')])).toBe(true);
+    expect((await store.listAccounts())[0]?.connectionState).toBe('auth_required');
+    // An older summary than the stored one changes nothing.
+    expect(await store.applyAccountList([account('acc-1', 1), account('acc-2')])).toBe(false);
+    // Gone from the list: hidden, but its mail and the unsent draft stay on the device.
+    expect(await store.applyAccountList([account('acc-2')])).toBe(true);
+    expect(await store.applyAccountList([account('acc-2')])).toBe(false);
+    expect(await listed()).toEqual(['acc-2']);
+    expect((await store.getDraft(D))?.subject).toBe('Toplantı');
+    // Listed again with the revision the store holds: back with its mail.
+    expect(await store.applyAccountList([{ ...account('acc-1', 2), connection_state: 'auth_required' }, account('acc-2')])).toBe(true);
+    expect(await listed()).toEqual(['acc-1', 'acc-2']);
+    expect(await store.getMessage('m1')).not.toBeNull();
+    expect(await store.applyAccountList([])).toBe(true);
+    expect(await listed()).toEqual([]);
   });
 
   it('signs out by default with delete: rows and keys gone, store closed', async () => {

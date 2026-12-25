@@ -95,7 +95,7 @@ async function mount(correct: TaskCorrector | null, locale: Locale = 'en') {
   const root = createRoot(host);
   await act(async () => root.render(
     <I18nProvider locale={locale}>
-      <MailWorkspace store={f.store} bodySource={bodySource} width={1280} {...(correct ? { actionViews: { correct } } : {})} />
+      <MailWorkspace classification store={f.store} bodySource={bodySource} width={1280} {...(correct ? { actionViews: { correct } } : {})} />
     </I18nProvider>,
   ));
   await settle();

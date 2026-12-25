@@ -171,6 +171,8 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
 /// of `ACCT_A` for the cancel case (P8.16).
 struct Grants {
     body: String,
+    /// P21.12: the message source.
+    raw: String,
     part: String,
     send_op: String,
     /// P10.04: the owner's box for the get/patch/preview calls, and another one for deleteSmartBox.
@@ -260,6 +262,8 @@ fn automation_definition(account: &str) -> String {
 /// one whose send is cancelled by cancelOperation.
 const NEW_DRAFT: &str = "01900000-0000-7000-8000-0000000dd001";
 const EDIT_DRAFT: &str = "01900000-0000-7000-8000-0000000dd002";
+/// P21.05: deleted by the allowed deleteDraft call.
+const DELETE_DRAFT: &str = "01900000-0000-7000-8000-0000000dd0de";
 const SEND_DRAFT: &str = "01900000-0000-7000-8000-0000000dd003";
 const CANCEL_DRAFT: &str = "01900000-0000-7000-8000-0000000dd004";
 
@@ -412,7 +416,7 @@ fn request_for(
         "createDraft" => {
             wire::create_draft_request(key, None, org, &create_draft_body(account, NEW_DRAFT))
         }
-        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, org),
+        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, None, org),
         "updateDraft" => wire::update_draft_request(
             EDIT_DRAFT,
             key,
@@ -425,6 +429,7 @@ fn request_for(
                 content: draft_content(),
             },
         ),
+        "deleteDraft" => wire::delete_draft_request(DELETE_DRAFT, key, None, org),
         // P12.19: after updateDraft (revision 2) in contract order.
         "addDraftAttachment" => wire::add_draft_attachment_request(
             EDIT_DRAFT,
@@ -444,6 +449,7 @@ fn request_for(
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                undo_window_seconds: None,
                 approval_id: None,
             },
         ),
@@ -462,6 +468,7 @@ fn request_for(
                 before: None,
                 has_attachment: None,
                 unread: None,
+                exclude_junk_trash: None,
                 limit: None,
             },
         ),
@@ -519,6 +526,9 @@ fn request_for(
         "getMessageBody" => {
             wire::get_message_body_request(account, MSG_A[0], &grants.body, None, org)
         }
+        "getMessageSource" => {
+            wire::get_message_source_request(account, MSG_A[0], &grants.raw, None, org)
+        }
         "getAttachment" => {
             wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
         }
@@ -532,6 +542,7 @@ fn request_for(
             org,
             &wire::EnvelopeRequest {
                 message_ids: vec![MSG_A[0].to_owned()],
+                parts: None,
             },
         ),
         "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),
@@ -578,6 +589,15 @@ fn request_for(
                 address: format!("{key}@alpha.test"),
             },
         ),
+        "setSenderName" => wire::set_sender_name_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::SetSenderNameRequest {
+                name: "Sweep Name".to_owned(),
+            },
+        ),
         "removeSenderAlias" => wire::remove_sender_alias_request(
             if account == ACCT_A { ACCT_A3 } else { account },
             &grants.alias_remove,
@@ -598,6 +618,17 @@ fn request_for(
             key,
             None,
             org,
+        ),
+        // P20.13: the account is connected, so its owner gets 409 (tests/account_credential.rs renews one).
+        "renewAccountCredential" => wire::renew_account_credential_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::RenewAccountCredentialRequest {
+                auth_method: wire::CredentialMethod::AppPassword,
+                secret: APP_SECRET.to_owned(),
+            },
         ),
         // P8.13: this fixture has no mail OAuth provider (tests/mailbox_oauth.rs has one): the owner gets 503.
         "authorizeAccountOAuth" => wire::authorize_account_o_auth_request(
@@ -627,6 +658,7 @@ fn request_for(
             "client-state",
             "device-1",
             "web",
+            None,
             None,
             None,
         ),
@@ -991,6 +1023,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
     // The owner's stream grants for the stream endpoints.
     let mut grants = Grants {
         body: String::new(),
+        raw: String::new(),
         part: String::new(),
         send_op: String::new(),
         smart_box: String::new(),
@@ -1217,7 +1250,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .expect("automation")
         .id;
     // Drafts for the draft endpoints and a send to cancel (P8.16).
-    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
+    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT, DELETE_DRAFT] {
         let r = send(
             &app,
             wire::create_draft_request("seed", None, Some(ORG_A), &create_draft_body(ACCT_A, d)),
@@ -1236,6 +1269,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                undo_window_seconds: None,
                 approval_id: None,
             },
         ),
@@ -1247,7 +1281,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .decode_as(wire::send_draft_decode)
         .expect("send")
         .operation_id;
-    for (target, part) in [("body", None), ("attachment", Some("2"))] {
+    for (target, part) in [("body", None), ("raw", None), ("attachment", Some("2"))] {
         let r = send(
             &app,
             wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, part, None, Some(ORG_A)),
@@ -1258,6 +1292,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         let g = r.decode_as(wire::get_stream_grant_decode).expect("grant");
         if part.is_some() {
             grants.part = g.grant;
+        } else if target == "raw" {
+            grants.raw = g.grant;
         } else {
             grants.body = g.grant;
         }
@@ -1526,6 +1562,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable")
             );
+        } else if spec.id == "renewAccountCredential" {
+            // Authorized, then refused: the account's credential was not refused.
+            assert_eq!((r.status, r.error_code().as_str()), (409, "conflict"));
         } else if spec.id == "requestApproval" {
             // Authorized and granted, then refused: approvals are requested by agents (a human sends directly).
             assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
@@ -1805,6 +1844,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     }
                     // In its own organization an agent send without an approval is refused before any lookup (I-08).
                     Ok(()) if org.is_none() && spec.id == "sendDraft" => (403, "scope_required"),
+                    // P21.05: deleting a draft is a human action (I-08), refused to any agent before any lookup.
+                    Ok(()) if org.is_none() && spec.id == "deleteDraft" => (403, "scope_required"),
                     Ok(()) => (404, "not_found"),
                 };
             let r = send(
@@ -1843,6 +1884,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                         &wire::SendDraftRequest {
                             draft_revision: 1,
                             send_at: None,
+                            undo_window_seconds: None,
                             approval_id: Some(grants.approval.clone()),
                         },
                     ),
@@ -1938,6 +1980,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "createAction"
                 | "getStreamGrant"
                 | "getMessageBody"
+                | "getMessageSource"
                 | "getAttachment"
                 | "listAttachments"
                 | "getMessageEnvelopes"
@@ -2367,6 +2410,42 @@ async fn list_accounts_lists_only_granted_accounts() {
     assert_eq!(owner[0].provider_preset, "fastmail");
     assert_eq!(owner[0].connection_state, wire::ConnectionState::Connected);
     assert!(owner[0].revision >= 1);
+    // P21.06: the message limit is the provider's documented one or what its server announced, whichever is smaller.
+    assert_eq!(owner[0].message_limit_bytes, None, "nothing is known");
+    for (preset, protocol, announced, limit) in [
+        ("fastmail", "jmap", Some(50_000_000), Some(50_000_000)),
+        ("gmail", "imap", None, Some(25_000_000)),
+        ("gmail", "imap", Some(35_882_577), Some(25_000_000)),
+        ("gmail", "imap", Some(10_000_000), Some(10_000_000)),
+    ] {
+        let capabilities = announced.map_or_else(
+            || "{}".to_owned(),
+            |n: i64| format!("{{\"message_bytes\": {n}}}"),
+        );
+        f.exec(&format!(
+            "UPDATE mailbox_accounts SET provider_preset = '{preset}', protocol = '{protocol}',
+                    capabilities = '{capabilities}' WHERE id = '{ACCT_A2}'"
+        ))
+        .await;
+        let listed = list(U_OWNER_A, Some(ORG_A)).await;
+        assert_eq!(
+            listed[1].message_limit_bytes, limit,
+            "{preset} {announced:?}"
+        );
+        let r = send(
+            &app,
+            wire::get_account_snapshot_request(ACCT_A2, None, None, None, Some(ORG_A)),
+            Some(&token(U_OWNER_A)),
+        )
+        .await;
+        let page = r
+            .decode_as(wire::get_account_snapshot_decode)
+            .expect("snapshot");
+        assert_eq!(
+            page.account.message_limit_bytes, limit,
+            "snapshot of {preset}"
+        );
+    }
     // A read grant, a team grant: only that account; no grant: nothing (A2's existence is not revealed).
     assert_eq!(
         ids(&list(U_READER_A, Some(ORG_A)).await),

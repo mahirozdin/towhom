@@ -33,12 +33,14 @@ pub enum ProviderErrorKind {
     Unsupported,
     /// A submission may or may not have been delivered (no final reply after SMTP `DATA`).
     AmbiguousSubmission,
+    /// The message is over the provider's size limit (P21.06): permanent, with a code of its own.
+    MessageTooLarge,
     /// The provider rejected the request for good.
     Permanent,
 }
 
 /// All provider error kinds, for exhaustive tests.
-pub const PROVIDER_ERROR_KINDS: [ProviderErrorKind; 10] = [
+pub const PROVIDER_ERROR_KINDS: [ProviderErrorKind; 11] = [
     ProviderErrorKind::Unauthorized,
     ProviderErrorKind::PermissionDenied,
     ProviderErrorKind::RateLimited,
@@ -48,6 +50,7 @@ pub const PROVIDER_ERROR_KINDS: [ProviderErrorKind; 10] = [
     ProviderErrorKind::Transient,
     ProviderErrorKind::Unsupported,
     ProviderErrorKind::AmbiguousSubmission,
+    ProviderErrorKind::MessageTooLarge,
     ProviderErrorKind::Permanent,
 ];
 
@@ -90,6 +93,7 @@ impl ProviderErrorKind {
             Self::Transient => "transient",
             Self::Unsupported => "unsupported",
             Self::AmbiguousSubmission => "ambiguous_submission",
+            Self::MessageTooLarge => "message_too_large",
             Self::Permanent => "permanent",
         }
     }
@@ -110,9 +114,11 @@ impl ProviderErrorKind {
             Self::Conflict => RecoveryPolicy::Reread,
             Self::Transient => RecoveryPolicy::Backoff,
             Self::AmbiguousSubmission => RecoveryPolicy::Reconcile,
-            Self::PermissionDenied | Self::NotFound | Self::Unsupported | Self::Permanent => {
-                RecoveryPolicy::Fail
-            }
+            Self::PermissionDenied
+            | Self::NotFound
+            | Self::Unsupported
+            | Self::MessageTooLarge
+            | Self::Permanent => RecoveryPolicy::Fail,
         }
     }
 
@@ -124,6 +130,7 @@ impl ProviderErrorKind {
             Self::RateLimited => ApiErrorCode::RateLimited,
             Self::NotFound => ApiErrorCode::NotFound,
             Self::Conflict => ApiErrorCode::Conflict,
+            Self::MessageTooLarge => ApiErrorCode::TooLarge,
             Self::Unsupported | Self::Permanent => ApiErrorCode::BadRequest,
             Self::Unauthorized
             | Self::PermissionDenied
@@ -169,6 +176,9 @@ pub enum ApiErrorCode {
     ProviderUnavailable,
     /// 401: a high-risk operation needs a recent authentication (step-up); the session stays valid.
     StepUpRequired,
+    /// 401 from the token endpoint only: the user ended this session (sign-out, or from the device list); the client
+    /// wipes its local store (P20.02, ADR-0029).
+    SessionRevoked,
     /// 413: the message or attachment is over the stream size limit (P8.15).
     TooLarge,
     /// 409: a scheduled send of a draft that is not at the provider yet; nothing was recorded (P8.16).
@@ -187,7 +197,7 @@ pub enum ApiErrorCode {
 }
 
 /// All API error codes, for exhaustive tests.
-pub const API_ERROR_CODES: [ApiErrorCode; 18] = [
+pub const API_ERROR_CODES: [ApiErrorCode; 19] = [
     ApiErrorCode::BadRequest,
     ApiErrorCode::Unauthorized,
     ApiErrorCode::ScopeRequired,
@@ -199,6 +209,7 @@ pub const API_ERROR_CODES: [ApiErrorCode; 18] = [
     ApiErrorCode::Internal,
     ApiErrorCode::ProviderUnavailable,
     ApiErrorCode::StepUpRequired,
+    ApiErrorCode::SessionRevoked,
     ApiErrorCode::TooLarge,
     ApiErrorCode::WaitingForSync,
     ApiErrorCode::AiUnavailable,
@@ -223,6 +234,7 @@ impl ApiErrorCode {
             Self::Internal => "internal",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::StepUpRequired => "step_up_required",
+            Self::SessionRevoked => "session_revoked",
             Self::TooLarge => "too_large",
             Self::WaitingForSync => "waiting_for_sync",
             Self::AiUnavailable => "ai_unavailable",
@@ -247,6 +259,7 @@ impl ApiErrorCode {
             Self::Internal => 500,
             Self::ProviderUnavailable => 503,
             Self::StepUpRequired => 401,
+            Self::SessionRevoked => 401,
             Self::TooLarge => 413,
             Self::WaitingForSync => 409,
             Self::AiUnavailable => 403,

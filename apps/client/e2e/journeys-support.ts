@@ -39,6 +39,10 @@ const err = (code: string) => ({ error: { code, message: code, retryable: false,
  * under the build's official `/api` base). It records what arrived so the journey can check the protocol.
  */
 export class ProductBackend {
+  /** What the server says it offers; P21.11: the journeys run with both flags, a server without them is in a11y.spec.ts. */
+  features: string[] = ['classification', 'ai'];
+  /** The user's custom boxes. */
+  boxes: unknown[] = [];
   /** Requests that reached it: "METHOD /path". */
   readonly hits: string[] = [];
   /** Requests it had no answer for. */
@@ -74,7 +78,7 @@ export class ProductBackend {
     if (method === 'GET' && path === '/health') return reply(200, { status: 'ok', provider: 'fake' });
     if (method === 'GET' && path === '/v1/capabilities') {
       return reply(200, { instance: { name: 'ToWhom', official: true }, api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
-        features: [], push: { web_push: false, mobile: 'none' } });
+        features: this.features, push: { web_push: false, mobile: 'none' } });
     }
     if (method === 'GET' && path === '/v1/auth/authorize') {
       // the server's sign-in page: the user signs in there and the page sends the browser back to the redirect URI
@@ -116,6 +120,10 @@ export class ProductBackend {
     }
     if (method === 'GET' && path === '/v1/ai/consent') return reply(200, { granted: false, version: '1' });
     if (method === 'GET' && path === '/v1/entitlements') return reply(200, { managed_ai_credits: false, ai_trial_days: 0 });
+    if (method === 'GET' && /^\/v1\/accounts\/[^/]+\/sender-addresses$/.test(path)) {
+      return reply(200, { declarable: true, addresses: [{ address: 'ayse@icloud.com', source: 'account', status: 'verified', usable: true }] });
+    }
+    if (method === 'GET' && path === '/v1/smart-boxes') return reply(200, { boxes: this.boxes });
     // the signed-in shell polls the approval queue (UX-16, P14.03); a fresh account has none
     if (method === 'GET' && path === '/v1/approvals') return reply(200, { approvals: [] });
     // The signed-in shell polls reminders, scheduled sends and working hours (P12.10).
@@ -195,8 +203,14 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   // P8 review r1: the mail runtimes learn the connected mailbox from the account list and start syncing it.
   await expect.poll(() => fake.hits.includes(`GET /v1/accounts/${CONNECTED}/snapshot`), { timeout: 45_000 }).toBe(true);
 
+  // P20.02: with the store open and nothing unsent the sign-out asks nothing. Playwright's WebKit has no OPFS in this
+  // context, so its store never opens and the app asks, because it cannot count what would be lost.
+  const counts = page.context().browser()?.browserType().name() !== 'webkit';
+  if (counts) await expect(page.getByRole('navigation', { name: 'Mail sections' })).toBeVisible({ timeout: 45_000 });
+
   // sign-out revokes the session at the backend and returns to the sign-in screen
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  if (!counts) await page.getByRole('button', { name: 'Sign out and delete', exact: true }).click();
   await expect(page.locator('section.signin')).toBeVisible();
   await expect(signedIn).toHaveCount(0);
   await expect.poll(() => fake.revoked).toEqual(['current']);

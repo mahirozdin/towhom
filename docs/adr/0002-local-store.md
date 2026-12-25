@@ -3,6 +3,8 @@
 - **Status:** Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01
 - **Verdict date:** 2026-12-08 (P1.05)
 - **Date:** 2026-12-03
+- **Amended by:** [ADR-0034](0034-client-caches-sanitized-html.md) (2026-12-24): the body cache also keeps the server-sanitized HTML, sealed; [ADR-0029](0029-product-session-persists-sealed.md): when the store is kept
+  or wiped at the end of a session, and the sealed session record beside it
 - **Sources:** blueprint §6.4, §8.6, §6.2, §5.4, §9.5, §14.1, §19.1, §20.2
 - **Invariants:** I-01, I-02, I-10
 

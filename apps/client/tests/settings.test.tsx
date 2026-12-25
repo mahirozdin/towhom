@@ -66,7 +66,7 @@ async function seededStore() {
   await store.setOfflineScopeDefault('full');
   for (const [id, d] of [['a1', 2], ['a2', 40], ['a3', 120]] as const) {
     await store.upsertMessages('acc-a', [message(id, days(d), ['a-in'])]);
-    await store.putBody(id, `gövde ${id}`, NOW.toISOString());
+    await store.putBody(id, { kind: 'text', text: `gövde ${id}` }, NOW.toISOString());
   }
   await store.upsertMessages('acc-b', [message('b1', days(3), ['b-in'])]);
   return store;
@@ -247,6 +247,7 @@ describe('Mailboxes and disconnect', () => {
 
   it.each([
     ['step_up_required', 401, 'sign in again'],
+    ['step_up_required', 401, 'did not confirm a recent sign-in'], // P20.15: why it can come back after a sign-in
     ['scope_required', 403, 'do not have permission'],
     ['internal', 500, 'Nothing changed'],
   ] as const)('%s keeps the mailbox and says why', async (code, status, words) => {
@@ -377,6 +378,18 @@ describe('AI consent and models', () => {
     };
   };
 
+  it('a consent that cannot be withdrawn stays shown with the reason, on a server without AI (P21.11)', async () => {
+    const ai = aiSource(true);
+    ai.setConsent.mockImplementationOnce(() => Promise.reject(new Error('offline')));
+    const r = await render(await seededStore(), { ai });
+    expect(ai.listModels).not.toHaveBeenCalled();
+    await r.click('[data-action="ai-withdraw"]');
+    expect(r.text('[data-section="ai"] [role="alert"]')).toBe(catalogues.en['ai.consent.failed']);
+    await r.click('[data-action="ai-withdraw"]');
+    expect(ai.setConsent).toHaveBeenLastCalledWith(false);
+    expect(r.el.querySelector('[data-action="ai-withdraw"]')).toBeNull();
+  });
+
   it('says AI is not offered without a source', async () => {
     const r = await render(await seededStore());
     expect(r.el.querySelector('[data-ai="unavailable"]')).not.toBeNull();
@@ -384,7 +397,7 @@ describe('AI consent and models', () => {
 
   it('grants and withdraws consent through the backend', async () => {
     const ai = aiSource(false);
-    const r = await render(await seededStore(), { ai });
+    const r = await render(await seededStore(), { ai, server: identity({ features: ['ai'] }) });
     expect(r.el.querySelector('[data-ai-consent]')?.getAttribute('data-ai-consent')).toBe('not_granted');
     await r.click('[data-action="ai-allow"]');
     expect(ai.setConsent).toHaveBeenLastCalledWith(true);
@@ -395,7 +408,7 @@ describe('AI consent and models', () => {
   });
 
   it('lists only available models, each managed or BYOK', async () => {
-    const r = await render(await seededStore(), { ai: aiSource(true) });
+    const r = await render(await seededStore(), { ai: aiSource(true), server: identity({ features: ['ai'] }) });
     const rows = [...r.el.querySelectorAll('.settings-models li')];
     expect(rows.map((li) => [li.getAttribute('data-model-id'), li.getAttribute('data-source')])).toEqual([['m1', 'managed'], ['m2', 'byok']]);
     expect(rows[1]?.textContent).toContain('Uses your own key');

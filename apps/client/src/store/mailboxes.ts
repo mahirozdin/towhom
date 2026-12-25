@@ -5,6 +5,11 @@
 // provider will hold once the outbox has run. Read-only: listing folders never changes provider state (I-07).
 import type { FolderRole } from '../generated/api';
 
+/** Device setting holding a mailbox's own address and name (P21.07, sync/accountIdentity.ts); it goes with the mailbox. */
+export function identitySetting(accountId: string): string {
+  return `identity.${accountId}`;
+}
+
 export interface MailboxFolder {
   accountId: string;
   folderId: string;
@@ -13,6 +18,8 @@ export interface MailboxFolder {
   role: FolderRole | null;
   unread: number;
   total: number;
+  /** The mailbox's folders are labels (Gmail): one message can be in several of them (`foldersAreLabels`). */
+  labels?: true;
 }
 
 /** System roles first in this order (docs/product/smart-boxes.md, System group), then provider-specific folders. */

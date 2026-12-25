@@ -91,6 +91,9 @@ pub struct JmapClient<R: Resolve = SystemResolver> {
     pub(crate) requests: Arc<Semaphore>,
     pub(crate) uploads: Arc<Semaphore>,
     session_stale: AtomicBool,
+    /// The server answered 401: this client presents its credential no more (P20.13, ADR-0033).
+    refused: AtomicBool,
+    progress: provider_core::Progress,
 }
 
 impl<R: Resolve> fmt::Debug for JmapClient<R> {
@@ -143,6 +146,8 @@ impl<R: Resolve> JmapClient<R> {
             requests: Arc::new(Semaphore::new(requests)),
             uploads: Arc::new(Semaphore::new(uploads)),
             session_stale: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
+            progress: provider_core::Progress::default(),
         })
     }
 
@@ -197,7 +202,21 @@ impl<R: Resolve> JmapClient<R> {
     }
 
     pub(crate) async fn send(&self, req: Request<'_>) -> Result<Response> {
-        http::send(&self.guard, &self.trust, req, self.limits.request_timeout).await
+        if self.refused.load(Ordering::SeqCst) {
+            return Err(JmapError::Unauthorized);
+        }
+        let answered =
+            http::send(&self.guard, &self.trust, req, self.limits.request_timeout).await?;
+        self.progress.tick();
+        if answered.status == 401 {
+            self.refused.store(true, Ordering::SeqCst);
+        }
+        Ok(answered)
+    }
+
+    /// Ticks once per HTTP request the server answered.
+    pub fn progress(&self) -> provider_core::Progress {
+        self.progress.clone()
     }
 
     /// Sends one API request with these calls (ids `c0`…). Refused before sending when there are more calls

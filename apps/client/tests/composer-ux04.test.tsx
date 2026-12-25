@@ -247,7 +247,7 @@ describe('autosave', () => {
     await ui.unmount();
   });
 
-  it('offline only the local draft is saved; a half-typed address waits', async () => {
+  it('offline only the local draft is saved, a half-typed address with it (P21.05)', async () => {
     const store = await openStore();
     const { api, ops } = fakeApi();
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => false }, autosaveDelayMs: 50 });
@@ -256,10 +256,12 @@ describe('autosave', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 300));
     });
-    expect(await store.getDraft(D1)).toBeNull();
+    expect(await store.getDraft(D1)).toMatchObject({ to: [], raw: { to: 'can@' }, body: 'Uçakta yazıyorum' });
     await ui.type('#composer-to', 'can@partner.com');
     await until(() => ui.el.querySelector('[data-autosave="offline"]') !== null);
-    expect((await store.getDraft(D1))?.body).toBe('Uçakta yazıyorum');
+    const whole = await store.getDraft(D1);
+    expect(whole).toMatchObject({ to: ['can@partner.com'], body: 'Uçakta yazıyorum' });
+    expect(whole?.raw).toBeUndefined();
     expect(ops).toEqual([]);
     await ui.unmount();
   });

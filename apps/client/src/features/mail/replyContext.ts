@@ -2,26 +2,55 @@
 // The original a Reply / Reply all / Forward starts from (P12.01): addresses from the cached participants, the body
 // text from the local cache or, when it is not cached yet, through the backend (I-03; cached afterwards). Offline
 // without a cached body the composer still opens, with an attribution line and no quoted text. P12.19: the original's
-// attachments (from its cached envelope, inline parts excluded) go with it for a forward to keep.
+// attachments (from its cached envelope, inline parts excluded) go with it for a forward to keep; while they are not
+// known (the preview is pending, P20.08) the envelope is read from the store again, and a forward then asks the backend
+// for the list. Without an answer the forward opens without them and says so (`attachmentsUnknown`).
+// P21.03: a search result the store does not hold brings its headers along (`remote`).
 import type { ReplyContext, ReplyMode } from '../../composer/reply';
+import type { AttachmentMeta } from '../../store/attachments';
 import type { StoredMessage } from '../../store/localStore';
-import { type BodySource, type MailStoreCaller, openBody } from '../../store/mailbox';
+import { type BodySource, bodyText, type MailStoreCaller, openBody } from '../../store/mailbox';
+import type { RemoteEnvelope } from './mailSearch';
+
+/** Lists the attachments of one message through the backend (I-03; `createAttachmentLister`, src/sync/streams.ts). */
+export type AttachmentLister = (accountId: string, messageId: string, signal: AbortSignal) => Promise<readonly AttachmentMeta[]>;
+
+/** How long a forward waits for the list before it opens without it [PROPOSED]. */
+const LIST_TIMEOUT_MS = 10_000;
+
+function listed(list: AttachmentLister, message: StoredMessage): Promise<readonly AttachmentMeta[] | undefined> {
+  const abort = new AbortController();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve(undefined);
+      abort.abort();
+    }, LIST_TIMEOUT_MS);
+    list(message.accountId, message.messageId, abort.signal).then(resolve, () => resolve(undefined)).finally(() => clearTimeout(timer));
+  });
+}
 
 export async function loadReplyContext(
   store: MailStoreCaller,
   bodySource: BodySource,
   message: StoredMessage,
   mode: ReplyMode,
+  listAttachments?: AttachmentLister,
+  remote?: RemoteEnvelope,
 ): Promise<ReplyContext> {
-  const people = await store.call('getParticipants', message.messageId).catch(() => []);
+  const people = remote?.participants ?? await store.call('getParticipants', message.messageId).catch(() => []);
   const of = (role: string) => people.filter((p) => p.role === role).map((p) => p.address);
   let text = '';
   try {
-    await openBody(store, bodySource, message);
-    text = (await store.call('getBody', message.messageId)) ?? '';
+    const { body } = await openBody(store, bodySource, message);
+    // a body this device does not keep is quoted all the same
+    text = (await store.call('getBody', message.messageId))?.text ?? bodyText(body);
   } catch {
     // offline and not cached: no quoted text
   }
+  const envelope = remote?.envelope ?? (message.envelope?.attachments === undefined
+    ? ((await store.call('getMessage', message.messageId).catch(() => null))?.envelope ?? message.envelope) : message.envelope);
+  const attachments = envelope?.attachments
+    ?? (mode === 'forward' && listAttachments ? await listed(listAttachments, message) : undefined);
   const from = of('from');
   return {
     mode,
@@ -30,13 +59,14 @@ export async function loadReplyContext(
       replyTo: of('reply_to'),
       to: of('to'),
       cc: of('cc'),
-      subject: message.envelope?.subject ?? '',
-      sender: message.envelope?.sender || from[0] || '',
+      subject: envelope?.subject ?? '',
+      sender: envelope?.sender || from[0] || '',
       receivedAt: message.receivedAt,
       text,
       messageId: message.messageId,
-      attachments: (message.envelope?.attachments ?? []).filter((a) => !a.inline)
+      attachments: (attachments ?? []).filter((a) => !a.inline)
         .map((a) => ({ partId: a.partId, filename: a.filename, mimeType: a.mimeType, size: a.size })),
+      ...(mode === 'forward' && attachments === undefined ? { attachmentsUnknown: true } : {}),
     },
   };
 }

@@ -11,12 +11,15 @@
 //! The IMAP and JMAP adapters ([`crate::adapters`]) and the production connector ([`crate::production`]) came with
 //! P8.22; tests use a fake.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use provider_core::{AccountRef, ProviderAdapter, ProviderError};
-use provider_sync::folders::{FolderMap, RemoteFolder};
+use provider_core::{
+    AccountRef, ErrorSource, Progress, ProviderAdapter, ProviderError, ProviderErrorKind,
+};
+use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 
 /// One account's provider connection, as the worker drives it.
 pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
@@ -30,15 +33,61 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     /// the adapter reports use these ids.
     fn use_folder_map(&self, map: &FolderMap);
 
+    /// The stored folder map and special-use roles (by provider mailbox id), when the enumeration failed (P20.06):
+    /// the user's actions and sends still find Drafts, Sent and Trash.
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>);
+
     /// Waits at most `max` for a provider change notice (IDLE / EventSource). `true`: a notice came; `false`: the
-    /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it.
-    fn wait_for_change(&self, max: Duration) -> impl Future<Output = bool> + Send;
+    /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it. Never drop
+    /// a running wait to do something else: an IMAP connection would be left inside its IDLE. Keep it and run the other
+    /// calls beside it (they use another connection). `Err` only when the provider refused the mailbox sign-in
+    /// ([`ProviderError::sign_in_refused`]), at once (P20.13).
+    fn wait_for_change(
+        &self,
+        max: Duration,
+    ) -> impl Future<Output = Result<bool, ProviderError>> + Send;
+
+    /// Ticks whenever the provider answered one of this adapter's commands (P20.07a): the sign of life of a call that
+    /// takes minutes, such as the first listing of a large mailbox. An adapter that cannot count gives a counter that
+    /// never moves; then only finished calls count as progress.
+    fn progress(&self) -> Progress {
+        Progress::default()
+    }
 
     /// The account's preset key (`provider_presets::PresetId::key`), the `preset` label of the worker's metrics
     /// (P17.15); `other` when the adapter does not know it.
     fn preset_key(&self) -> &'static str {
         "other"
     }
+}
+
+/// The provider's mailboxes for an account whose stored folders are `known` (P20.12). When one of them is missing, the
+/// list is asked for a second time at once and both are taken together, the second one first, so only a folder missing
+/// from both is missing in the result. Two empty lists for an account that has folders are a temporary error.
+pub async fn list_confirmed<A: MailboxAdapter>(
+    adapter: &A,
+    account: &AccountRef,
+    known: &FolderMap,
+) -> Result<Vec<RemoteFolder>, ProviderError> {
+    let first = MailboxAdapter::list_folders(adapter, account).await?;
+    let listed: HashSet<&str> = first.iter().map(|f| f.provider_id.as_str()).collect();
+    if known.iter().all(|(id, _)| listed.contains(id)) {
+        return Ok(first);
+    }
+    let mut both = MailboxAdapter::list_folders(adapter, account).await?;
+    let again: HashSet<String> = both
+        .iter()
+        .map(|f| f.provider_id.as_str().to_owned())
+        .collect();
+    both.extend(
+        first
+            .into_iter()
+            .filter(|f| !again.contains(f.provider_id.as_str())),
+    );
+    if both.is_empty() {
+        return Err(ProviderError::new(ProviderErrorKind::Transient));
+    }
+    Ok(both)
 }
 
 /// Why an account could not be opened.
@@ -61,6 +110,17 @@ impl fmt::Display for ConnectError {
 }
 
 impl std::error::Error for ConnectError {}
+
+impl From<ConnectError> for ProviderError {
+    fn from(e: ConnectError) -> Self {
+        match e {
+            ConnectError::Revoked => {
+                ProviderError::new(ProviderErrorKind::Unauthorized).from_source(ErrorSource::Vault)
+            }
+            ConnectError::Unavailable(p) => p,
+        }
+    }
+}
 
 /// Opens leased accounts at their provider.
 pub trait Connector: Send + Sync + 'static {

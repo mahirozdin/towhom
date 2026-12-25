@@ -82,7 +82,10 @@ function services(bytes: Record<string, Uint8Array | Error>) {
     if (!b) throw new Error('no such part');
     return { bytes: b, type: 'application/octet-stream' };
   });
-  const s: AttachmentServices = { source, save: (name, b) => void saved.push([name, b.length]) };
+  const s: AttachmentServices = { source, save: (name, b) => {
+    saved.push([name, b.length]);
+    return 'saved';
+  } };
   return { services: s, fetched, saved, source };
 }
 

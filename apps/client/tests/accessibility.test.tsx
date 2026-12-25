@@ -16,7 +16,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Composer } from '../src/features/mail/Composer';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
-import { Onboarding } from '../src/features/onboarding/Onboarding';
+import { RemainingBoxes } from '../src/features/boxes/RemainingBoxes';
+import { InboxIntro, Onboarding } from '../src/features/onboarding/Onboarding';
 import { Settings } from '../src/features/settings/Settings';
 import type { DeveloperSource } from '../src/features/developer/developerSettings';
 import type { OnboardingApi } from '../src/features/onboarding/mailboxConnect';
@@ -66,6 +67,7 @@ const SAME_IN_TURKISH = new Set([
   'mail.attachments.kind.pdf', 'mail.attachments.kind.video', 'mail.attachments.kind.executable', 'ai.model',
   'security.platform.windows', 'security.platform.macos', 'security.platform.linux', 'security.platform.android',
   'developer.audience.mcp', 'developer.audience.rest', 'developer.none',
+  'mail.folder.role.junk',
   // P12.12: protocol names.
   'onboarding.other.protocol.jmap', 'onboarding.other.security.implicit_tls', 'onboarding.other.security.starttls',
   // P12.19: a size with its unit symbol.
@@ -122,7 +124,7 @@ const server: ServerIdentity = {
   address: { kind: 'custom', address: 'https://mail.example.org' },
   endpoint: { httpBase: 'https://mail.example.org/v1', wsBase: 'wss://mail.example.org/v1' } as ServerIdentity['endpoint'],
   instanceId: 'https://mail.example.org/v1', name: 'Örnek Posta', official: false, apiVersion: '1',
-  features: [], webPush: false, mobilePush: 'none' as ServerIdentity['mobilePush'],
+  features: ['classification', 'ai'], webPush: false, mobilePush: 'none' as ServerIdentity['mobilePush'],
 };
 
 describe('axe on the component screens', { timeout: 30_000 }, () => {
@@ -150,15 +152,26 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
           .map((k) => [k, vi.fn(pending)]),
       ) as unknown as OnboardingApi;
       const el = await mount(
-        <Onboarding api={api} openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
+        <Onboarding api={api} classification ai openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
           notificationsAvailable enableNotifications={vi.fn(async () => true)} onFinish={vi.fn()} />, locale);
       expect(el.querySelectorAll('button').length).toBeGreaterThan(1);
       expect(await serious(el)).toEqual([]);
     });
 
+    it(`a server without a decision model: the introduction and the boxes from before (P21.11, ${locale})`, async () => {
+      const box = { id: 'b-1', name: 'Faturalar', version: 1, status: 'active' as const, labels: [], definition: {} };
+      const el = await mount(
+        <>
+          <InboxIntro classification={false} last onContinue={vi.fn()} />
+          <RemainingBoxes boxes={[box, { ...box, id: 'b-2', name: 'Okul' }]} remove={vi.fn(async () => undefined)} />
+        </>, locale);
+      expect(el.querySelectorAll('button')).toHaveLength(3);
+      expect(await serious(el)).toEqual([]);
+    });
+
     it(`workspace with the command palette open (${locale})`, async () => {
       const el = await mount(
-        <MailWorkspace store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
+        <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
       const open = el.querySelector<HTMLElement>('[data-action="palette"]');
       expect(open).not.toBeNull();
       await act(async () => open?.click());
@@ -187,9 +200,14 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
         <Settings store={caller} server={server} checkServer={vi.fn(async () => server)} onSwitchServer={vi.fn()}
           disconnect={vi.fn()} surface={{ webPush: true, nativePush: false, tray: false }}
           notifications={{ get: vi.fn(async () => false), set: vi.fn(async (v: boolean) => v) }}
+          newMail={{ get: vi.fn(async () => true), set: vi.fn(async (v: boolean) => v) }}
           ai={{ consent: vi.fn(async () => ({ granted: false, version: 'v1' })), setConsent: vi.fn(), listModels: vi.fn(async () => ({ revision: 1, models: [] })) }}
           byok={{ list: vi.fn(async () => []), add: vi.fn(), remove: vi.fn() }}
           developer={developer}
+          senders={{
+            list: vi.fn(async () => ({ declarable: true, addresses: [{ address: 'ayse@example.org', name: 'Ayşe', source: 'account' as const, status: 'verified' as const, usable: true }] })),
+            add: vi.fn(), verify: vi.fn(), remove: vi.fn(), setName: vi.fn(),
+          }}
           accountData={{ exportData: vi.fn(), requestDeletion: vi.fn() }}
           plan={{
             entitlements: vi.fn(async () => ({
@@ -200,7 +218,7 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
             credits: vi.fn(async () => ({ available: 0, reserved: 0 })),
           }} />, locale);
       expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')))
-        .toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
+        .toEqual(['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
       expect(el.querySelector('[data-section="mailboxes"] li')).not.toBeNull();
       expect(el.querySelector('#plan-panel-title')).not.toBeNull();
       expect(await serious(el)).toEqual([]);
@@ -226,7 +244,7 @@ function workspaceStore(): MailStoreCaller {
     listMessages: () => messages,
     getSetting: () => null,
     setSetting: () => undefined,
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [],

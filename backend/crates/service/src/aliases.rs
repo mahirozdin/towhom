@@ -14,9 +14,13 @@
 //!   a refusal of the sender → `failed` (verify again after fixing the provider's settings); anything else is
 //!   `provider_unavailable` and the status stays. The test message is composed in memory and dropped (I-06).
 //!
-//! Listing needs a draft grant (the composer's From picker); declaring, verifying and removing need `manage` and are
+//! **The name recipients see** (P21.07, [`Service::set_sender_name`], `mailbox_accounts.sender_name_enc`): one per account,
+//! chosen by its owner and never guessed. A JMAP identity keeps its own name; every other address uses the account's.
+//!
+//! Listing needs a draft grant (the composer's From picker); declaring, verifying, removing and naming need `manage` and are
 //! first-party only (`accounts:manage` is not grantable to agents). An ungranted account answers `not_found`.
-//! Every change is audited (`account.alias.add`, `.verify`, `.remove`; the audit trail holds no address).
+//! Every change is audited (`account.alias.add`, `.verify`, `.remove`, `account.sender_name.set`, `.clear`; the audit trail
+//! holds no address and no name).
 //! [`Service::sender_plan`] + [`finish_sender`] check a draft's `from` against the same list.
 
 use std::fmt;
@@ -29,7 +33,8 @@ use storage::field::{FieldContext, FieldKeyring, HashPurpose};
 use tenancy::authz::{Authorized, Permission};
 
 use crate::drafts::{
-    DRAFT_SCOPES, DraftContent, DraftsConfig, compose_from, is_address, send_error,
+    DRAFT_SCOPES, DraftContent, DraftsConfig, SENDER_NAME_FIELD, Sender, compose_from, is_address,
+    parse_sender_name, send_error,
 };
 use crate::{Caller, Service, ServiceError, new_id, now_ms};
 
@@ -76,7 +81,7 @@ pub struct SenderAddressView {
     pub alias: Option<Uuid>,
     /// The address.
     pub address: String,
-    /// The display name of a provider identity, when it has one.
+    /// The name recipients see: a provider identity's own, else the account's.
     pub name: Option<String>,
     /// Where it comes from.
     pub source: SenderSource,
@@ -106,14 +111,20 @@ impl fmt::Debug for SenderAddressView {
 /// What a draft's `from` resolves to inside the transaction; [`finish_sender`] completes it after.
 pub(crate) enum SenderPlan {
     /// The address is settled (own address or a verified declared alias).
-    Ready(String),
-    /// A JMAP identity, to be confirmed at the provider (the address as requested).
-    Identity(String),
+    Ready(Sender),
+    /// A JMAP identity, to be confirmed at the provider: the address as requested, with the account's name for an
+    /// identity without one.
+    Identity(Sender),
 }
 
 /// Unicode case folding for address comparison (`Ayşe@Örnek.test` = `ayşe@örnek.test`).
 fn fold(a: &str) -> String {
     a.trim().to_lowercase()
+}
+
+/// The name a provider identity carries, if any.
+fn own_name(name: String) -> Option<String> {
+    (!name.trim().is_empty()).then_some(name)
 }
 
 fn not_usable() -> ServiceError {
@@ -126,7 +137,7 @@ pub(crate) async fn finish_sender(
     config: &DraftsConfig,
     account: &AccountRef,
     plan: SenderPlan,
-) -> Result<String, ServiceError> {
+) -> Result<Sender, ServiceError> {
     match plan {
         SenderPlan::Ready(a) => Ok(a),
         SenderPlan::Identity(wanted) => {
@@ -137,12 +148,15 @@ pub(crate) async fn finish_sender(
                 }
                 Err(e) => return Err(send_error(e)),
             };
-            let key = fold(&wanted);
+            let key = fold(&wanted.address);
             identities
                 .into_iter()
                 .find(|i| fold(&i.email) == key)
-                .map(|i| i.email)
-                .filter(|a| is_address(a))
+                .filter(|i| is_address(&i.email))
+                .map(|i| Sender {
+                    address: i.email,
+                    name: own_name(i.name).or(wanted.name),
+                })
                 .ok_or_else(not_usable)
         }
     }
@@ -165,7 +179,12 @@ fn check_message(alias: &str, own: &str) -> Result<DraftMessage, ServiceError> {
         rich: None,
         from: None,
     };
-    compose_from(alias, &content, &crate::drafts::Threading::default(), &[])
+    compose_from(
+        &Sender::bare(alias),
+        &content,
+        &crate::drafts::Threading::default(),
+        &[],
+    )
 }
 
 fn audit_err(_: audit::AuditError) -> ServiceError {
@@ -189,11 +208,11 @@ struct AliasRow {
 }
 
 impl AliasRow {
-    fn view(self) -> SenderAddressView {
+    fn view(self, name: Option<String>) -> SenderAddressView {
         SenderAddressView {
             alias: Some(self.id),
             address: self.address,
-            name: None,
+            name,
             source: SenderSource::Declared,
             status: self.status,
             verified_at_ms: self.verified_at_ms,
@@ -256,13 +275,13 @@ impl Service {
             .collect()
     }
 
-    async fn record_alias_event(
+    async fn record_sender_event(
         &self,
         auth: &mut Authorized,
         caller: &Caller,
         action: &str,
         outcome: AuditOutcome,
-        alias: Uuid,
+        target: (&'static str, Uuid),
         request_id: Option<&str>,
     ) -> Result<(), ServiceError> {
         let mut event = AuditEvent::new(
@@ -272,7 +291,7 @@ impl Service {
             outcome,
             now_ms(),
         );
-        event.target = Some(("sender_alias", alias));
+        event.target = Some(target);
         event.request_id = request_id;
         audit::record(&mut auth.tx, &event)
             .await
@@ -289,15 +308,18 @@ impl Service {
         account: MailboxAccountId,
         from: Option<&str>,
     ) -> Result<SenderPlan, ServiceError> {
-        let own = self.account_address(auth, account).await?;
-        let Some(from) = from.filter(|f| fold(f) != fold(&own)) else {
+        let own = self.account_sender(auth, account).await?;
+        let Some(from) = from.filter(|f| fold(f) != fold(&own.address)) else {
             return Ok(SenderPlan::Ready(own));
         };
         if !is_address(from) {
             return Err(not_usable());
         }
         if Self::account_protocol(auth, account).await? == "jmap" {
-            return Ok(SenderPlan::Identity(from.to_owned()));
+            return Ok(SenderPlan::Identity(Sender {
+                address: from.to_owned(),
+                name: own.name,
+            }));
         }
         let keys = self.keys(auth)?;
         for h in keys.lookup_candidates(HashPurpose::SenderAlias, from) {
@@ -319,7 +341,12 @@ impl Service {
                 return row
                     .into_iter()
                     .next()
-                    .map(|r| SenderPlan::Ready(r.address))
+                    .map(|r| {
+                        SenderPlan::Ready(Sender {
+                            address: r.address,
+                            name: own.name,
+                        })
+                    })
                     .ok_or_else(not_usable);
             }
         }
@@ -336,7 +363,7 @@ impl Service {
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
         self.charge(&auth, Some(account))?;
-        let own = self.account_address(&mut auth, account).await?;
+        let own = self.account_sender(&mut auth, account).await?;
         let jmap = Self::account_protocol(&mut auth, account).await? == "jmap";
         let declared = if jmap {
             Vec::new()
@@ -347,8 +374,8 @@ impl Service {
         drop(auth);
         let mut out = vec![SenderAddressView {
             alias: None,
-            address: own.clone(),
-            name: None,
+            address: own.address,
+            name: own.name.clone(),
             source: SenderSource::Account,
             status: SenderStatus::Verified,
             verified_at_ms: None,
@@ -369,16 +396,75 @@ impl Service {
                 out.push(SenderAddressView {
                     alias: None,
                     address: i.email,
-                    name: (!i.name.is_empty()).then_some(i.name),
+                    name: own_name(i.name).or_else(|| own.name.clone()),
                     source: SenderSource::Provider,
                     status: SenderStatus::Verified,
                     verified_at_ms: None,
                 });
             }
         } else {
-            out.extend(declared.into_iter().map(AliasRow::view));
+            out.extend(declared.into_iter().map(|r| r.view(own.name.clone())));
         }
         Ok((out, !jmap))
+    }
+
+    /// `PUT /v1/accounts/{account}/sender-name` (P21.07): sets the name recipients see, or removes it (an empty name).
+    /// Answers the own address with it. `Idempotency-Key`: format only, a repeat sets the same name.
+    pub async fn set_sender_name(
+        &self,
+        caller: &Caller,
+        key: &str,
+        account: MailboxAccountId,
+        name: &str,
+        request_id: Option<&str>,
+    ) -> Result<SenderAddressView, ServiceError> {
+        crate::actions::validate_key(key)?;
+        first_party_only()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        self.require_manage(&mut auth, account).await?;
+        self.charge(&auth, Some(account))?;
+        let name = parse_sender_name(name)?;
+        let own = self.account_sender(&mut auth, account).await?;
+        if own.name != name {
+            let enc = name
+                .as_deref()
+                .map(|n| {
+                    self.keys(&auth)?
+                        .encrypt(
+                            &FieldContext::new(SENDER_NAME_FIELD, account.uuid()),
+                            n.as_bytes(),
+                        )
+                        .map_err(|_| ServiceError::Internal("field_encrypt"))
+                })
+                .transpose()?;
+            sqlx::query("UPDATE mailbox_accounts SET sender_name_enc = $2 WHERE id = $1::uuid")
+                .bind(account.to_string())
+                .bind(enc)
+                .execute(&mut *auth.tx)
+                .await?;
+            self.record_sender_event(
+                &mut auth,
+                caller,
+                if name.is_some() {
+                    "account.sender_name.set"
+                } else {
+                    "account.sender_name.clear"
+                },
+                AuditOutcome::Succeeded,
+                ("mailbox_account", account.uuid()),
+                request_id,
+            )
+            .await?;
+            auth.tx.commit().await?;
+        }
+        Ok(SenderAddressView {
+            alias: None,
+            address: own.address,
+            name,
+            source: SenderSource::Account,
+            status: SenderStatus::Verified,
+            verified_at_ms: None,
+        })
     }
 
     /// `POST /v1/accounts/{account}/sender-addresses` with `Idempotency-Key: key`: declares an unverified alias of
@@ -407,8 +493,8 @@ impl Service {
                 "a JMAP account's aliases are its provider identities",
             ));
         }
-        let own = self.account_address(&mut auth, account).await?;
-        if fold(&own) == fold(address) {
+        let own = self.account_sender(&mut auth, account).await?;
+        if fold(&own.address) == fold(address) {
             return Err(ServiceError::BadRequest(
                 "the account's own address is not an alias",
             ));
@@ -468,12 +554,12 @@ impl Service {
             }
             Err(e) => return Err(e.into()),
         }
-        self.record_alias_event(
+        self.record_sender_event(
             &mut auth,
             caller,
             "account.alias.add",
             AuditOutcome::Succeeded,
-            id,
+            ("sender_alias", id),
             request_id,
         )
         .await?;
@@ -481,7 +567,7 @@ impl Service {
         Ok(SenderAddressView {
             alias: Some(id),
             address: address.to_owned(),
-            name: None,
+            name: own.name,
             source: SenderSource::Declared,
             status: SenderStatus::Unverified,
             verified_at_ms: None,
@@ -514,12 +600,12 @@ impl Service {
         if n == 0 {
             return Err(ServiceError::NotFound);
         }
-        self.record_alias_event(
+        self.record_sender_event(
             &mut auth,
             caller,
             "account.alias.remove",
             AuditOutcome::Succeeded,
-            alias,
+            ("sender_alias", alias),
             request_id,
         )
         .await?;
@@ -549,13 +635,13 @@ impl Service {
             .into_iter()
             .next()
             .ok_or(ServiceError::NotFound)?;
+        let own = self.account_sender(&mut auth, account).await?;
         if row.status == SenderStatus::Verified {
-            return Ok(row.view());
+            return Ok(row.view(own.name));
         }
-        let own = self.account_address(&mut auth, account).await?;
         let reference = AccountRef::new(auth.context.organization, account);
         drop(auth);
-        let message = check_message(&row.address, &own)?;
+        let message = check_message(&row.address, &own.address)?;
         let outcome = config.port.sender_check(&reference, &message).await;
         drop(message);
         let status = match outcome {
@@ -586,7 +672,7 @@ impl Service {
         })
         .execute(&mut *auth.tx)
         .await?;
-        self.record_alias_event(
+        self.record_sender_event(
             &mut auth,
             caller,
             "account.alias.verify",
@@ -595,7 +681,7 @@ impl Service {
             } else {
                 AuditOutcome::Failed
             },
-            alias,
+            ("sender_alias", alias),
             request_id,
         )
         .await?;
@@ -608,7 +694,7 @@ impl Service {
             .into_iter()
             .next()
             .ok_or(ServiceError::NotFound)?;
-        Ok(now.view())
+        Ok(now.view(own.name))
     }
 }
 

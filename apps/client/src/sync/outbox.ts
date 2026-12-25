@@ -9,7 +9,9 @@
 //   - 2xx → ACCEPTED (API acceptance is not provider confirmation: the action stays projected until the provider
 //     base shows it or its operation reports reconciled); 409 / 404 → CONFLICT; a transport error, a 5xx or a
 //     retryable error → RETRY_WAIT with jittered exponential backoff (Retry-After respected); after `maxAttempts`
-//     → FAILED; any other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry.
+//     → FAILED. Only an answer that proves the backend handled the action uses up an attempt: no answer, no session
+//     token, 429, 502, 503 and 504 (a proxy in front of a stopped backend) wait as long as it takes (P20.01); any
+//     other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry.
 import { ApiError, type ApiClient } from '../generated/api';
 import type { ClaimedAction } from '../store/localStore';
 import type { ActionOutcome, LocalAction } from '../store/outboxApply';
@@ -32,7 +34,7 @@ export interface OutboxOptions {
   /** First retry delay (default 1 s); doubles per attempt up to `maxDelayMs` (default 5 min), with full jitter. */
   baseDelayMs?: number;
   maxDelayMs?: number;
-  /** Sends before an action gives up as FAILED (default 8). */
+  /** Sends the backend handled and failed before an action gives up as FAILED (default 8). */
   maxAttempts?: number;
 }
 
@@ -43,29 +45,37 @@ export interface FlushReport {
   rolledBack: number;
 }
 
-/** Maps a send failure to an outcome (exported for the property tests' oracle). */
+/** Statuses that do not prove the backend handled the action (P20.01). */
+const NOT_HANDLED: ReadonlySet<number> = new Set([0, 429, 502, 503, 504]);
+
+/**
+ * Maps a send failure to an outcome (exported for the property tests' oracle). `attempts` includes this send;
+ * `waits` are the earlier sends that did not count: they only lengthen the pause.
+ */
 export function outcomeOfError(e: unknown, attempts: number, o: Required<Pick<OutboxOptions, 'baseDelayMs' | 'maxDelayMs' | 'maxAttempts'>>,
-  now: Date, random: () => number): ActionOutcome {
+  now: Date, random: () => number, waits = 0): ActionOutcome {
+  const backoff = Math.min(o.maxDelayMs, o.baseDelayMs * 2 ** Math.max(0, attempts + waits - 1));
+  const jittered = Math.ceil(backoff / 2 + random() * backoff / 2);
   if (e instanceof ApiError) {
     if (e.status === 409) return { type: 'conflict', code: e.code };
     if (e.status === 404) return { type: 'conflict', code: e.code };
     const transient = e.retryable || e.status === 0 || e.status >= 500 || e.status === 429 || e.code === 'unexpected_response';
     if (!transient) return { type: 'failed', code: e.code };
-    if (attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
-    const backoff = Math.min(o.maxDelayMs, o.baseDelayMs * 2 ** Math.max(0, attempts - 1));
-    const wait = Math.max(e.retryAfterSeconds === undefined ? 0 : e.retryAfterSeconds * 1000, Math.ceil(backoff / 2 + random() * backoff / 2));
-    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code: e.code };
+    const uncounted = NOT_HANDLED.has(e.status);
+    if (!uncounted && attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
+    const wait = Math.max(e.retryAfterSeconds === undefined ? 0 : e.retryAfterSeconds * 1000, jittered);
+    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code: e.code, uncounted };
   }
-  // No response at all (offline, reset connection, timeout): the request may or may not have arrived. Resending
-  // with the same idempotency key is safe.
-  if (attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
-  const backoff = Math.min(o.maxDelayMs, o.baseDelayMs * 2 ** Math.max(0, attempts - 1));
-  return { type: 'retry', notBefore: new Date(now.getTime() + Math.ceil(backoff / 2 + random() * backoff / 2)).toISOString(), code: 'network' };
+  // No response at all (offline, reset connection, timeout, no session token): the request may or may not have
+  // arrived. Resending with the same idempotency key is safe.
+  return { type: 'retry', notBefore: new Date(now.getTime() + jittered).toISOString(), code: 'network', uncounted: true };
 }
 
 export class OutboxDispatcher {
   private flushing: Promise<FlushReport> | null = null;
   private again = false;
+  /** Sends per action that did not count, for the backoff only (a restart begins with short pauses again). */
+  private readonly waits = new Map<string, number>();
 
   constructor(private readonly opts: OutboxOptions) {}
 
@@ -113,8 +123,10 @@ export class OutboxDispatcher {
       const operation = await this.opts.api.createAction({ idempotencyKey: action.idempotencyKey, body: request, ...org });
       outcome = { type: 'operation', operation };
     } catch (e) {
-      outcome = outcomeOfError(e, action.attempts, this.cfg, this.now(), this.opts.random ?? Math.random);
+      outcome = outcomeOfError(e, action.attempts, this.cfg, this.now(), this.opts.random ?? Math.random, this.waits.get(action.actionId));
     }
+    if (outcome.type !== 'retry') this.waits.delete(action.actionId);
+    else if (outcome.uncounted) this.waits.set(action.actionId, (this.waits.get(action.actionId) ?? 0) + 1);
     total.sent++;
     const after = await this.opts.store.settleAction(action.actionId, outcome, this.now().toISOString());
     if (outcome.type === 'retry') total.retrying++;

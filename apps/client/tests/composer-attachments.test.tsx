@@ -312,15 +312,18 @@ describe('attachments reach the provider draft through the backend', () => {
         pins.push(revision);
         return revision;
       },
+      moveSend: async () => null,
+      recordDraftProvider: async () => undefined,
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
+      failSend: async () => undefined,
     };
     const results = await dispatchPendingSends(queue, api);
     expect(results[0]?.outcome).toBe('sent');
     expect(calls.map((c) => c.op)).toEqual(['create', 'upload', 'send']);
-    expect(calls[1]?.upload?.idempotencyKey).toBe(`draft-${D1}-send-1-aa-r1`);
+    expect(calls[1]?.upload?.idempotencyKey).toBe(`autosave-${D1}-upload-a-1`);
     expect(pins).toEqual([2]);
-    expect(calls[2]?.body).toEqual({ draft_revision: 2 });
+    expect(calls[2]?.body).toEqual({ draft_revision: 2, undo_window_seconds: 0 });
   });
 });
 
@@ -527,6 +530,44 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
     for (let i = 0; i < 50 && ops.length < 2; i++) await settle();
     await settle();
     expect(ops).toEqual(['update@1:ilk', 'update@1:son']);
+    await ui.unmount();
+  });
+
+  // P21.15: the composer hands the lost update to its next autosave, which goes on from the revision it made.
+  it('an autosave whose answer was lost is no conflict for the next one', async () => {
+    const store = await openStore();
+    const ops: string[] = [];
+    let revision = 1;
+    let mark = '';
+    let reads = 0;
+    const api: AutosaveApi = {
+      createDraft: async () => draftAt(1),
+      getDraft: async (a) => {
+        reads += 1;
+        if (reads === 1) throw new TypeError('network');
+        return a.saveKey === mark ? draftAt(revision) : { draft_id: D1, account_id: 'acc-1', revision, held: false };
+      },
+      updateDraft: async (a) => {
+        ops.push(`update@${a.body.base_revision}:${a.body.content.body_text}`);
+        if (a.body.base_revision !== revision) throw new ApiError({ status: 409, code: 'conflict', message: 'stale', retryable: false } as never);
+        revision += 1;
+        mark = a.idempotencyKey;
+        if (ops.length === 1) throw new TypeError('network');
+        return draftAt(revision);
+      },
+    };
+    const note = () => host?.querySelector('[data-autosave]')?.getAttribute('data-autosave');
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => true }, autosaveDelayMs: 50 });
+    await ui.type('#composer-to', 'can@partner.com');
+    for (let i = 0; i < 100 && note() !== 'saved'; i++) await settle();
+    await ui.type('#composer-body', 'ilk');
+    for (let i = 0; i < 100 && note() !== 'failed'; i++) await settle();
+    expect((await store.getDraft(D1))?.provider).toMatchObject({ revision: 1, lostSaves: [{ key: mark }] });
+    await ui.type('#composer-body', 'son');
+    for (let i = 0; i < 100 && note() !== 'saved'; i++) await settle();
+    expect(note()).toBe('saved');
+    expect(ops).toEqual(['update@1:ilk', 'update@2:son']);
+    expect((await store.getDraft(D1))?.provider).toMatchObject({ revision: 3 });
     await ui.unmount();
   });
 

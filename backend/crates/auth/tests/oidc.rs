@@ -677,6 +677,62 @@ fn forged_signatures_and_algorithms_are_refused() {
 }
 
 #[test]
+fn a_fresh_sign_in_refuses_an_old_authentication() {
+    let key = Key::ed();
+    let set = jwks(&[(&key, "k1")]);
+    let run = |auth_time: Option<i64>| {
+        let s = start(LoginPurpose::FreshSignIn);
+        assert_eq!(query_param(&s.url, "prompt").as_deref(), Some("login"));
+        assert_eq!(query_param(&s.url, "max_age").as_deref(), Some("0"));
+        let mut c = claims(&s.nonce);
+        match auth_time {
+            Some(t) => c["auth_time"] = json!(t),
+            None => {
+                c.as_object_mut().unwrap().remove("auth_time");
+            }
+        }
+        complete(s).verify_id_token(&token(&key, "k1", &c), &set, NOW + 10)
+    };
+    assert_eq!(run(Some(NOW + 3)).expect("fresh").authenticated_at, NOW + 3);
+    assert_eq!(
+        run(Some(NOW - 3600)).unwrap_err(),
+        OidcError::AuthenticationNotFresh
+    );
+    // P20.15: a provider that names no authentication time has not confirmed one.
+    assert_eq!(run(None).unwrap_err(), OidcError::AuthenticationNotFresh);
+}
+
+/// P20.15: an ordinary sign-in without a readable `auth_time` succeeds, but its authentication time is unknown: the
+/// token's issue time says nothing about when the user typed a password.
+#[test]
+fn a_sign_in_without_an_authentication_time_is_never_a_recent_one() {
+    let key = Key::ed();
+    let set = jwks(&[(&key, "k1")]);
+    let run = |auth_time: Option<serde_json::Value>| {
+        let s = start(LoginPurpose::SignIn);
+        let mut c = claims(&s.nonce);
+        c.as_object_mut().unwrap().remove("auth_time");
+        if let Some(t) = auth_time {
+            c["auth_time"] = t;
+        }
+        complete(s)
+            .verify_id_token(&token(&key, "k1", &c), &set, NOW + 10)
+            .expect("signed in")
+            .authenticated_at
+    };
+    for unreadable in [
+        None,
+        Some(json!(null)),
+        Some(json!("yesterday")),
+        Some(json!("")),
+    ] {
+        assert_eq!(run(unreadable.clone()), 0, "{unreadable:?}");
+    }
+    // A named time is kept, however old.
+    assert_eq!(run(Some(json!(NOW - 3600))), NOW - 3600);
+}
+
+#[test]
 fn step_up_must_be_fresh_and_the_same_identity() {
     let key = Key::ed();
     let set = jwks(&[(&key, "k1")]);

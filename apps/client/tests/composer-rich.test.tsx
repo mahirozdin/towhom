@@ -483,8 +483,11 @@ describe('the composer in rich text', () => {
       listDrafts: async () => [{ ...queued, sendAfter: null }],
       claimSend: async () => ({ ...queued, sendAfter: null }),
       pinSendRevision: async (_d, _k, r) => r,
+      moveSend: async () => null,
+      recordDraftProvider: async () => undefined,
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
+      failSend: async () => undefined,
     };
     await dispatchPendingSends(queue, api);
     const content = created[0]?.body.content;

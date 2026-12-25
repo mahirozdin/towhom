@@ -4,11 +4,13 @@
 // mailboxes (one disabled), the providers' folders (one Gmail folder literally called "Important"), message metadata,
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
-// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P17.07 adds
-// `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
+// (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P21.08 adds `long=1` (200 more messages in Projeler/2026;
+// `deliver(n)` puts n newer ones on top, as a sync does); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
+import { OutgoingBar } from '../../src/features/mail/OutgoingBar';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
@@ -16,6 +18,7 @@ import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generate
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
 import { unavailableBodySource } from '../../src/store/mailbox';
+import { newDraftId } from '../../src/composer/draftId';
 
 const store = startLocalStoreWorker();
 const T0 = Date.parse('2026-12-01T08:00:00Z');
@@ -70,11 +73,52 @@ async function seed(): Promise<void> {
   await store.call('applyClassifications', 'acc-b', [res('b1', 'important', ['reply_expected']), res('b2', 'not_important')]);
 }
 
-const seeded = seed();
+async function seedDrafts(): Promise<void> {
+  const draft = { cc: [], body: 'Yarın görüşelim.' };
+  await store.call('saveDraft', { ...draft, draftId: newDraftId(), accountId: 'acc-a', to: ['can@example.org'], subject: 'Teklif — çğış' });
+  await store.call('saveDraft', { ...draft, draftId: newDraftId(), accountId: 'acc-b', to: [], subject: '' });
+}
+
+async function seedSends(): Promise<void> {
+  const send = async (subject: string) => {
+    const draftId = newDraftId();
+    await store.call('saveDraft', { draftId, accountId: 'acc-a', to: ['can@example.org'], cc: [], subject, body: 'Yarın görüşelim.' });
+    return draftId;
+  };
+  await store.call('queueSend', await send('Bekleyen'), new Date().toISOString(), 30_000);
+  for (const [subject, maybeSent] of [['Teklif — çğış', false], ['Belki giden', true]] as const) {
+    const draftId = await send(subject);
+    const { sendKey } = await store.call('queueSend', draftId);
+    await store.call('failSend', draftId, sendKey as string, 'permission_denied', maybeSent);
+  }
+}
+
+const LONG = 200;
+const withLong = new URLSearchParams(globalThis.location.search).get('long') === '1';
+let newest = 1000;
+let synced: () => void = () => undefined;
+/** `n` messages in Projeler/2026, each newer than all before. */
+async function addLong(n: number): Promise<void> {
+  const from = newest;
+  newest += n;
+  await store.call('upsertMessages', 'acc-a', Array.from({ length: n }, (_, i) => msg(`l${from + i}`, from + i, ['a-user'], true)));
+}
+
+const withSends = new URLSearchParams(globalThis.location.search).get('sends') === '1';
+const withSenders = new URLSearchParams(globalThis.location.search).get('senders') === '1';
+const sender = (address: string, source: 'account' | 'declared', name?: string) => ({ address, source, status: 'verified' as const, usable: true, ...(name ? { name } : {}) });
+const SENDERS = {
+  list: async (accountId: string) => ({ declarable: true, addresses: [
+    sender(`${accountId}@example.org`, 'account', accountId === 'acc-b' ? 'Ayşe Yılmaz' : undefined), ...(accountId === 'acc-b' ? [sender('satis@example.org', 'declared')] : []),
+  ] }),
+};
+const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
+const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : undefined));
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
     actions: () => store.call('listActions'),
+    deliver: (n: number) => addLong(n).then(() => synced()),
   },
 });
 
@@ -96,8 +140,11 @@ document.documentElement.lang = locale;
 
 function Harness() {
   const [ready, setReady] = useState(false);
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     let live = true;
+    synced = () => setRefreshKey((n) => n + 1);
     void seeded.then(() => live && setReady(true));
     return () => {
       live = false;
@@ -106,7 +153,10 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})} /> : null}
+        {ready && withSends ? <OutgoingBar store={store} onOpen={setDraftId} /> : null}
+        {ready ? <MailWorkspace classification reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
+          {...(withSenders ? { senders: SENDERS } : {})}
+          {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
       </I18nProvider>
     </main>
   );

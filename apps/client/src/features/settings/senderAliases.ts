@@ -5,12 +5,13 @@
 //     takes declared aliases;
 //   - `POST` declares an alias (unverified), `POST …/{alias}/verify` runs its one test submission (a human action:
 //     one short message From the alias To the mailbox's own address; accepted → verified for good, refused →
-//     failed), `DELETE …/{alias}` removes it.
+//     failed), `DELETE …/{alias}` removes it;
+//   - `PUT /v1/accounts/{id}/sender-name` (P21.07): the name recipients see, for every address without its own.
 // The composer's From picker offers only `usable` addresses; the backend refuses anything else.
 import type { ApiClient, SenderAddress } from '../../generated/api';
 import type { SettingsApiOptions } from './settings';
 
-export type SenderAliasApi = Pick<ApiClient, 'listSenderAddresses' | 'addSenderAlias' | 'verifySenderAlias' | 'removeSenderAlias'>;
+export type SenderAliasApi = Pick<ApiClient, 'listSenderAddresses' | 'addSenderAlias' | 'verifySenderAlias' | 'removeSenderAlias' | 'setSenderName'>;
 
 export interface SenderList {
   addresses: SenderAddress[];
@@ -27,15 +28,25 @@ export interface SenderAliasSource {
   verify(accountId: string, aliasId: string): Promise<SenderAddress>;
   /** Removes the alias; resolves also when it was already gone. */
   remove(accountId: string, aliasId: string): Promise<void>;
+  /** Sets the name recipients see, or removes it (an empty name); resolves with the account's own address. */
+  setName(accountId: string, name: string): Promise<SenderAddress>;
 }
 
 /** What the composer needs: the From choices of one account. */
-export type SenderChoices = Pick<SenderAliasSource, 'list'>;
+export interface SenderChoices extends Pick<SenderAliasSource, 'list'> {
+  /** P21.12: the account's own address as this device knows it, without a request; null = not known. */
+  known?(accountId: string): Promise<string | null>;
+}
 
 const withOrg = (o: SettingsApiOptions) => (o.organizationId === undefined ? {} : { organizationId: o.organizationId });
 
 function codeOf(e: unknown): unknown {
   return (e as { code?: unknown } | null)?.code;
+}
+
+/** The backend answered that this member may not send from the account; what this device knew says nothing against it. */
+export function mayNotSend(e: unknown): boolean {
+  return codeOf(e) === 'scope_required' || codeOf(e) === 'not_found';
 }
 
 export function createSenderAliasSource(api: SenderAliasApi, o: SettingsApiOptions = {}): SenderAliasSource {
@@ -57,6 +68,9 @@ export function createSenderAliasSource(api: SenderAliasApi, o: SettingsApiOptio
         if (codeOf(e) !== 'not_found') throw e;
       }
     },
+    setName: (accountId, name) => api.setSenderName({
+      accountId, idempotencyKey: newKey(), ...withOrg(o), body: { name: name.trim() },
+    }),
   };
 }
 
@@ -72,6 +86,11 @@ export function fromChoices(addresses: readonly SenderAddress[]): SenderAddress[
     out.push(a);
   }
   return out;
+}
+
+/** A sender as recipients see it. */
+export function senderText(s: Pick<SenderAddress, 'address' | 'name'>): string {
+  return s.name ? `${s.name} <${s.address}>` : s.address;
 }
 
 export type SenderProblem = 'invalid' | 'duplicate' | 'not_allowed' | 'unavailable' | 'failed';

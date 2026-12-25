@@ -90,6 +90,22 @@ function adapter(platform: MobilePlatform = 'android', f = fakePlugins(), plugin
 
 afterEach(() => resetPlatform());
 
+describe('saving a file (P21.04)', () => {
+  it.each(['ios', 'android'] as const)('%s says it cannot: the native WebView drops a download link without a word', async (platform) => {
+    const click = vi.fn();
+    const web: WebScope = {
+      ...scope(),
+      document: { createElement: () => ({ href: '', download: '', click }) as unknown as HTMLAnchorElement },
+      URL: { createObjectURL: () => 'blob:1', revokeObjectURL: () => undefined },
+    };
+    const rt = capacitorRuntime({ Capacitor: runtime(platform) });
+    if (!rt) throw new Error('no runtime');
+    const a = createCapacitorAdapter(rt, async () => fakePlugins().plugins, web);
+    await expect(a.saveFile('rapor.pdf', new Blob(['x']))).resolves.toBe('unsupported');
+    expect(click).not.toHaveBeenCalled();
+  });
+});
+
 describe('detection', () => {
   it('picks the Capacitor adapter only inside the native shell on iOS or Android', () => {
     for (const p of ['ios', 'android']) {

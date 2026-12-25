@@ -6,7 +6,15 @@
 //! Provider calls are fenced too ([`AccountWorker::keep_lease`]): before each phase of a cycle, each action job, each
 //! backfill step and each submission the lease is renewed (or, without a renewal setting, checked), so a worker whose
 //! lease expired or was taken over stops before its next provider call instead of at the end of the cycle.
+//!
+//! **User work first (P20.06; ADR-0032).** The user's actions and due sends run before the delta, after every committed
+//! page, beside every longer piece of background work ([`AccountWorker::alongside`]: a listing, the classification, the
+//! backfill, the wait for a provider notice) and while the sync itself fails. Neither side is ever dropped for the
+//! other: a cut submission would have an unknown outcome, and a cut IDLE would leave its connection unusable.
 
+use std::collections::HashSet;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,12 +22,12 @@ use domain::command::SendState;
 use domain::id::{FolderId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
-    AccountRef, FetchFields, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
-    RemoteChange, RemoteMessage,
+    AccountRef, FetchFields, ProviderAdapter, ProviderError, ProviderErrorKind, ProviderKey,
+    ProviderRef, RemoteChange, RemoteMessage,
 };
 use provider_sync::backfill::{Backfill, BackfillStatus};
 use provider_sync::pg::{PgSendStore, PgSyncStore, SyncLease};
-use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport, sync_until_caught_up};
+use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport};
 use provider_sync::send::{
     DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, SendStore,
     retryable_before_submission, send_state_code,
@@ -33,18 +41,28 @@ use storage::field::FieldKeyring;
 use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 
 use crate::WorkerError;
-use crate::actions::{ActionResult, run_action};
-use crate::connector::MailboxAdapter;
+use crate::actions::{ActionResult, ActionRun, MovedRows, run_action};
+use crate::connector::{MailboxAdapter, list_confirmed};
 use crate::decide::{ClassifyPass, Decisions, RescorePass};
 use crate::jobs::{
     BACKFILL_JOB, complete_job, fence, open_backfill, seal_backfill, tenant_tx, yield_job,
 };
+use crate::vitals::Vitals;
 use connection_manager::lease::{AccountLease, LeaseManager};
 
 /// Job type of a recorded action (`service::actions::ACTION_JOB`).
 pub const ACTION_JOB: &str = "mail.action";
 /// Change kind that tells the user's clients an operation changed (a paused or cancelled scheduled send).
 pub const OPERATION_UPDATED: &str = "operation.updated";
+
+/// How often the removal of a sent draft is tried (P20.04b); then the draft stays where it is.
+pub const DRAFT_REMOVE_ATTEMPTS: i32 = 5;
+
+/// How often the worker tries to file a missing Sent copy (P20.20); then the send stays `accepted` with its draft. [TARGET]
+pub const SENT_COPY_ATTEMPTS: i32 = 5;
+/// The first try comes this long after the submission's Sent check (seconds), so the sync has had time to find a copy
+/// that is there; each further try waits twice as long. [TARGET]
+const SENT_COPY_AFTER_SECS: i32 = 180;
 
 /// Time source (Unix ms).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -72,6 +90,8 @@ pub struct AccountConfig {
     pub job_lease_ms: u64,
     /// Delay before a backfill that failed a step or is paused is looked at again (ms).
     pub backfill_retry_ms: i64,
+    /// How often due user work is looked for while background work or the wait for a notice is running (P20.06).
+    pub user_work_every: Duration,
 }
 
 impl Default for AccountConfig {
@@ -87,6 +107,8 @@ impl Default for AccountConfig {
             backfill_steps: 4,
             job_lease_ms: 120_000,
             backfill_retry_ms: 60_000,
+            // [TARGET] a due send or a new action wakes an idle worker within 2 seconds (ADR-0032).
+            user_work_every: Duration::from_secs(2),
         }
     }
 }
@@ -98,7 +120,7 @@ pub struct CycleReport {
     pub delta: Option<RunReport>,
     /// A reconciliation snapshot was started.
     pub reconciled: bool,
-    /// Scheduled sends paused because their draft vanished.
+    /// Scheduled sends paused because their draft vanished (seen by the delta or right before the submission).
     pub paused: Vec<SendRecord>,
     /// `mail.action` outcomes.
     pub actions: Vec<ActionResult>,
@@ -108,6 +130,10 @@ pub struct CycleReport {
     pub submitted: Vec<SendRecord>,
     /// Accepted sends whose copy was found in Sent (`sent_reconciled`).
     pub confirmed: Vec<SendRecord>,
+    /// P20.20: accepted sends whose Sent copy is settled (filed, already there, or nothing to file).
+    pub copies_settled: u32,
+    /// P20.04b: reconciled sends whose provider draft is settled (removed, already gone, or nothing to remove).
+    pub drafts_settled: u32,
     /// P12.04: the account's snoozes and follow-ups that fell due or were closed by their reply.
     pub reminders: service::reminders::ReminderPass,
     /// P10.12: the classification pass (new mail first), when the worker has a decision client.
@@ -116,11 +142,18 @@ pub struct CycleReport {
     pub rescored: crate::decide::RescorePass,
 }
 
+/// The message keys that this worker's own moves replaced (P20.10), until a page read after them is stored. Holding the
+/// lock keeps a page commit and an action apart: a delta that saw both ends of a move would otherwise replace the row
+/// before the action wrote its new key.
+type MovedAway = tokio::sync::Mutex<HashSet<ProviderKey>>;
+
 /// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
-/// scheduled send may be waiting on).
+/// scheduled send may be waiting on) and leaving out what a page still reports under a key in [`MovedAway`].
 struct Recording<'s> {
     inner: &'s PgSyncStore,
+    moved_away: &'s MovedAway,
     vanished: Mutex<Vec<ProviderKey>>,
+    vitals: &'s Vitals,
 }
 
 impl SyncStore for Recording<'_> {
@@ -133,12 +166,23 @@ impl SyncStore for Recording<'_> {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         messages: &[RemoteMessage],
+        unreadable: &[FolderId],
         next: &Checkpoint,
         sweep: bool,
     ) -> Result<Applied, StoreError> {
-        self.inner
-            .commit_snapshot_page(account, expected, messages, next, sweep)
-            .await
+        let gone = self.moved_away.lock().await;
+        let messages: Vec<RemoteMessage> = messages
+            .iter()
+            .filter(|m| !gone.contains(&m.key))
+            .cloned()
+            .collect();
+        let applied = self
+            .inner
+            .commit_snapshot_page(account, expected, &messages, unreadable, next, sweep)
+            .await?;
+        drop(gone);
+        self.vitals.tick();
+        Ok(applied)
     }
 
     async fn commit_changes(
@@ -146,12 +190,25 @@ impl SyncStore for Recording<'_> {
         account: &AccountRef,
         expected: Option<&Checkpoint>,
         changes: &[RemoteChange],
+        unreadable: &[FolderId],
         next: &Checkpoint,
     ) -> Result<Applied, StoreError> {
+        let mut gone = self.moved_away.lock().await;
+        let changes: Vec<RemoteChange> = changes
+            .iter()
+            .filter(|c| !matches!(c, RemoteChange::Upsert(m) if gone.contains(&m.key)))
+            .cloned()
+            .collect();
         let applied = self
             .inner
-            .commit_changes(account, expected, changes, next)
+            .commit_changes(account, expected, &changes, unreadable, next)
             .await?;
+        if next.caught_up() {
+            // Every later page is read after those moves.
+            gone.clear();
+        }
+        drop(gone);
+        self.vitals.tick();
         let mut v = self.vanished.lock().unwrap_or_else(|e| e.into_inner());
         v.extend(changes.iter().filter_map(|c| match c {
             RemoteChange::Vanished(k) => Some(k.clone()),
@@ -178,8 +235,16 @@ pub struct AccountWorker<A, B> {
     reconnected: bool,
     clock: Clock,
     renewal: Option<(Arc<LeaseManager>, u64)>,
+    vitals: Arc<Vitals>,
     decisions: Option<Decisions>,
     push: service::reminders::PushGateways,
+    /// The adapter has a folder map (user work needs it).
+    mapped: AtomicBool,
+    /// The last sync attempt failed at the provider. A transient failure of user work then costs no attempt.
+    sync_down: AtomicBool,
+    /// No user work before this time (Unix ms) after such a failure.
+    held_until: AtomicI64,
+    moved_away: MovedAway,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -246,8 +311,13 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             reconnected: true,
             clock,
             renewal: None,
+            vitals: Arc::default(),
             decisions: None,
             push: service::reminders::PushGateways::default(),
+            mapped: AtomicBool::new(false),
+            sync_down: AtomicBool::new(false),
+            held_until: AtomicI64::new(i64::MIN),
+            moved_away: MovedAway::default(),
         })
     }
 
@@ -255,6 +325,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// only checked there.
     pub fn with_lease_renewal(mut self, leases: Arc<LeaseManager>, lease_ms: u64) -> Self {
         self.renewal = Some((leases, lease_ms));
+        self
+    }
+
+    /// P20.07a: shares `vitals` with the heartbeat of this account task.
+    pub fn with_vitals(mut self, vitals: Arc<Vitals>) -> Self {
+        self.vitals = vitals;
         self
     }
 
@@ -272,8 +348,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// The lease is still held at `now`: renewed when a renewal is configured, else checked against the fence.
-    /// `Err(LeaseLost)` once it expired or another worker took the account; nothing may call the provider then.
+    /// `Err(LeaseLost)` once it expired or another worker took the account, also when the heartbeat found that out
+    /// ([`Vitals::lost`]); nothing may call the provider then.
     pub async fn keep_lease(&self) -> Result<(), WorkerError> {
+        if self.vitals.lost() {
+            return Err(WorkerError::LeaseLost);
+        }
         let now = self.now();
         if let Some((leases, lease_ms)) = &self.renewal {
             // Only the expiry changes; the fence uses owner and epoch, so the held copy stays valid.
@@ -317,23 +397,49 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Taking the account: sends a previous holder left mid-submission become `unknown_outcome` (never
     /// resubmitted), then the folder map is built. Returns how many sends were recovered.
+    ///
+    /// When the provider does not list its mailboxes (any failure but a refused login), the user's work still runs once
+    /// on the stored folder map (P20.06); the listing error is returned either way.
     pub async fn start(&mut self) -> Result<usize, WorkerError> {
         let account = self.account();
         let recovered = self.engine().recover(&account).await?;
-        self.sync_folders().await?;
+        if let Err(e) = self.sync_folders().await {
+            if e.outage() {
+                self.sync_down.store(true, Ordering::SeqCst);
+                // Of any other failure of that work the listing error is the one to report.
+                if let Err(end) = self.user_work_on_stored_folders().await
+                    && ends_account(end)
+                {
+                    return Err(end);
+                }
+            }
+            return Err(e);
+        }
         Ok(recovered)
     }
 
-    /// Mailbox enumeration → folder map → adapter.
+    async fn user_work_on_stored_folders(&self) -> Result<(), WorkerError> {
+        let account = self.account();
+        let map = self.store.folder_map(&account).await?;
+        if map.is_empty() {
+            // Never listed: nothing the user could have acted on.
+            return Ok(());
+        }
+        let roles = self.store.folder_roles(&account).await?;
+        self.adapter.use_stored_folders(&map, &roles);
+        self.mapped.store(true, Ordering::SeqCst);
+        self.run_user_work(None, &mut CycleReport::default()).await
+    }
+
+    /// Mailbox enumeration → folder map → adapter. Only a folder missing from two lists in a row is deleted (P20.12,
+    /// [`list_confirmed`]).
     pub async fn sync_folders(&self) -> Result<(), WorkerError> {
         let account = self.account();
-        let remote = self
-            .adapter
-            .list_folders(&account)
-            .await
-            .map_err(|e| WorkerError::Provider(e.kind()))?;
+        let known = self.store.folder_map(&account).await?;
+        let remote = list_confirmed(&self.adapter, &account, &known).await?;
         let (map, _) = self.store.sync_folders(&account, &remote).await?;
         self.adapter.use_folder_map(&map);
+        self.mapped.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -343,8 +449,136 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.gate.hint()
     }
 
-    /// One delta run (with a reconciliation snapshot when due) after a fresh mailbox enumeration; paused sends of
-    /// vanished drafts are returned.
+    /// The user's work that is due now (P20.06): the `mail.action` jobs, then the due sends. `generation`: see
+    /// [`ActionRun::generation`].
+    async fn run_user_work(
+        &self,
+        generation: Option<u64>,
+        report: &mut CycleReport,
+    ) -> Result<(), WorkerError> {
+        self.keep_lease().await?;
+        report
+            .actions
+            .extend(self.run_actions_in(generation).await?);
+        for send in self.run_sends().await? {
+            if send.state == SendState::ProviderDraft {
+                report.paused.push(send);
+            } else {
+                report.submitted.push(send);
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::run_user_work`] if the database says that some is due.
+    async fn run_due_user_work(
+        &self,
+        generation: Option<u64>,
+        report: &mut CycleReport,
+    ) -> Result<(), WorkerError> {
+        if self.vitals.lost() {
+            return Err(WorkerError::LeaseLost);
+        }
+        let now = self.now();
+        if self.held(now) {
+            return Ok(());
+        }
+        // A database that does not answer this look is asked again at the next one.
+        let due = crate::jobs::user_work_due(&self.pool, &self.lease, ACTION_JOB, now)
+            .await
+            .unwrap_or(false);
+        if !due {
+            return Ok(());
+        }
+        match self.run_user_work(generation, report).await {
+            // The sync is failing already and its error is the one to report; this work is tried again.
+            Err(e) if !ends_account(e) && self.sync_down.load(Ordering::SeqCst) => {
+                self.hold(now);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn held(&self, now: i64) -> bool {
+        now < self.held_until.load(Ordering::SeqCst)
+    }
+
+    /// Leaves the user's work alone for the first retry delay of a send: the provider is unreachable.
+    fn hold(&self, now: i64) {
+        self.held_until.store(
+            now.saturating_add(self.config.send.retry_base_ms),
+            Ordering::SeqCst,
+        );
+    }
+
+    /// While the whole provider is unreachable (the sync fails too), a transient failure of user work is no failure of
+    /// that work: it waits as it is instead of using up its attempts during an outage.
+    fn outage(&self, transient: bool) -> bool {
+        transient && self.sync_down.load(Ordering::SeqCst)
+    }
+
+    /// Runs `background` to its end and, every [`AccountConfig::user_work_every`], the user's due work beside it on the
+    /// same adapter (its connection serves one command group at a time). Both stay polled; `background` is dropped only
+    /// when the account cannot go on (`Err`: the lease is lost, the sign-in was refused or the database failed), user work
+    /// never.
+    async fn alongside<T>(
+        &self,
+        generation: Option<u64>,
+        report: &mut CycleReport,
+        background: impl Future<Output = T>,
+    ) -> Result<T, WorkerError> {
+        let mut background = pin!(background);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut background => return Ok(done),
+                () = tokio::time::sleep(self.config.user_work_every) => {}
+            }
+            let mut done = None;
+            {
+                let mut work = pin!(self.run_due_user_work(generation, report));
+                loop {
+                    tokio::select! {
+                        biased;
+                        worked = &mut work => {
+                            worked?;
+                            break;
+                        }
+                        d = &mut background, if done.is_none() => done = Some(d),
+                    }
+                }
+            }
+            if let Some(done) = done {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// Pauses the scheduled sends whose provider draft the committed pages reported as vanished, and tells the user.
+    async fn pause_vanished(
+        &self,
+        recording: &Recording<'_>,
+        report: &mut CycleReport,
+    ) -> Result<(), WorkerError> {
+        let vanished =
+            std::mem::take(&mut *recording.vanished.lock().unwrap_or_else(|e| e.into_inner()));
+        if vanished.is_empty() {
+            return Ok(());
+        }
+        let paused = self
+            .engine()
+            .pause_changed_drafts(&self.account(), &vanished)
+            .await?;
+        for p in &paused {
+            self.notify(p, Some(DRAFT_CHANGED)).await?;
+        }
+        report.paused.extend(paused);
+        Ok(())
+    }
+
+    /// One delta run (with a reconciliation snapshot when due) after a fresh mailbox enumeration, with the user's work
+    /// beside every step and after every committed page.
     async fn delta(&mut self, report: &mut CycleReport) -> Result<(), WorkerError> {
         let account = self.account();
         let now = self.now();
@@ -355,7 +589,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.sync_folders().await?;
         let recording = Recording {
             inner: &self.store,
+            moved_away: &self.moved_away,
             vanished: Mutex::new(Vec::new()),
+            vitals: &self.vitals,
         };
         let mut engine = InitialSync::resume(
             &self.adapter,
@@ -375,23 +611,18 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             self.last_reconciled = Some(now);
             self.reconnected = false;
         }
-        let run = sync_until_caught_up(&mut engine, self.config.max_pages).await;
-        drop(engine);
-        let vanished = recording
-            .vanished
-            .into_inner()
-            .unwrap_or_else(|e| e.into_inner());
-        if !vanished.is_empty() {
-            let paused = self
-                .engine()
-                .pause_changed_drafts(&account, &vanished)
+        let mut run = RunReport::default();
+        while run.pages < self.config.max_pages.max(1) && !run.caught_up {
+            let generation = engine.checkpoint().generation;
+            let step = self
+                .alongside(Some(generation), report, engine.step())
                 .await?;
-            for p in &paused {
-                self.notify(p, Some(DRAFT_CHANGED)).await?;
-            }
-            report.paused.extend(paused);
+            self.pause_vanished(&recording, report).await?;
+            run.record(&step?, engine.checkpoint());
+            self.run_user_work(Some(engine.checkpoint().generation), report)
+                .await?;
         }
-        let run = run?;
+        drop(engine);
         if run.restarted {
             // A refused cursor (UIDVALIDITY change, `cannotCalculateChanges`): enumerate the mailboxes again.
             self.sync_folders().await?;
@@ -407,20 +638,26 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(())
     }
 
-    /// One cycle: the delta run while hints are pending (each hint during a run is one follow-up), then the
-    /// classification pass, the account's `mail.action` jobs, a few backfill steps, the due sends, the reminder due
-    /// pass and the `box.rescore` jobs.
+    /// One cycle: the user's work (`mail.action` jobs, then due sends), the delta run while hints are pending (each
+    /// hint during a run is one follow-up), the classification pass, the Sent reconciliation with
+    /// the missing Sent copies and the sent drafts, a few backfill steps, the
+    /// reminder due pass and the `box.rescore` jobs. User work that falls due meanwhile runs beside them. A failing delta
+    /// ends the cycle with its error; the user's work has run by then.
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
         let mut report = CycleReport::default();
-        self.keep_lease().await?;
+        self.run_user_work(None, &mut report).await?;
         if self.gate.running() {
             loop {
                 let r = self.delta(&mut report).await;
                 if let Err(e) = r {
                     // Release the gate so the next hint runs again.
                     while self.gate.finished() {}
+                    if e.outage() {
+                        self.sync_down.store(true, Ordering::SeqCst);
+                    }
                     return Err(e);
                 }
+                self.sync_down.store(false, Ordering::SeqCst);
                 if !self.gate.finished() {
                     break;
                 }
@@ -428,13 +665,19 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         }
         self.keep_lease().await?;
         // New mail is classified first (then pushed); custom-box rescoring is the lowest-priority work of a cycle.
-        report.classified = self.run_classification().await?;
+        report.classified = self
+            .alongside(None, &mut report, self.run_classification())
+            .await??;
         report.confirmed = self.reconcile_sent().await?;
-        report.actions = self.run_actions().await?;
-        report.backfilled = self.run_backfill().await?;
-        report.submitted = self.run_sends().await?;
+        report.copies_settled = self.file_sent_copies().await?;
+        report.drafts_settled = self.remove_sent_drafts().await?;
+        report.backfilled = self
+            .alongside(None, &mut report, self.run_backfill())
+            .await??;
         report.reminders = self.run_reminders().await?;
-        report.rescored = self.run_box_rescore().await?;
+        report.rescored = self
+            .alongside(None, &mut report, self.run_box_rescore())
+            .await??;
         Ok(report)
     }
 
@@ -501,6 +744,13 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Runs the account's due `mail.action` jobs.
     pub async fn run_actions(&self) -> Result<Vec<ActionResult>, WorkerError> {
+        self.run_actions_in(None).await
+    }
+
+    async fn run_actions_in(
+        &self,
+        generation: Option<u64>,
+    ) -> Result<Vec<ActionResult>, WorkerError> {
         let now = self.now();
         let jobs = crate::jobs::claim_account_jobs(
             &self.pool,
@@ -519,12 +769,14 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .await?;
         let mut out = Vec::with_capacity(jobs.len());
         let mut deferred = false;
+        let mut refused = None;
         for job in jobs {
-            if deferred {
+            if deferred || refused.is_some() {
                 // An older action of this account waits for its retry: newer ones go back unrun, in order.
                 crate::jobs::return_job(&self.pool, &job).await?;
                 continue;
             }
+            let mut gone = self.moved_away.lock().await;
             self.keep_lease().await?;
             let Some(op) = job.ref_id else {
                 self.fail(
@@ -541,12 +793,37 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 &self.owner,
                 &self.lease,
                 &self.adapter,
+                MovedRows {
+                    store: &self.store,
+                    gone: &mut gone,
+                },
                 op,
-                self.config.max_per_chunk,
-                self.now(),
+                ActionRun {
+                    max_per_chunk: self.config.max_per_chunk,
+                    now_ms: self.now(),
+                    generation,
+                },
             )
-            .await?;
+            .await;
+            drop(gone);
             let result = match result {
+                // P20.13: no failure of this action. It waits, uncharged, for a new credential.
+                Err(e) if e.sign_in_refused() => {
+                    crate::jobs::return_job(&self.pool, &job).await?;
+                    refused = Some(e);
+                    continue;
+                }
+                r => r?,
+            };
+            let result = match result {
+                ActionResult::Deferred { code, .. }
+                    if self.outage(code == ProviderErrorKind::Transient.as_str()) =>
+                {
+                    crate::jobs::return_job(&self.pool, &job).await?;
+                    self.hold(self.now());
+                    deferred = true;
+                    result
+                }
                 ActionResult::Deferred {
                     code,
                     retry_after_ms,
@@ -584,9 +861,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     result
                 }
             };
+            self.vitals.tick();
             out.push(result);
         }
-        Ok(out)
+        refused.map_or(Ok(out), Err)
     }
 
     async fn fail(&self, job: &LeasedJob, failure: Failure) -> Result<FailOutcome, WorkerError> {
@@ -639,6 +917,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         );
         let before = backfill.state().fetched;
         let mut failed = false;
+        let mut refused = None;
         for _ in 0..self.config.backfill_steps {
             if backfill.state().status != BackfillStatus::Running {
                 break;
@@ -649,8 +928,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     return Err(WorkerError::LeaseLost);
                 }
                 failed = true;
+                refused = Some(WorkerError::from(e)).filter(|e| e.sign_in_refused());
                 break;
             }
+            self.vitals.tick();
         }
         let state = backfill.state().clone();
         let fetched = state.fetched - before;
@@ -670,11 +951,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 yield_job(&self.pool, &job, Some(&sealed), due).await?;
             }
         }
-        Ok(fetched)
+        refused.map_or(Ok(fetched), Err)
     }
 
     /// Submits the account's due sends (undo window over, scheduled time reached, retry due), oldest first; the
-    /// lease is kept before each submission.
+    /// lease is kept before each submission. A scheduled send whose draft turned out to be gone is paused
+    /// (`provider_draft`) and the user is told. A refused mailbox sign-in ends the pass (`Err`); the sends wait uncharged.
     pub async fn run_sends(&self) -> Result<Vec<SendRecord>, WorkerError> {
         let account = self.account();
         let now = Timestamp(self.now());
@@ -687,20 +969,31 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         for op in due {
             self.keep_lease().await?;
             let record = match self.check_sent(op).await? {
+                SentCheck::Retry(e) if e.sign_in_refused() => return Err(e.into()),
+                SentCheck::Retry(e) if self.outage(e.kind() == ProviderErrorKind::Transient) => {
+                    self.hold(now.0);
+                    break;
+                }
                 // The check may heal: no submission without its evidence; retry it on the transient-retry path.
                 SentCheck::Retry(e) => self.engine().postpone(&account, op, now, e).await?,
-                SentCheck::Clear(..) | SentCheck::NoEvidence => {
+                SentCheck::Clear { .. } | SentCheck::NoEvidence => {
+                    // The watchdog never ends a running submission (P20.07a).
+                    let _running = self.vitals.submission();
                     self.engine().submit_one(&account, op, now).await?
                 }
             };
+            if record.state == SendState::ProviderDraft {
+                self.notify(&record, Some(DRAFT_CHANGED)).await?;
+            }
             out.push(record);
         }
         Ok(out)
     }
 
     /// Right before each submission: the pre-submission Sent check that makes a later Sent copy evidence of this
-    /// submission (and of nothing else). The draft's own `Message-ID` comes from a transient header fetch of the
-    /// provider draft; the provider itself is then asked whether any live Sent folder already holds that
+    /// submission (and of nothing else). The draft's headers come from a transient fetch of the provider draft; the
+    /// adapter names the `Message-ID` this submission will carry ([`ProviderAdapter::outgoing_message_id`], the same on
+    /// every retry; P20.04); the provider itself is then asked whether any live Sent folder already holds that
     /// Message-ID ([`ProviderAdapter::find_by_message_id`], never the synced state, which may not know an older
     /// message yet). Only when every Sent folder answered "none" does the send record, behind the fence, the keyed
     /// hash (never the id, I-06), the database time taken before the check and the folders it covered; in every
@@ -737,24 +1030,30 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             return Ok(SentCheck::NoEvidence);
         };
         let check = match provider_sync::key::parse_key(self.lease.account, &draft) {
-            Some(key) => self.sent_lacks_message_id(key, &folders).await?,
+            Some(key) => self.sent_lacks_message_id(op, key, &folders).await?,
             None => SentCheck::NoEvidence,
         };
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
         fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
-        let (hash, version, at, checked) = match &check {
-            SentCheck::Clear(hash, version) => (
-                Some(hash.clone()),
-                Some(*version),
+        let (hash, version, at, checked, draft_hash) = match &check {
+            SentCheck::Clear {
+                outgoing,
+                draft,
+                key_version,
+            } => (
+                Some(outgoing.clone()),
+                Some(*key_version),
                 Some(checked_at),
                 Some(folders),
+                Some(draft.clone()),
             ),
-            SentCheck::NoEvidence | SentCheck::Retry(_) => (None, None, None, None),
+            SentCheck::NoEvidence | SentCheck::Retry(_) => (None, None, None, None, None),
         };
         sqlx::query(
             "UPDATE operation_dedupe
                 SET message_id_hash = $3, message_id_key_version = $4,
-                    sent_checked_at = to_timestamp($5::float8 / 1000), sent_checked_folders = $6::text[]::uuid[]
+                    sent_checked_at = to_timestamp($5::float8 / 1000), sent_checked_folders = $6::text[]::uuid[],
+                    draft_message_id_hash = $7
               WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
                 AND send_state IN ('scheduled', 'pending_undo', 'retry_wait')",
         )
@@ -764,18 +1063,21 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         .bind(version)
         .bind(at)
         .bind(checked)
+        .bind(draft_hash)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(check)
     }
 
-    /// [`SentCheck::Clear`] with the keyed hash of the provider draft `key`'s own `Message-ID` when the provider
-    /// confirms that none of `folders` (the live Sent folders, at least one) holds a message with that Message-ID;
+    /// [`SentCheck::Clear`] with the keyed hashes of the `Message-ID` the submission of `op` will carry and of the
+    /// provider draft `key`'s own one, when the provider confirms that none of `folders` (the live Sent folders, at
+    /// least one) holds a message with the former;
     /// [`SentCheck::Retry`] when the header fetch or a lookup failed in a way that may heal; else
     /// [`SentCheck::NoEvidence`].
     async fn sent_lacks_message_id(
         &self,
+        op: OperationId,
         key: ProviderKey,
         folders: &[String],
     ) -> Result<SentCheck, WorkerError> {
@@ -792,7 +1094,18 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             Ok(p) => p,
             Err(e) => return Ok(SentCheck::failed(e)),
         };
-        let Some((id, hash)) = self.store.own_message_id(payload.raw()) else {
+        let Some((draft_id, draft)) = self.store.own_message_id(payload.raw()) else {
+            return Ok(SentCheck::NoEvidence);
+        };
+        let id = match self
+            .adapter
+            .outgoing_message_id(&account, op, payload.raw(), &draft_id)
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => return Ok(SentCheck::failed(e)),
+        };
+        let Some(outgoing) = self.store.message_id_hash(&id) else {
             return Ok(SentCheck::NoEvidence);
         };
         for folder in folders {
@@ -805,16 +1118,17 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 Err(e) => return Ok(SentCheck::failed(e)),
             }
         }
-        Ok(SentCheck::Clear(
-            hash.digest.to_vec(),
-            hash.key_version as i32,
-        ))
+        Ok(SentCheck::Clear {
+            outgoing: outgoing.digest.to_vec(),
+            draft: draft.digest.to_vec(),
+            key_version: outgoing.key_version as i32,
+        })
     }
 
     /// Accepted sends — and `unknown_outcome` ones (the ambiguous submission was delivered after all) — whose copy the
     /// sync has stored in a Sent mailbox become `sent_reconciled`, and the user's clients get an `operation.updated`.
     /// The evidence is the send's pre-submission Sent check ([`Self::check_sent`]): the provider confirmed that no
-    /// Sent folder held the draft's `Message-ID` right before the submission. A live message holding that keyed hash
+    /// Sent folder held the submission's `Message-ID` right before it. A live message holding that keyed hash
     /// (threading keys, never the id itself, I-06) in one of the checked Sent folders, whose location there the sync
     /// stored after the check, therefore got there after the check: the moved draft itself on JMAP, the Sent copy on
     /// IMAP. Local discovery time alone is never the evidence (an older copy the sync finds late), a match outside the
@@ -857,6 +1171,196 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(out)
     }
 
+    /// P20.20: files the Sent copy of `accepted` sends that the submission could not file (a connection lost after the
+    /// accept, a refused `APPEND`), through [`ProviderAdapter::file_sent_copy`]; the next delta finds it and
+    /// [`Self::reconcile_sent`] confirms the send. Never for an `unknown_outcome` send (that mail may not have left), and
+    /// only for a send with a recorded Sent check whose draft still has the recorded `Message-ID` and gives the recorded
+    /// outgoing one. Each try is counted before the provider is asked, at most [`SENT_COPY_ATTEMPTS`] in all; a send
+    /// with nothing (more) to file — filed, already there, kept by the provider, draft gone or not the same — goes
+    /// straight to that limit. A provider failure ends the pass. Returns how many sends are settled.
+    pub async fn file_sent_copies(&self) -> Result<u32, WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        let open: Vec<OpenCopy> = sqlx::query_as(
+            "SELECT id::text, provider_ref, message_id_hash, draft_message_id_hash FROM operation_dedupe
+              WHERE mailbox_account_id = $1::uuid AND action = 'send' AND send_state = 'accepted'
+                AND message_id_hash IS NOT NULL AND draft_message_id_hash IS NOT NULL
+                AND sent_copy_attempts < $2
+                AND sent_checked_at <= clock_timestamp() - make_interval(secs => $3 * power(2, sent_copy_attempts))
+              ORDER BY id LIMIT $4",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(SENT_COPY_ATTEMPTS)
+        .bind(f64::from(SENT_COPY_AFTER_SECS))
+        .bind(i64::from(self.config.send_limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let mut settled = 0;
+        for (id, draft, mail_hash, draft_hash) in open {
+            self.keep_lease().await?;
+            let op = OperationId::from_uuid(id.parse().map_err(|_| WorkerError::Database)?);
+            let key = draft.and_then(|d| provider_sync::key::parse_key(self.lease.account, &d));
+            if let Some(key) = key {
+                self.count_sent_copy(&id, false).await?;
+                match self
+                    .file_sent_copy(op, key, &mail_hash, &draft_hash)
+                    .await?
+                {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ProviderErrorKind::NotFound => {}
+                    Err(e) if e.sign_in_refused() => return Err(e.into()),
+                    Err(_) => break,
+                }
+            }
+            self.count_sent_copy(&id, true).await?;
+            settled += 1;
+        }
+        Ok(settled)
+    }
+
+    /// Files the Sent copy of the accepted send `op` if its draft `key` still is the message that was submitted: its own
+    /// `Message-ID` and the one its mail carried have the recorded keyed hashes. The inner `Ok`: nothing is left to file.
+    async fn file_sent_copy(
+        &self,
+        op: OperationId,
+        key: ProviderKey,
+        mail_hash: &[u8],
+        draft_hash: &[u8],
+    ) -> Result<Result<(), ProviderError>, WorkerError> {
+        let account = self.account();
+        let draft = ProviderRef::new(account, key);
+        let fetched = self
+            .adapter
+            .fetch_message(&draft, FetchFields::Headers)
+            .await;
+        self.keep_lease().await?;
+        let payload = match fetched {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        let own = self.store.own_message_id(payload.raw());
+        let Some((own, _)) = own.filter(|(id, _)| self.store.is_message_id(id, draft_hash)) else {
+            return Ok(Ok(()));
+        };
+        let mail = self
+            .adapter
+            .outgoing_message_id(&account, op, payload.raw(), &own)
+            .await;
+        match mail {
+            Ok(id) if self.store.is_message_id(&id, mail_hash) => {
+                Ok(self.adapter.file_sent_copy(&draft, op).await)
+            }
+            Ok(_) => Ok(Ok(())),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// Records, behind the lease fence, a try to file the Sent copy of the accepted send `op`, or (`done`) that there is
+    /// nothing left to file.
+    async fn count_sent_copy(&self, op: &str, done: bool) -> Result<(), WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
+        sqlx::query(
+            "UPDATE operation_dedupe
+                SET sent_copy_attempts = CASE WHEN $3 THEN $4 ELSE sent_copy_attempts + 1 END
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send' AND send_state = 'accepted'",
+        )
+        .bind(op)
+        .bind(self.lease.account.to_string())
+        .bind(done)
+        .bind(SENT_COPY_ATTEMPTS)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// P20.04b (ADR-0031): removes the provider draft of the account's `sent_reconciled` sends — the Sent copy is
+    /// confirmed, so the draft is no longer the sender's only copy (the provider may file it after the submission
+    /// looked for it). Before the call the draft is read again: only a message whose own `Message-ID` still is the one
+    /// recorded before the submission is removed. Best effort and durable: each try is counted before the provider is
+    /// asked, at most [`DRAFT_REMOVE_ATTEMPTS`] in all, and `draft_removed_at` ends it, so a restart never goes through
+    /// old sends again. The send state and the `provider_drafts` row stay as they are. A provider failure ends the pass
+    /// (the next cycle goes on). Returns how many sends are settled.
+    pub async fn remove_sent_drafts(&self) -> Result<u32, WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        let open: Vec<(String, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT id::text, provider_ref, draft_message_id_hash FROM operation_dedupe
+              WHERE mailbox_account_id = $1::uuid AND action = 'send' AND send_state = 'sent_reconciled'
+                AND draft_removed_at IS NULL AND draft_remove_attempts < $2
+              ORDER BY id LIMIT $3",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(DRAFT_REMOVE_ATTEMPTS)
+        .bind(i64::from(self.config.send_limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let mut settled = 0;
+        for (op, draft, hash) in open {
+            self.keep_lease().await?;
+            let key = draft.and_then(|d| provider_sync::key::parse_key(self.lease.account, &d));
+            // A send recorded by an older version went out under its draft's own id: its draft is left alone.
+            if let (Some(key), Some(hash)) = (key, hash) {
+                self.mark_draft(&op, false).await?;
+                match self.remove_sent_draft(key, &hash).await? {
+                    Ok(()) => {}
+                    Err(e) if e.sign_in_refused() => return Err(e.into()),
+                    Err(_) => break,
+                }
+            }
+            self.mark_draft(&op, true).await?;
+            settled += 1;
+        }
+        Ok(settled)
+    }
+
+    /// Removes the provider draft `key` if its own `Message-ID` still has the keyed hash `hash`. The inner `Ok`: the
+    /// draft is gone, or the key names something else that is not ours to remove.
+    async fn remove_sent_draft(
+        &self,
+        key: ProviderKey,
+        hash: &[u8],
+    ) -> Result<Result<(), ProviderError>, WorkerError> {
+        let draft = ProviderRef::new(self.account(), key);
+        let fetched = self
+            .adapter
+            .fetch_message(&draft, FetchFields::Headers)
+            .await;
+        self.keep_lease().await?;
+        let payload = match fetched {
+            Ok(p) => p,
+            Err(e) if e.kind() == ProviderErrorKind::NotFound => return Ok(Ok(())),
+            Err(e) => return Ok(Err(e)),
+        };
+        match self.store.own_message_id(payload.raw()) {
+            Some((id, _)) if self.store.is_message_id(&id, hash) => {
+                Ok(self.adapter.remove_draft(&draft, &id).await)
+            }
+            _ => Ok(Ok(())),
+        }
+    }
+
+    /// Records, behind the lease fence, a try to remove the draft of the reconciled send `op`, or (`done`) its end.
+    async fn mark_draft(&self, op: &str, done: bool) -> Result<(), WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
+        sqlx::query(
+            "UPDATE operation_dedupe
+                SET draft_remove_attempts = draft_remove_attempts + CASE WHEN $3 THEN 0 ELSE 1 END,
+                    draft_removed_at = CASE WHEN $3 THEN now() END
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
+                AND send_state = 'sent_reconciled' AND draft_removed_at IS NULL",
+        )
+        .bind(op)
+        .bind(self.lease.account.to_string())
+        .bind(done)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// The credential was revoked: the account's scheduled sends are cancelled and the user is told.
     pub async fn revoked(&self) -> Result<Vec<SendRecord>, WorkerError> {
         revoke(
@@ -878,18 +1382,70 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         notify(&self.pool, &self.owner, &self.lease, send, code, self.now()).await
     }
 
-    /// Waits for a provider notice or the poll interval (`max`), then hints a run.
-    pub async fn wait(&self, max: Duration) -> bool {
-        let notice = self.adapter.wait_for_change(max).await;
+    /// Waits for a provider notice, the poll interval (`max`) or `stop`, then hints a run; `Ok(true)`: a notice came.
+    /// The user's due work runs meanwhile (P20.06) without ending the wait or asking for a delta, and is finished before
+    /// this returns. `Err` with a refused sign-in also when the notice connection met it (P20.13).
+    pub async fn wait(
+        &self,
+        max: Duration,
+        stop: impl Future<Output = ()>,
+        report: &mut CycleReport,
+    ) -> Result<bool, WorkerError> {
+        let notice = async {
+            tokio::select! {
+                biased;
+                () = stop => Ok(false),
+                notice = self.adapter.wait_for_change(max) => notice,
+            }
+        };
+        let notice = self.alongside(None, report, notice).await?;
         self.gate.hint();
-        notice
+        Ok(notice?)
     }
+
+    /// The pause after the account failed, `max` long or until `stop`: the user's due work goes on (P20.06), unless no
+    /// folder is known. Ends early (`Err`) only when the lease is lost or that work met a refused sign-in.
+    pub async fn pause(
+        &self,
+        max: Duration,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), WorkerError> {
+        let rest = async {
+            tokio::select! {
+                () = stop => {}
+                () = tokio::time::sleep(max) => {}
+            }
+        };
+        if !self.mapped.load(Ordering::SeqCst) {
+            rest.await;
+            return Ok(());
+        }
+        // Whatever failed: user work that fails now waits for its next look and does not end the pause.
+        self.sync_down.store(true, Ordering::SeqCst);
+        self.alongside(None, &mut CycleReport::default(), rest)
+            .await
+    }
+}
+
+/// An accepted send without a Sent copy: id, provider draft, keyed hash of the mail's id and of the draft's own one.
+type OpenCopy = (String, Option<String>, Vec<u8>, Vec<u8>);
+
+/// The account's task ends with this error, whatever else is going on.
+fn ends_account(e: WorkerError) -> bool {
+    e == WorkerError::LeaseLost || e.sign_in_refused()
 }
 
 /// What the pre-submission Sent check of one send concluded ([`AccountWorker::check_sent`]).
 enum SentCheck {
-    /// The provider confirmed that no Sent folder holds the draft's `Message-ID`: its keyed hash and key version.
-    Clear(Vec<u8>, i32),
+    /// The provider confirmed that no Sent folder holds the `Message-ID` the submission will carry.
+    Clear {
+        /// Keyed hash of that id.
+        outgoing: Vec<u8>,
+        /// Keyed hash of the draft's own id (the same one when the provider submits the draft object itself).
+        draft: Vec<u8>,
+        /// Key version of both.
+        key_version: i32,
+    },
     /// A definitive answer that gives no evidence (Sent already holds the id, no Sent folder, no usable id, a failure
     /// that will not heal): the submission takes its normal course and cannot be reconciled from Sent.
     NoEvidence,

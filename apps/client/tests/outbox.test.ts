@@ -14,7 +14,8 @@ import { assertTransition, OutboxError, TRANSITIONS, type LocalAction, type Loca
 import type { LocalProfile } from '../src/store/profile';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi } from '../src/sync/outbox';
-import type { MailActionKind } from '../src/generated/api';
+import { ApiError, type MailActionKind } from '../src/generated/api';
+import { SessionUnavailableError } from '../src/sync/network';
 import { memDb, wrapDb, type MemDb } from './store-support';
 import { FakeBackend, int, pick, rng, serverProjection, type Projection } from './sync-support';
 
@@ -53,6 +54,9 @@ function seeded(seed = 11, accountId = ACC) {
   const ms = [0, 1, 2, 3, 4].map((i) => b.createMessage(T0 + i * 60_000, [inbox.folder_id]));
   return { b, inbox, archive, trash, work, ms };
 }
+
+const httpError = (status: number, code: ApiError['code']) =>
+  new ApiError({ status, code, message: 'x', retryable: status !== 502 && status !== 504, requestId: undefined, retryAfterSeconds: undefined });
 
 const idOf = (ms: readonly { message_id: string }[], i: number) => (ms[i] as { message_id: string }).message_id;
 
@@ -278,6 +282,134 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(await store.listActions(ACC)).toEqual([]);
   });
 
+  // P20.11 (ADR-0031): one Gmail message is in several folders. The later base is what the server syncs after the action
+  // (docs/quality/live-gmail-2026-12-24.md): the projection equals it, so nothing jumps and the action settles.
+  it('on Gmail an action changes only the labels it is about, and settles on the synced base', async () => {
+    const b = new FakeBackend(ACC, rng(11));
+    b.account.provider_preset = 'gmail';
+    const f = Object.fromEntries((['inbox', 'all', 'important', 'trash', 'junk'] as const).map((r) => [r, b.addFolder(r, r).folder_id]));
+    f.label = b.addFolder('İş').folder_id;
+    const id = (name: string) => f[name] as string;
+    const at = (...names: string[]) => names.map(id).sort();
+    const four = at('inbox', 'all', 'important', 'label');
+    const cases: [string, string[], Pick<LocalAction, 'kind'> & { targetFolderId?: string }, string[], string[]?][] = [
+      ['archive', four, { kind: 'archive' }, at('all', 'important', 'label')],
+      ['to a label', at('inbox', 'all', 'important'), { kind: 'move', targetFolderId: id('label') }, at('all', 'important', 'label')],
+      ['to INBOX', at('all', 'label'), { kind: 'move', targetFolderId: id('inbox') }, at('inbox', 'all', 'label')],
+      ['to All Mail', four, { kind: 'move', targetFolderId: id('all') }, at('all', 'important', 'label')],
+      ['trash', four, { kind: 'trash' }, at('trash')],
+      ['to Spam', four, { kind: 'move', targetFolderId: id('junk') }, at('junk')],
+      // Gmail gives the labels back; until the sync they are unknown.
+      ['out of Trash', at('trash'), { kind: 'move', targetFolderId: id('inbox') }, at('inbox', 'all'), at('inbox', 'all', 'label')],
+      ['archive in Trash', at('trash'), { kind: 'archive' }, at('trash')],
+    ];
+    const ms = cases.map(([, before], i) => b.createMessage(T0 + i * 60_000, before));
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    const outbox = new OutboxDispatcher({ api: b, store, now: () => new Date(NOW), random: () => 0.5 });
+    await engine.sync(ACC);
+    b.deferApply = true;
+    for (const [i, [name, , action, projected, later = projected]] of cases.entries()) {
+      const mid = idOf(ms, i);
+      await store.enqueueAction({ accountId: ACC, messageIds: [mid], ...action }, NOW);
+      expect((await store.getMessage(mid))?.folderIds, name).toEqual(projected);
+      await outbox.flush();
+      if (later.join() !== cases[i]?.[1].join()) b.move(mid, later);
+      await engine.sync(ACC);
+      expect(await store.listActions(ACC), name).toEqual([]);
+      expect(await store.getMessage(mid), name).toMatchObject({ folderIds: later, pending: false });
+    }
+  });
+
+  it('on Gmail the undo of a delete goes back to INBOX, else to a label, and to All Mail only without one', async () => {
+    const b = new FakeBackend(ACC, rng(12));
+    b.account.provider_preset = 'google_workspace';
+    const all = b.addFolder('Tüm Postalar', 'all').folder_id;
+    const inbox = b.addFolder('Gelen', 'inbox').folder_id;
+    const trash = b.addFolder('Çöp', 'trash').folder_id;
+    const label = b.addFolder('İş').folder_id;
+    const priors: [string[], string][] = [[[all, inbox, label], inbox], [[all, label], label], [[all], all]];
+    const { store } = await crashable();
+    const ms = priors.map((_, i) => b.createMessage(T0 + i * 60_000, [trash]));
+    await new SyncEngine({ api: b, store }).sync(ACC);
+    for (const [i, [folderIds, home]] of priors.entries()) {
+      const prior = [{ messageId: idOf(ms, i), seen: false, flagged: false, folderIds }];
+      const out = await store.undoAction({ actionId: uuid(900 + i), accountId: ACC, kind: 'trash', prior }, NOW);
+      expect(out.actions.map((a) => a.targetFolderId)).toEqual([home]);
+    }
+  });
+
+  // P20.23: an All Mail folder alone does not make folders labels. The provider holds such a message in one folder only.
+  it.each([['imap', 'other'], ['jmap', 'fastmail']] as const)('with an All Mail folder outside Gmail (%s) a move shows the message only in its target', async (protocol, preset) => {
+    const b = new FakeBackend(ACC, rng(13));
+    b.account.protocol = protocol;
+    b.account.provider_preset = preset;
+    const inbox = b.addFolder('INBOX', 'inbox').folder_id;
+    const all = b.addFolder('All', 'all').folder_id;
+    const work = b.addFolder('Work').folder_id;
+    const m = b.createMessage(T0, [inbox]).message_id;
+    const copy = b.createMessage(T0 + 60_000, [all]).message_id; // the same mail in \All is a message of its own
+    if (protocol === 'jmap') b.createMessage(T0 + 120_000, [all, work]); // several folders, but a move still replaces them
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    const outbox = new OutboxDispatcher({ api: b, store, now: () => new Date(NOW), random: () => 0.5 });
+    await engine.sync(ACC);
+    expect((await store.listMailboxFolders()).some((f) => f.labels)).toBe(false);
+    b.deferApply = true;
+    for (const target of [work, inbox, all]) {
+      await store.enqueueAction({ accountId: ACC, messageIds: [m], kind: 'move', targetFolderId: target }, NOW);
+      expect((await store.getMessage(m))?.folderIds).toEqual([target]);
+      await outbox.flush();
+      b.move(m, [target]);
+      await engine.sync(ACC);
+      expect(await store.listActions(ACC)).toEqual([]);
+      expect(await store.getMessage(m)).toMatchObject({ folderIds: [target], pending: false });
+    }
+    expect((await store.getMessage(copy))?.folderIds).toEqual([all]);
+    // archive has no target here: it is never shown as "out of INBOX, in All Mail"
+    b.move(m, [inbox]);
+    await engine.sync(ACC);
+    await store.enqueueAction({ accountId: ACC, messageIds: [m], kind: 'archive' }, NOW);
+    expect((await store.getMessage(m))?.folderIds).toEqual([]);
+  });
+
+  it('a Gmail account connected by its server address keeps its labels in a move (P20.23)', async () => {
+    const b = new FakeBackend(ACC, rng(14));
+    b.account.provider_preset = 'other';
+    const inbox = b.addFolder('INBOX', 'inbox').folder_id;
+    const all = b.addFolder('[Gmail]/Tüm Postalar', 'all').folder_id;
+    const label = b.addFolder('İş').folder_id;
+    const m = b.createMessage(T0, [inbox, all]).message_id;
+    const { store } = await crashable();
+    await new SyncEngine({ api: b, store }).sync(ACC);
+    expect((await store.listMailboxFolders()).every((f) => f.labels)).toBe(true);
+    await store.enqueueAction({ accountId: ACC, messageIds: [m], kind: 'move', targetFolderId: label }, NOW);
+    expect((await store.getMessage(m))?.folderIds).toEqual([all, label].sort());
+  });
+
+  it('undo of a delete that failed for one message brings the others back at the provider (P20.21)', async () => {
+    const { b, store, engine, outbox, ms, inbox, trash } = await setup();
+    const [a, gone, c] = [idOf(ms, 0), idOf(ms, 1), idOf(ms, 2)];
+    b.deferApply = true;
+    await store.enqueueAction({ actionId: uuid(20), accountId: ACC, kind: 'trash', messageIds: [a, gone, c] }, NOW);
+    await outbox.flush();
+    // the worker finds one message gone, moves the others and fails the operation; this device has not synced that yet
+    b.deleteMessage(gone);
+    b.applyAction({ account_id: ACC, action: 'trash', message_ids: [a, c] });
+    for (const { op } of b.deferred.splice(0)) op.status = 'failed';
+    b.deferApply = false;
+    await outbox.poll();
+    const prior = [a, gone, c].map((messageId) => ({ messageId, seen: false, flagged: false, folderIds: [inbox.folder_id] }));
+    const out = await store.undoAction({ actionId: uuid(20), accountId: ACC, kind: 'trash', prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    expect([a, c].map((id) => b.messages.get(id)?.folder_ids)).toEqual([[trash.folder_id], [trash.folder_id]]);
+    await outbox.flush();
+    expect([a, c].map((id) => b.messages.get(id)?.folder_ids)).toEqual([[inbox.folder_id], [inbox.folder_id]]);
+    await engine.sync(ACC);
+    expect((await store.getMessage(a))?.folderIds).toEqual([inbox.folder_id]);
+    expect((await store.getMessage(c))?.folderIds).toEqual([inbox.folder_id]);
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);
@@ -375,11 +507,56 @@ describe('outbox and optimistic projection (P6.05)', () => {
   it('non-retryable errors and exhausted retries fail the action and roll it back', async () => {
     const { b, store, ms, clock } = await setup();
     await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
-    b.actionFaults = { unavailable: 1 };
-    const outbox = new OutboxDispatcher({ api: b, store, now: clock.now, random: () => 1, maxAttempts: 3 });
+    // P20.01: only an answer that proves the backend handled the action counts (500; 503 no longer does).
+    const api: OutboxApi = { createAction: () => Promise.reject(httpError(500, 'internal')), getOperation: (o) => b.getOperation(o) };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1, maxAttempts: 3 });
     for (let i = 0; i < 3; i++) { await outbox.flush(); clock.advance(3_600_000); }
     expect((await store.listActions(ACC))[0]).toMatchObject({ state: 'FAILED', errorCode: 'retries_exhausted', attempts: 3 });
     expect((await store.getMessage(idOf(ms, 0)))?.flags.flagged).toBe(false);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['no answer', () => new TypeError('Failed to fetch')],
+    ['no session token', () => new SessionUnavailableError()],
+    ['429', () => httpError(429, 'rate_limited')],
+    ['502 with HTML', () => httpError(502, 'unexpected_response')],
+    ['503', () => httpError(503, 'provider_unavailable')],
+    ['504 with HTML', () => httpError(504, 'unexpected_response')],
+  ])('20 sends with %s never use up the attempts; then the action is applied exactly once (P20.01)', async (_l, failure) => {
+    const { b, store, ms, clock } = await setup();
+    const a = await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
+    let down = true;
+    const keys: string[] = [];
+    const waits: number[] = [];
+    const api: OutboxApi = {
+      createAction: (o) => { keys.push(o.idempotencyKey); return down ? Promise.reject(failure()) : b.createAction(o); },
+      getOperation: (o) => b.getOperation(o),
+    };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1 });
+    for (let i = 0; i < 20; i++) {
+      expect((await outbox.flush()).retrying).toBe(1);
+      const waiting = (await store.listActions(ACC))[0];
+      expect(waiting).toMatchObject({ state: 'RETRY_WAIT', attempts: 0 });
+      waits.push(Date.parse(waiting?.notBefore ?? '') - clock.now().getTime());
+      clock.advance(300_000);
+    }
+    expect(waits.slice(0, 10)).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000]);
+    expect((await store.getMessage(idOf(ms, 0)))?.flags.flagged).toBe(true);
+    down = false;
+    expect((await outbox.flush()).accepted).toBe(1);
+    expect(b.applied.map((x) => x.key)).toEqual([a.idempotencyKey]);
+    expect(new Set(keys)).toEqual(new Set([a.idempotencyKey]));
+  });
+
+  it('an app that dies mid-send 20 times does not use up the attempts either (P20.01)', async () => {
+    const { store, ms, reopen, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
+    let cur = store;
+    for (let i = 0; i < 20; i++) {
+      expect(await cur.claimNextActions(clock.now().toISOString())).toHaveLength(1);
+      cur = await reopen();
+    }
+    expect((await cur.listActions(ACC))[0]).toMatchObject({ state: 'RETRY_WAIT', attempts: 0 });
   });
 
   it('records actions and dispatches them through the store Worker protocol', async () => {

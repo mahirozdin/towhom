@@ -125,6 +125,7 @@ fn request(op_n: u64, draft: u64, revision: i64, key: &str, d: u8) -> SendReques
         idempotency_key: key.to_owned(),
         digest: digest(d),
         requested_by: member(MEMBER_A),
+        undo_window_ms: None,
     }
 }
 
@@ -523,11 +524,13 @@ async fn failures_retry_before_data_and_never_after_an_ambiguous_submission() {
     p.script(
         &a,
         Op::Submit,
-        ScriptedFailure::new(ProviderErrorKind::Permanent),
+        // P21.06: for its size, which the user is told.
+        ScriptedFailure::new(ProviderErrorKind::MessageTooLarge),
     );
+    let r = e.submit_one(&a, op(4), Timestamp(due)).await.unwrap();
     assert_eq!(
-        e.submit_one(&a, op(4), Timestamp(due)).await.unwrap().state,
-        SendState::Permanent
+        (r.state, r.result_code.as_deref()),
+        (SendState::Permanent, Some("message_too_large"))
     );
     // 3: delivered but the final reply was lost → unknown_outcome, terminal, never resubmitted.
     p.script(
@@ -638,8 +641,18 @@ impl SendStore for LeaseLostAfter<'_> {
         id: DraftId,
         expected: i64,
         key: &ProviderKey,
+        mark: Option<&[u8; 32]>,
     ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
-        self.inner.replace_draft_key(account, id, expected, key)
+        self.inner
+            .replace_draft_key(account, id, expected, key, mark)
+    }
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = std::result::Result<(), SendStoreError>> + Send {
+        self.inner.delete_draft(account, id, expected)
     }
     fn insert_send(
         &self,
@@ -767,6 +780,60 @@ const FAILURE_KINDS: [ProviderErrorKind; 6] = [
     ProviderErrorKind::PermissionDenied,
 ];
 
+/// The one provider error a submission reports instead of recording it (P20.13).
+fn sign_in_refused(e: SendError) -> bool {
+    matches!(e, SendError::Provider(p) if p.sign_in_refused())
+}
+
+/// P20.13 (ADR-0033): a refused mailbox sign-in is no failed attempt; a refusal by the submission server alone is one.
+#[tokio::test]
+async fn a_refused_mailbox_sign_in_charges_no_attempt() {
+    let p = provider();
+    let w = Watched::new(&p);
+    let store = MemorySendStore::new();
+    let e = SendEngine::new(&w, &store, CONFIG);
+    let a = account();
+    for n in 1..=2 {
+        e.create_draft(&a, draft_id(n), member(MEMBER_A), &raw("m"))
+            .await
+            .unwrap();
+    }
+    e.request_send(&a, &request(1, 1, 1, "k1", 1), Timestamp(T0))
+        .await
+        .unwrap();
+    let at = Timestamp(T0 + 60_000);
+    e.schedule_send(&a, &request(2, 2, 1, "k2", 2), at, Timestamp(T0))
+        .await
+        .unwrap();
+    let refused = ScriptedFailure::new(ProviderErrorKind::Unauthorized);
+
+    // More often than a send has attempts.
+    for _ in 0..5 {
+        p.script(&a, Op::Submit, refused);
+        let r = e.submit_one(&a, op(1), at).await;
+        assert!(sign_in_refused(r.unwrap_err()));
+        let s = store.send(&a, op(1)).await.unwrap().unwrap();
+        assert_eq!((s.state, s.attempts), (SendState::RetryWait, 0));
+        assert!(s.due_at <= at, "due at once with the new credential");
+    }
+    // A scheduled send meets it when its draft is checked: nothing is submitted, and it stays scheduled.
+    let submits = *w.submits.lock().unwrap();
+    p.script(&a, Op::Fetch, refused);
+    let r = e.submit_one(&a, op(2), at).await;
+    assert!(sign_in_refused(r.unwrap_err()));
+    assert_eq!(*w.submits.lock().unwrap(), submits);
+    let s = store.send(&a, op(2)).await.unwrap().unwrap();
+    assert_eq!((s.state, s.attempts), (SendState::Scheduled, 0));
+
+    p.script(&a, Op::Submit, refused.from_submission());
+    let s = e.submit_one(&a, op(1), at).await.unwrap();
+    assert_eq!((s.state, s.attempts), (SendState::RetryWait, 1));
+    assert_eq!(
+        e.submit_one(&a, op(2), at).await.unwrap().state,
+        SendState::Accepted
+    );
+}
+
 /// Property: no automatic duplicate send, whatever the interleaving.
 #[tokio::test]
 async fn property_no_automatic_duplicate_send() {
@@ -864,9 +931,11 @@ async fn property_no_automatic_duplicate_send() {
                     // The worker's due scan, sometimes twice in a row, sometimes for one op out of turn.
                     if rng.below(4) == 0 && !ops.is_empty() {
                         let o = ops[rng.below(ops.len() as u64) as usize];
-                        e.submit_one(&a, op(o), Timestamp(now)).await.unwrap();
+                        let r = e.submit_one(&a, op(o), Timestamp(now)).await;
+                        assert!(r.is_ok() || r.is_err_and(sign_in_refused));
                     } else {
-                        e.submit_due(&a, Timestamp(now), 10).await.unwrap();
+                        let r = e.submit_due(&a, Timestamp(now), 10).await;
+                        assert!(r.is_ok() || r.is_err_and(sign_in_refused));
                     }
                 }
             }

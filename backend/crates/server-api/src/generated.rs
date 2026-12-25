@@ -35,7 +35,7 @@ pub mod headers {
 /// Opaque correlation ID, e.g. req_123.
 pub type RequestId = String;
 
-/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status.
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 401 session_revoked (token endpoint only: the user ended this session, the client wipes its local data), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`
@@ -71,6 +71,9 @@ pub enum ErrorCode {
     /// `step_up_required`
     #[serde(rename = "step_up_required")]
     StepUpRequired,
+    /// `session_revoked`
+    #[serde(rename = "session_revoked")]
+    SessionRevoked,
     /// `too_large`
     #[serde(rename = "too_large")]
     TooLarge,
@@ -109,6 +112,7 @@ impl ErrorCode {
             ErrorCode::Internal => "internal",
             ErrorCode::ProviderUnavailable => "provider_unavailable",
             ErrorCode::StepUpRequired => "step_up_required",
+            ErrorCode::SessionRevoked => "session_revoked",
             ErrorCode::TooLarge => "too_large",
             ErrorCode::WaitingForSync => "waiting_for_sync",
             ErrorCode::AiUnavailable => "ai_unavailable",
@@ -133,6 +137,7 @@ impl ErrorCode {
             ErrorCode::Internal => 500,
             ErrorCode::ProviderUnavailable => 503,
             ErrorCode::StepUpRequired => 401,
+            ErrorCode::SessionRevoked => 401,
             ErrorCode::TooLarge => 413,
             ErrorCode::WaitingForSync => 409,
             ErrorCode::AiUnavailable => 403,
@@ -551,6 +556,9 @@ pub struct AccountSummary {
     pub connection_state: ConnectionState,
     /// `revision`
     pub revision: i64,
+    /// The largest message this mailbox sends, in octets of the encoded message (base64 adds about a third to a file), when it is known: the provider's documented limit or the one its server announces, whichever is smaller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_limit_bytes: Option<i64>,
 }
 
 /// `AccountList` object.
@@ -922,6 +930,24 @@ pub struct ConnectAccountRequest {
     pub servers: Option<AccountServers>,
 }
 
+/// `RenewAccountCredentialRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenewAccountCredentialRequest {
+    /// `auth_method`
+    pub auth_method: CredentialMethod,
+    /// The new password or app password. Write-only: stored only in the encrypted vault, never returned, logged or echoed.
+    pub secret: String,
+}
+
+/// The new credential is stored; the provider has not been asked yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountCredentialStored {
+    /// `account_id`
+    pub account_id: String,
+    /// `connection_state`
+    pub connection_state: ConnectionState,
+}
+
 /// `DiscoverAccountRequest` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscoverAccountRequest {
@@ -1231,7 +1257,7 @@ pub struct DeviceSession {
     pub device_id: String,
     /// web, windows, macos, linux, ios or android, as reported at sign-in.
     pub platform: String,
-    /// Last identity-provider authentication (RFC 3339 UTC).
+    /// Last identity-provider authentication (RFC 3339 UTC); the creation time of the session when the provider named no authentication time (such a session never passes a step-up, P20.15).
     pub authenticated_at: String,
     /// Last token refresh of the session; absent before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2136,6 +2162,9 @@ pub struct SearchRequest {
     /// `unread`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<bool>,
+    /// Leave out a message whose folders all have the role `junk` or `trash` (P21.03); one that is also in another folder stays. Without effect when `folder_id` names a folder. Absent or false: every folder is searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_junk_trash: Option<bool>,
     /// `limit`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
@@ -2202,7 +2231,7 @@ pub struct SenderAddress {
     pub alias_id: Option<String>,
     /// `address`
     pub address: String,
-    /// The display name the provider's identity carries (only for source provider, when set).
+    /// The name recipients see with this address: the one the provider's identity carries, else the account's (setSenderName, P21.07). Absent = the bare address is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `source`
@@ -2273,6 +2302,13 @@ pub struct SenderAddressList {
     pub declarable: bool,
     /// `addresses`
     pub addresses: Vec<SenderAddress>,
+}
+
+/// `SetSenderNameRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetSenderNameRequest {
+    /// The name recipients see; empty removes it.
+    pub name: String,
 }
 
 /// `AddSenderAliasRequest` object.
@@ -2354,6 +2390,13 @@ pub struct DraftAttachment {
     pub size: i64,
 }
 
+/// `DraftDeleted` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftDeleted {
+    /// `draft_id`
+    pub draft_id: String,
+}
+
 /// The backend's reference to a provider draft (no content).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
@@ -2365,7 +2408,7 @@ pub struct Draft {
     pub revision: i64,
     /// A send that is live or may have been delivered holds the draft (read-only until cancelled).
     pub held: bool,
-    /// P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe).
+    /// P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe) unless its `save_key` made the current revision (P21.15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<DraftAttachment>>,
 }
@@ -2378,6 +2421,9 @@ pub struct SendDraftRequest {
     /// Scheduled send time (RFC 3339); absent = send after the undo window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_at: Option<String>,
+    /// P20.06: how long the backend holds this send for an undo; absent = the server's window (engine default 10 s). A client whose own undo delay is already over sends 0. With `send_at`, or on an agent send, it is bad_request. A replay under the same Idempotency-Key returns the first operation whatever the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_window_seconds: Option<i64>,
     /// Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A first-party send with it is bad_request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
@@ -2932,6 +2978,30 @@ pub struct AttachmentPart {
 pub struct EnvelopeRequest {
     /// 1 to 50 distinct message IDs of the account.
     pub message_ids: Vec<String>,
+    /// `parts`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<EnvelopeParts>,
+}
+
+/// Which step of an envelope is wanted (P20.08). `headers`: addresses, subject and date, read in one batch per folder. `preview`: the full envelope with snippet and attachment descriptors. Absent: like `preview`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EnvelopeParts {
+    /// `headers`
+    #[serde(rename = "headers")]
+    Headers,
+    /// `preview`
+    #[serde(rename = "preview")]
+    Preview,
+}
+
+impl EnvelopeParts {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            EnvelopeParts::Headers => "headers",
+            EnvelopeParts::Preview => "preview",
+        }
+    }
 }
 
 /// The envelope of one message (P16.22): decoded top-level headers, a snippet and attachment descriptors, transient (never stored by the backend, I-06). Email-derived and untrusted.
@@ -2957,7 +3027,7 @@ pub struct MessageEnvelope {
     pub bcc: Vec<ContextParticipant>,
     /// `reply_to`
     pub reply_to: Vec<ContextParticipant>,
-    /// The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope.
+    /// The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a header-only envelope (`parts: headers`, or a message over 4 MiB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
     /// Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).
@@ -3010,6 +3080,24 @@ pub struct MessageBodyContent {
     pub remote_images: i64,
     /// `inline`
     pub inline: Vec<InlinePart>,
+    /// The top-level header fields in message order, unfolded, values as sent (untrusted text, encoded words not decoded); at most 200, each value at most 8 KiB, 64 KiB in all. Absent from a server before P21.12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<MessageHeaderField>>,
+    /// Header fields were left out or a value was cut to stay within the bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_truncated: Option<bool>,
+    /// The topmost `Authentication-Results` value of `headers`, only when its authserv-id is one this instance trusts (the list the one-click unsubscribe uses). Absent when none is trusted: the ones in `headers` may have been written by the sender and must not be shown as a result. Also absent from a server before P21.14.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication_results: Option<String>,
+}
+
+/// One header field of a message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageHeaderField {
+    /// `name`
+    pub name: String,
+    /// `value`
+    pub value: String,
 }
 
 /// A context representation (blueprint §11.3).
@@ -5238,6 +5326,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "renewAccountCredential",
+        method: "PUT",
+        path: "/v1/accounts/{account_id}/credential",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "setSenderName",
+        method: "PUT",
+        path: "/v1/accounts/{account_id}/sender-name",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "listSenderAddresses",
         method: "GET",
         path: "/v1/accounts/{account_id}/sender-addresses",
@@ -5343,6 +5445,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "deleteDraft",
+        method: "DELETE",
+        path: "/v1/drafts/{draft_id}",
+        scope: "mail:draft",
+        public: false,
+    },
+    OperationSpec {
         id: "sendDraft",
         method: "POST",
         path: "/v1/drafts/{draft_id}/send",
@@ -5382,6 +5491,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/body",
         scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
+        id: "getMessageSource",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/source",
+        scope: "mail:raw",
         public: false,
     },
     OperationSpec {
@@ -6244,6 +6360,70 @@ pub fn disconnect_account_decode(
     decode(response)
 }
 
+/// Replace the refused password of a mailbox account that needs a new sign-in (step-up). `PUT /v1/accounts/{account_id}/credential` · scope `accounts:manage`.
+pub fn renew_account_credential_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &RenewAccountCredentialRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/accounts/{}/credential", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`renew_account_credential_request`].
+pub fn renew_account_credential_decode(
+    response: &Response<'_>,
+) -> Result<AccountCredentialStored, ClientError> {
+    decode(response)
+}
+
+/// Set or remove the name recipients see for mail from this mailbox account. `PUT /v1/accounts/{account_id}/sender-name` · scope `accounts:manage`.
+pub fn set_sender_name_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &SetSenderNameRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/accounts/{}/sender-name", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_sender_name_request`].
+pub fn set_sender_name_decode(response: &Response<'_>) -> Result<SenderAddress, ClientError> {
+    decode(response)
+}
+
 /// The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`.
 pub fn list_sender_addresses_request(
     account_id: &str,
@@ -6673,6 +6853,7 @@ pub fn create_draft_decode(response: &Response<'_>) -> Result<Draft, ClientError
 /// A draft's reference, revision and whether a send holds it. `GET /v1/drafts/{draft_id}` · scope `mail:draft`.
 pub fn get_draft_request(
     draft_id: &str,
+    save_key: Option<&str>,
     request_id: Option<&str>,
     organization_id: Option<&str>,
 ) -> Request {
@@ -6683,9 +6864,17 @@ pub fn get_draft_request(
     if let Some(v) = organization_id {
         hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
     }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = save_key {
+        q.push(("save_key", v.to_string()));
+    }
     Request {
         method: "GET",
-        path: format!("/v1/drafts/{}", encode_component(draft_id)),
+        path: format!(
+            "/v1/drafts/{}{}",
+            encode_component(draft_id),
+            query_string(&q)
+        ),
         headers: hdrs,
         body: None,
         bytes: None,
@@ -6726,6 +6915,36 @@ pub fn update_draft_request(
 
 /// Decodes the response of [`update_draft_request`].
 pub fn update_draft_decode(response: &Response<'_>) -> Result<Draft, ClientError> {
+    decode(response)
+}
+
+/// Delete a draft; its provider copy moves to Trash (human action). `DELETE /v1/drafts/{draft_id}` · scope `mail:draft`.
+pub fn delete_draft_request(
+    draft_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/drafts/{}", encode_component(draft_id)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`delete_draft_request`].
+pub fn delete_draft_decode(response: &Response<'_>) -> Result<DraftDeleted, ClientError> {
     decode(response)
 }
 
@@ -6939,6 +7158,42 @@ pub fn get_message_body_request(
 /// Decodes the response of [`get_message_body_request`].
 pub fn get_message_body_decode(response: &Response<'_>) -> Result<MessageBodyContent, ClientError> {
     decode(response)
+}
+
+/// Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:raw`.
+pub fn get_message_source_request(
+    account_id: &str,
+    message_id: &str,
+    grant: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![("grant", grant.to_string())];
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/source{}",
+            encode_component(account_id),
+            encode_component(message_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_message_source_request`].
+pub fn get_message_source_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    decode_binary(response)
 }
 
 /// List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`.
@@ -7589,6 +7844,7 @@ pub fn authorize_sign_in_request(
     device_id: &str,
     platform: &str,
     bootstrap_code: Option<&str>,
+    prompt: Option<&str>,
     request_id: Option<&str>,
 ) -> Request {
     let mut hdrs: Vec<(&'static str, String)> = Vec::new();
@@ -7606,6 +7862,9 @@ pub fn authorize_sign_in_request(
     ];
     if let Some(v) = bootstrap_code {
         q.push(("bootstrap_code", v.to_string()));
+    }
+    if let Some(v) = prompt {
+        q.push(("prompt", v.to_string()));
     }
     Request {
         method: "GET",

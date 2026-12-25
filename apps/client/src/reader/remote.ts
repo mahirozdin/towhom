@@ -31,6 +31,14 @@ export class RemoteContentUnavailableError extends Error {
   }
 }
 
+/** No server answered: the images need a connection (P21.04). */
+export class RemoteContentOfflineError extends Error {
+  constructor() {
+    super('remote content: no connection to the server');
+    this.name = 'RemoteContentOfflineError';
+  }
+}
+
 /** Image source used until the backend serves the image proxy (TODO P8.20): loading reports unavailable. */
 export const unavailableRemoteImageSource: RemoteImageSource = () => Promise.reject(new RemoteContentUnavailableError());
 
@@ -93,6 +101,8 @@ export interface RemoteLoad {
   failed: number;
   /** The server does not offer the image proxy. */
   unavailable: boolean;
+  /** The connection was missing or got lost: the images not in `images` can be asked for again. */
+  offline: boolean;
 }
 
 /** Loads a message's remote images through the proxy, a few at a time; one failure never stops the others. */
@@ -100,9 +110,9 @@ export async function loadRemoteImages(
   source: RemoteImageSource, accountId: string, messageId: string, indices: readonly number[], signal?: AbortSignal,
 ): Promise<RemoteLoad> {
   const queue = indices.slice(0, MAX_REMOTE_IMAGES);
-  const out: RemoteLoad = { images: {}, failed: 0, unavailable: false };
+  const out: RemoteLoad = { images: {}, failed: 0, unavailable: false, offline: false };
   const worker = async () => {
-    for (let i = queue.shift(); i !== undefined && !out.unavailable; i = queue.shift()) {
+    for (let i = queue.shift(); i !== undefined && !out.unavailable && !out.offline; i = queue.shift()) {
       if (signal?.aborted) return;
       try {
         const url = await proxiedImageDataUrl(await source(accountId, messageId, i, signal));
@@ -110,6 +120,7 @@ export async function loadRemoteImages(
         else out.failed++;
       } catch (e) {
         if (e instanceof RemoteContentUnavailableError) out.unavailable = true;
+        else if (e instanceof RemoteContentOfflineError) out.offline = true;
         else out.failed++;
       }
     }

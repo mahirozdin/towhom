@@ -3,10 +3,9 @@
 //! between two deltas each reach the provider (`.claude/rules/sync-send.md`: actions carry a desired state,
 //! never a toggle).
 //!
-//! The adapter skips a write whose desired state its known-message cache already holds. A write it sends
-//! updates that cache, so Mark read → Mark unread (and Flag → Unflag) before the next delta sends both
-//! stores, and the provider ends in the last requested state. A repeat of the state just written is still
-//! skipped.
+//! Mark read → Mark unread (and Flag → Unflag) before the next delta sends both stores, and the provider ends in the
+//! last requested state. A repeat is written too (P20 review r1): another client may have changed the flag since,
+//! which the adapter cannot know before its next delta.
 
 mod support;
 
@@ -62,11 +61,7 @@ fn script() -> Script {
         )
         .reply("EXAMINE", mailbox, "OK [READ-ONLY] EXAMINE completed")
         .reply("SELECT", mailbox, "OK [READ-WRITE] SELECT completed")
-        .reply(
-            "UID FETCH 1:* (UID FLAGS)",
-            "* 1 FETCH (UID 4 FLAGS ())\r\n",
-            "OK done",
-        )
+        .listing(1, "(UID FLAGS)", "* 1 FETCH (UID 4 FLAGS ())\r\n")
         .reply(
             "UID FETCH 4 (UID RFC822.SIZE INTERNALDATE)",
             "* 1 FETCH (UID 4 RFC822.SIZE 12 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",
@@ -152,7 +147,7 @@ async fn flag_then_unflag_before_the_next_delta_writes_both() {
 }
 
 #[tokio::test]
-async fn a_repeat_of_the_state_just_written_is_skipped() {
+async fn a_repeat_of_the_state_just_written_is_written_again() {
     let stores = run(&[
         ProviderAction::SetSeen(true),
         ProviderAction::SetSeen(true),
@@ -165,8 +160,10 @@ async fn a_repeat_of_the_state_just_written_is_skipped() {
         stores,
         [
             "UID STORE 4 +FLAGS.SILENT (\\Seen)",
+            "UID STORE 4 +FLAGS.SILENT (\\Seen)",
             "UID STORE 4 +FLAGS.SILENT (\\Flagged)",
             "UID STORE 4 -FLAGS.SILENT (\\Seen)",
+            "UID STORE 4 +FLAGS.SILENT (\\Flagged)",
         ]
     );
 }

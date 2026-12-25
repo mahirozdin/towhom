@@ -404,6 +404,106 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/credential:
+    put:
+      operationId: renewAccountCredential
+      summary: Replace the refused password of a mailbox account that needs a new sign-in (step-up).
+      description: >-
+        P20.13 (ADR-0033). High-risk and first-party only: needs a manage grant on the account and a recent
+        authentication (step-up; otherwise 401 step_up_required, audited denied). For an account whose
+        connection_state is auth_required because the provider refused its password or app password: the new one
+        replaces the old in the encrypted vault and the account becomes `pending`, so the connection manager signs in
+        again. Account ID, mail, corrections, grants and scheduled sends stay. The answer says that the credential
+        was stored, not that the provider accepted it: the next connection state says that. Any other state is 409
+        conflict; so is an account that signs in with OAuth (use authorizeAccountOAuth). A method the preset does
+        not offer is 400. The secret is write-only: never returned, logged or echoed. The same Idempotency-Key
+        replays the first answer and stores nothing (the secret is not part of the compared payload), so a corrected
+        password needs a new key. A read-only grantee is 403; an ungranted or foreign account is not_found.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenewAccountCredentialRequest'
+      responses:
+        '200':
+          description: The credential is stored (or the first answer is replayed).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountCredentialStored'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/sender-name:
+    put:
+      operationId: setSenderName
+      summary: Set or remove the name recipients see for mail from this mailbox account.
+      description: >-
+        P21.07 (ADR-0027). First-party only. Messages composed from now on carry the name in `From`, with the account's
+        own address and with every sender address that has no name of its own; without a name `From` is the bare
+        address. Saved drafts change with their next save. Stored field-encrypted. Surrounding spaces are dropped; an
+        empty name removes it. More than 256 characters, a line break or a control character is 400. Setting the same
+        name again changes nothing. Needs a manage grant; a lesser grantee is 403, an ungranted or foreign account
+        not_found. Audited `account.sender_name.set` or `account.sender_name.clear`, without the name.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetSenderNameRequest'
+      responses:
+        '200':
+          description: The account's own address with its name.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SenderAddress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/sender-addresses:
     get:
       operationId: listSenderAddresses
@@ -929,6 +1029,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -942,13 +1044,17 @@ paths:
       description: >-
         The backend's reference to a provider draft: its account, current revision and whether a send that is
         live or may have been delivered holds it (read-only until that send is cancelled). No content. A draft
-        of an ungranted or foreign account is not_found.
+        of an ungranted or foreign account is not_found. P21.15: `save_key` names an updateDraft whose answer was
+        lost, by its Idempotency-Key; the answer has `attachments` only when that request of the same caller made
+        the current revision and no send holds the draft. Without them the revision is not known to be that
+        request's (another save made it, or the request never ran), so it is never written over. Writes nothing.
       tags: [drafts]
       x-scope: mail:draft
       parameters:
         - $ref: '#/components/parameters/XRequestId'
         - $ref: '#/components/parameters/XOrganizationId'
         - $ref: '#/components/parameters/DraftIdPath'
+        - $ref: '#/components/parameters/DraftSaveKeyQuery'
       responses:
         '200':
           description: The draft.
@@ -959,6 +1065,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -975,8 +1083,8 @@ paths:
       description: >-
         Saves the edit as a new provider copy and removes exactly the old one. `base_revision` names the revision
         the edit was made from: a stale revision is 409 conflict before the provider is touched, so a draft is
-        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). Same
-        grants as createDraft.
+        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). One the
+        provider refuses for its size is 413 too_large (P21.06). Same grants as createDraft.
       tags: [drafts]
       x-scope: mail:draft
       parameters:
@@ -1010,6 +1118,52 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteDraft
+      summary: Delete a draft; its provider copy moves to Trash (human action).
+      description: >-
+        P21.05. First-party only: a human action (I-08); an agent is 403 scope_required whatever it holds. Moves the
+        draft's current provider copy to the provider's Trash and drops the backend's reference with its ended sends
+        and approval requests. A draft held by a send is 409 conflict (cancel the send first), as is one another
+        save replaced meanwhile; nothing is dropped then. A copy that is already gone at the provider drops the
+        reference and answers not_found, so a repeat answers not_found. A move the provider refuses for good (the
+        mailbox has no Trash folder, or it does not allow the move) is 400 bad_request, not retryable; the draft and
+        its copy stay (P21.13). Same grants as createDraft.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      responses:
+        '200':
+          description: The draft is deleted; its provider copy is in Trash.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftDeleted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -1026,7 +1180,9 @@ paths:
         worker submits it later; `accepted` never means delivered. The same Idempotency-Key with the same payload
         replays the first operation; another payload, or a draft revision that moved, is 409 conflict; a draft
         that already has a live or possibly delivered send is 409 conflict. A scheduled send of a draft the
-        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry). MVP
+        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry).
+        `undo_window_seconds` shortens or lengthens the undo window of this send (a client that already held it
+        sends 0); it is not part of the compared payload. MVP
         is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope and an `approval_id`
         that a human approved in the approval queue (P14.03), bound to this account, draft and revision, unexpired
         and unused (else 403 without one, 409 otherwise); it is used once. Needs a send grant (send_as,
@@ -1079,7 +1235,8 @@ paths:
         revision and drops every byte (I-06: no attachment, part or name is written to a database, queue, log or
         cache). A stale `base_revision` or a draft held by a send is 409 conflict before the provider is touched.
         A file or a composed draft over the size limit (engineering default: 25 MiB per file, 48 MiB per composed
-        draft; the provider's own limit can be lower and its refusal is 503) is too_large; an empty file is 400.
+        draft; the provider's own limit can be lower) is too_large, as is one the provider refuses for its size
+        (P21.06); an empty file is 400.
         The answer lists the parts of the new copy, this file last. P12.34: the Idempotency-Key names the upload;
         the retry of an upload whose answer was lost (same caller, key, draft, `base_revision`, name, type and file)
         that finds the draft still at the revision that upload saved is answered with that copy's parts, writing
@@ -1241,10 +1398,11 @@ paths:
       summary: Short-lived grant for one message body or attachment stream.
       description: >-
         Issues an opaque, HMAC-signed grant bound to the organization, the account, the caller, the message and
-        the target (`body`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
+        the target (`body`, `raw`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
         five minutes (60 s by default). Nothing is fetched or stored: the grant is the short-lived URL's
-        credential, checked again against the caller by the stream endpoint. Needs a live grant on the account
-        (any scope reads); an ungranted, foreign or unknown account or message is not_found.
+        credential, checked again against the caller by the stream endpoint. An agent also needs
+        `mail:raw` and `mail:attachments` for `raw` (scope_required). Needs a live grant on the account (any scope
+        reads); an ungranted, foreign or unknown account or message is not_found.
       tags: [mail]
       x-scope: mail:body
       parameters:
@@ -1281,7 +1439,8 @@ paths:
       description: >-
         Fetches the message from the provider through the account's adapter, transiently (nothing is written to
         disk, a queue, a log or a cache; I-06), and answers the top-level HTML part after the server sanitizer
-        pass (remote images inert; simplified text when too large or deep), else the plain text. Inline parts
+        pass (remote images inert; simplified text when too large or deep), else the plain text, with the message's
+        top-level header fields (P21.12). Inline parts
         are listed by descriptor only; each streams through its own attachment grant. The `grant` must have been
         issued to the caller for exactly this account, message and the body; any other grant is not_found. A
         message whose stored size is over the limit is too_large before anything is fetched.
@@ -1303,6 +1462,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MessageBodyContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/source:
+    get:
+      operationId: getMessageSource
+      summary: Stream the source of one message (raw MIME) as a download.
+      description: >-
+        P21.12. Fetches the message from the provider transiently and answers it byte for byte; nothing is written to
+        disk, a queue, a log or a cache (I-06). Always served as `application/octet-stream` with
+        `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+        `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer` and
+        `Cross-Origin-Resource-Policy: same-origin`. The `grant` must have been issued to the caller for exactly this
+        account and message with `target=raw`; any other grant is not_found. A message whose stored size is over the
+        limit is too_large before anything is fetched. The source holds the body text and every attachment, so an
+        agent also needs `mail:body` and `mail:attachments`, here and for the grant (scope_required).
+      tags: [mail]
+      x-scope: mail:raw
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The message bytes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1366,7 +1569,9 @@ paths:
         answers its decoded top-level headers (subject, Date, From, Sender, To, Cc, Bcc, Reply-To), a snippet of the
         author's own text (quoted history and signature left out, whitespace collapsed, at most 200 characters) and
         the attachment descriptors (as listAttachments). A header-only envelope has no snippet and no attachments
-        (not known). Nothing is stored, queued, logged or cached (I-06): the client seals the envelope into its own
+        (not known). `parts` asks for one step only (P20.08, ADR-0032): `headers` reads the header fields of all
+        messages in one batch per folder and never has a snippet or attachments; `preview` is the full envelope, the
+        same answer as without `parts`. Nothing is stored, queued, logged or cached (I-06): the client seals the envelope into its own
         store. 1 to 50 distinct message IDs per request; an unknown, deleted, foreign or unparseable message is
         listed in `missing` (existence is never revealed). A provider failure fails the whole request (503,
         retryable). Building envelopes changes nothing, so the Idempotency-Key is only checked for presence. An
@@ -2069,7 +2274,8 @@ paths:
         ungranted, foreign or unknown not_found). The redirect_uri must be one of ToWhom's registered client
         redirect URIs; the provider callback returns there with account_id, the client's state and result or
         error. No OAuth credential yet is a connect; a credential whose refresh state is revoked is a reconnect
-        of the same mailbox; a usable credential is 409 conflict. The backend keeps a single-use 10-minute pending
+        of the same mailbox, and so is any credential of an account in auth_required (the mail server refused it,
+        ADR-0033); a usable credential is otherwise 409 conflict. The backend keeps a single-use 10-minute pending
         authorization (PKCE S256, state, nonce) and answers the URL the client opens in the system browser. A
         preset without OAuth is 400; 503 when the provider is not configured on this instance. Nothing is changed
         before the callback, so a retry (Idempotency-Key required like every mutation) starts a fresh
@@ -2175,6 +2381,7 @@ paths:
         - $ref: '#/components/parameters/DeviceId'
         - $ref: '#/components/parameters/Platform'
         - $ref: '#/components/parameters/BootstrapCode'
+        - $ref: '#/components/parameters/Prompt'
       responses:
         '302':
           description: To the identity provider's authorization endpoint.
@@ -2245,7 +2452,11 @@ paths:
         ended) is refused with 401 without revoking the session as well, and that refused request retried with the
         same Idempotency-Key within 300 s is refused with 401 again without revoking the session (a retry, not a
         second presentation). Another refresh with the superseded pair, under another key or after the window, is
-        reuse. The same grant under another key, or after the window, is reuse.
+        reuse. The same grant under another key, or after the window, is reuse. A session the user ended (sign-out,
+        one session, one device or all sessions) answers 401 session_revoked, but only to its newest refresh token
+        or to a retry of that token's rotation with the same Idempotency-Key, however late; this wins over
+        expiry and issues nothing. The client then deletes the session's local data. Every other refused refresh token (expired,
+        unknown, reused) is 401 unauthorized and the client keeps its local data.
       tags: [auth]
       security: []
       x-scope: public
@@ -4926,6 +5137,15 @@ components:
       schema:
         type: string
         maxLength: 64
+    DraftSaveKeyQuery:
+      name: save_key
+      in: query
+      required: false
+      description: The Idempotency-Key of an updateDraft whose answer was lost (P21.15).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
     BaseRevisionQuery:
       name: base_revision
       in: query
@@ -5092,10 +5312,10 @@ components:
       name: target
       in: query
       required: true
-      description: What the grant opens; `attachment` needs `part_id`, `body` must not have one.
+      description: What the grant opens; `attachment` needs `part_id`, `body` and `raw` (the message source) must not have one.
       schema:
         type: string
-        enum: [body, attachment]
+        enum: [body, attachment, raw]
     PartIdQuery:
       name: part_id
       in: query
@@ -5272,6 +5492,19 @@ components:
       schema:
         type: string
         maxLength: 128
+    Prompt:
+      name: prompt
+      in: query
+      required: false
+      description: >-
+        P20.13. `login` when the user signs in again for an action that needs a recent authentication
+        (`step_up_required`): the identity provider is asked to authenticate the user now (`prompt=login`,
+        `max_age=0`) instead of reusing its open session. An answer that names an older authentication, or no
+        authentication time (no `auth_time`, P20.15), ends at the client's redirect URI with error=access_denied and
+        creates nothing. Any other value is refused with 400.
+      schema:
+        type: string
+        maxLength: 16
     AuthCode:
       name: code
       in: query
@@ -5497,7 +5730,8 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 401 session_revoked (token
+        endpoint only: the user ended this session, the client wipes its local data), 404 not_found, 409
         waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
         limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve),
         403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or
@@ -5516,6 +5750,7 @@ components:
         - internal
         - provider_unavailable
         - step_up_required
+        - session_revoked
         - too_large
         - waiting_for_sync
         - ai_unavailable
@@ -5535,6 +5770,7 @@ components:
         internal: 500
         provider_unavailable: 503
         step_up_required: 401
+        session_revoked: 401
         too_large: 413
         waiting_for_sync: 409
         ai_unavailable: 403
@@ -5833,6 +6069,13 @@ components:
           type: integer
           format: int64
           minimum: 1
+        message_limit_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The largest message this mailbox sends, in octets of the encoded message (base64 adds about a third to a file),
+            when it is known: the provider's documented limit or the one its server announces, whichever is smaller.
     AccountList:
       type: object
       required: [accounts]
@@ -6199,6 +6442,29 @@ components:
             the encrypted vault, never returned, logged or echoed.
         servers:
           $ref: '#/components/schemas/AccountServers'
+    RenewAccountCredentialRequest:
+      type: object
+      required: [auth_method, secret]
+      properties:
+        auth_method:
+          $ref: '#/components/schemas/CredentialMethod'
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: >-
+            The new password or app password. Write-only: stored only in the encrypted vault, never returned, logged
+            or echoed.
+    AccountCredentialStored:
+      type: object
+      description: The new credential is stored; the provider has not been asked yet.
+      required: [account_id, connection_state]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        connection_state:
+          $ref: '#/components/schemas/ConnectionState'
     DiscoverAccountRequest:
       type: object
       required: [email]
@@ -6438,7 +6704,9 @@ components:
         authenticated_at:
           type: string
           format: date-time
-          description: Last identity-provider authentication (RFC 3339 UTC).
+          description: >-
+            Last identity-provider authentication (RFC 3339 UTC); the creation time of the session when the provider
+            named no authentication time (such a session never passes a step-up, P20.15).
         last_used_at:
           type: string
           format: date-time
@@ -7237,6 +7505,11 @@ components:
           type: boolean
         unread:
           type: boolean
+        exclude_junk_trash:
+          type: boolean
+          description: >-
+            Leave out a message whose folders all have the role `junk` or `trash` (P21.03); one that is also in another
+            folder stays. Without effect when `folder_id` names a folder. Absent or false: every folder is searched.
         limit:
           type: integer
           minimum: 1
@@ -7346,7 +7619,9 @@ components:
         name:
           type: string
           maxLength: 256
-          description: "The display name the provider's identity carries (only for source provider, when set)."
+          description: >-
+            The name recipients see with this address: the one the provider's identity carries, else the account's
+            (setSenderName, P21.07). Absent = the bare address is sent.
         source:
           $ref: '#/components/schemas/SenderAddressSource'
         status:
@@ -7383,6 +7658,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SenderAddress'
+    SetSenderNameRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 256
+          description: The name recipients see; empty removes it.
     AddSenderAliasRequest:
       type: object
       required: [address]
@@ -7509,6 +7792,13 @@ components:
           format: int64
           minimum: 0
           description: Decoded size in bytes.
+    DraftDeleted:
+      type: object
+      required: [draft_id]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
     Draft:
       type: object
       description: The backend's reference to a provider draft (no content).
@@ -7531,7 +7821,8 @@ components:
           type: array
           description: >-
             P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in
-            order; absent from getDraft (the backend keeps no content to describe).
+            order; absent from getDraft (the backend keeps no content to describe) unless its `save_key` made the
+            current revision (P21.15).
           items:
             $ref: '#/components/schemas/DraftAttachment'
     SendDraftRequest:
@@ -7547,6 +7838,15 @@ components:
           type: string
           format: date-time
           description: Scheduled send time (RFC 3339); absent = send after the undo window.
+        undo_window_seconds:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 30
+          description: >-
+            P20.06: how long the backend holds this send for an undo; absent = the server's window (engine default
+            10 s). A client whose own undo delay is already over sends 0. With `send_at`, or on an agent send, it is
+            bad_request. A replay under the same Idempotency-Key returns the first operation whatever the value.
         approval_id:
           type: string
           format: uuid
@@ -7936,6 +8236,14 @@ components:
           items:
             type: string
             format: uuid
+        parts:
+          $ref: '#/components/schemas/EnvelopeParts'
+    EnvelopeParts:
+      type: string
+      description: >-
+        Which step of an envelope is wanted (P20.08). `headers`: addresses, subject and date, read in one batch per
+        folder. `preview`: the full envelope with snippet and attachment descriptors. Absent: like `preview`.
+      enum: [headers, preview]
     MessageEnvelope:
       type: object
       description: >-
@@ -7981,7 +8289,7 @@ components:
           type: string
           description: >-
             The start of the author's own text (at most 200 characters, whitespace collapsed); absent for a
-            header-only envelope.
+            header-only envelope (`parts: headers`, or a message over 4 MiB).
         attachments:
           type: array
           description: Attachment descriptors (as listAttachments); absent for a header-only envelope (not known).
@@ -8052,6 +8360,31 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InlinePart'
+        headers:
+          type: array
+          description: >-
+            The top-level header fields in message order, unfolded, values as sent (untrusted text, encoded words not
+            decoded); at most 200, each value at most 8 KiB, 64 KiB in all. Absent from a server before P21.12.
+          items:
+            $ref: '#/components/schemas/MessageHeaderField'
+        headers_truncated:
+          type: boolean
+          description: Header fields were left out or a value was cut to stay within the bounds.
+        authentication_results:
+          type: string
+          description: >-
+            The topmost `Authentication-Results` value of `headers`, only when its authserv-id is one this instance
+            trusts (the list the one-click unsubscribe uses). Absent when none is trusted: the ones in `headers` may
+            have been written by the sender and must not be shown as a result. Also absent from a server before P21.14.
+    MessageHeaderField:
+      type: object
+      description: One header field of a message.
+      required: [name, value]
+      properties:
+        name:
+          type: string
+        value:
+          type: string
     ContextRepresentation:
       type: string
       description: A context representation (blueprint §11.3).

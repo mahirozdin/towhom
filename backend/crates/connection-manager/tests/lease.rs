@@ -170,6 +170,28 @@ async fn two_workers_never_drive_one_mailbox() {
     // 2. The second worker gets nothing while the leases are live.
     assert_eq!(w2.claim(10, LEASE_MS, T0 + SEC).await, Ok(vec![]));
 
+    // P20.07a: accounts the caller still drives are left out even when their lease expired; owner, epoch and expiry stay.
+    let driven: Vec<MailboxAccountId> = held_1.iter().map(|l| l.account).collect();
+    let mut probe = db.begin().await.expect("begin");
+    let before: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT mailbox_account_id::text, lease_epoch FROM connection_leases ORDER BY 1",
+    )
+    .fetch_all(&mut *probe)
+    .await
+    .expect("leases");
+    assert_eq!(
+        w1.claim_except(10, LEASE_MS, T0 + 61 * SEC, &driven).await,
+        Ok(vec![])
+    );
+    let after: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT mailbox_account_id::text, lease_epoch FROM connection_leases ORDER BY 1",
+    )
+    .fetch_all(&mut *probe)
+    .await
+    .expect("leases");
+    assert_eq!(after, before);
+    drop(probe);
+
     // 3. The holder renews A1; A2 and B1 are left to expire (a stalled worker).
     let mut a1 = find(&held_1, ACCT_A1);
     w1.renew(&mut a1, LEASE_MS, T0 + 30 * SEC)

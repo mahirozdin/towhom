@@ -8,7 +8,7 @@
 //! * [`Service::issue_stream_grant`]: the message must be a live message of the account; the grant
 //!   ([`StreamKeyring::issue`]) binds organization, account, caller, message and target (body or one attachment
 //!   section number). Nothing is fetched or stored.
-//! * [`Service::stream_body`] / [`Service::stream_attachment`]: the same checks again, then the grant is verified
+//! * [`Service::stream_body`] / [`Service::stream_attachment`] / [`Service::stream_source`] (P21.12): the same checks again, then the grant is verified
 //!   against the scope this request derives (its own organization, account, message, target and the authenticated
 //!   caller), so a grant of another user, tenant, message or part — or an expired, altered or retired-key one —
 //!   answers `not_found` exactly like an unknown message. The stored size is checked ([`admit_size`]) before
@@ -33,11 +33,15 @@ use provider_sync::stream::{
     StreamTarget, admit_size,
 };
 use tenancy::authz::{Authorized, Permission};
+use tenancy::scopes;
 
 /// Stream size and archive limits (re-exported for the façades and their tests).
 pub use provider_sync::stream::StreamLimits;
 
-use crate::remote::{HeaderField, header_fields, remote_image_urls};
+use crate::agents::require_agent_scopes;
+use crate::remote::{
+    HeaderField, header_fields, remote_image_urls, shown_header_fields, trusted_results,
+};
 use crate::{Caller, Service, ServiceError, now_ms, require_read};
 
 /// A boxed, sendable future (the stream port is object-safe).
@@ -86,6 +90,13 @@ pub trait StreamSource: Send + Sync {
 
     /// The header block of `message`, transiently (P16.22: the envelope of a message too large to fetch whole).
     fn open_headers<'a>(&'a self, message: &'a ProviderRef) -> StreamFuture<'a, Vec<u8>>;
+
+    /// The envelope header fields of `messages` of one account, transiently, in one bulk read (P20.08,
+    /// [`ProviderAdapter::fetch_headers`]): one entry per message in order, `None` when the provider has none.
+    fn open_header_batch<'a>(
+        &'a self,
+        messages: &'a [ProviderRef],
+    ) -> StreamFuture<'a, Vec<Option<Vec<u8>>>>;
 }
 
 /// The raw message, transiently, after the same size checks as the streams.
@@ -175,6 +186,19 @@ impl<A: ProviderAdapter + Send + Sync> StreamSource for AdapterStreams<A> {
             Ok(payload.raw().to_vec())
         })
     }
+
+    fn open_header_batch<'a>(
+        &'a self,
+        messages: &'a [ProviderRef],
+    ) -> StreamFuture<'a, Vec<Option<Vec<u8>>>> {
+        Box::pin(async move {
+            let found = self.adapter.fetch_headers(messages).await?;
+            Ok(found
+                .into_iter()
+                .map(|p| p.map(|p| p.raw().to_vec()))
+                .collect())
+        })
+    }
 }
 
 /// Stream configuration of the API process.
@@ -202,6 +226,8 @@ pub enum GrantTarget {
     Body,
     /// One attachment part (section number).
     Attachment(String),
+    /// The raw message (its source).
+    Raw,
 }
 
 /// An issued grant.
@@ -252,6 +278,13 @@ pub struct BodyContent {
     pub remote_images: usize,
     /// Inline parts.
     pub inline: Vec<InlinePart>,
+    /// The top-level header fields in order, bounded ([`crate::remote::shown_header_fields`], P21.12).
+    pub headers: Vec<HeaderField>,
+    /// Header fields were left out or cut.
+    pub headers_truncated: bool,
+    /// The topmost `Authentication-Results` of `headers`, only when a server this instance trusts wrote it
+    /// ([`crate::remote::RemoteConfig::trusted_authserv_ids`], P21.14); `None` without such a list.
+    pub authentication_results: Option<String>,
 }
 
 impl fmt::Debug for BodyContent {
@@ -396,12 +429,16 @@ impl Service {
         message: MessageId,
         target: &GrantTarget,
     ) -> Result<IssuedGrant, ServiceError> {
+        if matches!(target, GrantTarget::Raw) {
+            require_agent_scopes(scopes::SOURCE_SCOPES)?;
+        }
         let config = self.streams_config()?;
         let target = match target {
             GrantTarget::Body => StreamTarget::Body,
             GrantTarget::Attachment(part) => StreamTarget::attachment(part).ok_or(
                 ServiceError::BadRequest("part_id must be a section number such as 2 or 2.1"),
             )?,
+            GrantTarget::Raw => StreamTarget::Raw,
         };
         let (auth, _, _) = self.stream_message(caller, account, message).await?;
         self.charge(&auth, Some(account))?;
@@ -414,6 +451,7 @@ impl Service {
             StreamTarget::Attachment(part) => {
                 format!("{base}/attachments/{part}?grant={}", issued.token)
             }
+            StreamTarget::Raw => format!("{base}/source?grant={}", issued.token),
         };
         Ok(IssuedGrant {
             grant: issued.token,
@@ -467,7 +505,16 @@ impl Service {
             .open_body(&reference, &config.limits)
             .await
             .map_err(stream_error)?;
+        let (headers, headers_truncated) = shown_header_fields(&body.header_block);
+        let authentication_results = self
+            .remote
+            .as_ref()
+            .and_then(|r| trusted_results(&headers, &r.trusted_authserv_ids))
+            .map(|f| f.value.clone());
         Ok(BodyContent {
+            headers,
+            headers_truncated,
+            authentication_results,
             html: body.kind == BodyKind::Html,
             content: body.content,
             simplified: body.simplified,
@@ -512,6 +559,36 @@ impl Service {
         Ok(AttachmentDownload {
             headers: stream.response_headers(),
             bytes: stream.chunks().flatten().copied().collect(),
+        })
+    }
+
+    /// `GET /v1/accounts/{account}/messages/{message}/source?grant=…` (P21.12): the raw message, fetched transiently,
+    /// with its download-only response headers. An agent needs the scope of everything it holds
+    /// ([`scopes::SOURCE_SCOPES`]), also for its grant.
+    pub async fn stream_source(
+        &self,
+        caller: &Caller,
+        account: MailboxAccountId,
+        message: MessageId,
+        grant: &str,
+    ) -> Result<AttachmentDownload, ServiceError> {
+        require_agent_scopes(scopes::SOURCE_SCOPES)?;
+        let config = self.streams_config()?;
+        let reference = self
+            .open_stream(&config, caller, account, message, StreamTarget::Raw, grant)
+            .await?;
+        let bytes = config
+            .source
+            .open_raw(&reference, &config.limits)
+            .await
+            .map_err(stream_error)?;
+        Ok(AttachmentDownload {
+            headers: stream::download_headers(
+                "application/octet-stream",
+                bytes.len(),
+                Some("message.eml"),
+            ),
+            bytes,
         })
     }
 

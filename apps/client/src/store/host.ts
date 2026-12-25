@@ -9,14 +9,14 @@ import { asBytes, type SqlDb } from './sql';
 
 /** LocalStore methods callable over the protocol. */
 export const STORE_METHODS = [
-  'upsertAccount', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'listMissingEnvelopes', 'putBody',
+  'upsertAccount', 'applyAccountList', 'accountRenewed', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'listMissingEnvelopes', 'putBody',
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
-  'saveDraft', 'queueSend', 'cancelSend', 'claimSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'getDraft',
-  'listDrafts', 'deleteDraft', 'ownAddresses',
-  'listAccounts', 'listInbox', 'inboxCounts', 'boxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail',
-  'listAttachments', 'listContacts', 'contactHistory',
+  'saveDraft', 'moveDraft', 'recordDraftProvider', 'queueSend', 'cancelSend', 'claimSend', 'moveSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'settleSend', 'failSend', 'reopenSend', 'dismissSend', 'getDraft',
+  'listDrafts', 'deleteDraft', 'discardDraft', 'restoreDraft', 'claimDelete', 'settleDelete', 'ownAddresses',
+  'listAccounts', 'listInbox', 'inboxCounts', 'boxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail', 'matchHeld',
+  'listAttachments', 'listContacts', 'contactHistory', 'recipientBook',
   'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',
   'recordSyncResult', 'listSyncHealth',
   'getScreener', 'setScreener', 'recordScreenerChoice', 'recordPriority',
@@ -51,6 +51,8 @@ export interface HostDeps {
   /** Key store for persistent profiles; ephemeral profiles always get a fresh memory store. */
   keyStore: KeyStore;
   memoryKeyStore(): KeyStore;
+  /** Lets go of the device's database files after a `close` (P20.03: another tab may open them); reopened on demand. */
+  release?(): Promise<void>;
 }
 
 /** A profile database file name (`profileDbFile`): the profile key, or null for any other file of the pool. */
@@ -126,6 +128,7 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
       }
       case 'close':
         await closeCurrent();
+        await deps.release?.();
         return null;
       case 'wipeProfiles': {
         // P8.36: crypto-erase and delete every persistent profile database not in `keep`, opened by nothing but its

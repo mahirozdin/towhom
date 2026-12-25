@@ -9,7 +9,8 @@
 //! * `*/changes` paging, `cannotCalculateChanges`/`invalidArguments` → snapshot;
 //! * `Email/set` desired-state patches under `ifInState`, `stateMismatch` → nothing applied;
 //! * limits: request size, calls, objects, response size, deadlines, `429`/`limit`, concurrency;
-//! * EventSource parsing (split chunks, CRLF, comments, ping), idle deadline, bounds, end of stream;
+//! * EventSource parsing (split chunks, CRLF, comments, ping), idle deadline, bounds, end of stream; a newly opened
+//!   stream is a change notice itself;
 //! * streamed blob download with a byte bound and guarded upload;
 //! * no credential, subject or URL in `Debug`.
 
@@ -686,6 +687,13 @@ async fn request_limits_errors_and_deadlines() {
         client.query_emails(&q("other")).await.unwrap_err(),
         JmapError::Unauthorized
     );
+    // P20.13: a refused credential is not presented again by this client.
+    let refused = server.requests().len();
+    assert_eq!(
+        client.query_emails(&q("503")).await.unwrap_err(),
+        JmapError::Unauthorized
+    );
+    assert_eq!(server.requests().len(), refused);
 
     // Refused before sending: over maxSizeRequest, over maxCallsInRequest.
     let n = server.requests().len();
@@ -849,6 +857,65 @@ async fn event_source_parses_state_changes_as_hints() {
         client.event_source(&[], 3).await.unwrap_err(),
         JmapError::Protocol
     );
+}
+
+/// P20 review r1: the stream does not repeat what changed before it opened, so opening it is a notice itself. Mail that
+/// came between the last delta and the open would otherwise wait for the poll interval.
+#[tokio::test(flavor = "current_thread")]
+async fn a_newly_opened_event_source_is_a_change_notice() {
+    let server = jmap_server(cert(), json!({}), |_| sse(vec![": open\n\n"], true)).await;
+    let account = provider_core::AccountRef::new(
+        "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+        "01900000-0000-7000-8000-0000000000a1".parse().unwrap(),
+    );
+    let adapter =
+        provider_jmap::JmapAdapter::new(account, connect(&server, Limits::default()).await);
+    let mut notices = Vec::new();
+    for _ in 0..3 {
+        notices.push(
+            adapter
+                .wait_for_change(Duration::from_millis(300))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(notices, [true, false, false], "once per stream");
+    assert_eq!(server.to("/jmap/eventsource/").len(), 1);
+}
+
+/// P21.06: the limit known before Send is the `maxSizeUpload` the server announces; the engine's fallback for a server
+/// that announces none is not passed off as its limit.
+#[tokio::test(flavor = "current_thread")]
+async fn the_message_limit_is_the_announced_upload_limit() {
+    use provider_core::{AccountRef, ProviderAdapter, ProviderErrorKind};
+
+    let account = |id: &str| {
+        AccountRef::new(
+            "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+            id.parse().unwrap(),
+        )
+    };
+    let own = account("01900000-0000-7000-8000-0000000000a1");
+    let another = account("01900000-0000-7000-8000-0000000000a2");
+    for (announced, expected) in [
+        (json!(50_000_000), Some(50_000_000)),
+        (json!(1), Some(1)),
+        (json!(0), None),
+        (json!(null), None),
+        (json!("50000000"), None),
+    ] {
+        let core = json!({"maxSizeUpload": announced});
+        let server = jmap_server(cert(), core, |_| Reply::empty(404)).await;
+        let adapter =
+            provider_jmap::JmapAdapter::new(own, connect(&server, Limits::default()).await);
+        assert_eq!(
+            adapter.message_limit(&own).await.expect("limit"),
+            expected,
+            "maxSizeUpload {announced}"
+        );
+        let other = adapter.message_limit(&another).await.unwrap_err();
+        assert_eq!(other.kind(), ProviderErrorKind::NotFound, "another account");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1172,14 +1239,20 @@ async fn a_retried_submission_after_a_lost_response_delivers_once() {
             ..Limits::default()
         };
         let adapter = JmapAdapter::new(acct, connect(&server, limits).await);
-        adapter.list_folders(&acct).await.unwrap();
         let folders = [("mb-in", 1u8), ("mb-d", 2), ("mb-s", 3)].map(|(m, i)| {
             let f: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
                 .parse()
                 .unwrap();
             (m, f)
         });
-        adapter.use_folder_map(folders);
+        if lose {
+            adapter.list_folders(&acct).await.unwrap();
+            adapter.use_folder_map(folders);
+        } else {
+            // P20.06: the enumeration failed; the stored roles name Drafts and Sent as well as a listing does.
+            let roles = [("inbox", "mb-in"), ("drafts", "mb-d"), ("sent", "mb-s")];
+            adapter.use_stored_folders(folders, roles);
+        }
         let key = ProviderKey::Jmap(domain::provider::JmapKey {
             account: acct.account(),
             email_id: domain::provider::OpaqueId::new("e7").unwrap(),
@@ -1232,6 +1305,51 @@ async fn a_retried_submission_after_a_lost_response_delivers_once() {
             "{case}"
         );
     }
+}
+
+// P20.12: the worker asks for the mailboxes a second time when one is missing, and keeps a mailbox that one of the two
+// lists has. Such a mailbox keeps its role, so a send still finds Drafts and Sent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_mailbox_missing_from_one_of_two_lists_keeps_its_role() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{AccountRef, ProviderAdapter, ProviderKey, ProviderRef, SubmissionOutcome};
+    use provider_jmap::JmapAdapter;
+
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let outbox = Arc::new(std::sync::Mutex::new(Outbox {
+        draft_keyword: true,
+        apply_on_success: true,
+        ..Outbox::default()
+    }));
+    let lists = std::sync::atomic::AtomicUsize::new(0);
+    let state = outbox.clone();
+    let server = jmap_server(cert(), json!({}), move |req| {
+        let c = calls(req);
+        if c[0][0] == "Mailbox/get" && lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            return responses(vec![json!(["Mailbox/get", {"accountId": "a1", "state": "m1",
+                "notFound": [], "list": [{"id": "mb-in", "name": "Inbox", "role": "inbox"}]}, c[0][2]])]);
+        }
+        outbox_reply(&state, req)
+    })
+    .await;
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    assert_eq!(adapter.list_folders(&acct).await.unwrap().len(), 3);
+    assert_eq!(adapter.list_folders(&acct).await.unwrap().len(), 1);
+    adapter.use_folder_map([("mb-in", 1u8), ("mb-d", 2), ("mb-s", 3)].map(|(m, i)| {
+        let f: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
+            .parse()
+            .unwrap();
+        (m, f)
+    }));
+    let key = ProviderKey::Jmap(domain::provider::JmapKey {
+        account: acct.account(),
+        email_id: domain::provider::OpaqueId::new("e7").unwrap(),
+    });
+    let sent = adapter.submit(&ProviderRef::new(acct, key), op).await;
+    assert_eq!(sent.unwrap(), SubmissionOutcome::Accepted);
+    assert!(outbox.lock().unwrap().in_sent);
 }
 
 // P16 review r1 (P16-R3-4): a header-only fetch reads the blob only up to the end of its header block. A message

@@ -224,7 +224,9 @@ async fn sessions() {
     refresh_and_redemption_retry_share_one_lock_order(&mut ctx).await;
     session_lifetime_caps_refresh(&mut ctx).await;
     step_up(&mut ctx).await;
+    an_unknown_authentication_time_is_never_recent(&mut ctx).await;
     revocation(&mut ctx).await;
+    a_session_the_user_ended_answers_revoked(&mut ctx).await;
     inactive_users_lose_access(&mut ctx).await;
     storage_holds_hashes_and_rls_scopes_rows(&mut ctx).await;
 }
@@ -897,6 +899,37 @@ async fn session_lifetime_caps_refresh(ctx: &mut Ctx) {
     ctx.policy = SessionPolicy::default();
 }
 
+/// P20.15: a session whose provider named no authentication time (0) works, never passes step-up, and is listed with
+/// its creation time, never 1970; a step-up that names one makes it recent again.
+async fn an_unknown_authentication_time_is_never_recent(ctx: &mut Ctx) {
+    let c = client("tablet", LOOPBACK);
+    let (user, code) = ctx.code(&identity("olga", 0), &c, NOW).await;
+    let pair = ctx
+        .redeem(&code, LOOPBACK, &c.verifier, NOW + 5)
+        .await
+        .expect("signed in");
+    let auth = ctx.auth(&pair, NOW + 6).await.expect("auth");
+    assert_eq!(
+        session::require_recent_auth(&auth, &ctx.policy, NOW + 6).unwrap_err(),
+        SessionError::StepUpRequired
+    );
+    let listed = session::list_sessions(&ctx.app, user, NOW + 6)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].authenticated_at, NOW + 5);
+
+    session::complete_step_up(&ctx.app, &auth, &identity("olga", NOW + 7))
+        .await
+        .expect("step-up");
+    let auth = ctx.auth(&pair, NOW + 8).await.expect("auth");
+    assert!(session::require_recent_auth(&auth, &ctx.policy, NOW + 8).is_ok());
+    let listed = session::list_sessions(&ctx.app, user, NOW + 8)
+        .await
+        .expect("list");
+    assert_eq!(listed[0].authenticated_at, NOW + 7);
+}
+
 async fn step_up(ctx: &mut Ctx) {
     let pair = ctx.login("grace", "phone", NOW).await;
     let auth = ctx.auth(&pair, NOW + 10).await.expect("auth");
@@ -1012,7 +1045,7 @@ async fn revocation(ctx: &mut Ctx) {
             ctx.refresh(p.refresh_token.expose(), NOW + 44)
                 .await
                 .unwrap_err(),
-            SessionError::Unauthenticated
+            SessionError::SessionRevoked
         );
     }
     assert!(ctx.auth(&laptop, NOW + 44).await.is_ok());
@@ -1068,6 +1101,180 @@ async fn revocation(ctx: &mut Ctx) {
             .is_empty()
     );
     assert!(ctx.auth(&other, NOW + 53).await.is_ok());
+}
+
+/// Every stored column of the session and its token rows.
+async fn session_state(admin: &PgPool, pair: &TokenPair) -> (String, String) {
+    sqlx::query_as(
+        "SELECT (SELECT s::text FROM auth_sessions s WHERE s.id = $1::uuid),
+                (SELECT string_agg(t::text, ';' ORDER BY t.id) FROM auth_tokens t WHERE t.session_id = $1::uuid)",
+    )
+    .bind(pair.session.to_string())
+    .fetch_one(admin)
+    .await
+    .expect("session state")
+}
+
+/// P20.02a (ADR-0029): the user ended the session, so its device must wipe. Only the caller holding the session's
+/// newest refresh token (or retrying its rotation with the same key, at any time: P20.17) learns it; expiry, reuse,
+/// unknown tokens and inactive users stay `Unauthenticated` / `RefreshReused`.
+async fn a_session_the_user_ended_answers_revoked(ctx: &mut Ctx) {
+    let keyed = |ctx: &mut Ctx, token: &TokenPair, key: &'static str, now: i64| {
+        let (app, policy, id) = (ctx.app.clone(), ctx.policy.clone(), ctx.ids.next());
+        let token = token.refresh_token.expose().to_owned();
+        async move { session::refresh_with_key(&app, &policy, &token, Some(key), id, now).await }
+    };
+    let later = NOW + 200 * 86_400;
+    for reason in ["sign_out", "session", "device", "all_sessions"] {
+        let first = ctx.login("lena", reason, NOW).await;
+        let newest = keyed(ctx, &first, "r-1", NOW + 10).await.expect("rotate");
+        match reason {
+            "sign_out" | "session" => assert!(
+                session::revoke_session(
+                    &ctx.app,
+                    first.user,
+                    first.session,
+                    reason == "sign_out",
+                    NOW + 20
+                )
+                .await
+                .expect("revoke")
+            ),
+            "device" => assert_eq!(
+                session::revoke_device(&ctx.app, first.user, reason, NOW + 20)
+                    .await
+                    .expect("revoke"),
+                1
+            ),
+            _ => assert_eq!(
+                session::revoke_all(&ctx.app, first.user, None, NOW + 20)
+                    .await
+                    .expect("revoke"),
+                1
+            ),
+        }
+        assert_eq!(
+            keyed(ctx, &newest, "r-2", NOW + 30).await.unwrap_err(),
+            SessionError::SessionRevoked,
+            "{reason}: the newest refresh token"
+        );
+        assert_eq!(
+            keyed(ctx, &newest, "r-2", NOW + 31).await.unwrap_err(),
+            SessionError::SessionRevoked,
+            "{reason}: asked again"
+        );
+        // The answer to the rotation was lost, then the user ended the session: the same-key retry learns it too,
+        // however late (P20.17), also after expiry. The answer issues and writes nothing.
+        let before = session_state(&ctx.admin, &first).await;
+        let window = NOW + 10 + session::RETRY_WINDOW_S;
+        for at in [window, window + 1, NOW + 7 * 86_400, later] {
+            assert_eq!(
+                keyed(ctx, &first, "r-1", at).await.unwrap_err(),
+                SessionError::SessionRevoked,
+                "{reason}: the rotation retried at +{} s",
+                at - NOW
+            );
+        }
+        assert_eq!(
+            session_state(&ctx.admin, &first).await,
+            before,
+            "{reason}: nothing issued, nothing written"
+        );
+        for at in [NOW + 30, window + 1, later] {
+            assert_eq!(
+                keyed(ctx, &first, "r-x", at).await.unwrap_err(),
+                SessionError::RefreshReused,
+                "{reason}: another key learns nothing"
+            );
+            assert_eq!(
+                ctx.refresh(first.refresh_token.expose(), at)
+                    .await
+                    .unwrap_err(),
+                SessionError::RefreshReused,
+                "{reason}: no key learns nothing"
+            );
+        }
+        assert_eq!(
+            keyed(ctx, &newest, "r-2", later).await.unwrap_err(),
+            SessionError::SessionRevoked,
+            "{reason}: the user's decision wins over expiry"
+        );
+    }
+
+    // A rotation the client already moved on from is not the newest one, even with its key inside the window.
+    let first = ctx.login("lena", "moved-on", NOW).await;
+    let second = keyed(ctx, &first, "m-1", NOW + 10).await.expect("rotate");
+    keyed(ctx, &second, "m-2", NOW + 11).await.expect("rotate");
+    session::revoke_all(&ctx.app, first.user, None, NOW + 12)
+        .await
+        .expect("revoke");
+    for at in [NOW + 13, NOW + 11 + session::RETRY_WINDOW_S, later] {
+        assert_eq!(
+            keyed(ctx, &first, "m-1", at).await.unwrap_err(),
+            SessionError::RefreshReused
+        );
+    }
+    assert_eq!(
+        keyed(ctx, &second, "m-2", NOW + 13).await.unwrap_err(),
+        SessionError::SessionRevoked
+    );
+
+    // Sibling pairs of a retried rotation: either may be the one the client holds; the unused one a sibling's
+    // first use superseded is not.
+    let first = ctx.login("lena", "siblings", NOW).await;
+    let a = keyed(ctx, &first, "s-1", NOW + 10).await.expect("rotate");
+    let b = keyed(ctx, &first, "s-1", NOW + 11).await.expect("retry");
+    let next = keyed(ctx, &a, "s-2", NOW + 12).await.expect("rotate");
+    session::revoke_all(&ctx.app, first.user, None, NOW + 13)
+        .await
+        .expect("revoke");
+    assert_ne!(
+        keyed(ctx, &b, "s-3", NOW + 14).await.unwrap_err(),
+        SessionError::SessionRevoked
+    );
+    assert_eq!(
+        keyed(ctx, &next, "s-4", NOW + 14).await.unwrap_err(),
+        SessionError::SessionRevoked
+    );
+
+    // Expired, never ended by the user; an unknown token.
+    let expired = ctx.login("lena", "expired", NOW).await;
+    assert_eq!(
+        keyed(ctx, &expired, "e-1", later).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
+    assert_eq!(
+        ctx.refresh("twr_unknown", NOW + 1).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
+
+    // Sessions reuse detection ended: nobody decided to wipe this device.
+    let first = ctx.login("lena", "reused", NOW).await;
+    let stolen = keyed(ctx, &first, "u-1", NOW + 10).await.expect("rotate");
+    assert_eq!(
+        keyed(ctx, &first, "u-2", NOW + 11).await.unwrap_err(),
+        SessionError::RefreshReused
+    );
+    assert_eq!(
+        keyed(ctx, &stolen, "u-3", NOW + 12).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
+    let c = client("code-reused", MOBILE);
+    let (_, code) = ctx.code(&identity("lena", NOW - 2), &c, NOW).await;
+    let pair = ctx
+        .redeem(&code, MOBILE, &c.verifier, NOW + 1)
+        .await
+        .expect("redeem");
+    assert_eq!(
+        ctx.redeem(&code, MOBILE, &c.verifier, NOW + 2)
+            .await
+            .unwrap_err(),
+        SessionError::CodeReused
+    );
+    assert_eq!(
+        keyed(ctx, &pair, "c-1", NOW + 3).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
 }
 
 async fn inactive_users_lose_access(ctx: &mut Ctx) {

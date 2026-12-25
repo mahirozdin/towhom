@@ -28,6 +28,13 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 
 [dev-dependencies]
 storage = { path = "../storage", features = ["harness"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+# P20.12: the stores against the real IMAP adapter and its scripted Gmail account (`provider-imap/tests/support`), which
+# needs the SSRF guard and a TLS server with a certificate generated per run.
+provider-imap = { path = "../provider-imap" }
+egress = { path = "../egress" }
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 # Chaos suite (P8.11): the client projection reads the change payload JSON like a client does.
 serde_json = "1.0.157"

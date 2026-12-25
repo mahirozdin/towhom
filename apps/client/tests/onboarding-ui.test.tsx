@@ -18,6 +18,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { AppShell } from '../src/app/AppShell';
+import { ReconnectContext } from '../src/features/mailboxes/reconnect';
 import { Onboarding, type OnboardingProps } from '../src/features/onboarding/Onboarding';
 import type { MailboxCallback, OnboardingApi } from '../src/features/onboarding/mailboxConnect';
 import { type AccountSummary, ApiError, type ConnectionState, type Entitlements, type MailProtocol } from '../src/generated/api';
@@ -76,6 +77,8 @@ function baseProps(api: OnboardingApi, over: Partial<Props> = {}): Props {
     redirectUri: 'https://app.example/auth/callback',
     defaultScope: 30,
     notificationsAvailable: true,
+    classification: true,
+    ai: true,
     enableNotifications: vi.fn(async () => true),
     pollMs: 20,
     onFinish: vi.fn(),
@@ -196,6 +199,67 @@ describe('onboarding journey — Gmail', () => {
     expect(api.setAiConsent).toHaveBeenCalledWith(expect.objectContaining({ body: { granted: true } }));
     await click('Finish');
     expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'gmail' });
+  });
+
+  it('step 4 does not say "signing in" once mail has arrived, and replaces a refused password (P20.13)', async () => {
+    let state: ConnectionState = 'pending';
+    let mail = false;
+    const real = fakeApi().getAccountSnapshot;
+    const api = fakeApi([], {
+      getAccountSnapshot: async (o) => {
+        const snap = await real(o);
+        return { ...snap, account: { ...snap.account, connection_state: state }, messages: mail ? [{} as never] : [] };
+      },
+    });
+    const renew = vi.fn(async () => { state = 'pending'; });
+    const reconnector = { renew, authorize: vi.fn(), signInAgain: vi.fn(async () => true), returning: () => false, forgetReturn: vi.fn() };
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(
+      <I18nProvider locale="en"><ReconnectContext value={reconnector}><Onboarding {...baseProps(api)} /></ReconnectContext></I18nProvider>,
+    ));
+    await click('iCloud Mail');
+    await type('#password-email', 'ali@icloud.com');
+    await type('#password-secret', 'abcd-efgh');
+    await submit('#password-secret');
+    expect(text()).toContain('Your server is signing in to the mailbox');
+    mail = true;
+    await wait(60);
+    expect(text()).toContain('Your mail is arriving.');
+    expect(text()).not.toContain('signing in');
+
+    state = 'auth_required';
+    await wait(60);
+    expect(text()).toContain('The provider refused the sign-in.');
+    await click('Reconnect');
+    await type('[data-reconnect] input', 'ijkl mnop');
+    await submit('[data-reconnect] input');
+    expect(renew).toHaveBeenCalledWith('acc-1', 'app_password', 'ijklmnop');
+    await wait(60);
+    expect(el().querySelector('[data-reconnect]')).toBeNull();
+    expect(text()).toContain('Your mail is arriving.');
+  });
+
+  it('a server without a decision model and AI: five steps, the last one introduces All Inbox (P21.11)', async () => {
+    const api = fakeApi(['connected']);
+    const props = baseProps(api, { classification: false, ai: false });
+    await render(props);
+    expect(text()).toContain('Step 3 of 5');
+    await click('iCloud Mail');
+    await type('#password-email', 'ali@icloud.com');
+    await type('#password-secret', 'abcd-efgh-ijkl-mnop');
+    await submit('#password-secret');
+    expect(text()).toContain('Step 4 of 5');
+    await click('Continue to your inbox');
+    expect(text()).toContain('Step 5 of 5');
+    expect(text()).toContain('All Inbox shows every message.');
+    expect(text()).not.toMatch(/Important|VIP|categor|Needs review|AI/);
+    expect(document.activeElement?.textContent).toBe('Step 5 of 5');
+    await click('Finish');
+    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'icloud' });
+    expect(api.getAiConsent).not.toHaveBeenCalled();
+    expect(api.getEntitlements).not.toHaveBeenCalled();
   });
 
   it('skipping step 4 and step 6 changes nothing on the server', async () => {

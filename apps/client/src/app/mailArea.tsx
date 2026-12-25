@@ -10,24 +10,41 @@
 // production source in the same organization — mailbox Disconnect, notification preview consent and background push
 // on this device, AI consent and models, the member's own keys, agent access, the member's data and the plan; the
 // server check / switch and the sign-out after an account deletion come from the session (src/app/App.tsx).
+// P21.02: `actions` (archive, delete, move, star, read, undo): once queued, the mailbox's runtime sends them at once.
+// P21.04: `surface` is this surface's one adapter for the area: push, Settings and saving an attachment. Attachment bytes,
+// remote images and unsubscribe come through the backend only (I-03).
+// P21.07: the sender addresses are read once per mailbox for the composer, and its own address is kept for offline use
+// (src/sync/accountIdentity.ts); a change made in Settings is seen by the next composer.
+// P21.03: `search`: the server search and the headers of a result this device does not hold.
+// P21.05: `drafts`: the composer saves by itself, on this device and through the backend's draft endpoints.
+// P21.09: `arrivals`: a clicked new-mail notification opens its message; Settings gets this device's switch for them.
+// P21.10: `commands`: the palette and the shortcuts, written and read for this surface's keyboard.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
+import { useT } from '../i18n/I18nProvider';
+import type { WorkspaceCommands } from '../features/commands/useWorkspaceCommands';
+import type { WorkspaceActions, WorkspaceArrivals, WorkspaceHealth } from '../features/mail/MailWorkspace';
 import { SignedInMail } from '../features/mail/SignedInMail';
 import { createDeveloperSource } from '../features/developer/developerSettings';
 import { createPlanSource } from '../features/plan/planPanel';
+import { NEW_MAIL_SETTING, type NewMailSwitch, announcesNewMail } from '../features/settings/notificationMode';
 import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
 import { createSenderAliasSource } from '../features/settings/senderAliases';
 import { createAccountDisconnector, createTelemetryConsentSource } from '../features/settings/settings';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
-import type { ServerIdentity } from '../session/handshake';
+import { type ServerIdentity, offers } from '../session/handshake';
+import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
+import { createEnvelopeReader } from '../sync/envelopes';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
 import { createRemindersSource } from '../sync/reminders';
+import { createRemoteImageSource, createUnsubscribeSource } from '../sync/remoteContent';
 import { createScreenerDecider } from '../sync/screener';
+import { createServerSearchSource } from '../sync/search';
 import { createSmartBoxSource } from '../sync/smartBoxes';
-import { createBodySource } from '../sync/streams';
+import { createAttachmentLister, createAttachmentSource, createBodySource } from '../sync/streams';
 import { createTaskCorrector } from '../sync/taskCorrection';
 
 export interface MailAreaProps {
@@ -37,11 +54,24 @@ export interface MailAreaProps {
   organizationId: string;
   /** The session's open local store. */
   store: MailStoreCaller;
+  /** P21.11: what the server says it offers (its latest handshake): without `classification` nothing here sorts mail (ADR-0030). */
+  features: ServerIdentity['features'];
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey: number;
+  /** P20.05: runs the mail runtimes now (a Send was queued); P21.02: with an account ID, that mailbox's (a mail action). */
+  kick?(accountId?: string): void;
+  /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
+  onVisible?(messageIds: readonly string[]): void;
+  /** P21.02: the mail runtimes and the storage status of this surface, for the sync health line. */
+  health: WorkspaceHealth;
+  /** P21.09: what a clicked notification opens, and which inbox is on screen. */
+  arrivals?: WorkspaceArrivals;
+  /** This surface: capability flags, notifications, push for Settings, and the save dialog of an attachment (P21.04). */
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'notify'>;
+  /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
+  publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
   push?: {
-    adapter: Pick<PlatformAdapter, 'capabilities'>;
     server: Pick<ServerIdentity, 'webPush' | 'vapidPublicKey'>;
     publicComputer: boolean;
   };
@@ -55,8 +85,6 @@ export interface MailAreaProps {
 
 /** The session's part of Settings (P12.13); the area builds the backend sources itself. */
 export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkServer' | 'onChanged' | 'saveFile'> {
-  /** This surface (capability flags for the delivery mode, Web Push for the push switch). */
-  adapter: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform'>;
   /** This device's ID (the push registration is per device). */
   deviceId: string;
   /** A "public computer" session: never subscribes to push (P12.07). */
@@ -65,42 +93,68 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
-  const canPush = push ? pushAvailable(push.adapter, push.server, push.publicComputer) : false;
+export function MailArea({ api, organizationId, store, features, refreshKey, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+  const classification = offers({ features }, 'classification');
+  const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
+  const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
   const sources = useMemo(() => {
     const o = { organizationId };
     return {
       bodySource: createBodySource(api, o),
+      listAttachments: createAttachmentLister(api, o),
+      attachmentFiles: {
+        source: createAttachmentSource(api, o),
+        // An opaque type: nothing on the way renders or runs the file.
+        save: (name: string, bytes: Uint8Array) => surface.saveFile(name, new Blob([bytes.slice().buffer], { type: 'application/octet-stream' })),
+      },
+      remoteContent: { images: createRemoteImageSource(api, o), unsubscribe: createUnsubscribeSource(api, o) },
+      search: { server: createServerSearchSource(api, o), envelope: createEnvelopeReader(api, o) },
       screener: { decide: createScreenerDecider(api, o) },
-      actionViews: { correct: createTaskCorrector(api, o) },
+      ...(classification ? { actionViews: { correct: createTaskCorrector(api, o) } } : {}),
       smartBoxes: createSmartBoxSource(api, o),
       reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
-      senders: createSenderAliasSource(api, o),
+      senders: identities.choices,
+      drafts: { api, organizationId, temporary: publicComputer },
     };
-  }, [api, organizationId, canPush]);
-  const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
+  }, [api, organizationId, canPush, surface, publicComputer, identities, classification]);
+  const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
+  const commands = useMemo<WorkspaceCommands>(() => {
+    const device = surface.devicePlatform();
+    return device === 'web' && surface.appleBrowser?.() ? { device: 'macos', web: true } : { device };
+  }, [surface]);
+  const t = useT();
+  const newMail = useMemo<NewMailSwitch>(() => ({
+    get: async () => (await store.call('getSetting', NEW_MAIL_SETTING)) === true,
+    async set(on) {
+      const now = on && await surface.notify({ title: t('onboarding.first.notifyShown') });
+      await store.call('setSetting', NEW_MAIL_SETTING, now);
+      return now;
+    },
+  }), [store, surface, t]);
+  const settingsProps = useMemo<Omit<SettingsProps, 'store' | 'labels'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
-    const { adapter, deviceId, publicComputer, preparePush, ...session } = settings;
+    const { deviceId, publicComputer: shared, preparePush, ...session } = settings;
     return {
       ...session,
       onSwitchServer,
       ...(onAccountDeleted ? { onAccountDeleted } : {}),
-      surface: adapter.capabilities,
+      surface: surface.capabilities,
       disconnect: createAccountDisconnector(api, o),
       notifications: createNotificationPreviewSource(api, o),
       push: createPushRegistrar({
-        api, adapter, server: settings.server, deviceId, publicComputer, organizationId,
+        api, adapter: surface, server: settings.server, deviceId, publicComputer: shared, organizationId,
         ...(preparePush ? { prepare: preparePush } : {}),
       }),
+      ...(surface.capabilities.notifications && announcesNewMail(settings.server) ? { newMail } : {}),
       ai: createAiSource(api, o),
       byok: createByokSource(api, o),
-      senders: createSenderAliasSource(api, o),
+      senders: identities.settings,
       developer: createDeveloperSource(api, o),
       accountData: createAccountDataSource(api, o),
       telemetry: createTelemetryConsentSource(api, o),
       plan: createPlanSource(api, organizationId),
     };
-  }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
-  return <SignedInMail store={store} refreshKey={refreshKey} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail]);
+  return <SignedInMail store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P12.21 acceptance: the composer's From picker (owner decision KR39, ADR-0027; contracts/openapi.yaml
 // `DraftContent.from`, `listSenderAddresses`). Expected behaviour from the owner decision and the contract:
-//   * with only the mailbox's own address there is no picker; with more it lists the usable addresses only (an
-//     unverified or refused alias is never offered), the own address first and preselected;
+//   * From is always shown (P21.07; before it only with a choice): it lists the usable addresses only (an unverified or
+//     refused alias is never offered), the own address first and preselected;
 //   * the pick is kept with the local draft and reopens with it; picking the own address again drops `from`;
 //   * the provider draft autosave sends the pick as `from`, and omits it for the own address (older backends see the
 //     same request);
@@ -14,7 +14,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Composer, type ComposerProps } from '../src/features/mail/Composer';
 import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
-import type { SenderAddress } from '../src/generated/api';
+import { ApiError, type SenderAddress } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import { checkDraft, DraftError, type DraftInput, type LocalDraft } from '../src/store/drafts';
@@ -160,12 +160,12 @@ describe('From in the draft rules', () => {
 });
 
 describe('the From picker', () => {
-  it('is absent with only the own address', async () => {
+  it('shows the own address when it is the only one', async () => {
     const store = await openStore();
     const s = senders([addr(ME, 'account', 'verified'), addr('yeni@acme.com.tr', 'declared', 'unverified')]);
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', senders: s });
     expect(s.asked).toEqual(['acc-1']);
-    expect(ui.el.querySelector('#composer-from')).toBeNull();
+    expect(ui.options()).toEqual([['', ME]]);
     await ui.unmount();
   });
 
@@ -195,11 +195,24 @@ describe('the From picker', () => {
     await again.unmount();
   });
 
-  it('a failed load leaves the own address and no picker', async () => {
+  it('a failed load leaves the own address', async () => {
     const store = await openStore();
     const failing: SenderChoices = { list: () => Promise.reject(new Error('offline')) };
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', senders: failing });
-    expect(ui.el.querySelector('#composer-from')).toBeNull();
+    expect(ui.options()).toEqual([['', ME]]);
+    await ui.unmount();
+  });
+
+  it('a mailbox this member may not send from is not offered; one that could not be asked is, by its label (P21.07)', async () => {
+    const store = await openStore();
+    const answers: SenderChoices = { list: (id) => (id === 'acc-1' ? Promise.resolve({ addresses: LIST.slice(0, 1), declarable: true })
+      : Promise.reject(id === 'acc-read'
+        ? new ApiError({ status: 403, code: 'scope_required', message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined })
+        : new Error('offline'))) };
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', senders: answers, mailboxes: [
+      { accountId: 'acc-1', label: 'Acme' }, { accountId: 'acc-read', label: 'Okunur' }, { accountId: 'acc-3', label: 'Fastmail' },
+    ] });
+    expect(ui.options().map((o) => o[1])).toEqual([ME, 'Fastmail']);
     await ui.unmount();
   });
 

@@ -25,37 +25,33 @@
 //! setup. Needs Docker (Stalwart, and PostgreSQL unless `TOWHOM_TEST_DATABASE_URL` is set): without it the test
 //! fails, never passes silently.
 
+mod stalwart;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::IpAddr;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use decision_engine::{
     BackendError, CALIBRATION_SCHEMA, Calibration, Calibrator, CustomLabel, DecisionBackend,
     ImportanceBand, ModelPool, Platt, PoolConfig, TaskRegistry, TaskScores,
 };
 use domain::id::{MailboxAccountId, OperationId};
-use egress::{Deployment, EgressGuard, EgressPolicy, Resolve};
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
     MessagePayload, OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef,
     ProviderError, ProviderKey, ProviderQuery, ProviderRef, SearchPage, SnapshotPage,
     SubmissionOutcome,
 };
-use provider_imap::{
-    AdapterConfig, CertificateDer, Credentials, ImapAdapter, ImapServer, ImapSession, Limits,
-    Login, LoginSource, MailboxName, Security,
-};
+use provider_imap::{AdapterConfig, Credentials, ImapAdapter, ImapServer, MailboxName};
 use provider_jmap::{JmapAuth, JmapClient, JmapServer};
 use provider_sync::NoBodies;
-use provider_sync::folders::{FolderMap, RemoteFolder};
+use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 use serde_json::{Value, json};
 use service::harness::*;
 use sqlx::postgres::PgPool;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use stalwart::{BenchLogin, HOST, IMAGE, Pinned, Stalwart, guard, random_hex};
 use tokio::sync::watch;
 use worker::adapters::{AnyAdapter, Protocol};
 use worker::connector::{ConnectError, Connector, MailboxAdapter};
@@ -65,8 +61,6 @@ use worker::process::{Worker, WorkerConfig};
 
 /// §16.1 "Provider change → classified" proposed p95 target.
 const CHANGE_P95_BUDGET: Duration = Duration::from_secs(5);
-const IMAGE: &str = "stalwartlabs/stalwart:v1.2.4";
-const HOST: &str = "mail.towhom.test";
 const MODEL: &str = "change-bench-double-v1";
 /// How often the bench looks for the committed classification (its time resolution).
 const LOOK_EVERY: Duration = Duration::from_millis(5);
@@ -90,14 +84,6 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
 
 fn ms(d: Duration) -> f64 {
     (d.as_secs_f64() * 1000.0 * 100.0).round() / 100.0
-}
-
-fn random_hex(n: usize) -> String {
-    let mut buf = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf))
-        .expect("urandom");
-    buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------------------------------------------------------------- recorded setup
@@ -322,252 +308,6 @@ fn calibrator() -> Calibrator {
 
 // ---------------------------------------------------------------- Stalwart
 
-/// Resolves every name to the Stalwart container's loopback address.
-struct Pinned(IpAddr);
-
-impl Resolve for Pinned {
-    async fn lookup(&self, _name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-        Ok(vec![SocketAddr::new(self.0, port)])
-    }
-}
-
-/// A self-hosted guard whose operator opened loopback only (the SSRF guard stays in the path).
-fn guard(ip: IpAddr) -> EgressGuard<Pinned> {
-    let policy = EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"])
-        .expect("policy");
-    EgressGuard::with_resolver(policy, Pinned(ip))
-}
-
-fn docker(args: &[&str]) -> String {
-    let out = Command::new("docker")
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("docker is required for the change → classified bench: {e}"));
-    assert!(
-        out.status.success(),
-        "docker {}: {}",
-        args.first().unwrap_or(&""),
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-/// A throwaway Stalwart with one user per provider run; removed with its anonymous volumes on drop.
-struct Stalwart {
-    id: String,
-    ip: IpAddr,
-    admin_auth: String,
-    password: String,
-    cert: CertificateDer<'static>,
-}
-
-impl Drop for Stalwart {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", "-v", &self.id])
-            .output();
-    }
-}
-
-impl Stalwart {
-    fn admin_port(&self) -> u16 {
-        let out = docker(&["port", &self.id, "8080/tcp"]);
-        out.lines()
-            .find_map(|l| l.strip_prefix("127.0.0.1:"))
-            .and_then(|p| p.trim().parse().ok())
-            .unwrap_or_else(|| {
-                let state = docker(&["inspect", "-f", "{{.State.Status}}", &self.id]);
-                panic!("no admin port (container {state}); a full Docker disk is a known cause")
-            })
-    }
-
-    async fn http(&self, method: &str, path: &str, body: Option<&Value>) -> Option<(u16, Value)> {
-        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", self.admin_port()))
-            .await
-            .ok()?;
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let req = format!(
-            "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic {}\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            self.admin_auth,
-            body.len()
-        );
-        sock.write_all(req.as_bytes()).await.ok()?;
-        let mut resp = Vec::new();
-        tokio::time::timeout(Duration::from_secs(10), sock.read_to_end(&mut resp))
-            .await
-            .ok()?
-            .ok()?;
-        let text = String::from_utf8_lossy(&resp);
-        let (head, payload) = text.split_once("\r\n\r\n")?;
-        let status = head.split_whitespace().nth(1)?.parse().ok()?;
-        Some((status, serde_json::from_str(payload).unwrap_or(Value::Null)))
-    }
-
-    async fn wait_http(&self) {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(90) {
-            if let Some((200, _)) = self.http("GET", "/jmap/session", None).await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        panic!("Stalwart HTTP did not come up");
-    }
-
-    /// One registry API call (Stalwart v1.x is configured through JMAP).
-    async fn admin(&self, calls: Value) -> Vec<Value> {
-        let body = json!({"using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], "methodCalls": calls});
-        let (status, resp) = self
-            .http("POST", "/jmap/", Some(&body))
-            .await
-            .expect("registry call");
-        assert_eq!(status, 200, "registry call failed: {resp}");
-        let responses = resp["methodResponses"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        for r in &responses {
-            assert!(
-                r[0] != "error"
-                    && r[1].get("notCreated").is_none()
-                    && r[1].get("notUpdated").is_none(),
-                "registry call refused: {r}"
-            );
-        }
-        responses
-    }
-
-    async fn restart(&self) {
-        docker(&["restart", &self.id]);
-        self.wait_http().await;
-    }
-
-    /// IMAPS on 993 and HTTPS (JMAP) on 443 of a random 127.x address, a certificate for [`HOST`] generated here
-    /// and the synthetic users `users` (synthetic data only, I-15).
-    async fn start(users: &[&str]) -> Self {
-        let r = random_hex(2);
-        let r = u16::from_str_radix(&r, 16).unwrap_or(0);
-        let ip = IpAddr::V4(Ipv4Addr::new(
-            127,
-            84,
-            (r >> 8) as u8 % 250 + 1,
-            (r & 0xff) as u8 % 250 + 1,
-        ));
-        let ck = rcgen::generate_simple_self_signed(vec![HOST.to_owned()]).expect("rcgen");
-        let admin_password = random_hex(16);
-        let id = docker(&[
-            "run",
-            "-d",
-            "--label",
-            "t3.project=towhom",
-            "--label",
-            "towhom.purpose=change-bench",
-            "-e",
-            &format!("STALWART_HOSTNAME={HOST}"),
-            "-e",
-            &format!("STALWART_RECOVERY_ADMIN=admin:{admin_password}"),
-            "-p",
-            "127.0.0.1::8080",
-            "-p",
-            &format!("{ip}:443:443"),
-            "-p",
-            &format!("{ip}:993:993"),
-            IMAGE,
-        ]);
-        let server = Self {
-            id,
-            ip,
-            admin_auth: base64::engine::general_purpose::STANDARD
-                .encode(format!("admin:{admin_password}")),
-            password: format!("bench-{}", random_hex(8)),
-            cert: ck.cert.der().clone(),
-        };
-        server.wait_http().await;
-        server
-            .admin(
-                json!([["x:Bootstrap/set", {"accountId": "x", "update": {"singleton": {
-                "defaultHostname": HOST, "defaultDomain": "towhom.test",
-                "requestTlsCertificate": false, "generateDkimKeys": false}}}, "0"]]),
-            )
-            .await;
-        server.restart().await;
-        let domains = server
-            .admin(json!([["x:Domain/get", {"accountId": "x"}, "0"]]))
-            .await;
-        let domain_id = domains[0][1]["list"]
-            .as_array()
-            .and_then(|l| l.iter().find(|d| d["name"] == "towhom.test"))
-            .and_then(|d| d["id"].as_str())
-            .expect("domain towhom.test")
-            .to_owned();
-        let mut calls = vec![
-            json!(["x:Certificate/set", {"accountId": "x", "create": {"c1": {
-            "certificate": {"@type": "Text", "value": ck.cert.pem()},
-            "privateKey": {"@type": "Text", "secret": ck.signing_key.serialize_pem()}}}}, "c"]),
-        ];
-        for (n, user) in users.iter().enumerate() {
-            calls.push(
-                json!(["x:Account/set", {"accountId": "x", "create": {format!("u{n}"): {
-                "@type": "User", "name": user, "domainId": domain_id,
-                "credentials": {"0": {"@type": "Password", "secret": server.password}},
-                "roles": {"@type": "User"}}}}, format!("{n}")]),
-            );
-        }
-        server.admin(Value::Array(calls)).await;
-        server.restart().await;
-        server
-    }
-
-    fn address(user: &str) -> String {
-        format!("{user}@towhom.test")
-    }
-
-    fn imaps(&self) -> ImapServer {
-        ImapServer {
-            host: HOST.into(),
-            port: 993,
-            security: Security::ImplicitTls,
-        }
-    }
-
-    fn imap_trust(&self) -> provider_imap::TlsTrust {
-        provider_imap::TlsTrust::only(vec![self.cert.clone()])
-    }
-
-    fn jmap_trust(&self) -> provider_jmap::TlsTrust {
-        provider_jmap::TlsTrust::only(vec![self.cert.clone()])
-    }
-
-    fn creds(&self, user: &str) -> Credentials {
-        Credentials::password(Self::address(user), self.password.clone())
-    }
-
-    /// A logged-in IMAP session of `user` (the other client that makes the change), retried while the listeners
-    /// come up with the new certificate.
-    async fn session(&self, user: &str) -> ImapSession {
-        let start = Instant::now();
-        loop {
-            let attempt = async {
-                let mut s = ImapSession::connect(
-                    &guard(self.ip),
-                    &self.imaps(),
-                    &self.imap_trust(),
-                    Limits::default(),
-                )
-                .await?;
-                s.login(&self.creds(user)).await?;
-                Ok::<_, provider_imap::ImapError>(s)
-            };
-            match attempt.await {
-                Ok(s) => return s,
-                Err(e) if start.elapsed() > Duration::from_secs(60) => panic!("IMAP session: {e}"),
-                Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- the worker's adapter
 
 /// How the run's account is watched.
@@ -588,14 +328,6 @@ impl Mode {
             Self::JmapPush => "jmap-push",
             Self::ImapPoll => "imap-poll",
         }
-    }
-}
-
-struct BenchLogin(Credentials);
-
-impl LoginSource for BenchLogin {
-    async fn login(&self) -> Result<Login, ProviderError> {
-        Ok(Login::Password(self.0.clone()))
     }
 }
 
@@ -668,10 +400,14 @@ impl MailboxAdapter for Watched {
         self.inner.use_folder_map(map);
     }
 
-    async fn wait_for_change(&self, max: Duration) -> bool {
+    fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>) {
+        self.inner.use_stored_folders(map, roles);
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         if self.poll {
             tokio::time::sleep(max).await;
-            return false;
+            return Ok(false);
         }
         self.inner.wait_for_change(max).await
     }

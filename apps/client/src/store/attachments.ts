@@ -245,6 +245,12 @@ export interface ContactList {
   truncated: boolean;
 }
 
+/** A person to suggest as a recipient (P21.12). */
+export type KnownRecipient = Pick<Contact, 'address' | 'name'>;
+
+/** Most people `recipientBook` answers [PROPOSED]. */
+export const MAX_RECIPIENT_BOOK = 5000;
+
 export const EXPLORER_LIMIT = 50;
 export const MAX_EXPLORER_LIMIT = 500;
 

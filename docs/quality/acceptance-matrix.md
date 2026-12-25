@@ -1,6 +1,6 @@
 # End-to-end acceptance matrix
 
-> Last updated: 2026-12-18 — P17.02
+> Last updated: 2026-12-24 — P20.03
 > Source: blueprint §17.2 · Owner of: the E01…E20 end-to-end acceptance scenarios and their pass conditions
 
 Early coverage so far: E04's restart-and-reconcile part runs in `verify:smoke` on web and Electron since P6.10
@@ -18,8 +18,8 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 |---|---|---|---|
 | E01 | Six-surface fresh start | Sign-in, connect, read, compose and send work on web, iOS, Android, macOS, Windows, Linux from the same build of the client codebase. Machine part (P12.09, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)): sign-in + connect in the shipped app and read → compose → send on the mail harness in Chromium, Firefox, WebKit and Electron in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`); the same journeys on Android in the app's WebView in the optional `verify:smoke -- mobile` (`journeys-android.spec.ts`, P12.14); mail session P8.33, devices MV-03 | — |
 | E02 | Provider presets | Inbox/read/reply/send/archive/draft on Gmail, Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail (JMAP), Stalwart, generic IMAP; capability-aware errors | — |
-| E03 | Custom server address | Any surface pointed at a self-hosted backend works with no call to official endpoints; address persists; switching creates a separate local profile | I-12 |
-| E04 | Offline + reconnect | Cached body opens, pending action survives restart, reconciles exactly once | — |
+| E03 | Custom server address | Any surface pointed at a self-hosted backend works with no call to official endpoints; address persists; switching creates a separate local profile. A stored session goes only to the server it names (P20.03, `apps/client/tests/session-record.test.tsx`) | I-12 |
+| E04 | Offline + reconnect | Cached body opens, pending action survives restart, reconciles exactly once. Over the real sign-in in the shipped app since P20.03: restart while offline, cached mail listed, queued send leaves once, web and Electron (`apps/client/e2e/offline.spec.ts`); reload in Chromium, Firefox and WebKit (`session.spec.ts`) | — |
 | E05 | First sync + incoming race | No missed new message; recent mail visible before full history | — |
 | E06 | Classification overload | New mail prioritized, pending visible, no important mail silently hidden | — |
 | E07 | All devices off | Backend classifies and attempts push; client reconnects to correct metadata | — · backend part green since P10.08: `backend/crates/service/tests/push_delivery.rs` (mock gateways); P10.13: registration over REST `backend/crates/server-api/tests/push_registration.rs`, worker gateway `backend/bin/worker/tests/wiring.rs` (due reminders), client subscription + service worker + delta reconcile once per event `apps/client/tests/push.test.ts`, `apps/client/tests/app-mail-runtimes.test.tsx` |

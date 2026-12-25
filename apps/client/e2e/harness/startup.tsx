@@ -3,8 +3,8 @@
 // way the signed-in app starts on this surface: the store Worker with the surface's key store (web: IndexedDB;
 // Electron: the safeStorage vault) opening a persistent profile (OPFS), the app-shell service worker registered through
 // the surface adapter (web; Electron has none), and the real MailWorkspace (search on) over the store. The shipped app
-// keeps its session tokens in memory only, so a restart of it ends at the sign-in screen; this page stands in for the
-// signed-in start over a cached inbox (TODO P17.12 note in docs/benchmarks/startup-memory.md).
+// starts signed in only from a session record a real sign-in left (P20.03); this page stands in for that start over a
+// cached inbox (docs/benchmarks/startup-memory.md).
 // The first load of a profile seeds `messages` synthetic messages (default 5 000; EN + TR words, threads of three,
 // half Important) through the Worker protocol and remembers that in localStorage; every later load only opens the
 // store and shows the inbox. Seeding is test scaffolding; the page records, relative to its navigation start, when
@@ -143,7 +143,7 @@ function Harness() {
   return (
     <main id="app-root" data-ready={shown} data-failed={failed ?? ''}>
       <I18nProvider locale="en">
-        {shown ? <MailWorkspace store={store} bodySource={bodySource} search={SEARCH} /> : null}
+        {shown ? <MailWorkspace classification store={store} bodySource={bodySource} search={SEARCH} /> : null}
       </I18nProvider>
     </main>
   );

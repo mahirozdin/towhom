@@ -38,6 +38,20 @@ export interface AppShellProps {
   connect(input: string): Promise<ServerIdentity>;
   signIn(server: ServerIdentity, opts?: { publicComputer: boolean }): void;
   signOut?(): void;
+  /** Ends the session from the app lock screen, keeping its local data (P20.02). */
+  lockOut?(): void;
+  /** The session was restored after a reload (P20.03): the signed-in view starts behind the app lock. */
+  startLocked?: boolean;
+  onUnlocked?(): void;
+  /** Dismisses `signInError` while signed in (a sign-in that failed and left the session as it was). */
+  dismissNotice?(): void;
+  /** The open question before a sign-out that would delete unsent work (P20.02). */
+  signOutQuestion?: ReactNode;
+  /** Why the last session ended, on the sign-in screen (P20.02). */
+  sessionEnded?: MessageKey | null;
+  /** Removes the mail data left on this device; `leftBehind` says whether there is any (P20.02). */
+  removeLocalData?(): Promise<boolean>;
+  leftBehind?: boolean;
   /** Device security for the signed-in view (P12.07). */
   security?: DeviceSecurityProps | undefined;
   /** The approval queue for the signed-in view (P14.03). */
@@ -60,7 +74,7 @@ function MailboxReturned() {
   );
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, autoConnect, connect, signIn, signOut, onboarding, mailboxReturned, security, approvals, mail }: AppShellProps) {
+export function AppShell({ session, signedIn, signInError, initialAddress, autoConnect, connect, signIn, signOut, lockOut, startLocked, onUnlocked, dismissNotice, signOutQuestion, sessionEnded, removeLocalData, leftBehind, onboarding, mailboxReturned, security, approvals, mail }: AppShellProps) {
   if (session) {
     return (
       <Suspense fallback={null}>
@@ -68,7 +82,7 @@ export function AppShell({ session, signedIn, signInError, initialAddress, autoC
       </Suspense>
     );
   }
-  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} security={security} approvals={approvals} mail={mail} />;
+  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onLockout={lockOut} question={signOutQuestion} startLocked={startLocked ?? false} {...(onUnlocked ? { onUnlocked } : {})} notice={signInError ?? null} {...(dismissNotice ? { onDismissNotice: dismissNotice } : {})} onboarding={onboarding} security={security} approvals={approvals} mail={mail} />;
   if (mailboxReturned) return <MailboxReturned />;
   return (
     <SignInScreen
@@ -78,6 +92,9 @@ export function AppShell({ session, signedIn, signInError, initialAddress, autoC
       connect={connect}
       signIn={signIn}
       initialError={signInError ?? undefined}
+      notice={sessionEnded ?? undefined}
+      leftBehind={leftBehind ?? false}
+      removeLocalData={removeLocalData}
     />
   );
 }

@@ -12,21 +12,38 @@
 // P8 review r1: every run also dispatches the account's queued sends (src/sync/drafts.ts) right after the outbox flush,
 // so a Send pressed offline reaches the backend on the first run with a connection; a queued send that is not
 // accepted stays queued with its key for the next run, and `sendResults` keeps the last run's outcomes for the UI.
-// P16.22 (ADR-0028): after a successful sync the run fills the envelopes (sender, subject, snippet, attachment
-// metadata) of the messages the store holds without one (src/sync/envelopes.ts); a failure there never fails the run.
-import { ApiError } from '../generated/api';
+// P16.22 (ADR-0028): after a successful sync the envelopes (sender, subject, snippet, attachment metadata) of the
+// messages the store holds without one are filled (src/sync/envelopes.ts): headers first, then previews, the rows the
+// list says are on screen (`showing`) before the others (P20.08).
+// P21.05: a run that reached the server also saves the drafts that no composer holds (src/sync/draftSaves.ts).
+// P21.06: a queued send the backend refused is `failed`, one it took stays as `sending`; every run then asks what became
+// of the sends (src/sync/sendOutcomes.ts), a fresh one again after a few seconds.
+// P20.13 (ADR-0033): while the mailbox is `auth_required` the lane asks for nothing; it goes on once the state changed.
+// P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
+// a 503 there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
+// that changed something. User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
+// timer starts it when the undo delay of a queued send ends. `stop()` aborts the fill; `fillEnded()` tells when its last
+// store write is done.
+import { type ApiClient, ApiError } from '../generated/api';
 import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
 import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type DraftApi, type DraftQueueCaller } from './drafts';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
+import type { MailboxAccount } from '../store/importance';
+import type { OpenDrafts } from '../composer/openDrafts';
+import { type LocalDraft, scheduledLater } from '../store/drafts';
+import { type DraftDeleteCaller, dispatchDraftDeletes } from './draftDeletes';
+import { type DraftSaveCaller, DraftSaver } from './draftSaves';
+import { followSends, type SendOutcomeCaller } from './sendOutcomes';
 import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
-export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & EnvelopeStoreCaller & {
+export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & DraftSaveCaller & DraftDeleteCaller & SendOutcomeCaller & EnvelopeStoreCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
+  call(method: 'listAccounts'): Promise<MailboxAccount[]>;
 };
 
 /** What the sync health view reads from a runtime (UX-13). */
@@ -41,7 +58,9 @@ export interface RuntimeHealth {
 
 /** Maps a failed run to what the user is told (docs/product/ux.md UX-13). */
 export function classifySyncError(e: unknown): SyncProblem {
-  if (!(e instanceof ApiError)) return 'offline'; // no response at all: fetch failed, connection reset, timeout
+  // No response at all: fetch failed, connection reset, timeout; or no request, while the session waits for its
+  // refresh (SessionUnavailableError, P20.01): the user is still signed in.
+  if (!(e instanceof ApiError)) return 'offline';
   if (e.status === 0) return 'offline';
   if (e.status === 401 || e.status === 403) return 'signed_out';
   if (e.status >= 500 || e.status === 429 || e.retryable || e.code === 'unexpected_response') return 'server_unavailable';
@@ -61,13 +80,25 @@ export interface RunReport {
   applied: number;
   /** Snapshot pages applied (bootstrap, reset, resync): each one replaces what the user sees. */
   snapshotPages: number;
-  /** Accepted actions whose operation settled (reconciled, conflict, failed). */
+  /** Accepted actions whose operation settled (reconciled, conflict, failed), and sends whose outcome became known. */
   settled: number;
-  /** Queued sends the backend accepted in this run (the local draft left the queue). */
+  /** Queued sends the backend took in this run (the local draft left the queue). */
   dispatched: number;
-  /** Message envelopes filled in this run (P16.22). */
-  envelopes: number;
 }
+
+const emptyReport = (): RunReport =>
+  ({ online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 });
+
+/** What the outbox and the queued sends did: the part of a run the user waits for. */
+type UserWork = Pick<RunReport, 'sent' | 'accepted' | 'retrying' | 'rolledBack' | 'dispatched' | 'settled'>;
+
+function add(into: RunReport, r: Partial<RunReport>): void {
+  for (const k of ['sent', 'accepted', 'retrying', 'rolledBack', 'applied', 'snapshotPages', 'settled', 'dispatched'] as const) into[k] += r[k] ?? 0;
+}
+
+/** Whether the run changed what the user sees. */
+const changed = (r: Partial<RunReport>): boolean =>
+  (r.applied ?? 0) + (r.snapshotPages ?? 0) + (r.accepted ?? 0) + (r.rolledBack ?? 0) + (r.settled ?? 0) + (r.dispatched ?? 0) > 0;
 
 /** Minimal event target for connectivity hints (`window` in the app). */
 export interface ConnectivityEvents {
@@ -77,7 +108,7 @@ export interface ConnectivityEvents {
 
 export interface MailRuntimeOptions {
   /** Without `getMessageEnvelopes` no envelope is filled (test doubles); the app's API client always has it. */
-  api: SyncApi & OutboxApi & DraftApi & Partial<EnvelopeApi>;
+  api: SyncApi & OutboxApi & DraftApi & Partial<EnvelopeApi> & Partial<Pick<ApiClient, 'deleteDraft'>>;
   store: RuntimeStoreCaller;
   accountId: string;
   organizationId?: string;
@@ -87,21 +118,51 @@ export interface MailRuntimeOptions {
   outbox?: Pick<OutboxOptions, 'now' | 'random' | 'baseDelayMs' | 'maxDelayMs' | 'maxAttempts'>;
   /** Called after a run or a local action changed what the user sees. */
   onChange?(): void;
+  /** New mail one run brought into the inbox (P21.09); called when the run ended, also when it stopped early. */
+  onArrived?(messageIds: readonly string[]): void;
+  /** P21.05: the page's open composers; with it a run also saves the drafts nobody has open to the provider's Drafts. */
+  openDrafts?: OpenDrafts;
   /** Connectivity hints: an `online` event starts a run at once. */
   connectivity?: ConnectivityEvents;
   timers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
-  /** Clock of the health records (default: now). */
+  /** Clock of the health records and of the fill's pause after a 429 or 503 (default: now). */
   now?: () => Date;
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
+/** A send is asked for its outcome this often while it is fresh; afterwards with the runs. */
+const OUTCOME_POLL_MS = 5000;
+const FRESH_SEND_MS = 2 * 60_000;
+/** Pause of the envelope fill after a 429 or 503 that names none. */
+const FILL_PAUSE_S = 30;
+/** Longest delay `setTimeout` takes; a longer one would fire at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 export class MailRuntime {
   private readonly engine: SyncEngine;
   private readonly outbox: OutboxDispatcher;
   private readonly envelopes: EnvelopeFiller | null;
+  private readonly drafts: DraftSaver | null;
   private running: Promise<RunReport> | null = null;
   private again = false;
+  private arrived: string[] = [];
+  /** The next run starts with a fresh snapshot (P21.09). */
+  private resetWanted = false;
+  /** The run in progress reads the feed: user work asked for now does not wait for it. */
+  private syncing = false;
+  private total: RunReport | null = null;
+  private aside: Promise<void> | null = null;
+  private asideAgain = false;
+  private stopped = false;
+  private filling: Promise<void> | null = null;
+  private fillAgain = false;
+  private fillAbort: AbortController | null = null;
+  /** The backend throttled the fill, or could not reach the provider: not before then (ms). */
+  private fillNotBefore = 0;
+  /** The mailbox waits for a new password: the backend cannot read it, so no envelope is asked for (P20.13). */
+  private signInNeeded = false;
+  private visible: readonly string[] = [];
+  private sendTimer: ReturnType<typeof setTimeout> | undefined;
   private timer: unknown = null;
   private state: RuntimeStatus = 'idle';
   private problem: SyncProblem | null = null;
@@ -112,8 +173,11 @@ export class MailRuntime {
 
   constructor(private readonly opts: MailRuntimeOptions) {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
-    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org });
+    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org, onArrived: (ids) => this.arrived.push(...ids) });
     this.outbox = new OutboxDispatcher({ ...opts.outbox, api: opts.api, store: storeClientOutboxStore(opts.store), ...org });
+    this.drafts = opts.openDrafts
+      ? new DraftSaver({ api: opts.api, store: opts.store, open: opts.openDrafts, accountId: opts.accountId, ...org, now: () => this.now() })
+      : null;
     const envelopeApi = opts.api.getMessageEnvelopes?.bind(opts.api);
     this.envelopes = envelopeApi
       ? new EnvelopeFiller({ api: { getMessageEnvelopes: envelopeApi }, store: storeClientEnvelopeStore(opts.store), accountId: opts.accountId, ...org })
@@ -146,6 +210,7 @@ export class MailRuntime {
 
   /** Runs once now, then every `intervalMs` and on every `online` hint, until `stop()`. */
   start(): Promise<RunReport> {
+    this.stopped = false;
     if (this.timer === null) {
       const t = this.opts.timers ?? globalThis;
       this.timer = t.setInterval(() => void this.kick(), this.opts.intervalMs ?? DEFAULT_INTERVAL_MS);
@@ -158,6 +223,21 @@ export class MailRuntime {
     if (this.timer !== null) (this.opts.timers ?? globalThis).clearInterval(this.timer as never);
     this.timer = null;
     this.opts.connectivity?.removeEventListener('online', this.onOnline);
+    this.stopped = true;
+    clearTimeout(this.sendTimer);
+    this.fillAbort?.abort();
+    this.drafts?.stop();
+  }
+
+  /** The messages on screen now, of any account (P20.08): their previews are filled next, without waiting for a run. */
+  showing(messageIds: readonly string[]): void {
+    this.visible = messageIds;
+    if (messageIds.length > 0 && this.state !== 'offline') this.startFill();
+  }
+
+  /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
+  async fillEnded(): Promise<void> {
+    await this.filling;
   }
 
   /** The user's archive (a desired state, I-08: a human action). Commits locally at once, then tries to send it. */
@@ -167,59 +247,170 @@ export class MailRuntime {
     void this.kick();
   }
 
-  /** One run (single-flight: calls during a run coalesce into one follow-up run). Never rejects. */
+  /** The live channel said the cursor is of no use any more (P21.09): the next run, at once, takes a fresh snapshot. */
+  reset(): Promise<RunReport> {
+    this.resetWanted = true;
+    return this.kick();
+  }
+
+  /**
+   * One run (single-flight: calls during a run coalesce into one follow-up run). While the run reads the feed, the
+   * outbox and the queued sends start at once beside it. Never rejects.
+   */
   kick(): Promise<RunReport> {
     if (this.running) {
       this.again = true;
+      if (this.syncing) this.workAside();
       return this.running;
     }
     const run = (async () => {
-      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0, envelopes: 0 };
+      const total = emptyReport();
+      this.total = total;
       try {
         do {
           this.again = false;
           this.setState('running');
           const r = await this.runOnce();
           total.online = r.online;
-          total.sent += r.sent;
-          total.accepted += r.accepted;
-          total.retrying += r.retrying;
-          total.rolledBack += r.rolledBack;
-          total.applied += r.applied;
-          total.snapshotPages += r.snapshotPages;
-          total.settled += r.settled;
-          total.dispatched += r.dispatched;
-          total.envelopes += r.envelopes;
+          add(total, r);
           this.setState(r.online ? 'online' : 'offline');
+          if (changed(r)) this.opts.onChange?.();
         } while (this.again);
       } finally {
         this.running = null;
+        this.total = null;
       }
-      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled + total.dispatched + total.envelopes > 0) this.opts.onChange?.();
       return total;
     })();
     this.running = run;
     return run;
   }
 
+  /**
+   * The user's work: the outbox, then the queued sends and the draft deletions that are due; then the timer for the next
+   * one held back.
+   */
+  private async userWork(): Promise<UserWork> {
+    const flushed = await this.outbox.flush();
+    const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
+    const since = Date.now();
+    const o = { ...org, accountId: this.opts.accountId, onSent: (d: LocalDraft) => this.opts.openDrafts?.sent(d), ...(this.opts.openDrafts ? { open: this.opts.openDrafts } : {}) };
+    this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, o);
+    const refused = this.sends.filter((x) => x.outcome === 'failed').length;
+    const known = await followSends(this.opts.store, this.opts.api, {
+      ...o, except: new Set(this.sends.filter((x) => x.outcome === 'sent').map((x) => x.draftId)),
+    });
+    const deleteDraft = this.opts.api.deleteDraft?.bind(this.opts.api);
+    if (deleteDraft) {
+      await dispatchDraftDeletes(this.opts.store, { deleteDraft }, {
+        ...org, accountId: this.opts.accountId, ...(this.opts.openDrafts ? { open: this.opts.openDrafts } : {}),
+      });
+    }
+    // One that waits for the connection changes no list, only what is said about it.
+    if (this.sends.some((x) => x.outcome === 'retry')) this.opts.openDrafts?.changed();
+    await this.armSendTimer(since).catch(() => undefined);
+    return { ...flushed, dispatched: this.sends.filter((x) => x.outcome === 'sent').length, settled: refused + known };
+  }
+
+  /** User work beside a run that reads the feed; single-flight, with one more pass for a call during it. */
+  private workAside(): void {
+    if (this.aside) {
+      this.asideAgain = true;
+      return;
+    }
+    this.aside = (async () => {
+      do {
+        this.asideAgain = false;
+        const w = await this.userWork();
+        if (this.total) add(this.total, w);
+        if (changed(w)) this.opts.onChange?.();
+      } while (this.asideAgain);
+    })().catch(() => undefined).finally(() => { this.aside = null; });
+  }
+
+  /**
+   * One timer for the earliest queued send or draft deletion (P21.05) that a dispatch begun at `since` had to leave for later, or
+   * for the outcome of a fresh send (P21.06). A send already due then waits for the tick or a hint (it did not get
+   * through, or another run holds it), so this never spins.
+   */
+  private async armSendTimer(since: number): Promise<void> {
+    const drafts = await this.opts.store.call('listDrafts', this.opts.accountId);
+    clearTimeout(this.sendTimer);
+    if (this.stopped) return;
+    const next = (d: LocalDraft): number => {
+      if (d.status === 'deleted') return Date.parse(d.deleteAfter ?? '');
+      if (d.status === 'pending_send') return Date.parse(d.sendAfter ?? d.sendAt ?? '');
+      if (d.status !== 'sending') return NaN;
+      if (scheduledLater(d, since)) return Date.parse(d.sendAt ?? '');
+      return since - Date.parse(d.sendAt ?? d.queuedAt ?? '') < FRESH_SEND_MS ? since + OUTCOME_POLL_MS : NaN;
+    };
+    const due = drafts.map(next).filter((t) => t > since);
+    if (due.length === 0) return;
+    this.sendTimer = setTimeout(() => void this.kick(), Math.min(Math.max(Math.min(...due) - Date.now(), 0), MAX_TIMEOUT_MS));
+  }
+
+  /** Starts the envelope fill unless one runs (then one more follows it), the runtime stopped or the backend throttles. */
+  private startFill(): void {
+    const filler = this.envelopes;
+    if (!filler || this.stopped) return;
+    if (this.filling) {
+      this.fillAgain = true;
+      return;
+    }
+    const abort = new AbortController();
+    this.fillAbort = abort;
+    this.filling = (async () => {
+      try {
+        do {
+          this.fillAgain = false;
+          await this.checkSignIn();
+          if (this.signInNeeded || this.now().getTime() < this.fillNotBefore) break;
+          await filler.fill({ signal: abort.signal, onStored: () => this.opts.onChange?.(), visible: () => this.visible });
+        } while (this.fillAgain && !abort.signal.aborted);
+      } catch (e) {
+        // The mail state is committed; the next successful run tries again.
+        if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
+          this.fillNotBefore = this.now().getTime() + (e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000;
+        }
+      } finally {
+        this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
+      }
+    })();
+  }
+
+  /** Reads whether the mailbox waits for a new password; once it does not any more, an earlier pause ends too. */
+  private async checkSignIn(): Promise<void> {
+    const accounts = await this.opts.store.call('listAccounts');
+    const needed = accounts.some((a) => a.accountId === this.opts.accountId && a.connectionState === 'auth_required');
+    if (this.signInNeeded && !needed) this.fillNotBefore = 0;
+    this.signInNeeded = needed;
+  }
+
+  private now(): Date {
+    return this.opts.now?.() ?? new Date();
+  }
+
   private async runOnce(): Promise<RunReport> {
-    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0, envelopes: 0 };
+    const r = emptyReport();
     try {
-      Object.assign(r, await this.outbox.flush());
-      const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
-      this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, { ...org, accountId: this.opts.accountId });
-      r.dispatched = this.sends.filter((x) => x.outcome === 'sent').length;
-      const s = await this.engine.sync(this.opts.accountId);
+      Object.assign(r, await this.userWork());
+      this.syncing = true;
+      const reset = this.resetWanted;
+      this.resetWanted = false;
+      const s = await (reset ? this.engine.reset(this.opts.accountId) : this.engine.sync(this.opts.accountId));
       r.applied = s.applied;
       r.snapshotPages = s.snapshotPages;
-      r.settled = await this.outbox.poll();
+      r.settled += await this.outbox.poll();
       r.online = true;
     } catch (e) {
       // No connection (or the backend is unavailable): everything stays in the local store for the next run.
       r.online = false;
       this.problem = classifySyncError(e);
+    } finally {
+      this.syncing = false;
     }
-    const at = (this.opts.now?.() ?? new Date()).toISOString();
+    if (this.arrived.length > 0 && !this.stopped) this.opts.onArrived?.(this.arrived.splice(0));
+    const at = this.now().toISOString();
     if (r.online) {
       this.problem = null;
       this.lastSuccessAt = at;
@@ -228,8 +419,10 @@ export class MailRuntime {
     await this.opts.store.call('recordSyncResult', this.opts.accountId, r.online ? { ok: true, at } : { ok: false, at, problem: this.problem ?? 'error' })
       .catch(() => undefined);
     if (r.online) await this.opts.store.call('enforceOfflineScopes', at).catch(() => undefined);
+    // Beside the runs: a large attachment never holds up the user's next action.
+    if (r.online && !this.stopped) this.drafts?.start();
     // Envelopes after the scope upkeep: a message that just aged out is not fetched for nothing.
-    if (r.online && this.envelopes) r.envelopes = await this.envelopes.fill().catch(() => 0);
+    if (r.online) this.startFill();
     return r;
   }
 }

@@ -58,7 +58,7 @@ function fixture(settings: Record<string, unknown> = {}) {
     setSetting: (...a: never[]) => {
       saved[a[0] as unknown as string] = a[1];
     },
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [],
@@ -90,17 +90,18 @@ const settle = () => act(async () => {
   for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 5));
 });
 
-async function mount(opts: { settings?: Record<string, unknown>; locale?: Locale; device?: 'linux' | 'macos' | 'web' } = {}) {
+async function mount(opts: { classification?: boolean; settings?: Record<string, unknown>; locale?: Locale; device?: 'linux' | 'macos' | 'web' } = {}) {
   const f = fixture(opts.settings);
   host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(
+  const show = (classification: boolean) => act(async () => root.render(
     <I18nProvider locale={opts.locale ?? 'en'}>
-      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
+      <MailWorkspace classification={classification} store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
         commands={{ device: opts.device ?? 'web' }} />
     </I18nProvider>,
   ));
+  await show(opts.classification ?? true);
   await settle();
   const el = host;
   const press = async (k: string, over: Partial<KeyboardEventInit> & { code?: string } = {}, target: Element = document.activeElement ?? document.body) => {
@@ -128,7 +129,8 @@ async function mount(opts: { settings?: Record<string, unknown>; locale?: Locale
   const options = () => [...el.querySelectorAll<HTMLElement>('.command-palette [role="option"]')].map((o) => o.dataset.command);
   const rows = () => [...el.querySelectorAll<HTMLElement>('.inbox-row')].map((r) => r.dataset.messageId);
   const openId = () => el.querySelector('.inbox-row[aria-current="true"]')?.getAttribute('data-message-id') ?? null;
-  return { el, f, press, click, type, palette, options, rows, openId, unmount: () => act(() => root.unmount()) };
+  const title = () => el.querySelector('#workspace-list-title')?.textContent;
+  return { el, f, show, title, press, click, type, palette, options, rows, openId, unmount: () => act(() => root.unmount()) };
 }
 
 describe('command palette (UX-06)', () => {
@@ -188,7 +190,7 @@ describe('command palette (UX-06)', () => {
     await r.press('k', { ctrlKey: true });
     const input = r.el.querySelector<HTMLInputElement>('.command-palette input') as HTMLInputElement;
     await r.type(input, 'message');
-    expect(r.options()).toEqual(['compose.new', 'nav.next', 'nav.previous']);
+    expect(r.options()).toEqual(['compose.new', 'nav.next', 'nav.previous', 'nav.open', 'mail.select']);
     await r.press('ArrowDown', {}, input);
     expect(input.getAttribute('aria-activedescendant')).toBe(r.el.querySelectorAll('.command-palette [role="option"]')[1]?.id);
     await r.press('Enter', {}, input);
@@ -198,7 +200,7 @@ describe('command palette (UX-06)', () => {
 });
 
 describe('shortcuts (UX-06)', () => {
-  it('J opens the next message, E archives it through the outbox, U marks it unread', async () => {
+  it('J opens the next message, E archives it through the outbox, Shift+U marks it unread', async () => {
     const r = await mount();
     await r.press('j');
     expect(r.openId()).toBe('m4');
@@ -207,7 +209,7 @@ describe('shortcuts (UX-06)', () => {
     await r.press('k');
     expect(r.openId()).toBe('m4');
     const n = r.f.enqueued.length;
-    await r.press('u');
+    await r.press('U', { shiftKey: true });
     // the shortcut's own action (the mark-read-on-open preference may then mark the open message read again)
     expect(r.f.enqueued[n]).toMatchObject({ kind: 'set_read', messageIds: ['m4'], value: false });
     await r.press('e');
@@ -216,11 +218,12 @@ describe('shortcuts (UX-06)', () => {
     await r.unmount();
   });
 
-  it('Shift+R and Shift+A navigate views, C composes, / focuses the search field', async () => {
+  it('Shift+R shows Needs review, All Inbox is in the palette, C composes, / focuses the search field', async () => {
     const r = await mount();
     await r.press('R', { shiftKey: true, code: 'KeyR' });
     expect(r.el.querySelector('.workspace')?.getAttribute('data-selection')).toBe('view:review');
-    await r.press('A', { shiftKey: true, code: 'KeyA' });
+    await r.press('k', { ctrlKey: true });
+    await r.click('.command-palette [data-command="nav.all"]');
     expect(r.el.querySelector('.workspace')?.getAttribute('data-selection')).toBe('view:all');
     await r.press('c');
     expect(r.el.querySelector('.workspace-reader .composer, .workspace-reader form')).not.toBeNull();
@@ -391,6 +394,42 @@ describe('gestures with non-gesture alternatives', () => {
     const bar = r.el.querySelector('.workspace-reader .mail-actions');
     expect(bar?.querySelector('[data-action="archive"]')).not.toBeNull();
     expect(bar?.querySelector('[data-action="read"], [data-action="unread"]')).not.toBeNull();
+    await r.unmount();
+  });
+});
+
+describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
+  it('has no command, shortcut or shortcut row for Important and Needs review, and their keys are free', async () => {
+    const r = await mount({ classification: false });
+    expect(r.title()).toBe('All Inbox');
+    await r.press('r', { shiftKey: true });
+    expect(r.title()).toBe('All Inbox');
+    await r.press('k', { ctrlKey: true });
+    expect(r.options()).toContain('nav.all');
+    expect(r.options().filter((o) => o === 'nav.important' || o === 'nav.review')).toEqual([]);
+    const input = r.el.querySelector<HTMLInputElement>('.command-palette input') as HTMLInputElement;
+    await r.type(input, 'keyboard shortcuts');
+    await r.press('Enter', {}, input);
+    expect(r.el.querySelector('[data-shortcut="nav.all"]')).not.toBeNull();
+    expect(r.el.querySelector('[data-shortcut="nav.important"], [data-shortcut="nav.review"]')).toBeNull();
+    await r.click('[data-shortcut="nav.next"] [data-action="record"]');
+    await r.press('r', { shiftKey: true }, r.el.querySelector('[data-shortcut="nav.next"] [data-action="record"]') as Element);
+    expect(r.el.querySelector('[data-shortcut="nav.next"]')?.getAttribute('data-keys')).toBe('Shift+R');
+    await r.unmount();
+  });
+
+  it('the flag going away while Important is open falls back to All Inbox; coming back moves nobody', async () => {
+    const r = await mount();
+    expect(r.title()).toBe('Important');
+    await r.show(false);
+    await settle();
+    expect(r.title()).toBe('All Inbox');
+    expect(r.f.inboxQueries.at(-1)).toMatchObject({ view: 'all' });
+    await r.click('.tree-item[data-view="all"]');
+    await r.show(true);
+    await settle();
+    expect(r.title()).toBe('All Inbox');
+    expect(r.el.querySelector('[data-view="important"]')).not.toBeNull();
     await r.unmount();
   });
 });

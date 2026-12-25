@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-23 — P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-25 — P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -98,7 +98,8 @@ certificate, configured only through the settings below: `TOWHOM_OIDC_*` + `TOWH
 `TOWHOM_MAIL_CA_FILE`, `TOWHOM_EGRESS_PRIVATE_ALLOW` = the egress subnet, and `TOWHOM_CORS_ORIGINS=app://towhom` set as
 an operator sets it, in the environment `check-config.py` validates and the production compose forwards); the
 official web client and the Electron shell sign in (the first one with the bootstrap code), connect Stalwart, read
-the seeded message and send one each, which is then found in the mailbox over IMAPS (static checks:
+the seeded message and send one each, which is then found in the mailbox over IMAPS; a mailbox password changed at the
+provider is refused once and replaced in the app (P20.13) (static checks:
 `infra/scripts/test_selfhost_e2e.py`).
 
 | Requirement | How the compose meets it |
@@ -130,6 +131,17 @@ FILE]` checks the env file overridden by the shell environment (Compose's preced
 before start: an unknown `TOWHOM_*` name (typo), a malformed value, a partial sign-in/MCP configuration or a missing
 or empty secret file exits 2 with one line per problem, naming the variable or file, never its value. The boot test
 runs it first. Test: `infra/scripts/test_config_schema.py` (schema ↔ compose ↔ `init-secrets.sh` stay in step).
+
+### What the identity provider must send
+
+Product sign-in needs an OpenID Connect provider. Its ID tokens must carry the **`auth_time`** claim, and it must ask the
+user to authenticate again when the request has `prompt=login&max_age=0`. OpenID Connect makes the claim mandatory only for
+requests with `max_age`, so ordinary sign-ins often lack it: turn it on for the client if the provider has such a setting.
+
+ToWhom never takes another time in its place (P20.15). Without `auth_time` an ordinary sign-in works, but replacing a mailbox
+password, disconnecting a mailbox and requesting account deletion stay refused (`401 step_up_required`), and "Sign in again"
+returns with `error=access_denied`. No setting turns this off. To check a provider, decode an ID token of an ordinary sign-in
+and of one with `max_age=0`, and look for `auth_time`. Test: `backend/crates/server-api/tests/sign_in.rs`.
 
 ### Admin bootstrap code
 
@@ -230,7 +242,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client, `https://<web client>/mcp/consent` (no fragment; the web server answers that path with the app like every other route, P14.19); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
 | `TOWHOM_TRUSTED_PROXIES` | With `TOWHOM_MCP_CONSENT_URL`: the reverse proxies in front of the API, as addresses or CIDR blocks (spaces or commas), whose right-most `X-Forwarded-For` entry is the source of `/oauth/authorize` for its per-source cap; unset → loopback only. Any other peer, a private-network one included, is its own source, so list the proxy's address or network (for a container proxy, its Docker network) (P14 review r1) |
 | `TOWHOM_MCP_TOKEN_FILE`, `TOWHOM_MCP_TOKEN` | `towhom-api mcp-stdio` only (local stdio bridge, P14.12): the `mcp` agent token, as a secret file (preferred) or value, exactly one; the command needs the same database variables as the API process |
-| `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
+| `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`); it [must send `auth_time`](#what-the-identity-provider-must-send). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
 | `TOWHOM_OIDC_REDIRECT_URI` | The backend's exact registered callback, `https://<api>/v1/auth/callback` |
@@ -241,7 +253,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
 | `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW`, `TOWHOM_MAIL_CA_FILE` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy, private-network allow list and mail-server CA file (also trusted by the JMAP autodiscovery probe) |
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
-| `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
+| `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe and the "Authentication results" row of the message details (P21.14) trust, space or comma separated (unset: none, fail closed: every unsubscribe is refused with `409` and the row is not shown). The value is the first word of the topmost `Authentication-Results` field of a received message, which the reader lists under Details, "All header fields"; name only a server that receives your mail and writes this field on every message. A message opened before the list was changed keeps its old answer on the device. For Gmail it is expected to be `mx.google.com` [PROPOSED]: not confirmed on a real message yet, so check it there first (P21.12) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
 | `TOWHOM_WEBHOOK_ROOT_KEY_FILE` | `--real-providers` (endpoint URLs are field-encrypted): secret file holding the 32-byte webhook root key as 64 hex characters; every endpoint secret is derived from it, so replacing it changes all secrets. Set → `/v1/webhooks` is served and every API process runs the delivery loop (claims lease each delivery to one process) (P14.13, [webhooks](../api/webhooks.md#implementation-p1405-p1413)); unset → registering answers `503` and the other `TOWHOM_WEBHOOK_*` must be unset |
 | `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | Self-hosted only (refused with `TOWHOM_BILLING=official_cloud`): CIDRs of private networks endpoints may sit on (spaces or commas; metadata addresses stay refused) and `true` to accept plain `http` endpoints (default `false`) |

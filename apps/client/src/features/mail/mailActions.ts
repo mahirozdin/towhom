@@ -7,12 +7,14 @@
 //   - a batch is split per mailbox and into chunks of at most MAX_ACTION_MESSAGES messages (the request contract's
 //     limit); every chunk commits on its own, so a batch can partly succeed and the result says which part did not;
 //   - undo cancels an action still on the device; one already sent is restored by new desired-state actions
-//     (LocalStore.undoAction);
+//     (LocalStore.undoAction); the result counts only messages that really were cancelled or restored (P20.09),
+//     and an action that failed at the provider is restored too: a part of it may be done (P20.21);
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
 import type { MailActionKind } from '../../generated/api';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
-import { MAX_ACTION_MESSAGES, type PriorState } from '../../store/outboxApply';
+import type { MailboxFolder } from '../../store/mailboxes';
+import { MAX_ACTION_MESSAGES, type PriorState, applyIntent, rolesOf } from '../../store/outboxApply';
 
 /** What the user asked for (one desired state; never a toggle). */
 export interface ActionRequest {
@@ -23,10 +25,12 @@ export interface ActionRequest {
   targetFolderId?: string;
   /** move: the mailbox of the destination folder. */
   targetAccountId?: string;
+  /** move: the user reported spam (true) or took it back (false); only the words differ from any other move. */
+  spam?: boolean;
 }
 
 /** The label of an action in the UI and its result text. */
-export type ActionLabel = 'archive' | 'trash' | 'move' | 'read' | 'unread' | 'star' | 'unstar';
+export type ActionLabel = 'archive' | 'trash' | 'move' | 'read' | 'unread' | 'star' | 'unstar' | 'spam' | 'notSpam';
 
 export function actionLabel(r: ActionRequest): ActionLabel {
   switch (r.kind) {
@@ -34,6 +38,8 @@ export function actionLabel(r: ActionRequest): ActionLabel {
       return r.value ? 'read' : 'unread';
     case 'set_flagged':
       return r.value ? 'star' : 'unstar';
+    case 'move':
+      return r.spam === undefined ? 'move' : r.spam ? 'spam' : 'notSpam';
     default:
       return r.kind;
   }
@@ -130,25 +136,126 @@ async function commitChunk(store: MailStoreCaller, request: ActionRequest, accou
   }
 }
 
-/** Undoes every committed chunk of a batch, newest first; returns how many messages were restored or cancelled. */
-export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise<number> {
+/** What an undo did: messages cancelled or restored, and the ones still where the action put them. */
+export interface UndoResult {
+  undone: number;
+  notUndone: number;
+  /** Those of `undone` that already left the device: their way back is queued, the provider has not moved them yet. */
+  movingBack: number;
+  /** The messages not undone, per mailbox. */
+  left: { accountId: string; count: number }[];
+}
+
+/**
+ * Undoes every committed chunk of a batch, newest first. Only what the store reports counts as undone: an action that
+ * was cancelled or dismissed (never one the provider may have done in part, P20.21), or the messages its compensating
+ * actions name. A message the sync has replaced since is
+ * not restored (ADR-0031), and a chunk whose undo fails does not hide the others.
+ */
+export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise<UndoResult> {
+  const moves = r.request.kind !== 'set_read' && r.request.kind !== 'set_flagged';
   let undone = 0;
+  let movingBack = 0;
+  const left = new Map<string, number>();
   for (const c of [...r.queued].reverse()) {
-    await store.call('undoAction', { actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior });
-    undone += c.messageIds.length;
+    let restored = 0;
+    try {
+      const { outcome, actions } = await store.call('undoAction',
+        { actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior });
+      restored = outcome === 'compensated' ? new Set(actions.flatMap((a) => a.messageIds)).size : c.messageIds.length;
+      if (moves && outcome === 'compensated') movingBack += restored;
+    } catch {
+      // nothing of this chunk was undone
+    }
+    undone += restored;
+    const rest = c.messageIds.length - restored;
+    if (rest > 0) left.set(c.accountId, (left.get(c.accountId) ?? 0) + rest);
   }
-  return undone;
+  return {
+    undone,
+    notUndone: [...left.values()].reduce((n, c) => n + c, 0),
+    movingBack,
+    left: [...left].map(([accountId, count]) => ({ accountId, count })),
+  };
+}
+
+/** The roles of one mailbox's folders. */
+const rolesIn = (own: readonly MailboxFolder[]) => rolesOf(own, own.some((f) => f.labels === true));
+
+/** The folder the action put the messages of a mailbox in (archive: Archive, else Gmail's All Mail); none for a flag. */
+export function destinationFolder(r: ActionRequest, accountId: string, folders: readonly MailboxFolder[]): MailboxFolder | undefined {
+  const own = folders.filter((f) => f.accountId === accountId);
+  switch (r.kind) {
+    case 'trash':
+      return own.find((f) => f.role === 'trash');
+    case 'archive':
+      return own.find((f) => f.role === 'archive') ?? own.find((f) => f.folderId === rolesIn(own).all);
+    case 'move':
+      return own.find((f) => f.folderId === r.targetFolderId);
+    default:
+      return undefined;
+  }
 }
 
 /**
  * Whether the action takes its messages out of the list on screen: archive and delete always do (a list never shows
  * Archive or Trash mixed into an inbox view; in those folders the row is replaced once the store answers); a move does
- * unless the list is the destination folder itself; flag changes never do.
+ * unless the list is the destination folder itself; flag changes never do. `folder` is the listed one (`null`: a view
+ * over several). In a folder of a Gmail account a row leaves only when the message loses that label (ADR-0031): archive
+ * and a move elsewhere empty INBOX and keep the row in every other label and in All Mail.
  */
-export function leavesList(r: ActionRequest, folderId: string | null): boolean {
+export function leavesList(r: ActionRequest, folder: { accountId: string; folderId: string } | null, folders: readonly MailboxFolder[] = []): boolean {
+  if (r.kind === 'set_read' || r.kind === 'set_flagged') return false;
+  const folderId = folder?.folderId ?? null;
+  if (folderId !== null) {
+    const roles = rolesIn(folders.filter((f) => f.accountId === folder?.accountId));
+    if (roles.all !== null) {
+      const listed = { seen: false, flagged: false, folders: roles.alone.has(folderId) ? [folderId] : [folderId, roles.all] };
+      return !applyIntent(listed, intentOf(r), roles).folders.includes(folderId);
+    }
+  }
   if (r.kind === 'archive' || r.kind === 'trash') return true;
-  if (r.kind === 'move') return r.targetFolderId !== folderId;
-  return false;
+  return r.targetFolderId !== folderId;
+}
+
+const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targetFolderId ?? null });
+
+/** The folders a move of `targets` can go to: those of their one mailbox where it would change something. */
+export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): MailboxFolder[] {
+  const accountId = targets[0]?.accountId;
+  if (targets.some((m) => m.accountId !== accountId)) return [];
+  const own = folders.filter((f) => f.accountId === accountId);
+  const roles = rolesIn(own);
+  return own.filter((f) => targets.some((m) => {
+    const now = [...m.folderIds].sort();
+    const then = applyIntent({ seen: false, flagged: false, folders: now }, { kind: 'move', value: null, targetFolderId: f.folderId }, roles);
+    return then.folders.join('\n') !== now.join('\n');
+  }));
+}
+
+/**
+ * "Report spam" (P21.02): a move to the Spam folder of the targets' one mailbox, for targets outside it; "Not spam": a
+ * move to its inbox, for targets that are all in Spam. Null = neither is offered. Nothing tells the provider's filter.
+ */
+export function spamRequest(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): ActionRequest | null {
+  const accountId = targets[0]?.accountId;
+  if (accountId === undefined || targets.some((m) => m.accountId !== accountId)) return null;
+  const folderOf = (role: MailboxFolder['role']) => folders.find((f) => f.accountId === accountId && f.role === role)?.folderId;
+  const junk = folderOf('junk');
+  if (junk === undefined) return null;
+  const inJunk = targets.filter((m) => m.folderIds.includes(junk)).length;
+  if (inJunk === 0) return { kind: 'move', targetFolderId: junk, targetAccountId: accountId, spam: true };
+  const inbox = folderOf('inbox');
+  return inJunk === targets.length && inbox !== undefined
+    ? { kind: 'move', targetFolderId: inbox, targetAccountId: accountId, spam: false } : null;
+}
+
+/** The row that opens when the open one leaves `rows` (newest first): the next older one that stays, else the newer one. */
+export function nextOpen(rows: readonly StoredMessage[], openId: string, leaving: ReadonlySet<string>): StoredMessage | null {
+  const at = rows.findIndex((m) => m.messageId === openId);
+  if (at === -1) return null;
+  const stays = (m: StoredMessage) => m.messageId !== openId && !leaving.has(m.messageId);
+  return rows.slice(at + 1).find(stays) ?? rows.slice(0, at).reverse().find(stays) ?? null;
 }
 
 /** The flags a row shows right after a flag action, before the store's projection arrives. */

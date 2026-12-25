@@ -21,7 +21,7 @@ use domain::id::{MembershipId, OrganizationId, UserId, Uuid};
 use sqlx::Transaction;
 use sqlx::postgres::{PgPool, Postgres};
 
-use crate::oidc::VerifiedIdentity;
+use crate::oidc::{AUTH_TIME_UNKNOWN, VerifiedIdentity};
 use crate::pkce;
 use crate::secret::{RandomnessUnavailable, Secret, token_hash};
 
@@ -110,6 +110,9 @@ pub enum SessionError {
     InvalidGrant,
     /// The code was already redeemed: the session it created is revoked. 400.
     CodeReused,
+    /// The user ended this session (sign-out, one session, one device or all) and the caller holds its newest
+    /// refresh token (P20.02, ADR-0029). 401 `session_revoked`: the client wipes its local store.
+    SessionRevoked,
     /// A rotated refresh token was presented again: the session is revoked. 401.
     RefreshReused,
     /// The redirect URI is not registered, the challenge is not S256, or the device is malformed. 400.
@@ -142,6 +145,7 @@ impl SessionError {
             | Self::IdentityMismatch
             | Self::UserInactive
             | Self::BootstrapRequired => (ApiErrorCode::Unauthorized, false),
+            Self::SessionRevoked => (ApiErrorCode::SessionRevoked, false),
             Self::Randomness | Self::Database(_) => (ApiErrorCode::Internal, true),
         };
         ApiError { code, retryable }
@@ -318,7 +322,8 @@ async fn claim_bootstrap(
 }
 
 /// How long after the first answer a token request retried with the same `Idempotency-Key` is still a retry
-/// (seconds; migration `20261209000014_token_retry`). Later it is reuse.
+/// (seconds; migration `20261209000014_token_retry`). Later it is reuse, unless the user ended the session: that
+/// answer has no time limit (P20.17).
 pub const RETRY_WINDOW_S: i64 = 300;
 
 /// A code redemption at the token endpoint.
@@ -379,7 +384,7 @@ pub struct SessionContext {
     pub user: UserId,
     /// The device ID.
     pub device_id: String,
-    /// Last identity-provider authentication (Unix seconds).
+    /// Last identity-provider authentication (Unix seconds); [`AUTH_TIME_UNKNOWN`] when the provider named no time.
     pub authenticated_at: i64,
 }
 
@@ -392,7 +397,7 @@ pub struct SessionInfo {
     pub device_id: String,
     /// Platform.
     pub platform: String,
-    /// Last identity-provider authentication (Unix seconds).
+    /// Last identity-provider authentication (Unix seconds); the session's creation when the provider named no time.
     pub authenticated_at: i64,
     /// Last refresh (Unix seconds).
     pub last_used_at: Option<i64>,
@@ -741,7 +746,9 @@ pub async fn refresh(
 /// pairs earlier answers carried stay valid until the client uses one (its first refresh kills the others); if
 /// one was already refreshed the duplicate is refused ([`SessionError::Unauthenticated`]) without revoking the
 /// session. A pair that a sibling's first use superseded is refused the same way once (and on a same-key retry of
-/// that request within the window); presented again it is reuse. Anything else is reuse.
+/// that request within the window); presented again it is reuse. Anything else is reuse. A session the user ended
+/// answers [`SessionError::SessionRevoked`] to its newest refresh token and to a same-key retry of that token's
+/// rotation, however late (P20.17) and also after expiry; reuse detection never does.
 pub async fn refresh_with_key(
     pool: &PgPool,
     policy: &SessionPolicy,
@@ -798,6 +805,7 @@ pub async fn refresh_with_key(
             tx.commit().await?;
             Err(SessionError::RefreshReused)
         }
+        ("revoked", ..) => Err(SessionError::SessionRevoked),
         // A superseded sibling's tolerated use is recorded, so the next one is reuse (P6.15).
         ("stale", ..) => {
             tx.commit().await?;
@@ -865,7 +873,9 @@ pub async fn list_sessions(
 ) -> Result<Vec<SessionInfo>, SessionError> {
     let mut tx = user_scoped(pool, user).await?;
     let rows: Vec<(String, String, String, f64, Option<f64>, f64)> = sqlx::query_as(
-        "SELECT id::text, device_id, platform, extract(epoch FROM authenticated_at)::float8,
+        "SELECT id::text, device_id, platform,
+                extract(epoch FROM CASE WHEN authenticated_at = to_timestamp($3) THEN created_at
+                                        ELSE authenticated_at END)::float8,
                 extract(epoch FROM last_used_at)::float8, extract(epoch FROM expires_at)::float8
            FROM auth_sessions
           WHERE user_id = $1::uuid AND revoked_at IS NULL AND expires_at > to_timestamp($2)
@@ -873,6 +883,7 @@ pub async fn list_sessions(
     )
     .bind(user.to_string())
     .bind(now as f64)
+    .bind(AUTH_TIME_UNKNOWN as f64)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

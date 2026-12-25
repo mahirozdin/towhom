@@ -82,7 +82,6 @@ export const SCENARIOS: Scenario[] = [
       await expect(card.locator('.reader-headers dd').nth(2)).toHaveText('<img src=x onerror="parent.__towhomE2E.signals.push(1)">');
       await expect(card.locator('.reader-headers img')).toHaveCount(0);
       await card.locator('[data-action="source"]').click();
-      await expect(card.locator('.reader-headers')).toHaveCount(0);
       await expect(card.locator('.reader-source iframe')).toHaveAttribute('sandbox', 'allow-same-origin');
       await expect(page.frameLocator('.reader-message[data-message-id="r2"] .reader-source iframe').locator('body'))
         .toContainText('<script>parent.__towhomE2E.signals.push(1)</script>');
@@ -110,8 +109,9 @@ export const SCENARIOS: Scenario[] = [
       const card = page.locator('.reader-message[data-message-id="r2"]');
       await expect(card.locator('[data-warning="reply-to"]')).toHaveText('Yanıtlar gönderene değil, collect@evil.example adresine gider.');
       await expect(card.locator('[data-action="quoted"]')).toHaveText('Alıntılanan metni göster');
-      await expect(card.locator('[data-action="headers"]')).toHaveText('Üst bilgiler');
-      await expect(card.locator('[data-action="source"]')).toHaveText('Kaynak');
+      await expect(card.locator('[data-action="headers"]')).toHaveText('Ayrıntılar');
+      await card.locator('[data-action="headers"]').click();
+      await expect(card.locator('[data-action="source"]')).toHaveText('Kaynağı göster');
       expect(errors).toEqual([]);
     },
   },

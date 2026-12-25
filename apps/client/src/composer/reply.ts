@@ -33,6 +33,8 @@ export interface ReplyOriginal extends OriginalAddresses {
    * user's choice, all chosen at first); the backend copies the chosen parts from the original. Absent = none known.
    */
   readonly attachments?: readonly { readonly partId: string; readonly filename: string; readonly mimeType: string; readonly size: number }[];
+  /** Whether the original has attachments could not be found out (offline, a failed request): a forward says so. */
+  readonly attachmentsUnknown?: boolean;
 }
 
 export interface ReplyContext {
