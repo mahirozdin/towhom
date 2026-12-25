@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.24 (faz review) |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.25 (faz review) |
 | P21 | IN_PROGRESS | Live MVP: wiring | P21.16 (faz review), P21.17, P21.18 (second live run) |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -667,6 +667,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.22 — The first tab reopens when the asking tab is gone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.23 — A move outside Gmail is not shown as a label change.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.24 — Undo after a lost answer moves the mail back.** A `RETRY_WAIT` action already sent once is only dropped locally, yet reported as undone (`apps/client/src/store/localStore.ts:1133`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.25 — Undo of an action refused with 429 queues no move.** The client takes a refusal that recorded nothing for a lost answer; on JMAP the move back strips other folders (`apps/client/src/store/outboxApply.ts:509`). Kaynak: P20 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
