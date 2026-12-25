@@ -73,6 +73,7 @@ describe('mailboxes are named by address (P21.12a)', () => {
     // a row has room for what stands before the @; the whole address is its title (P22.03)
     const inRow = app.el.querySelector('.inbox-row[data-message-id="m-1"] .inbox-account');
     expect([inRow?.textContent, inRow?.getAttribute('title')]).toEqual(['birinci', OWN[ACC]]);
+    await app.openSearch();
     await app.press('[data-action="search-filters"]');
     expect(texts(app, 'select[name="accountId"] option')).toEqual(['All mailboxes', ...both]);
     await app.openSettings();
@@ -184,6 +185,7 @@ describe('system folders are named in the language of the user (P21.12a)', () =>
     await app.press('[data-select="m-1"]');
     await app.onTicked('move');
     expect(texts(app, '[data-folder-target]')).toEqual(expect.arrayContaining(['Faturalar', 'Notlar']));
+    await app.openSearch();
     await app.press('[data-action="search-filters"]');
     await act(async () => {
       const s = app.el.querySelector<HTMLSelectElement>('select[name="accountId"]');

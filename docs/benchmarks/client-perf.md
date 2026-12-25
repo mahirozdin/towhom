@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-24 — P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-26 — P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -36,6 +36,12 @@ this page holds measurements, never targets.
 | `searchSimple` | submit one word (EN/TR, with folding) over the 100k index, top 50 → results + coverage line | 20 | 100 ms |
 | `searchComplex` | word + from + unread + date range + mailbox + folder → results + coverage line | 12 | 300 ms |
 | `frame` | one scroll step (2 rows): scroll event → new window rendered and laid out (main-thread work of a frame) | 150 | 16.7 ms |
+
+Since P22.03 the rows are 76 px high instead of 64 and follow density and text size, so the bench reads the height from the
+page. It also records **`starred`** (20 samples, no verdict and no baseline): the view Starred with 100 starred messages among
+the 100,000, one in every thousand, so its first page reads half the store. Chromium, 2026-12-26, development host, load
+average 19 to 52, load factor 1.32: median 30.6 ms, p95 32 ms, inside the 50 ms of `list`. Before the ids of starred mail were
+read as a set first: 50.7 / 51.1 ms at load factor 1.06. No index was added.
 
 Not covered here: the complex-search scope of the budget is a **1M-message desktop corpus**; seeding 1M through the
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M

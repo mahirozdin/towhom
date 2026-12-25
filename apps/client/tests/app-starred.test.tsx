@@ -5,15 +5,18 @@
 //   * a row leaves only when its message is no longer in the view: archive keeps it (and the open message), removing the star,
 //     deleting and Spam take it out of Starred at once, and it does not come back;
 //   * Sent holds the sent mail of all mailboxes, newest first; a move leaves it, except where folders are labels (Gmail).
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { leavesView } from '../src/features/mail/mailActions';
 import { pendingImportance } from '../src/store/importance';
 import type { StoredMessage } from '../src/store/localStore';
 import type { MailboxFolder } from '../src/store/mailboxes';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, settle } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+// what the last step started ends before the page goes
+afterEach(() => act(settle));
 afterEach(() => vi.restoreAllMocks());
 const TIMEOUT = 30_000;
 

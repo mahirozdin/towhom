@@ -251,6 +251,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await need(app, '[data-sync-foot][data-level="ok"]');
   } },
   search: { async probe(app) {
+    await app.openSearch();
     await app.type('#mail-search-text', 'fatura');
     await tap(app, '[data-action="search"]');
     expect((await sent(app, 'POST', /^\/v1\/search$/)).body).toMatchObject({ account_ids: [ACC], text: 'fatura' });
@@ -260,6 +261,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     app.net.routes?.push({ method: 'POST', path: '/v1/search', answer: () => ({ complete: true, hits: [{
       account_id: ACC, message_id: 'm-far', thread_id: 't-far', received_at: '2024-01-01T00:00:00Z', sender: 'Arşiv', subject: 'Eski fatura', seen: true,
     }] }) });
+    await app.openSearch();
     await app.type('#mail-search-text', 'fatura');
     await tap(app, '[data-action="search"]');
     await tap(app, row('m-far'));

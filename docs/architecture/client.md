@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-25 — P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-26 — P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -140,10 +140,12 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   No inference on the client (I-02); nothing here writes provider state (I-07).
 - **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
   tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
-  `MailboxTree.tsx` (Views vs per-mailbox provider folders, `buildMailboxTree`), `src/design/css/`
+  `MailboxTree.tsx` (combined boxes, Focus, per-mailbox provider folders, `buildMailboxTree`), lists that are not made of
+  received mail with rows of their own (`EntryRow.tsx`: drafts, unsent mail, `features/reminders/ReminderLists.tsx`), `src/design/css/`
   (added by `installStyles()`, see [Appearance](#appearance); tokens + logical properties only). Store:
   `listMailboxFolders` (`src/store/mailboxes.ts`: active mailboxes' folders with provider names, roles and unread/total
-  counts on the optimistic projection, `sortFolders`) and the `all` view of `listInbox` (every provider-inbox message).
+  counts on the optimistic projection, `sortFolders`) and the views of `listInbox`: `all` (every provider-inbox message), `starred` and `sent` over all mailboxes
+  (`src/store/importance.ts`, P22.03).
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
@@ -282,7 +284,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed
   runs and restarts). `src/features/mail/syncHealth.ts` (`buildSyncHealth`: level, stalest last sync, waiting /
   retrying / confirming / queued sends, rolled-back actions, per-mailbox issue from `connection_state`) and
-  `SyncHealth.tsx` (`SyncHealthPanel`; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
+  `SyncHealth.tsx` (`SyncHealthProvider` with `SyncFoot` and `SyncProblem`, P22.03; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
 - **Session record and start (P20.03, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):**
   `src/session/sessionRecord.ts` keeps one row per backend instance in the IndexedDB database `towhom-session`, sealed
   with AES-GCM and bound to the instance: refresh token, its expiry, the pending `Idempotency-Key`, the server identity and

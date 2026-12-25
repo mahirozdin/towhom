@@ -14,6 +14,7 @@ import { useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
 import type { StoredMessage } from '../../store/localStore';
 import { type RowAccount, RowAccountName } from './rowAccount';
+import { Marked, type RowMarks } from './markMatches';
 import { rowDate } from './rowDate';
 
 export interface InboxRowProps {
@@ -38,6 +39,8 @@ export interface InboxRowProps {
   showImportance: boolean;
   rowAside?(message: StoredMessage): ReactNode;
   rowBadge?(message: StoredMessage): string | null;
+  /** The words of the search whose result this is. */
+  marks?: RowMarks;
 }
 
 /** An icon that means something: its text is for whoever does not see it. */
@@ -46,7 +49,7 @@ function Mark({ of, text, filled = false }: { of: IconShape; text: string; fille
 }
 
 export function InboxRowView({
-  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge,
+  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks,
 }: InboxRowProps) {
   const t = useT();
   const locale = useLocale();
@@ -72,9 +75,9 @@ export function InboxRowView({
         aria-current={current} onClick={() => onOpen(m)}>
         {compact ? null : <span className="inbox-avatar"><Avatar name={sender} /></span>}
         {m.flags.seen ? null : <span className="inbox-unread"><span className="visually-hidden">{t('mail.message.unread')}</span></span>}
-        <span className="inbox-sender" title={raw || sender}>{sender}</span>
-        <span className="inbox-subject" title={subject}>{subject}</span>
-        {!compact && m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}
+        <span className="inbox-sender" title={raw || sender}><Marked text={sender} words={marks?.sender} /></span>
+        <span className="inbox-subject" title={subject}><Marked text={subject} words={marks?.subject} /></span>
+        {!compact && m.envelope?.snippet ? <span className="inbox-snippet"><Marked text={m.envelope.snippet} words={marks?.snippet} /></span> : null}
         <span className="inbox-meta">
           {m.envelope?.hasAttachments ? <span className="inbox-attachment"><Mark of={paperclip} text={t('mail.message.attachment')} /></span> : null}
           {m.flags.flagged ? <span className="inbox-star"><Mark of={star} text={t('mail.message.starred')} filled /></span> : null}

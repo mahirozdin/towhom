@@ -232,13 +232,14 @@ describe('shortcuts (UX-06)', () => {
   it('never fires a single-key shortcut while the user types in a field, but Ctrl+K still opens the palette', async () => {
     const r = await mount();
     await r.press('j');
+    await r.press('/', { code: 'Slash' }, document.body);
     const search = r.el.querySelector<HTMLInputElement>('#mail-search-text') as HTMLInputElement;
     search.focus();
     const before = r.f.enqueued.length;
     await r.press('e', {}, search);
     await r.press('j', {}, search);
     expect(r.f.enqueued.length).toBe(before);
-    expect(r.openId()).toBe('m4');
+    expect(r.el.querySelector('.reader-message')?.getAttribute('data-message-id')).toBe('m4');
     await r.press('k', { ctrlKey: true }, search);
     expect(r.palette()).not.toBeNull();
     await r.unmount();

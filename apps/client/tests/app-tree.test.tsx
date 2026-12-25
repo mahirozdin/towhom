@@ -10,10 +10,12 @@
 //   * the foot says how the sync stands; over the list there is a notice only while something is wrong.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACC, ACC2, cleanUpApps, connectivity, mailbox, openApp, signedIn, unmount, type Mail, type MountedApp, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, connectivity, mailbox, openApp, signedIn, unmount, type Mail, type MountedApp, type Net, settle } from './app-support';
 import { account, folder } from './store-support';
 
 cleanUpApps();
+// what the last step started ends before the page goes
+afterEach(() => act(settle));
 afterEach(() => vi.restoreAllMocks());
 const TIMEOUT = 30_000;
 

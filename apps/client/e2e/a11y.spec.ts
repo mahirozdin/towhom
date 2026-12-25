@@ -181,7 +181,10 @@ for (const query of ['', '?locale=tr']) {
   test(`axe and keyboard: search${query}, a result that is not on this device, Spam and Trash (P21.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'search', query);
-    await page.locator('#mail-search-text').focus();
+    await page.locator('[data-action="search-open"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#mail-search-text')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
     await page.keyboard.type('ışık');
     await page.keyboard.press('Enter');
     const remote = page.locator('.inbox-row[data-message-id="old-1"]');
@@ -196,6 +199,17 @@ for (const query of ['', '?locale=tr']) {
     await page.keyboard.press('Enter');
     await expect(page.locator('[data-action="search-junk-trash"]')).toHaveCount(0);
     await expect(page.locator('body')).not.toBeFocused();
+    // the chips, the panel and what the results cover (P22.03)
+    await page.locator('[data-action="coverage-details"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.mail-search-coverage [data-part="local"]')).toBeVisible();
+    await page.locator('[data-chip="date"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('input[name="after"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-action="search-filters"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#mail-search-filters')).toHaveCount(0);
     await expect(remote).toBeVisible();
     expect(await serious(page)).toEqual([]);
     await page.locator('.reply-actions [data-action="reply"]').focus();

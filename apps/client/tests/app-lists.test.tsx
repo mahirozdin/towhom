@@ -8,11 +8,14 @@
 //   * Follow-ups is in the tree while there is one; Stop waiting takes it away;
 //   * a change that does not go through is said; nothing is called empty before it was read;
 //   * the working hours are in Settings, filled with what is stored.
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, type Seen } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, type Seen, settle } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+// what the last step started ends before the page goes
+afterEach(() => act(settle));
 afterEach(() => vi.restoreAllMocks());
 const TIMEOUT = 30_000;
 const mail = (id: string, minute: number, folders: string[]): Mail => ({

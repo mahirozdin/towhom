@@ -192,6 +192,7 @@ describe('Settings and back (P22.02a)', () => {
       choice.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await app.toMail();
+    await app.openSearch();
     await app.type('#mail-search-text', 'Konu');
     await app.submit('#mail-search-text');
     await app.shown('.workspace[data-search="active"]');

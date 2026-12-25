@@ -18,6 +18,8 @@
 // P21.03: wired in the shipped app. A result this device does not hold (`remoteOnly`) opens and can be answered; its headers
 // are read once, when it opens (`search.envelope`), and it has no action until it arrives by sync. Another mailbox, view
 // or folder ends the search.
+// P22.03: the search opens in place of the list head (`searchOpen`): by its icon, by its key or from the palette. Closing it
+// brings back the list from before, a list of the tree too, at the place where it stood.
 // P11.09 (`health`): the state of connection and sync (SyncHealth.tsx): a few words in the foot of the sidebar, which open the
 // details, and a notice over the list while something is wrong (P22.03).
 // P10.06 (`screener`, UX-10): while the Screener is on (its switch is in Settings since P22.03), the Screener and Screened out
@@ -90,7 +92,8 @@ import {
 } from './mailActions';
 import { displayFolders } from './folderNames';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
-import { InboxList } from './InboxList';
+import { InboxList, type ListPlace } from './InboxList';
+import { rowMarks } from './markMatches';
 import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
@@ -395,8 +398,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   [store, current, active, since]);
   const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
-  const [entry, setEntry] = useState<ListEntry | null>(null);
-  const searching = search !== undefined && query !== null && entry === null;
+  const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  /** Where the list stood when the search took its place. */
+  const [place, setPlace] = useState<ListPlace | null>(null);
+  const entry = searchOpen ? null : chosenEntry;
+  const searching = searchOpen && query !== null;
+  const marks = useMemo(() => (query === null ? undefined : rowMarks(query)), [query]);
   const listState = useMemo<PagerState>(() => (searching
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: !searchFailed && (found === null || (found.serverPhase === 'searching' && found.local.length + found.server.length === 0)), error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
@@ -610,6 +618,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const select = useCallback((s: MailboxSelection) => {
     paneTurn.current++;
     if (isSearch) endSearch();
+    setSearchOpen(false);
+    setPlace(null);
     setEntry(null);
     setSelection(s);
     if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
@@ -639,7 +649,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       live = false;
     };
   }, [store, listsDrafts, draftTurn, refreshKey, metaKey]);
-  if (entry === 'unsent' && unsent?.length === 0) setEntry(null); // the last one was edited or dismissed
+  if (chosenEntry === 'unsent' && unsent?.length === 0) setEntry(null); // the last one was edited or dismissed
   const { snoozed: snoozedCount, scheduled: scheduledCount, followups: followupCount } = rem.counts ?? {};
   const entries = useMemo<Partial<Record<ListEntry, number>>>(() => ({
     ...(listsDrafts ? { unsent: unsent?.length ?? 0, drafts: draftList?.length ?? 0 } : {}),
@@ -837,7 +847,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     go('reader');
   }, [go]);
   // P21.09: whose inbox the user sees now, and what a clicked notification opens (the focus goes with it).
-  const inboxShown = !panes.list || isSearch || entry !== null ? null
+  const inboxShown = !panes.list || searchOpen || entry !== null ? null
     : current.kind === 'view' ? (current.view === 'all' ? active ?? 'all' : null)
       : folders.some((f) => f.accountId === current.accountId && f.folderId === current.folderId && f.role === 'inbox') ? current.accountId : null;
   const showing = arrivals?.showing;
@@ -1069,11 +1079,29 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (document.activeElement?.matches('.inbox-row')) rowFocus.current = { messageId: next.messageId, orList: false };
     openMessage(next);
   };
-  const openSearch = () => {
-    setEntry(null);
+  /** What had the focus when the search opened. */
+  const searchOpener = useRef<HTMLElement | null>(null);
+  const showSearch = () => {
     setDrawer(false);
     go('list');
+    if (searchOpen) return;
+    const at = document.activeElement;
+    searchOpener.current = at instanceof HTMLElement && !at.closest('[role="dialog"]') ? at : null;
+    setPlace(entry === null && panes.list ? { items: state.items, top: workspaceRoot.current?.querySelector('.inbox')?.scrollTop ?? 0 } : null);
+    setSelected(new Set());
+    setSearchOpen(true);
+  };
+  const openSearch = () => {
+    showSearch();
     setSearchFocus((n) => n + 1);
+  };
+  const closeSearch = () => {
+    endSearch();
+    setSelected(new Set());
+    flushSync(() => setSearchOpen(false));
+    setPlace(null); // the list has it
+    if (searchOpener.current?.isConnected && searchOpener.current !== document.body) searchOpener.current.focus();
+    else listHeading.current?.focus();
   };
   /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
   const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
@@ -1093,9 +1121,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       return null;
     }
     return () => {
-      setEntry(null);
-      setDrawer(false);
-      go('list');
+      showSearch();
       setSearched((s) => ({ turn: s.turn + 1, fields }));
       startSearch(q);
     };
@@ -1174,7 +1200,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }
 
   const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
-  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
+  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
   const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
@@ -1246,7 +1272,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
                 onSnooze={handlers['mail.snooze']} />
             </header>
-          ) : (
+          ) : searchOpen ? <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1> : (
           <header className="pane-header">
             {layout === 'one' ? (
               <IconButton icon={arrowLeft} data-action="back" label={t('mail.workspace.back')} onClick={() => go('nav')} />
@@ -1278,19 +1304,22 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             ) : null}
           </header>
           )}
-          {health ? <SyncProblem /> : null}
-          <ReconnectNotices accounts={accounts ?? []} labels={labels} />
-          {search && entry === null ? (
+          {search && searchOpen ? (
             <SearchForm key={searched.turn} accounts={accounts ?? []} labels={labels} folders={folders} active={searching} initial={searched.fields}
               onSearch={(q, fields) => {
                 setSearched((s) => ({ ...s, fields }));
                 startSearch(q);
               }}
-              onClear={() => {
-                endSearch();
+              onClear={(fields) => {
+                setQuery(null);
+                setFound(null);
+                setSearched((s) => ({ ...s, fields }));
                 setSelected(new Set());
-              }} />
+              }}
+              onClose={closeSearch} />
           ) : null}
+          {health ? <SyncProblem /> : null}
+          <ReconnectNotices accounts={accounts ?? []} labels={labels} />
           {searching && found ? <SearchCoverageBar view={found} labels={labels} /> : null}
           {searching && found && ai?.search ? <AiSearch key={JSON.stringify(found.query)} source={ai} view={found} labels={labels} /> : null}
           {!searching && screenerView ? (
@@ -1311,8 +1340,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <UnsentList store={store} sends={unsent ?? []} onEdit={openDraft} {...listAccount} />
           ) : entry !== null && entry !== 'drafts' ? rem.list(entry, { ...listAccount, currentId: openId ?? null, onOpen: openMessage }) : entry === 'drafts' ? (
             <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
-          ) : (
-          <InboxList key={searching ? 'search' : 'list'} state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
+          ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : (
+          <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? (marks ? { marks } : {}) : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { account } : {})}
             showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}

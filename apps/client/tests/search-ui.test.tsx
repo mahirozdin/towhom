@@ -92,6 +92,8 @@ async function mount(server: ServerSearchSource, locale: Locale = 'en') {
   });
   await settle();
   const el = host;
+  // P22.03: the form opens in place of the list head
+  await act(async () => el.querySelector<HTMLElement>('[data-action="search-open"]')?.click());
   const input = (sel: string, value: string) => act(async () => {
     const i = el.querySelector<HTMLInputElement>(sel);
     if (!i) throw new Error(`missing ${sel}`);

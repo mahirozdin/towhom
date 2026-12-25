@@ -346,7 +346,7 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['new smart box form', () => <BoxForm editing={null} busy={false} onSubmit={vi.fn()} onCancel={vi.fn()} />],
   ['AI panel over a message', () => <AiPanel source={ai} subject={{ kind: 'messages', accountId: 'acc-a', messageIds: ['m1'] }}
     sourceLabels={new Map([['m1', 'Ayşe · Yenileme']])} defaultLanguage="tr" />],
-  ['search form', () => <SearchForm accounts={ACCOUNTS} labels={LABELS} folders={FOLDERS} active={false} onSearch={vi.fn()} onClear={vi.fn()} />],
+  ['search form', () => <SearchForm accounts={ACCOUNTS} labels={LABELS} folders={FOLDERS} active={false} onSearch={vi.fn()} onClear={vi.fn()} onClose={vi.fn()} />, (el) => click(el, '[data-action="search-filters"]')],
   ['action bar on a selection with its notice', () => (
     <>
       <ActionBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} onAction={vi.fn()} />

@@ -8,10 +8,12 @@
 //   * there is no "Open commands" button; the palette opens with its shortcut.
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, settle } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+// what the last step started ends before the page goes
+afterEach(() => act(settle));
 const TIMEOUT = 30_000;
 const width = window.innerWidth;
 afterEach(() => { window.innerWidth = width; });

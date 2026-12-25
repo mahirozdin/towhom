@@ -14,12 +14,18 @@ import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { PagerState } from '../../store/mailbox';
 import { InboxRowView } from './InboxRow';
+import type { RowMarks } from './markMatches';
 import type { RowAccount } from './rowAccount';
 import { useToday } from './rowDate';
 import { anchoredScrollTop, shouldLoadMore, visibleRange } from './virtualList';
 
 /** A row renders again only when its own props change: pass stable callbacks (an action then re-renders its rows only). */
 const Row = memo(InboxRowView);
+
+export interface ListPlace {
+  items: readonly StoredMessage[];
+  top: number;
+}
 
 export interface InboxListProps {
   state: PagerState;
@@ -40,22 +46,26 @@ export interface InboxListProps {
   selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage): void };
   /** P11.07: a short marker of where a row came from (search results the server added); null = none. */
   rowBadge?(message: StoredMessage): string | null;
+  /** P22.03: the words of the search whose results these are. */
+  marks?: RowMarks;
+  /** P22.03: where the list stood, and over which rows, when a search took its place. */
+  start?: ListPlace | null;
   /** P20.08: told the message IDs of the rendered rows whenever they change. */
   onVisible?(messageIds: readonly string[]): void;
 }
 
 export function InboxList({
-  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, emptyText, selection, rowBadge, onVisible,
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, emptyText, selection, rowBadge, marks, start = null, onVisible,
 }: InboxListProps) {
   const t = useT();
   const today = useToday();
   const compact = useSyncExternalStore(subscribeAppearance, currentAppearance, currentAppearance).density === 'compact';
   const row = rowHeight();
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollTop, setScrollTop] = useState(start?.top ?? 0);
   const [height, setHeight] = useState(viewportHeight);
   const box = useRef<HTMLDivElement>(null);
   /** The rows last shown and where the list stood then. */
-  const held = useRef({ items: state.items, top: 0 });
+  const held = useRef<ListPlace>(start ?? { items: state.items, top: 0 });
   // Shown again: a browser may have dropped the place of a list it did not show. Before the effect that reads it.
   useLayoutEffect(() => {
     if (box.current && box.current.scrollTop !== held.current.top) box.current.scrollTop = held.current.top;
@@ -138,7 +148,7 @@ export function InboxList({
           <Row key={m.messageId} message={m} index={range.start + i} height={row} compact={compact} today={today} setSize={state.hasMore ? -1 : state.items.length}
             current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}
             {...(selection && !m.remoteOnly ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
-            {...(account ? { account } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} />
+            {...(account ? { account } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} {...(marks ? { marks } : {})} />
         ))}
       </ul>
       {state.loading ? <p role="status">{t('mail.inbox.loading')}</p> : null}

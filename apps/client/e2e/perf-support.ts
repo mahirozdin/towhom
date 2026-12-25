@@ -225,8 +225,9 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
     // search: clear (not timed), type (not timed), submit (timed) → results and the coverage line in the frame
     const words = ['invoice', 'fatura', 'ışık', 'TOPLANTI', 'cicek', 'meeting', 'sözleşme', 'budget', 'kargo', 'weekly', 'ödeme', 'design'];
     const clearSearch = async () => {
+      document.querySelector<HTMLButtonElement>('[data-action="search-open"]')?.click(); // open already: it stays
       document.querySelector<HTMLButtonElement>('[data-action="search-clear"]')?.click();
-      await until(() => document.querySelector('.workspace')?.getAttribute('data-search') === 'off' && listReady(), 'search cleared');
+      await until(() => document.querySelector('.workspace')?.getAttribute('data-search') === 'off' && document.querySelector('.search-scope') !== null, 'search cleared');
       await settle();
     };
     const resultsShown = () => document.querySelector('.workspace')?.getAttribute('data-search') === 'active'
@@ -247,7 +248,7 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
     const people = ['ornek.com.tr', 'bob@example.com', 'Ayşe', 'alice'];
     for (let i = 0; i < cfg.complexRuns + WARMUP; i++) {
       await clearSearch();
-      // A search that ended starts the form anew, with the filters closed (P21.03); opening them is not timed.
+      // opening the filters is not timed
       if (document.querySelector('#mail-search-filters') === null) $<HTMLButtonElement>('[data-action="search-filters"]').click();
       await until(() => document.querySelector('#mail-search-filters') !== null, 'filters');
       const f = $<HTMLFieldSetElement>('#mail-search-filters');
@@ -263,6 +264,7 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
       keep(out.searchComplex, i, await runSearch(`complex search ${i}`));
     }
     await clearSearch();
+    $<HTMLButtonElement>('[data-action="search-close"]').click();
 
     calibrate(out.calibration);
     // frame: one scroll step = set scrollTop and dispatch the scroll event the list handles; done = the new window is

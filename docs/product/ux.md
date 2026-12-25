@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -141,7 +141,7 @@ clarification with EN/TR examples, drag reorder with Move up / Move down as the 
 order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
-the PlatformAdapter's `devicePlatform()`). The palette (Mod+K or the "Open commands" button) lists only the commands
+the PlatformAdapter's `devicePlatform()`). The palette (Mod+K; every command has its own control on the screen too) lists only the commands
 available now (those of the key table below, Important / All Inbox, one "Show only <mailbox>" per mailbox, all
 mailboxes) and matches without case or accents, Turkish i forms folded, the other language's label as a
 keyword. Mod = Cmd on macOS/iOS (also in a browser there), Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
@@ -197,17 +197,20 @@ a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the ser
 and Follow up buttons on the open message (Snooze also from the palette and the B shortcut, on the open message or the
 selection) open a picker with Later today (+3 h), Tomorrow and Next week, each moved to the next working start when
 working hours are set, plus a custom time (a past time is refused). A live snooze hides its row; the row comes back by
-itself at its time, also offline. The sidebar panel has three tabs: **Snoozed** (subject, until when, Unsnooze, and
-whether this device gets a notification or the item only reappears in the list), **Scheduled** (server-held sends with
-state, the pause / cancel reason and Cancel only for a member who may send; a read-only mailbox lists without Cancel)
-and **Follow-ups** (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop). The working
-hours editor (UX-12 setting) stores days, a daily window and a time zone. Nothing here changes provider state
+itself at its time, also offline. Three entries of the mailbox tree open lists in the list pane (P22.03,
+`ReminderLists.tsx`), with rows like those of the mail and their action in the row: **Snoozed** (sender, subject, until when,
+Unsnooze, and whether this device gets a notification or the item only reappears in the list), **Scheduled** (server-held
+sends with recipients and subject from the draft of this device, else "Scheduled message"; state, the pause / cancel reason
+and Cancel only for a member who may send; a read-only mailbox lists without Cancel) and, while there is one, **Follow-ups**
+(waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop waiting). A change that did not go through
+is said over the list, and a list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
+hours editor (Settings, Reading and writing) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
-signed-in app mounts the panel with the production source (`createRemindersSource`, `pushAvailable` from the surface's
+signed-in app mounts the lists with the production source (`createRemindersSource`, `pushAvailable` from the surface's
 and server's Web Push capability); the composer's **Send later** offers the start of working hours (when now is outside
 them), Tomorrow and Next week at the start of the working day (one entry per distinct time) or a custom future time;
-a scheduled send has no Undo Send hold, and until the backend holds it the composer and the Scheduled tab show it as
+a scheduled send has no Undo Send hold, and until the backend holds it the composer and the list Scheduled show it as
 waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
 `apps/client/tests/composer-schedule.test.tsx` and `apps/client/tests/app-signed-in-mail.test.tsx`.
 
@@ -367,14 +370,15 @@ the [notices](#notices) (`features/mail/OutgoingBar.tsx`, on every screen) says 
 | Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
 | This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
 
-While a message has not left the device, the card asks to keep the tab open. "Not sent" and "may have been sent" stay until the
-user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the Scheduled tab until its
+While a message has not left the device, the card asks to keep the tab open. "Not sent" and "may have been sent" are one line
+of the card, which opens the list **Not sent** (P22.03, `UnsentList.tsx`): the first entry of the mailbox tree while there is
+one, with the reason and both actions in the row. They stay there until the user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the list Scheduled until its
 time; cancelled there it is a draft again. Signing out, switching the server and disconnecting the mailbox count all of these as
 unsent mail, and the sync health line counts them. The seconds are not announced to screen readers. A bounce that arrives later is
 ordinary mail. Locked by `apps/client/tests/app-send-outcome.test.tsx` and `e2e/a11y.spec.ts`.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
-`apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While
+`apps/client/src/store/screener.ts`. A switch in Settings (Reading and writing, P22.03), **off by default**; switching it on records the moment. While
 on, a message waits in the **Screener** view (a View, with its count in the tree) when its From sender is new: no
 allow/deny for the sender, no mail from them received before the switch was turned on, and the user never wrote to
 them (To/Cc/Bcc of a message in a Sent folder); the same address is one sender across mailboxes and letter case. Mail
@@ -413,11 +417,19 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
   `apps/client/e2e/shell.spec.ts`.
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
-`MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
-All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart
-from **Mailboxes**: one section per active mailbox under its label and connection state, listing the provider's folders
+`MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree (P22.03) starts with the boxes over every mailbox:
+Not sent (while there is one), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
+one) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
+marked "View" for screen readers, with the note that it never changes mail at the provider. Under **Accounts** each active
+mailbox is a button with its colour, address and state that opens the provider's folders
 (system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
-trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. All Inbox =
+trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. The first
+mailbox is open at the start; the user's choice is kept on the device, and a closed mailbox shows its unread mail. Counts of
+mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Starred holds flagged mail of
+every folder except Spam and Trash, Sent what is in a folder of that role; a row leaves them when its message no longer
+belongs there, so archive keeps it (`leavesView`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
+head has the title (the `h1`), the account filter in a list over several mailboxes, and New message while the sidebar's own
+button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
 its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px list and reader with the
@@ -470,7 +482,7 @@ where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
 its other label lists and in All Mail, and the move menu names only folders that would change something. Another provider's
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
-**Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
+**Mark-read preference** "When I open a message" (Settings, Reading and writing): mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
 Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most
 once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
@@ -484,11 +496,17 @@ outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.tes
 `apps/client/tests/app-triage-flow.test.tsx`.
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
 
-**Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
-Until date as whole local days with the end day included, Has attachment, Unread only, Mailbox, Folder of that mailbox).
+**Search in code (P11.07, UX-05):** the search opens in place of the list head (P22.03) by its icon, by `/` or from the
+palette. `Escape` empties the form, then closes it, and the list from before is back at its place; choosing a mailbox, view or
+folder closes it too. A form (free
+text plus Filters: From, To, Subject, From date /
+Until date as whole local days with the end day included, Has attachment, Unread only, Mailbox, Folder of that mailbox);
+the chips Files and Unread switch at once, From, Date and Account open the panel at their field, and a filter that is chosen
+while results show searches again. The words are marked in the rows (`markMatches.tsx`: folded, as text, never markup).
 Results are newest first; every term must match; Turkish casing and diacritics fold (ışık = IŞIK = isik, çağrı = cagri)
 and CJK words are found inside unsegmented runs (ADR-0002 tokenizer). Disabled mailboxes are never searched. **Local
-first:** the device's results show at once under a **coverage line** ("2 found on this device, in 2 mailboxes with 5
+first:** the device's results show at once under a **coverage line**: how the server search stands, and
+behind Details what this device covers ("2 found on this device, in 2 mailboxes with 5
 messages. Full text is on this device for 2 of 5 messages."; mailboxes still syncing are named; a capped result says
 so). Only for mailboxes the device cannot answer in full (syncing, envelopes missing for a text filter, bodies missing
 for free text) the server-side provider search is asked; what it adds is listed after the local results and marked
@@ -531,7 +549,7 @@ the file says "The file could not be saved." (always so on iOS and Android: thei
 a connection both say they need one and a later click tries again.
 
 **Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
-`features/mailboxes/ReconnectMailbox.tsx`, under the mailbox in the mail tree, in Settings → Mailboxes and in onboarding
+`features/mailboxes/ReconnectMailbox.tsx`, over the mail list with the mailbox's name (the tree marks the mailbox), in Settings → Mailboxes and in onboarding
 step 4, while the state is `auth_required`: one password field with the preset's app-password help (a Microsoft mailbox
 gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
 submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that
@@ -543,9 +561,12 @@ that the server did not confirm it and whom to tell; disconnect and account dele
 `degraded` says that ToWhom keeps trying. Locked by `apps/client/tests/app-connection-state.test.tsx`.
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
-([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
+([client](../architecture/client.md#local-storage-and-offline)), shown when the workspace gets
 `health`, which the shipped app passes (P21.02: the session's mail runtimes, also of a mailbox added later, and the
-surface's storage status, which is only read; `apps/client/tests/app-health.test.tsx`). A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
+surface's storage status, which is only read; `apps/client/tests/app-health.test.tsx`). P22.03: the foot of the sidebar
+says the state in a few words with a dot and opens the details in a dialog; over the list a notice with **Retry now** shows only for a
+problem that is not one mailbox's sign-in or an unsent message, which have their own place; a hidden status tells every change
+to screen readers. The **state** is, most urgent first: Offline (no response at all), The ToWhom server is not available
 (the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
 mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
@@ -614,7 +635,7 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
 - At most two cards: the newest mail action or deleted draft, and the [outgoing sends](#screens-and-acceptance-criteria).
   Undo works on every screen.
 - A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
-  that is not read out shows the rest. A partial result, a refused undo, a failed and an uncertain send stay until the user
+  that is not read out shows the rest. A partial result, a refused undo and the line about unsent messages stay until the user
   acts. The notice of a deleted draft leaves when its undo really ends, also under the pointer: the store deletes it then.
 - **"Notify you about new mail?"** shows there once per device, when the first new message came, nobody chose yet, the
   browser does not forbid notifications and something would announce mail here ([client](../architecture/client.md#notifications)).

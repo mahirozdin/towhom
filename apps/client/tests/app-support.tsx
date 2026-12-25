@@ -325,6 +325,8 @@ export function ways(el: HTMLElement) {
   };
   return {
     openSettings,
+    /** The search in place of the list head (P22.03). */
+    openSearch: () => press('[data-action="search-open"]'),
     /** An action on the ticked rows, in the bulk bar or in its More menu (P22.03). */
     async onTicked(action: string) {
       const at = `.mail-list .mail-actions [data-action="${action}"]`;

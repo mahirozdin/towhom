@@ -3,7 +3,15 @@
 // SearchQuery from free text and the filters (from, to, subject, date range, attachment, unread, mailbox, folder);
 // dates are whole local days (start inclusive, end inclusive). The indicator states what the results cover: the
 // mailboxes and messages searched on this device, mailboxes still syncing, and what the server search added.
-import { type FormEvent, useState } from 'react';
+// P22.03: the form stands in place of the list head while the search is open. Two filters are chips that switch at once, the
+// other chips open the panel at their field; a new filter runs the search again when one is shown. Escape empties the
+// form, then closes it. Of the coverage one line shows, the rest stands behind "Details".
+import { type KeyboardEvent, type SubmitEvent, useEffect, useId, useRef, useState } from 'react';
+import { Field, FieldError } from '../../design/controls/Field';
+import { IconButton } from '../../design/controls/IconButton';
+import { Icon } from '../../design/Icon';
+import { check, loaderCircle, x } from '../../design/icons/entry';
+import { listFilter, search as searchIcon, searchX } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MailboxAccount } from '../../store/importance';
 import type { MailboxFolder } from '../../store/mailboxes';
@@ -57,90 +65,143 @@ export interface SearchFormProps {
   accounts: readonly MailboxAccount[];
   labels: ReadonlyMap<string, string>;
   folders: readonly MailboxFolder[];
+  /** Results are shown. */
   active: boolean;
   /** The fields it starts with (the search that is shown). */
   initial?: SearchFields;
   onSearch(query: SearchQuery, fields: SearchFields): void;
-  onClear(): void;
+  /** The results go; the form stays, empty or with filters that no search needs. */
+  onClear(fields: SearchFields): void;
+  /** The list from before the search is wanted back. */
+  onClose(): void;
 }
 
-export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_FIELDS, onSearch, onClear }: SearchFormProps) {
+const isEmpty = (f: SearchFields) => (Object.keys(EMPTY_FIELDS) as (keyof SearchFields)[]).every((k) => f[k] === EMPTY_FIELDS[k]);
+
+export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_FIELDS, onSearch, onClear, onClose }: SearchFormProps) {
   const t = useT();
   const [fields, setFields] = useState<SearchFields>(initial);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<SearchQueryError | null>(null);
-  const set = <K extends keyof SearchFields>(k: K, v: SearchFields[K]) => setFields((f) => ({
-    ...f, [k]: v, ...(k === 'accountId' ? { folderId: '' } : {}),
-  }));
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
+  const text = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLFieldSetElement>(null);
+  /** The field of the panel that takes the focus; a new `turn` asks for it again. */
+  const [wanted, setWanted] = useState<{ name: string; turn: number } | null>(null);
+  useEffect(() => {
+    if (wanted) panel.current?.querySelector<HTMLElement>(`[name="${wanted.name}"]`)?.focus();
+  }, [wanted]);
+  /** Whether the search ran. */
+  const run = (f: SearchFields): boolean => {
     try {
-      const q = fieldsToQuery(fields);
+      const q = fieldsToQuery(f);
       setError(null);
-      onSearch(q, fields);
+      onSearch(q, f);
+      return true;
     } catch (err) {
       if (!(err instanceof SearchQueryInvalid)) throw err;
       setError(err.code);
+      return false;
     }
+  };
+  const typed = <K extends keyof SearchFields>(k: K, v: SearchFields[K]) => setFields((f) => ({ ...f, [k]: v }));
+  /** A filter that is chosen, not typed: the results follow it at once; without anything left to search for they go. */
+  const choose = <K extends keyof SearchFields>(k: K, v: SearchFields[K]) => {
+    const next = { ...fields, [k]: v, ...(k === 'accountId' ? { folderId: '' } : {}) };
+    setFields(next);
+    if (!active) return;
+    if (isEmpty(next)) onClear(next);
+    else run(next);
+  };
+  const submit = (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const done = e.nativeEvent.submitter?.matches('.mail-search-done') === true;
+    if (!run(fields) || !done) return;
+    setOpen(false);
+    text.current?.focus();
   };
   const clear = () => {
     setFields(EMPTY_FIELDS);
     setError(null);
-    onClear();
+    onClear(EMPTY_FIELDS);
+    text.current?.focus();
   };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    if (isEmpty(fields)) onClose();
+    else clear();
+  };
+  const openAt = (name: string) => {
+    setOpen(true);
+    setWanted((w) => ({ name, turn: (w?.turn ?? 0) + 1 }));
+  };
+  const chip = (name: 'from' | 'date' | 'files' | 'unread' | 'account', pressed: boolean, onClick: () => void, panelToo = true) => (
+    <button key={name} type="button" className="filter-chip" data-chip={name} aria-pressed={pressed} {...(panelToo && open ? { 'aria-controls': 'mail-search-filters' } : {})} onClick={onClick}>
+      {pressed ? <Icon of={check} small /> : null}{t(`mail.search.chip.${name}`)}
+    </button>
+  );
   const mailboxFolders = folders.filter((f) => f.accountId === fields.accountId);
   return (
-    <form className="mail-search" role="search" aria-label={t('mail.search.label')} onSubmit={submit} noValidate>
+    <form className="mail-search" role="search" aria-label={t('mail.search.label')} onSubmit={submit} onKeyDown={onKeyDown} noValidate>
       <div className="mail-search-row">
-        <input type="search" id="mail-search-text" aria-label={t('mail.search.text')} placeholder={t('mail.search.placeholder')}
-          value={fields.text} onChange={(e) => set('text', e.currentTarget.value)} dir="auto" />
-        <button type="submit" data-action="search">{t('mail.search.submit')}</button>
-        <button type="button" data-action="search-filters" aria-expanded={open} aria-controls="mail-search-filters"
-          onClick={() => setOpen((o) => !o)}>{t('mail.search.filters')}</button>
-        {active ? <button type="button" data-action="search-clear" onClick={clear}>{t('mail.search.clear')}</button> : null}
+        <div className="search-input">
+          <button type="submit" className="search-go" data-action="search" aria-label={t('mail.search.submit')}><Icon of={searchIcon} /></button>
+          <input type="search" className="input" id="mail-search-text" ref={text} aria-label={t('mail.search.text')} placeholder={t('mail.search.placeholder')}
+            value={fields.text} onChange={(e) => typed('text', e.currentTarget.value)} dir="auto" />
+          {active || !isEmpty(fields) ? <IconButton icon={searchX} data-action="search-clear" label={t('mail.search.clear')} tooltip="end" onClick={clear} /> : null}
+        </div>
+        <IconButton icon={listFilter} data-action="search-filters" label={t('mail.search.filters')} tooltip="end" aria-expanded={open} {...(open ? { 'aria-controls': 'mail-search-filters' } : {})}
+          onClick={() => setOpen((o) => !o)} />
+        <IconButton icon={x} data-action="search-close" label={t('mail.search.close')} tooltip="end" onClick={onClose} />
+      </div>
+      <div className="mail-search-chips">
+        {chip('from', fields.from.trim() !== '', () => openAt('from'))}
+        {chip('date', fields.after !== '' || fields.before !== '', () => openAt('after'))}
+        {chip('files', fields.hasAttachment, () => choose('hasAttachment', !fields.hasAttachment), false)}
+        {chip('unread', fields.unread, () => choose('unread', !fields.unread), false)}
+        {accounts.length > 1 ? chip('account', fields.accountId !== '', () => openAt('accountId')) : null}
       </div>
       {open ? (
-        <fieldset id="mail-search-filters" className="mail-search-filters">
-          <legend>{t('mail.search.filters')}</legend>
+        <fieldset id="mail-search-filters" className="mail-search-filters" ref={panel}>
+          <legend className="visually-hidden">{t('mail.search.filters')}</legend>
           {(['from', 'to', 'subject'] as const).map((k) => (
-            <label key={k}>
-              <span>{t(`mail.search.field.${k}`)}</span>
-              <input type="text" name={k} value={fields[k]} onChange={(e) => set(k, e.currentTarget.value)} dir="auto" />
-            </label>
+            <Field key={k} label={t(`mail.search.field.${k}`)}>
+              {(input) => <input {...input} type="text" className="input" name={k} value={fields[k]} onChange={(e) => typed(k, e.currentTarget.value)} dir="auto" />}
+            </Field>
           ))}
-          <label>
-            <span>{t('mail.search.field.after')}</span>
-            <input type="date" name="after" value={fields.after} onChange={(e) => set('after', e.currentTarget.value)} />
-          </label>
-          <label>
-            <span>{t('mail.search.field.before')}</span>
-            <input type="date" name="before" value={fields.before} onChange={(e) => set('before', e.currentTarget.value)} />
-          </label>
-          <label className="mail-search-check">
-            <input type="checkbox" name="hasAttachment" checked={fields.hasAttachment} onChange={(e) => set('hasAttachment', e.currentTarget.checked)} />
+          {(['after', 'before'] as const).map((k) => (
+            <Field key={k} label={t(`mail.search.field.${k}`)}>
+              {(input) => <input {...input} type="date" className="input" name={k} value={fields[k]} onChange={(e) => typed(k, e.currentTarget.value)} />}
+            </Field>
+          ))}
+          <Field label={t('mail.search.field.mailbox')}>
+            {(input) => (
+              <select {...input} className="input" name="accountId" value={fields.accountId} onChange={(e) => choose('accountId', e.currentTarget.value)}>
+                <option value="">{t('mail.unified.allAccounts')}</option>
+                {accounts.map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
+              </select>
+            )}
+          </Field>
+          <Field label={t('mail.search.field.folder')}>
+            {(input) => (
+              <select {...input} className="input" name="folderId" value={fields.folderId} disabled={fields.accountId === ''} onChange={(e) => choose('folderId', e.currentTarget.value)}>
+                <option value="">{t('mail.search.allFolders')}</option>
+                {mailboxFolders.map((f) => <option key={f.folderId} value={f.folderId}>{f.name}</option>)}
+              </select>
+            )}
+          </Field>
+          <label className="check-row">
+            <input type="checkbox" className="checkbox" name="hasAttachment" checked={fields.hasAttachment} onChange={(e) => choose('hasAttachment', e.currentTarget.checked)} />
             <span>{t('mail.search.field.hasAttachment')}</span>
           </label>
-          <label className="mail-search-check">
-            <input type="checkbox" name="unread" checked={fields.unread} onChange={(e) => set('unread', e.currentTarget.checked)} />
+          <label className="check-row">
+            <input type="checkbox" className="checkbox" name="unread" checked={fields.unread} onChange={(e) => choose('unread', e.currentTarget.checked)} />
             <span>{t('mail.search.field.unread')}</span>
           </label>
-          <label>
-            <span>{t('mail.search.field.mailbox')}</span>
-            <select name="accountId" value={fields.accountId} onChange={(e) => set('accountId', e.currentTarget.value)}>
-              <option value="">{t('mail.unified.allAccounts')}</option>
-              {accounts.map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
-            </select>
-          </label>
-          <label>
-            <span>{t('mail.search.field.folder')}</span>
-            <select name="folderId" value={fields.folderId} disabled={fields.accountId === ''} onChange={(e) => set('folderId', e.currentTarget.value)}>
-              <option value="">{t('mail.search.allFolders')}</option>
-              {mailboxFolders.map((f) => <option key={f.folderId} value={f.folderId}>{f.name}</option>)}
-            </select>
-          </label>
+          <button type="submit" className="btn btn-primary mail-search-done">{t('mail.search.submit')}</button>
         </fieldset>
       ) : null}
-      {error ? <p role="alert" className="mail-search-error" data-error={error}>{t(`mail.search.error.${error}`)}</p> : null}
+      {error ? <div className="mail-search-error" data-error={error}><FieldError id="mail-search-error">{t(`mail.search.error.${error}`)}</FieldError></div> : null}
     </form>
   );
 }
@@ -150,7 +211,7 @@ export interface SearchCoverageProps {
   labels: ReadonlyMap<string, string>;
 }
 
-/** What the result set covers (UX-05 coverage indicator). */
+/** What the result set covers (UX-05 coverage indicator): how the server search stands, the rest on request. */
 export function SearchCoverageBar({ view, labels }: SearchCoverageProps) {
   const t = useT();
   const { coverage } = view;
@@ -160,22 +221,30 @@ export function SearchCoverageBar({ view, labels }: SearchCoverageProps) {
   const partial = ['done', 'unavailable', 'failed'].includes(view.serverPhase) && !view.serverComplete
     ? view.serverAccounts.map((id) => labels.get(id) ?? id) : [];
   const syncing = coverage.mailboxes.filter((m) => m.sync !== 'live');
+  const [details, setDetails] = useState(false);
+  const id = useId();
   return (
     <div className="mail-search-coverage" role="status" data-coverage={coverage.complete ? 'complete' : 'partial'} data-server={view.serverPhase}>
-      <p data-part="local">
-        {t('mail.search.coverage.local', { count: view.local.length, mailboxes: coverage.mailboxes.length, messages })}
-        {coverage.needsBodies ? ` ${t('mail.search.coverage.bodies', { bodies, messages })}` : ''}
-      </p>
-      {syncing.length > 0 ? (
-        <p data-part="syncing">{t('mail.search.coverage.syncing', { mailboxes: syncing.map((m) => labels.get(m.accountId) ?? m.accountId).join(', ') })}</p>
-      ) : null}
-      {view.truncated ? <p data-part="truncated">{t('mail.search.coverage.truncated', { count: view.local.length })}</p> : null}
-      <p data-part="server">
-        {view.serverPhase === 'done'
-          ? t(view.serverComplete ? 'mail.search.server.doneComplete' : 'mail.search.server.done', { count: view.server.length })
-          : t(`mail.search.server.${view.serverPhase}`)}
-      </p>
-      {partial.length > 0 ? <p data-part="partial">{t('mail.search.coverage.partial', { mailboxes: partial.join(', ') })}</p> : null}
+      <div className="coverage-line">
+        {view.serverPhase === 'searching' ? <Icon of={loaderCircle} small className="spin" /> : null}
+        <p data-part="server">
+          {view.serverPhase === 'done'
+            ? t(view.serverComplete ? 'mail.search.server.doneComplete' : 'mail.search.server.done', { count: view.server.length })
+            : t(`mail.search.server.${view.serverPhase}`)}
+        </p>
+        <button type="button" className="btn btn-link" data-action="coverage-details" aria-expanded={details} aria-controls={id} onClick={() => setDetails((d) => !d)}>{t('mail.reader.details')}</button>
+      </div>
+      <div id={id} hidden={!details}>
+        <p data-part="local">
+          {t('mail.search.coverage.local', { count: view.local.length, mailboxes: coverage.mailboxes.length, messages })}
+          {coverage.needsBodies ? ` ${t('mail.search.coverage.bodies', { bodies, messages })}` : ''}
+        </p>
+        {syncing.length > 0 ? (
+          <p data-part="syncing">{t('mail.search.coverage.syncing', { mailboxes: syncing.map((m) => labels.get(m.accountId) ?? m.accountId).join(', ') })}</p>
+        ) : null}
+        {view.truncated ? <p data-part="truncated">{t('mail.search.coverage.truncated', { count: view.local.length })}</p> : null}
+        {partial.length > 0 ? <p data-part="partial">{t('mail.search.coverage.partial', { mailboxes: partial.join(', ') })}</p> : null}
+      </div>
     </div>
   );
 }

@@ -8,14 +8,19 @@
 //   * offline, a result of the server says it needs a connection and can be tried again;
 //   * Spam and Trash are left out until asked for, on this device and in the request;
 //   * a sync does not ask the server again and takes no result away; another mailbox or folder ends the search;
+//   * P22.03: the search opens in place of the list head and gives the list back where it stood; the chips are filters; the
+//     words are marked in the rows, whatever their case, and text stays text;
 //   * when the server did not search everything, the line names the mailboxes it was asked for.
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { SearchHit } from '../src/generated/api';
-import { ACC, cleanUpApps, mailbox, openApp, type Mail, type Net, type Seen } from './app-support';
+import { markMatches, searchWords } from '../src/features/mail/markMatches';
+import { ACC, cleanUpApps, mailbox, openApp, type Mail, type Net, type Seen, settle } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+// what the last step started ends before the page goes
+afterEach(() => act(settle));
 
 const TIMEOUT = 30_000;
 const INBOX = 'f-inbox';
@@ -78,7 +83,7 @@ async function start(answer: (s: Seen) => unknown, mails = MAILS) {
   await app.until(() => rows().includes('m-new') && !app.el.textContent?.includes('(no subject)'));
   await app.settle();
   const find = async (text: string) => {
-    await shown('#mail-search-text');
+    if (!has('#mail-search-text')) await app.openSearch();
     await app.type('#mail-search-text', text);
     await app.press('[data-action="search"]');
   };
@@ -302,6 +307,122 @@ describe('search in the shipped app (P21.03)', () => {
     await app.press('.tree-item[data-view="all"]');
     await app.until(() => app.rows().includes('m-lunch'));
     expect(app.has('.workspace[data-search="off"]')).toBe(true);
-    expect(app.el.querySelector<HTMLInputElement>('#mail-search-text')?.value).toBe('');
+    expect(app.has('#mail-search-text')).toBe(false);
   }, TIMEOUT);
+});
+
+describe('the search in place of the list head (P22.03)', () => {
+  const many = Array.from({ length: 60 }, (_, i) => mail(`m-${String(i).padStart(2, '0')}`, `Konu ${i}`, [INBOX], { receivedAt: `2026-12-19T09:${String(59 - i).padStart(2, '0')}:00Z` }));
+  const key = (k: string, code = k) => act(async () => {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k, code, bubbles: true, cancelable: true }));
+  });
+
+  it('/ opens it with the focus in the field; Escape empties the text, then closes: the list is back where it stood', async () => {
+    const app = await start(found(), [...MAILS, ...many]);
+    expect(app.has('#mail-search-text')).toBe(false);
+    const list = () => app.el.querySelector('.inbox') as HTMLElement;
+    await act(async () => {
+      list().scrollTop = 760;
+      list().dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    const before = app.rows();
+    expect(before[0]).not.toBe('m-new');
+    app.el.querySelector<HTMLElement>('.inbox-row')?.focus();
+    await key('/', 'Slash');
+    expect(document.activeElement?.id).toBe('mail-search-text');
+    expect(app.has('.mail-list .pane-header')).toBe(false);
+    expect(app.el.querySelector('.search-scope')?.textContent).toBe('Searches all accounts. Spam and Trash are left out.');
+    await app.find('istanbul');
+    await app.until(() => app.rows().join() === 'm-city');
+    await app.type('#mail-search-text', 'istanbul g');
+    await act(async () => app.el.querySelector<HTMLElement>('#mail-search-text')?.focus());
+    await key('Escape');
+    expect(app.el.querySelector<HTMLInputElement>('#mail-search-text')?.value).toBe('');
+    expect(document.activeElement?.id).toBe('mail-search-text');
+    expect(app.has('.workspace[data-search="off"]')).toBe(true);
+    await key('Escape');
+    expect(app.has('#mail-search-text')).toBe(false);
+    await app.until(() => app.rows().length > 0);
+    expect(app.rows()).toEqual(before);
+    expect(list().scrollTop).toBe(760);
+    expect(document.activeElement).not.toBe(document.body);
+  }, TIMEOUT);
+
+  it('closing it brings back a list of the tree too', async () => {
+    const app = await start(found());
+    await app.press('[data-library="drafts"]');
+    await app.openSearch();
+    await app.find('fatura');
+    await app.server('done');
+    await app.press('[data-action="search-close"]');
+    expect(app.has('.workspace[data-selection="library:drafts"]')).toBe(true);
+    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe('Drafts');
+  }, TIMEOUT);
+
+  it('a chip switches its filter and runs the search again; without anything to search for the results go', async () => {
+    const app = await start(found());
+    await app.find('fatura');
+    await app.server('done');
+    const chip = (name: string) => app.el.querySelector(`[data-chip="${name}"]`)?.getAttribute('aria-pressed');
+    expect(['from', 'date', 'files', 'unread'].map(chip)).toEqual(['false', 'false', 'false', 'false']);
+    expect(app.has('[data-chip="account"]')).toBe(false); // there is one mailbox
+    await app.press('[data-chip="unread"]');
+    await app.until(() => app.searches().length === 2);
+    expect(app.searches()[1]).toMatchObject({ text: 'fatura', unread: true });
+    expect(chip('unread')).toBe('true');
+    await app.shown('[data-inbox="empty"]'); // every message here is read
+    await app.type('#mail-search-text', '');
+    await app.press('[data-chip="unread"]');
+    expect(app.has('.workspace[data-search="off"]')).toBe(true);
+    expect(app.has('.search-scope')).toBe(true);
+    // the others open the panel at their field
+    await app.press('[data-chip="date"]');
+    expect(document.activeElement?.getAttribute('name')).toBe('after');
+    await app.press('[data-chip="from"]');
+    expect(document.activeElement?.getAttribute('name')).toBe('from');
+    await app.type('input[name="from"]', 'ayse');
+    expect(chip('from')).toBe('true');
+    await app.press('.mail-search-done');
+    await app.until(() => app.rows().length === 4); // this device can answer it alone
+    expect(app.rows()).toHaveLength(4);
+    expect(app.has('#mail-search-filters')).toBe(false);
+    expect(document.activeElement?.id).toBe('mail-search-text');
+    expect(app.el.querySelector('.inbox-sender mark')?.textContent).toBe('Ayşe');
+  }, TIMEOUT);
+
+  it('marks the words in the rows; the coverage is one line, the rest behind Details', async () => {
+    const app = await start(found(), [mail('m-light', 'IŞIK ayarları <b>ışık</b>', [INBOX], { snippet: 'Kırışık değil, Işık.' })]);
+    await app.find('ışık');
+    await app.shown('.inbox-row mark');
+    const marks = (part: string) => [...app.el.querySelectorAll(`.inbox-${part} mark`)].map((x) => x.textContent);
+    expect(marks('subject')).toEqual(['IŞIK', 'ışık']);
+    expect(marks('snippet')).toEqual(['Işık']);
+    expect(app.el.querySelector('.inbox-subject')?.textContent).toBe('IŞIK ayarları <b>ışık</b>');
+    expect(app.has('.inbox-subject b')).toBe(false);
+    await app.server('done');
+    const local = app.el.querySelector<HTMLElement>('.mail-search-coverage [data-part="local"]');
+    expect(local?.closest('[hidden]')).not.toBeNull();
+    expect(app.el.querySelector('.coverage-line [data-part="server"]')).not.toBeNull();
+    await app.press('[data-action="coverage-details"]');
+    expect(local?.closest('[hidden]')).toBeNull();
+  }, TIMEOUT);
+});
+
+describe('marks (P22.03, D6)', () => {
+  const hits = (text: string, query: string) => markMatches(text, searchWords(query)).filter((p) => p.hit).map((p) => p.text);
+  it.each([
+    ['IŞIK faturası', 'ışık', ['IŞIK']],
+    ['istanbul gezisi, İSTANBUL', 'İstanbul', ['istanbul', 'İSTANBUL']],
+    ['Kuzey duvarı', 'duvar kuzey', ['Kuzey', 'duvar']],
+    ['Ankara', 'kara', []], // only from the start of a word
+    ['東京オフィスの会議', '会議', ['会議']],
+    ['Cafe\u0301 kapalı', 'cafe', ['Cafe\u0301']],
+    ['😀Ayşe yazdı', 'ayse', ['Ayşe']],
+    ['bir iki', '   ', []],
+    ['a+b (c)', '+ (', []],
+    ['', 'ışık', []],
+  ])('%s, searched with %s', (text, query, want) => {
+    expect(hits(text, query)).toEqual(want);
+    expect(markMatches(text, searchWords(query)).map((p) => p.text).join('')).toBe(text);
+  });
 });

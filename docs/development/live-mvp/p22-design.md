@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-25 — P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-26 — P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -420,6 +420,7 @@ neither place is added here first, in both languages; the implementer does not i
 | `time.date`, `time.clock`, `time.returns`, `time.sends` | Date, Time, Returns to your inbox on {time}., Will be sent on {time}. | Tarih, Saat, {time} tarihinde gelen kutunuza döner., {time} tarihinde gönderilir. |
 | `mail.preview.previous`, `.next`, `.pdfTitle`, `.pdfBody`, `.none`, `.program` | Previous file, Next file, PDF is not previewed here, Save it and open it with the PDF reader on your device., No preview, This file is a program | Önceki ek, Sonraki ek, PDF burada önizlenmez, Kaydedip cihazınızdaki PDF okuyucuyla açın., Önizleme yok, Bu dosya bir program |
 | `mail.tree.entries` | {count} messages | {count} ileti |
+| `reminders.scheduled.message` | Scheduled message | Zamanlanmış ileti |
 | `mail.empty.starred`, `.sent` | No starred messages., No sent messages. | Yıldızlı ileti yok., Gönderilmiş ileti yok. |
 | `mail.reader.to`, `.others` | To: {recipients}, {names} and {count} others | Kime: {recipients}, {names} ve {count} kişi |
 | `mail.reader.emptyHint` | {keys} to move, {open} to open | {keys} ile gezin, {open} ile aç |
@@ -729,8 +730,6 @@ account dot, and settings and three tabs sit in the sidebar.
 **Split:** **P22.03a** row, density, selection · **P22.03b** tree, foot, health · **P22.03c** the lists behind the new
 rows · **P22.03d** search head and results.
 
-**State** (2026-12-26; remove this paragraph with the last part): parts a and b are committed; c and d are open.
-
 States: `mail/default`, `mail/dense`, `mail/select`, `mail/select-dense`, `mail/unsent`, `search/results`,
 `search/server`.
 CSS: the tree and foot of §3, all of §4, the search part of §7.
@@ -828,6 +827,20 @@ CSS: the tree and foot of §3, all of §4, the search part of §7.
 - **d.** The coverage lines become one line with a spinner while the server searches; every sentence stays, long ones
   behind "Details". `markMatches` splits text into parts by folded comparison, character by character, so "ışık" marks
   "IŞIK"; it returns text parts, never markup.
+
+**As built** (what this text left open)
+
+- **b.** The notice of a refused sign-in and its password form stand over the list, once per mailbox; the tree only marks the
+  mailbox. The account filter is the native `select` laid invisibly over its icon and text.
+- **c.** A failed or uncertain send is one line of the outgoing card (`[data-action="show-unsent"]`), and its hooks moved to the
+  list: `.entry-list [data-send]`. "Not sent" gives way to the list before it when its last entry goes. A starred message in no
+  folder at all (deleted where there is no Trash) is not in Starred.
+- **c.** No migration: the ids of flagged and of sent mail are read as a set first (`IS_STARRED`, `IN_SENT`), which cut the first
+  page of 100 among 100,000 to a third in Node.
+- **d.** Submit is the magnifier in the field (`[data-action="search"]`), `search-filters` an icon beside it. The form runs again by
+  itself for a filter that is chosen (chip, mailbox, folder, box), not for one that is typed. The visible coverage line is the
+  sentence about the server; the others are behind Details. A word is marked from its start, Chinese, Japanese and Korean anywhere.
+- **d.** Until P22.08 brings the bottom bar, the search of a phone opens from the boxes screen.
 
 **First red tests**
 
