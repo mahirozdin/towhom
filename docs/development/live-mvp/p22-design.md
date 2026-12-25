@@ -247,7 +247,8 @@ are in `rem`, so a larger browser font widens them.
 ## Icons
 
 `icons.json` holds 72 Lucide icons (1.96.0, ISC) as path data on a 24 × 24 grid. They are copied as data, not added as a
-dependency; `NOTICE` gets the ISC attribution. Two files keep the entry chunk small, because a module that the entry
+dependency; `NOTICE` gets the ISC attribution, and the MIT one with the names of the icons that Lucide took from Feather
+(`T/icon-attribution.test.ts`). Two files keep the entry chunk small, because a module that the entry
 imports is put there whole:
 
 - `C/design/icons/entry.ts` (18): app-window, arrow-left, check, chevron-right, circle-alert, circle-check, copy,

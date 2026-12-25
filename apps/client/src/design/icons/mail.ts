@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The icons of the mail area, loaded with its chunk: nothing the entry imports may import this file.
-// Lucide 1.96.0 (https://lucide.dev), ISC License, Copyright (c) 2026 Lucide Icons and Contributors; see NOTICE.
+// Lucide 1.96.0 (https://lucide.dev), ISC License, Copyright (c) 2026 Lucide Icons and Contributors; those from
+// the Feather project: MIT License, Copyright (c) 2013-present Cole Bemis; see NOTICE for the texts and the names.
 import type { IconShape } from '../Icon';
 
 export const alarmClock: IconShape = { shapes: [['circle', { cx: '12', cy: '13', r: '8' }], ['path', { d: 'M12 9v4l2 2' }], ['path', { d: 'M5 3 2 6' }], ['path', { d: 'm22 6-3-3' }], ['path', { d: 'M6.38 18.7 4 21' }], ['path', { d: 'M17.64 18.67 20 21' }]] };

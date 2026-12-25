@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The icons that the sign-in, onboarding and lock screens use, so they are part of the entry.
-// Lucide 1.96.0 (https://lucide.dev), ISC License, Copyright (c) 2026 Lucide Icons and Contributors; see NOTICE.
+// Lucide 1.96.0 (https://lucide.dev), ISC License, Copyright (c) 2026 Lucide Icons and Contributors; those from
+// the Feather project: MIT License, Copyright (c) 2013-present Cole Bemis; see NOTICE for the texts and the names.
 import type { IconShape } from '../Icon';
 
 export const appWindow: IconShape = { shapes: [['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' }], ['path', { d: 'M14 4v4' }], ['path', { d: 'M18 4v4' }], ['path', { d: 'M2 8h20' }]] };
