@@ -48,8 +48,9 @@ export const unavailableRemoteContent: RemoteContentSources = {
 
 type RemoteStep =
   | { readonly step: 'blocked' }
-  | { readonly step: 'loading' }
+  | { readonly step: 'loading'; readonly images: Readonly<Record<number, string>> }
   | { readonly step: 'loaded'; readonly images: Readonly<Record<number, string>>; readonly failed: number }
+  | { readonly step: 'offline'; readonly images: Readonly<Record<number, string>> }
   | { readonly step: 'unavailable' };
 
 type UnsubscribeStep = 'idle' | 'confirm' | 'sending' | 'done' | 'failed' | 'unavailable';
@@ -109,10 +110,16 @@ function useRemoteImages(message: StoredMessage, indices: readonly number[], sou
     ctrl.current?.abort();
     const c = (ctrl.current = new AbortController());
     const set = (step: RemoteStep) => !c.signal.aborted && setState({ id, step });
-    set({ step: 'loading' });
-    void loadRemoteImages(source, message.accountId, id, indices, c.signal).then(
-      (r) => set(r.unavailable ? { step: 'unavailable' } : { step: 'loaded', images: r.images, failed: r.failed }),
-      (e: unknown) => set(e instanceof RemoteContentUnavailableError ? { step: 'unavailable' } : { step: 'loaded', images: {}, failed: indices.length }),
+    // After a lost connection only the images still missing are asked for.
+    const have = 'images' in remote ? remote.images : {};
+    const missing = indices.filter((i) => !(i in have));
+    set({ step: 'loading', images: have });
+    void loadRemoteImages(source, message.accountId, id, missing, c.signal).then(
+      (r) => {
+        const images = { ...have, ...r.images };
+        set(r.unavailable ? { step: 'unavailable' } : r.offline ? { step: 'offline', images } : { step: 'loaded', images, failed: r.failed });
+      },
+      (e: unknown) => set(e instanceof RemoteContentUnavailableError ? { step: 'unavailable' } : { step: 'loaded', images: have, failed: missing.length }),
     );
   };
   return { remote, load };
@@ -150,7 +157,8 @@ export function MessageCard({
     ? unsubscribeOffer(body?.headers, { inJunk, reasons: message.importance.reasons, spoofedName: facts.nameLooksLikeOtherAddress })
     : { kind: 'none' as const };
   const unsub = useUnsubscribe(message, remoteContent.unsubscribe);
-  const loaded = remote.step === 'loaded' ? { remoteImages: remote.images } : {};
+  const remoteBox = useRef<HTMLDivElement>(null);
+  const loaded = 'images' in remote ? { remoteImages: remote.images } : {};
   const san = sanitizer ? { sanitizer, ...loaded } : loaded;
   const toggle = (p: ReaderPanel) => onPanel?.(panel === p ? 'none' : p);
   return (
@@ -207,12 +215,15 @@ export function MessageCard({
         </div>
       ) : null}
       {body && indices.length > 0 ? (
-        <div className="reader-remote" data-remote={remote.step} data-remote-count={indices.length}>
-          {remote.step === 'blocked' ? (
-            <>
-              <p role="note">{t('mail.reader.remoteBlocked')}</p>
-              <button type="button" data-action="load-remote" onClick={load}>{t('mail.reader.loadRemote')}</button>
-            </>
+        <div className="reader-remote" ref={remoteBox} tabIndex={-1} data-remote={remote.step} data-remote-count={indices.length}>
+          {remote.step === 'blocked' ? <p role="note">{t('mail.reader.remoteBlocked')}</p> : null}
+          {remote.step === 'offline' ? <p role="alert">{t('mail.reader.remoteOffline')}</p> : null}
+          {remote.step === 'blocked' || remote.step === 'offline' ? (
+            <button type="button" data-action="load-remote" onClick={() => {
+              // The button leaves: the focus stays with the notice that replaces it.
+              remoteBox.current?.focus();
+              load();
+            }}>{t('mail.reader.loadRemote')}</button>
           ) : null}
           {remote.step === 'loading' ? <p role="status">{t('mail.reader.remoteLoading')}</p> : null}
           {remote.step === 'loaded' ? (

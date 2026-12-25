@@ -4,7 +4,7 @@
 // to any other host — a mail provider included — is refused before it reaches fetch/WebSocket, and the page CSP
 // (`connect-src`, csp.ts) refuses it again in the browser. Plain http/ws is accepted only on a loopback host
 // (development, verify:smoke). The client lint keeps fetch/WebSocket/EventSource/XMLHttpRequest inside src/sync.
-import { type ApiClient, createApiClient } from '../generated/api';
+import { ApiError, type ApiClient, createApiClient } from '../generated/api';
 import { isLoopbackHost } from './csp';
 
 /** A request to a host other than the configured backend was refused (I-03). */
@@ -101,6 +101,11 @@ export class SessionUnavailableError extends Error {
     super('no access token available: the request was not sent');
     this.name = 'SessionUnavailableError';
   }
+}
+
+/** True when no server answered: the connection is down, or the request was never sent (as `classifySyncError`). */
+export function noAnswer(e: unknown): boolean {
+  return !(e instanceof ApiError) && !(e instanceof NetworkBoundaryError) && !(e instanceof Error && e.name === 'AbortError');
 }
 
 /** A signed-in session's access token, refreshed before expiry (SessionTokens). */

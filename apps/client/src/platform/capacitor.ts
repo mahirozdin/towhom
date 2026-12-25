@@ -266,6 +266,12 @@ export function createCapacitorAdapter(
       return 'unsupported';
     },
 
+    // P21.04: the native WebViews ignore a download link and the shell ships no file plugin, so the web adapter's link
+    // would report a file that was never written.
+    async saveFile() {
+      return 'unsupported';
+    },
+
     async subscribePush(): Promise<PushSubscriptionInfo | null> {
       if (!capabilities.nativePush) return null;
       const { push } = await get();

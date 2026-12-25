@@ -67,7 +67,7 @@ import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buil
 import { SearchCoverageBar, SearchForm } from './MailSearch';
 import { type SearchView, type ServerSearchSource, runSearch, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
-import { MessageReader } from './MessageReader';
+import { MessageReader, type RemoteContentSources } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
 import { SyncHealthPanel, type SyncHealthPanelProps } from './SyncHealth';
@@ -97,6 +97,8 @@ export interface MailWorkspaceProps {
   ai?: AiSource;
   /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
   attachmentFiles?: AttachmentServices;
+  /** P21.04: the image proxy and one-click unsubscribe for the reader; omitted = both report unavailable. */
+  remoteContent?: RemoteContentSources;
   /** Lists a message's attachments for a forward whose original is not known yet; omitted = the forward says so. */
   listAttachments?: AttachmentLister;
   /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
@@ -195,7 +197,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -818,7 +820,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
                 <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
               </div>
               <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
-                {...(attachmentFiles ? { attachmentFiles } : {})} />
+                {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
               {ai ? (
                 <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
                   const subject = open.envelope?.subject ?? '';

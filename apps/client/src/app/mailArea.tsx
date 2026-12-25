@@ -11,6 +11,8 @@
 // on this device, AI consent and models, the member's own keys, agent access, the member's data and the plan; the
 // server check / switch and the sign-out after an account deletion come from the session (src/app/App.tsx).
 // P21.02: `actions` (archive, delete, move, star, read, undo): once queued, the mailbox's runtime sends them at once.
+// P21.04: `surface` is this surface's one adapter for the area: push, Settings and saving an attachment. Attachment bytes,
+// remote images and unsubscribe come through the backend only (I-03).
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
 import type { WorkspaceActions, WorkspaceHealth } from '../features/mail/MailWorkspace';
@@ -27,9 +29,10 @@ import type { ServerIdentity } from '../session/handshake';
 import { createAiSource } from '../sync/ai';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
 import { createRemindersSource } from '../sync/reminders';
+import { createRemoteImageSource, createUnsubscribeSource } from '../sync/remoteContent';
 import { createScreenerDecider } from '../sync/screener';
 import { createSmartBoxSource } from '../sync/smartBoxes';
-import { createAttachmentLister, createBodySource } from '../sync/streams';
+import { createAttachmentLister, createAttachmentSource, createBodySource } from '../sync/streams';
 import { createTaskCorrector } from '../sync/taskCorrection';
 
 export interface MailAreaProps {
@@ -47,9 +50,10 @@ export interface MailAreaProps {
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: the mail runtimes and the storage status of this surface, for the sync health line. */
   health: WorkspaceHealth;
+  /** This surface: capability flags, push for Settings, and the save dialog of an attachment (P21.04). */
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'saveFile'>;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
   push?: {
-    adapter: Pick<PlatformAdapter, 'capabilities'>;
     server: Pick<ServerIdentity, 'webPush' | 'vapidPublicKey'>;
     publicComputer: boolean;
   };
@@ -63,8 +67,6 @@ export interface MailAreaProps {
 
 /** The session's part of Settings (P12.13); the area builds the backend sources itself. */
 export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkServer' | 'onChanged' | 'saveFile'> {
-  /** This surface (capability flags for the delivery mode, Web Push for the push switch). */
-  adapter: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform'>;
   /** This device's ID (the push registration is per device). */
   deviceId: string;
   /** A "public computer" session: never subscribes to push (P12.07). */
@@ -73,34 +75,40 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
-  const canPush = push ? pushAvailable(push.adapter, push.server, push.publicComputer) : false;
+export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, surface, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+  const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const sources = useMemo(() => {
     const o = { organizationId };
     return {
       bodySource: createBodySource(api, o),
       listAttachments: createAttachmentLister(api, o),
+      attachmentFiles: {
+        source: createAttachmentSource(api, o),
+        // An opaque type: nothing on the way renders or runs the file.
+        save: (name: string, bytes: Uint8Array) => surface.saveFile(name, new Blob([bytes.slice().buffer], { type: 'application/octet-stream' })),
+      },
+      remoteContent: { images: createRemoteImageSource(api, o), unsubscribe: createUnsubscribeSource(api, o) },
       screener: { decide: createScreenerDecider(api, o) },
       actionViews: { correct: createTaskCorrector(api, o) },
       smartBoxes: createSmartBoxSource(api, o),
       reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
       senders: createSenderAliasSource(api, o),
     };
-  }, [api, organizationId, canPush]);
+  }, [api, organizationId, canPush, surface]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
-    const { adapter, deviceId, publicComputer, preparePush, ...session } = settings;
+    const { deviceId, publicComputer, preparePush, ...session } = settings;
     return {
       ...session,
       onSwitchServer,
       ...(onAccountDeleted ? { onAccountDeleted } : {}),
-      surface: adapter.capabilities,
+      surface: surface.capabilities,
       disconnect: createAccountDisconnector(api, o),
       notifications: createNotificationPreviewSource(api, o),
       push: createPushRegistrar({
-        api, adapter, server: settings.server, deviceId, publicComputer, organizationId,
+        api, adapter: surface, server: settings.server, deviceId, publicComputer, organizationId,
         ...(preparePush ? { prepare: preparePush } : {}),
       }),
       ai: createAiSource(api, o),
@@ -111,6 +119,6 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       telemetry: createTelemetryConsentSource(api, o),
       plan: createPlanSource(api, organizationId),
     };
-  }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
+  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted]);
   return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

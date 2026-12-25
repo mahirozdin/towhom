@@ -794,7 +794,6 @@ export function App({
         setMailRefresh((k) => k + 1);
         kickMail();
       },
-      adapter: surface,
       // A public computer keeps no device ID in storage (P12.07); it never registers push either.
       deviceId: (publicComputer
         ? publicDeviceIdentity(surface.devicePlatform())
@@ -836,8 +835,8 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} health={mailHealth}
-        {...(server ? { push: { adapter: surface, server, publicComputer } } : {})}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} health={mailHealth} surface={surface}
+        {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>
   ) : undefined;

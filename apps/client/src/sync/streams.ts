@@ -11,11 +11,13 @@
 //     check; executables and mismatches arrive as application/octet-stream).
 //   - createAttachmentLister: the attachment descriptors of one message, no bytes (a forward before its preview).
 // A refused stream (not_found, too_large, provider_unavailable) is "not available" for the UI; anything else fails.
+// An attachment no server answered for "needs a connection" (AttachmentOfflineError, P21.04).
 import { ApiError, type ApiClient } from '../generated/api';
-import { AttachmentUnavailableError, type AttachmentSource } from '../features/mail/attachmentFiles';
+import { AttachmentOfflineError, AttachmentUnavailableError, type AttachmentSource } from '../features/mail/attachmentFiles';
 import type { AttachmentLister } from '../features/mail/replyContext';
 import { BodyUnavailableError, type BodySource, type MessageBody } from '../store/mailbox';
 import { attachmentsFromWire } from './envelopes';
+import { noAnswer } from './network';
 
 export type StreamApi = Pick<ApiClient, 'getStreamGrant' | 'getMessageBody' | 'getAttachment'>;
 
@@ -97,6 +99,7 @@ export function createAttachmentSource(api: StreamApi, o: StreamOptions = {}): A
       return { bytes: got.bytes, type: got.contentType };
     } catch (e) {
       if (unavailable(e)) throw new AttachmentUnavailableError();
+      if (noAnswer(e)) throw new AttachmentOfflineError();
       throw e;
     }
   };

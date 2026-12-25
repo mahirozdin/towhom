@@ -76,9 +76,12 @@ const services: AttachmentServices = {
   save: params.get('saver') === 'download'
     ? (name, b) => {
       saves.push([name, b.length]);
-      downloadSaver(name, b);
+      return downloadSaver(name, b);
     }
-    : (name, b) => void saves.push([name, b.length]),
+    : (name, b) => {
+      saves.push([name, b.length]);
+      return 'saved';
+    },
 };
 
 async function seed(): Promise<void> {

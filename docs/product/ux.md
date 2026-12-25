@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P21.02, P20.16
+> Last updated: 2026-12-24 — P21.04, P21.02, P20.16
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -365,7 +365,12 @@ entry per address, case-insensitive; the last display name seen), most recent co
 searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
 store; the attachment bytes come with the backend stream (P8.15); a refused stream makes preview and save say the file is
-not available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+not available from the server. Search matches whole words, not prefixes. The explorer and Contacts are not mounted in the
+app shell yet (P6.11).
+**In the shipped app (P21.04):** the reader's Save and Preview work: the bytes come through a stream grant and Save hands
+them to the surface's `saveFile`. A dismissed save dialog is no error (Save is there again); a surface that cannot write
+the file says "The file could not be saved." (always so on iOS and Android: their shell has no file plugin yet); without
+a connection both say they need one and a later click tries again.
 
 **Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
 `features/mailboxes/ReconnectMailbox.tsx`, under the mailbox in the mail tree, in Settings → Mailboxes and in onboarding
@@ -400,7 +405,9 @@ Older mail stays listed and searchable by its metadata and opens online; its bod
 **Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
 chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy
 (`src/reader/remote.ts`; the client never sends or opens the remote URL), and only sniffed PNG/GIF/JPEG/WebP bytes
-up to 1 MiB enter the sandboxed frame as `data:` URLs (the frame CSP is unchanged). Links open only on click and only
+up to 1 MiB enter the sandboxed frame as `data:` URLs (the frame CSP is unchanged). In the shipped app since P21.04:
+every open starts blocked, also in the junk folder; without a connection the notice says so, keeps the images that came
+and the same button asks for the rest. Links open only on click and only
 http(s)/mailto, through the platform's system-browser path. **One-click unsubscribe** (`src/reader/unsubscribe.ts`)
 is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactly one
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk

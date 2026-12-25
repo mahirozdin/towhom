@@ -7,10 +7,11 @@
 //   - Save: handed to the platform as a download; an executable first asks for confirmation, is never previewed and
 //     is never opened by the app (there is no "open" action at all).
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { attachmentKind, displayFilename, previewKind, type AttachmentMeta } from '../../store/attachments';
 import {
-  AttachmentUnavailableError, PREVIEW_SANDBOX, buildPreview, defaultAttachmentServices, previewDocument, saveName,
+  AttachmentOfflineError, AttachmentUnavailableError, PREVIEW_SANDBOX, buildPreview, defaultAttachmentServices, previewDocument, saveName,
   type AttachmentRef, type AttachmentServices, type Preview,
 } from './attachmentFiles';
 
@@ -18,10 +19,17 @@ type PreviewStep =
   | { readonly step: 'closed' }
   | { readonly step: 'loading' }
   | { readonly step: 'shown'; readonly preview: Preview }
-  | { readonly step: 'unavailable' }
-  | { readonly step: 'failed' };
+  | { readonly step: LoadFailure };
 
-type SaveStep = 'idle' | 'confirm' | 'saving' | 'saved' | 'unavailable' | 'failed';
+/** Why the bytes did not come. */
+type LoadFailure = 'unavailable' | 'offline' | 'failed';
+const FAILURE_TEXT = {
+  unavailable: 'mail.attachments.unavailable', offline: 'mail.attachments.offline', failed: 'mail.attachments.failed',
+  notSaved: 'mail.attachments.notSaved',
+} as const;
+
+/** `notSaved`: the bytes came, but the platform could not write the file. */
+type SaveStep = 'idle' | 'confirm' | 'saving' | 'saved' | 'notSaved' | LoadFailure;
 
 /** File size in the UI locale (B, kB, MB, GB; decimal units). */
 export function formatSize(bytes: number, locale: string): string {
@@ -69,9 +77,10 @@ export function AttachmentItem({ meta, at, services = defaultAttachmentServices,
     }
     return bytes.current;
   };
-  const failure = (e: unknown) => (e instanceof AttachmentUnavailableError || (e instanceof Error && e.name === 'AttachmentUnavailableError') ? 'unavailable' : 'failed');
+  const failure = (e: unknown): LoadFailure => (e instanceof AttachmentOfflineError ? 'offline'
+    : e instanceof AttachmentUnavailableError || (e instanceof Error && e.name === 'AttachmentUnavailableError') ? 'unavailable' : 'failed');
   const openPreview = () => {
-    if (preview.step !== 'closed' && preview.step !== 'unavailable' && preview.step !== 'failed') {
+    if (preview.step === 'loading' || preview.step === 'shown') {
       setPreview({ step: 'closed' });
       return;
     }
@@ -85,16 +94,24 @@ export function AttachmentItem({ meta, at, services = defaultAttachmentServices,
     setSave('saving');
     load().then(
       async (b) => {
-        await services.save(saveName(meta.filename), b);
-        setSave('saved');
+        const outcome = await Promise.resolve().then(() => services.save(saveName(meta.filename), b)).catch(() => 'unsupported' as const);
+        // The user closed the save dialog: nothing happened, Save is there again.
+        setSave(outcome === 'cancelled' ? 'idle' : outcome === 'unsupported' ? 'notSaved' : 'saved');
       },
-    ).catch((e: unknown) => setSave(failure(e)));
+      (e: unknown) => setSave(failure(e)),
+    );
+  };
+  // The confirmation takes Save's place and gives it back: the focus goes along, first to the harmless choice.
+  const item = useRef<HTMLLIElement>(null);
+  const shift = (step: SaveStep, focus: string) => {
+    flushSync(() => setSave(step));
+    item.current?.querySelector<HTMLElement>(`[data-action="${focus}"]`)?.focus();
   };
   const shownPreview = preview.step === 'shown' && preview.preview.kind !== 'refused' ? preview.preview : null;
   const doc = useMemo(() => (shownPreview ? previewDocument(shownPreview, shown) : null), [shownPreview, shown]);
   const open = preview.step === 'loading' || preview.step === 'shown';
   return (
-    <li className="attachment" data-kind={kind} data-part-id={meta.partId} data-preview={preview.step} data-save={save}>
+    <li ref={item} tabIndex={-1} className="attachment" data-kind={kind} data-part-id={meta.partId} data-preview={preview.step} data-save={save}>
       <div className="attachment-head">
         <span className="attachment-name" dir="auto">{shown}</span>
         <span className="attachment-meta">{t('mail.attachments.kindSize', { kind: t(`mail.attachments.kind.${kind}`), size: formatSize(meta.size, locale) })}</span>
@@ -111,27 +128,28 @@ export function AttachmentItem({ meta, at, services = defaultAttachmentServices,
         ) : null}
         {save !== 'confirm' ? (
           <button type="button" data-action="attachment-save" disabled={save === 'saving'}
-            onClick={() => (kind === 'executable' ? setSave('confirm') : doSave())}>{t('mail.attachments.save')}</button>
+            onClick={() => (kind === 'executable' ? shift('confirm', 'attachment-save-cancel') : doSave())}>{t('mail.attachments.save')}</button>
         ) : null}
         {onOpenMessage ? <button type="button" data-action="attachment-open-message" onClick={onOpenMessage}>{t('mail.attachments.openMessage')}</button> : null}
       </div>
       {save === 'confirm' ? (
         <div className="attachment-confirm" role="group" aria-label={t('mail.attachments.save')}>
           <p>{t('mail.attachments.saveConfirm', { name: shown })}</p>
-          <button type="button" data-action="attachment-save-confirm" onClick={doSave}>{t('mail.attachments.saveAnyway')}</button>
-          <button type="button" data-action="attachment-save-cancel" onClick={() => setSave('idle')}>{t('mail.attachments.cancel')}</button>
+          <button type="button" data-action="attachment-save-confirm" onClick={() => {
+            item.current?.focus();
+            doSave();
+          }}>{t('mail.attachments.saveAnyway')}</button>
+          <button type="button" data-action="attachment-save-cancel" onClick={() => shift('idle', 'attachment-save')}>{t('mail.attachments.cancel')}</button>
         </div>
       ) : null}
       {save === 'saving' ? <p role="status" className="attachment-status">{t('mail.attachments.saving')}</p> : null}
       {save === 'saved' ? <p role="status" className="attachment-status">{t('mail.attachments.saved')}</p> : null}
-      {save === 'unavailable' || save === 'failed' ? (
-        <p role="alert" className="attachment-status">{t(save === 'unavailable' ? 'mail.attachments.unavailable' : 'mail.attachments.failed')}</p>
+      {save in FAILURE_TEXT ? (
+        <p role="alert" className="attachment-status">{t(FAILURE_TEXT[save as keyof typeof FAILURE_TEXT])}</p>
       ) : null}
       {preview.step === 'loading' ? <p role="status" className="attachment-status">{t('mail.attachments.loading')}</p> : null}
-      {preview.step === 'unavailable' || preview.step === 'failed' ? (
-        <p role="alert" className="attachment-status">
-          {t(preview.step === 'unavailable' ? 'mail.attachments.unavailable' : 'mail.attachments.failed')}
-        </p>
+      {preview.step in FAILURE_TEXT ? (
+        <p role="alert" className="attachment-status">{t(FAILURE_TEXT[preview.step as LoadFailure])}</p>
       ) : null}
       {preview.step === 'shown' && preview.preview.kind === 'refused' ? (
         <p role="note" className="attachment-status" data-refused={preview.preview.reason}>{t(`mail.attachments.refused.${preview.preview.reason}`)}</p>

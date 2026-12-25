@@ -151,8 +151,33 @@ describe('web PlatformAdapter services (P6.02)', () => {
     expect(f.written).toEqual([blob]);
     f.showSaveFilePicker.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'AbortError' }));
     await expect(web.saveFile('a.txt', blob)).resolves.toBe('cancelled');
-    f.showSaveFilePicker.mockRejectedValueOnce(Object.assign(new Error('boom'), { name: 'SecurityError' }));
-    await expect(web.saveFile('a.txt', blob)).rejects.toThrow('boom');
+  });
+
+  it('uses the download link when the browser refuses the save dialog (P21.04)', async () => {
+    const f = fullScope();
+    const clicks: string[] = [];
+    const web = createWebAdapter({
+      ...f.scope,
+      document: { createElement: () => {
+        const a = { href: '', download: '', click: () => void clicks.push(`${a.download} ${a.href}`) };
+        return a as unknown as HTMLAnchorElement;
+      } },
+      URL: { createObjectURL: () => 'blob:late', revokeObjectURL: () => undefined },
+    });
+    // the click is too old for a dialog; a name the dialog does not take
+    f.showSaveFilePicker.mockRejectedValueOnce(Object.assign(new Error('no user activation'), { name: 'SecurityError' }));
+    await expect(web.saveFile('a.txt', new Blob(['x']))).resolves.toBe('downloaded');
+    f.showSaveFilePicker.mockRejectedValueOnce(new TypeError('name not allowed'));
+    await expect(web.saveFile('b.txt', new Blob(['x']))).resolves.toBe('downloaded');
+    expect(clicks).toEqual(['a.txt blob:late', 'b.txt blob:late']);
+    // a write that failed after the user chose a file is a failure, whatever its name: not a cancel, not a second copy
+    for (const name of ['QuotaExceededError', 'AbortError']) {
+      f.showSaveFilePicker.mockResolvedValueOnce({
+        createWritable: async () => ({ write: async () => { throw Object.assign(new Error('write failed'), { name }); }, close: async () => undefined }),
+      });
+      await expect(web.saveFile('c.txt', new Blob(['x']))).rejects.toThrow('write failed');
+    }
+    expect(clicks).toHaveLength(2);
   });
 
   it('falls back to a download link when File System Access is missing', async () => {
@@ -168,9 +193,18 @@ describe('web PlatformAdapter services (P6.02)', () => {
       },
       URL: { createObjectURL: () => 'blob:1', revokeObjectURL: (u: string) => void revoked.push(u) },
     };
-    await expect(createWebAdapter(scope).saveFile('b.eml', new Blob(['x']))).resolves.toBe('downloaded');
-    expect(clicks).toEqual([{ href: 'blob:1', download: 'b.eml' }]);
-    expect(revoked).toEqual(['blob:1']);
+    vi.useFakeTimers();
+    try {
+      await expect(createWebAdapter(scope).saveFile('b.eml', new Blob(['x']))).resolves.toBe('downloaded');
+      expect(clicks).toEqual([{ href: 'blob:1', download: 'b.eml' }]);
+      // the browser reads the URL after the click: it must outlive this turn (P21.04)
+      vi.advanceTimersByTime(29_000);
+      expect(revoked).toEqual([]);
+      vi.advanceTimersByTime(1_000);
+      expect(revoked).toEqual(['blob:1']);
+    } finally {
+      vi.useRealTimers();
+    }
     await expect(createWebAdapter({ navigator: {} }).saveFile('b.eml', new Blob(['x']))).resolves.toBe('unsupported');
   });
 

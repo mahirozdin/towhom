@@ -72,6 +72,9 @@ export interface WebScope {
 /** Path of the web sign-in redirect URI (registered exactly on the backend). */
 export const WEB_AUTH_CALLBACK_PATH = '/auth/callback';
 
+/** How long a download link stays readable: the browser fetches it after the click (P21.04). */
+const DOWNLOAD_URL_MS = 30_000;
+
 const isAbort = (e: unknown) => e instanceof Error && e.name === 'AbortError';
 
 export function webCapabilities(scope: WebScope): PlatformCapabilities {
@@ -174,26 +177,27 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
 
     async saveFile(suggestedName, data): Promise<SaveOutcome> {
       if (capabilities.fileSystemAccess && scope.showSaveFilePicker) {
-        try {
-          const handle = await scope.showSaveFilePicker({ suggestedName });
+        // The dialog opens after the bytes arrived, so the browser may refuse it (the click is too old, a name it does
+        // not take): the download link below needs neither. Only the user's own cancel ends here (P21.04).
+        const handle = await scope.showSaveFilePicker({ suggestedName }).catch((e: unknown) => (isAbort(e) ? 'cancelled' : 'refused'));
+        if (handle === 'cancelled') return 'cancelled';
+        if (typeof handle !== 'string') {
           const w = await handle.createWritable();
           await w.write(data);
           await w.close();
           return 'saved';
-        } catch (e) {
-          if (isAbort(e)) return 'cancelled';
-          throw e;
         }
       }
       if (!scope.document || !scope.URL) return 'unsupported';
-      const url = scope.URL.createObjectURL(data);
+      const { URL: urls } = scope;
+      const url = urls.createObjectURL(data);
       try {
         const a = scope.document.createElement('a') as HTMLAnchorElement;
         a.href = url;
         a.download = suggestedName;
         a.click();
       } finally {
-        scope.URL.revokeObjectURL(url);
+        setTimeout(() => urls.revokeObjectURL(url), DOWNLOAD_URL_MS);
       }
       return 'downloaded';
     },

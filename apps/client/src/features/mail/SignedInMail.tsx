@@ -17,6 +17,8 @@ import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { Settings, type SettingsProps } from '../settings/Settings';
 import type { SenderChoices } from '../settings/senderAliases';
+import type { AttachmentServices } from './attachmentFiles';
+import type { RemoteContentSources } from './MessageReader';
 import type { AttachmentLister } from './replyContext';
 import { MailWorkspace, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener } from './MailWorkspace';
 
@@ -27,6 +29,10 @@ export interface SignedInMailProps {
   bodySource: BodySource;
   /** The attachments of one message through the backend (`createAttachmentLister`), for a forward. */
   listAttachments?: AttachmentLister;
+  /** P21.04: attachment bytes through the backend and the surface's save dialog; omitted = unavailable. */
+  attachmentFiles?: AttachmentServices;
+  /** P21.04: remote images and unsubscribe through the backend; omitted = unavailable. */
+  remoteContent?: RemoteContentSources;
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey?: number;
   /** P20.05: runs the mail runtimes now (a Send was queued). */
@@ -56,7 +62,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, listAttachments, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -73,6 +79,8 @@ export function SignedInMail({ store, bodySource, listAttachments, refreshKey, k
           store={store}
           bodySource={bodySource}
           {...(listAttachments ? { listAttachments } : {})}
+          {...(attachmentFiles ? { attachmentFiles } : {})}
+          {...(remoteContent ? { remoteContent } : {})}
           screener={screener}
           actionViews={actionViews}
           library={{ entries: LIBRARY, open: () => setSection('boxes') }}

@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P21.02, P20.16
+> Last updated: 2026-12-24 — P21.04, P21.02, P20.16
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -155,7 +155,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).
   Store: `LocalStore.listAttachments` / `listContacts` / `contactHistory` over the v6 tables (data-model). Bytes are
   never cached by these views; no "open" action exists (mime-reader rule: never auto-open executables).
-  `MailWorkspace` passes `attachmentFiles` to the reader.
+  `MailWorkspace` passes `attachmentFiles` and `remoteContent` to the reader; `mailArea.tsx` builds both over the
+  session's client and `surface.saveFile` (P21.04). `saveFile` on the web falls back to a download link when the browser
+  refuses the save dialog (it opens after the bytes arrived); only the user's own cancel is `cancelled`.
 - **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
   `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
   and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,

@@ -9,6 +9,7 @@
 //   - **save**, handed to the platform as a download (`application/octet-stream`, the cleaned file name): the app never
 //     opens or runs a file. Executables need an extra confirmation in the UI and are never previewed.
 import { READER_SANDBOX, readerDocument } from '../../reader/frame';
+import type { SaveOutcome } from '../../platform/adapter';
 import { displayFilename, previewKind, type AttachmentMeta } from '../../store/attachments';
 
 export { READER_SANDBOX as PREVIEW_SANDBOX };
@@ -28,8 +29,11 @@ export interface AttachmentBytes {
 /** Fetches one attachment through the backend (scoped stream grant; never from a provider). */
 export type AttachmentSource = (ref: AttachmentRef, signal?: AbortSignal) => Promise<AttachmentBytes>;
 
-/** Hands bytes to the platform to save as a file (a download / save dialog); it must never open the file. */
-export type AttachmentSaver = (filename: string, bytes: Uint8Array) => Promise<void> | void;
+/**
+ * Hands bytes to the platform to save as a file (a download / save dialog) and says how it ended; it must never open
+ * the file.
+ */
+export type AttachmentSaver = (filename: string, bytes: Uint8Array) => Promise<SaveOutcome> | SaveOutcome;
 
 export interface AttachmentServices {
   source: AttachmentSource;
@@ -40,6 +44,14 @@ export class AttachmentUnavailableError extends Error {
   constructor() {
     super('attachment: not available from the server');
     this.name = 'AttachmentUnavailableError';
+  }
+}
+
+/** No server answered: the file needs a connection (P21.04). */
+export class AttachmentOfflineError extends Error {
+  constructor() {
+    super('attachment: no connection to the server');
+    this.name = 'AttachmentOfflineError';
   }
 }
 
@@ -58,6 +70,7 @@ export const downloadSaver: AttachmentSaver = (filename, bytes) => {
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
+  return 'downloaded';
 };
 
 export const defaultAttachmentServices: AttachmentServices = { source: unavailableAttachmentSource, save: downloadSaver };

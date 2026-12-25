@@ -218,8 +218,17 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await need(app, '.sync-health[data-level="ok"]');
   } },
   search: { notWired: 'the mail area builds no search source', until: 'P21.03' },
-  attachmentFiles: { notWired: 'Save and preview end in the unavailable fallback', until: 'P21.04' },
-  remoteContent: { notWired: 'MailWorkspace has no way to hand it to the reader', until: 'P21.04' },
+  attachmentFiles: { async probe(app) {
+    await tap(app, row(TASK));
+    await tap(app, '[data-part-id="2"] [data-action="attachment-save"]');
+    await sent(app, 'GET', new RegExp(`/messages/${TASK}/stream-grant\\?target=attachment&part_id=2$`));
+    await sent(app, 'GET', new RegExp(`/messages/${TASK}/attachments/2\\?grant=grant-attachment$`));
+  } },
+  remoteContent: { async probe(app) {
+    await tap(app, row(TASK));
+    await tap(app, '[data-action="load-remote"]');
+    await sent(app, 'GET', new RegExp(`/messages/${TASK}/remote-images/0$`));
+  } },
   drafts: { notWired: 'the composer saves by itself neither here nor at the backend', until: 'P21.05' },
   commands: { notWired: 'no shortcut and no command palette', until: 'P21.10' },
   ai: { notWired: 'no server offers AI until a BYOK provider adapter exists', until: 'P13.14' },
