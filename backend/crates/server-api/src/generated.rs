@@ -3086,6 +3086,9 @@ pub struct MessageBodyContent {
     /// Header fields were left out or a value was cut to stay within the bounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers_truncated: Option<bool>,
+    /// The topmost `Authentication-Results` value of `headers`, only when its authserv-id is one this instance trusts (the list the one-click unsubscribe uses). Absent when none is trusted: the ones in `headers` may have been written by the sender and must not be shown as a result. Also absent from a server before P21.14.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication_results: Option<String>,
 }
 
 /// One header field of a message.

@@ -171,8 +171,8 @@ function MessageDetails({ message, participants, when, body, loading }: {
     return name && address ? `${name} <${address}>` : address || name;
   };
   const people = (role: Participant['role']) => participants.filter((p) => p.role === role).map((p) => person(p.address)).join(', ');
-  // the receiving server puts its own result on top; the ones below came with the message and may be made up
-  const checks = body.headers?.find((h) => h.name.trim().toLowerCase() === 'authentication-results')?.value ?? '';
+  // only what the backend vouches for (P21.14): an `Authentication-Results` among the headers may be the sender's own
+  const checks = body.checks ?? '';
   const rows = ([
     ['mail.compose.from', people('from') || person(message.envelope?.sender ?? '')],
     ['mail.compose.to', people('to')],
@@ -277,7 +277,7 @@ export function MessageCard({
   const san = sanitizer ? { sanitizer, ...loaded } : loaded;
   const { source, load: loadSource } = useSource(message, body?.source, readSource);
   const toggleDetails = () => {
-    if (panel === 'none' && !body?.headers) onHeadersNeeded?.();
+    if (panel === 'none' && (!body?.headers || body.checks === undefined)) onHeadersNeeded?.();
     onPanel?.(panel === 'none' ? 'headers' : 'none');
   };
   const toggleSource = () => {
@@ -522,7 +522,7 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     setState({ step: 'skeleton' });
     setAttempt((n) => n + 1);
   };
-  // P21.12: a copy kept before header fields were asks for them when Details opens, once per opening
+  // P21.12, P21.14: a copy kept before header fields (or the trusted result) were asks for them when Details opens, once per opening
   const needHeaders = () => {
     const now = run.current;
     if (!now || now.fetched || headersLoading) return;
@@ -530,7 +530,7 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     fetchBody(store, bodySource, { accountId, messageId }, now.signal).then((b) => {
       now.fetched = true;
       if (now.signal.aborted || !b.headers) return;
-      const headers = { headers: b.headers, ...(b.headersCut ? { headersCut: true } : {}) };
+      const headers = { headers: b.headers, ...(b.headersCut ? { headersCut: true } : {}), ...(b.checks === undefined ? {} : { checks: b.checks }) };
       setState((s) => (s.step === 'ready' ? { ...s, body: { ...s.body, ...headers } } : s));
     }).catch(() => undefined).finally(() => setHeadersLoading(false));
   };

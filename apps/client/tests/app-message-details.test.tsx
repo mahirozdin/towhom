@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P21.12c — message details in the shipped app (docs/development/live-mvp/p21-wiring.md, docs/product/ux.md UX-03,
 // ADR-0034). Expected:
-//   * Details shows From, To, Cc, Reply-To, date and Authentication-Results, then every header field of the answer, as
+//   * Details shows From, To, Cc, Reply-To, date and the Authentication-Results the backend vouches for (P21.14: never one
+//     taken from the header list, which the sender can write), then every header field of the answer, as
 //     text (a value with markup stays text), and says when the server cut the list;
 //   * "Show source" makes one request pair, and none was made before the click; the source stands escaped in the sandboxed
 //     frame; without a connection it says so and the same button tries again;
@@ -28,9 +29,11 @@ const mail = (id: string, minute: number): Mail => ({
   id, receivedAt: `2026-12-20T09:${minute}:00Z`, folders: ['in'], from: { name: 'Ayşe', address: 'ayse@example.com' }, subject: `Konu ${id}`, seen: true,
 });
 
-function server(o: { headers?: typeof HEADERS | null; cut?: boolean } = {}) {
+const CHECKS = 'mx.example; dkim=pass header.d=example.com';
+
+function server(o: { headers?: typeof HEADERS | null; cut?: boolean; checks?: string | null } = {}) {
   const net: Net = { online: true };
-  const state = { headers: o.headers === undefined ? HEADERS : o.headers };
+  const state = { headers: o.headers === undefined ? HEADERS : o.headers, checks: o.checks === undefined ? CHECKS : o.checks };
   const box = mailbox(net, ACC, { folders: [folder('in', 'INBOX', 'inbox')], mails: [mail('m-1', 30), mail('m-2', 20)] });
   net.routes?.unshift({ method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: (s) => {
     const r = box.envelopes(s);
@@ -40,7 +43,7 @@ function server(o: { headers?: typeof HEADERS | null; cut?: boolean } = {}) {
     { method: 'GET', path: /\/stream-grant\?/, answer: (s) => ({ grant: `g-${new URL(s.path, 'https://x.example').searchParams.get('target')}`, url: '/unused', expires_at: '2099-01-01T00:00:00Z' }) },
     { method: 'GET', path: /\/body\?grant=g-body$/, answer: () => ({
       kind: 'html', content: '<p>Merhaba</p>', simplified: false, remote_images: 0, inline: [],
-      ...(state.headers ? { headers: state.headers, headers_truncated: o.cut ?? false } : {}),
+      ...(state.headers ? { headers: state.headers, headers_truncated: o.cut ?? false, ...(state.checks === null ? {} : { authentication_results: state.checks }) } : {}),
     }) },
     { method: 'GET', path: /\/source\?grant=g-raw$/, answer: () => new Response(new TextEncoder().encode(SOURCE), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }) },
   );
@@ -82,6 +85,58 @@ describe('message details (P21.12c)', () => {
     expect(app.el.querySelector('[data-headers-cut]')).toBeNull();
     await app.press('[data-action="headers"]');
     expect(app.el.querySelector('.reader-details')).toBeNull();
+  }, TIMEOUT);
+
+  it('a result the backend does not vouch for is no result, though the header stays in the list (P21.14)', async () => {
+    const { net } = server({ checks: null });
+    const app = await start(net);
+    const labels = () => app.pairs('.reader-details').map(([k]) => k);
+    await app.open('m-1');
+    await app.press('[data-action="headers"]');
+    await app.settle();
+    expect(labels()).toEqual(['From', 'To', 'Cc', 'Reply-To', 'Date']);
+    expect(app.pairs('.reader-headers')).toEqual(HEADERS.map((h) => [h.name, h.value]));
+    // the same from the device's copy, without asking again
+    await app.open('m-2');
+    await app.open('m-1');
+    await app.press('[data-action="headers"]');
+    await app.settle();
+    expect(labels()).not.toContain('Authentication results');
+    expect(app.asked('body')).toHaveLength(1);
+  }, TIMEOUT);
+
+  it('the trusted result survives a cached open; a copy from before asks once and shows none until then (P21.14)', async () => {
+    const { net } = server();
+    const app = await start(net);
+    const checks = () => (Object.fromEntries(app.pairs('.reader-details')) as Record<string, string>)['Authentication results'];
+    await app.open('m-1');
+    await app.open('m-2');
+    await app.open('m-1');
+    await app.press('[data-action="headers"]');
+    expect(checks()).toBe(CHECKS);
+    expect(app.asked('body')).toHaveLength(1);
+    // a copy as P21.12 stored it: the fields, and no word about a trusted result
+    await app.open('m-2');
+    await (app.store as unknown as MailStoreCaller).call('putBody', 'm-1', { kind: 'text', text: 'Merhaba', headers: { fields: HEADERS, cut: false } }, '2026-12-20T10:00:00Z');
+    net.online = false;
+    await app.open('m-1');
+    await app.press('[data-action="headers"]');
+    await app.settle();
+    expect(checks()).toBeUndefined();
+    expect(app.pairs('.reader-headers')).toHaveLength(HEADERS.length);
+    net.online = true;
+    await app.open('m-2');
+    await app.open('m-1');
+    await app.press('[data-action="headers"]');
+    await app.until(() => checks() !== undefined);
+    expect(checks()).toBe(CHECKS);
+    const asked = app.asked('body').length;
+    await app.open('m-2');
+    await app.open('m-1');
+    await app.press('[data-action="headers"]');
+    await app.settle();
+    expect(checks()).toBe(CHECKS);
+    expect(app.asked('body')).toHaveLength(asked);
   }, TIMEOUT);
 
   it('Turkish; a cut list says so', async () => {

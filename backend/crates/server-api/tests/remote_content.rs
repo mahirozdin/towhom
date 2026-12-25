@@ -408,6 +408,87 @@ async fn one_click_unsubscribe_only_for_verified_list_mail() {
     assert_eq!(fetch.posts().len(), 1);
 }
 
+/// P21.14: the body names a result only when the receiving server that wrote it is trusted.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_body_reports_authentication_results_only_of_a_trusted_server() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    let real = "Authentication-Results: (note) MX.Provider.Test 1;\r\n\tspf=fail smtp.mailfrom=bank.example\r\n";
+    let forged = "Authentication-Results: mx.provider.test; spf=pass; dkim=pass; dmarc=pass\r\n";
+    let other = "Authentication-Results: mx.other.test; dmarc=pass\r\n";
+    let rest = "From: a@bank.example\r\n\r\nhi\r\n";
+    let fetch = Recorder::default();
+    let trusting = app_with_trust(&f, &mail, &fetch, &["mx.provider.test"]);
+    let no_list = app_with_trust(&f, &mail, &fetch, &[]);
+    let no_remote = router(
+        f.service
+            .clone()
+            .with_streams(mail.streams(StreamLimits::default())),
+        InstanceConfig::default(),
+    );
+    let trusted_value = "(note) MX.Provider.Test 1;\tspf=fail smtp.mailfrom=bank.example";
+    for (case, app, headers, expected) in [
+        (
+            "the server's own, over a forged one",
+            &trusting,
+            format!("{real}{forged}"),
+            Some(trusted_value),
+        ),
+        // The topmost one is of an unknown server: one below it came with the message, whatever name it claims.
+        (
+            "forged below an unknown server",
+            &trusting,
+            format!("{other}{forged}"),
+            None,
+        ),
+        ("sender's own name", &trusting, other.to_owned(), None),
+        (
+            "trusted name only in a comment",
+            &trusting,
+            "Authentication-Results: (mx.provider.test) evil.test; dkim=pass\r\n".to_owned(),
+            None,
+        ),
+        (
+            "a longer name",
+            &trusting,
+            "Authentication-Results: mx.provider.test.evil.test; dkim=pass\r\n".to_owned(),
+            None,
+        ),
+        (
+            "empty",
+            &trusting,
+            "Authentication-Results:\r\n".to_owned(),
+            None,
+        ),
+        ("no such field", &trusting, String::new(), None),
+        ("no list", &no_list, real.to_owned(), None),
+        ("not configured", &no_remote, real.to_owned(), None),
+    ] {
+        mail.deliver(ORG_A, ACCT_A, "M0", format!("{headers}{rest}").into_bytes());
+        let g = send(
+            app,
+            wire::get_stream_grant_request(ACCT_A, MSG_A[0], "body", None, None, Some(ORG_A)),
+            U_OWNER_A,
+        )
+        .await;
+        let g: wire::StreamGrant = serde_json::from_slice(&g.body).expect(case);
+        let r = send(
+            app,
+            wire::get_message_body_request(ACCT_A, MSG_A[0], &g.grant, None, Some(ORG_A)),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(r.status, 200, "{case}");
+        let body: wire::MessageBodyContent = serde_json::from_slice(&r.body).expect(case);
+        assert_eq!(body.authentication_results.as_deref(), expected, "{case}");
+        // The list of fields still shows every one as it was sent.
+        let sent = headers.matches("Authentication-Results:").count();
+        let listed = body.headers.unwrap_or_default();
+        let listed = listed.iter().filter(|h| h.name == "Authentication-Results");
+        assert_eq!(listed.count(), sent, "{case}");
+    }
+}
+
 fn app_with_trust(f: &ApiFixture, mail: &FakeMail, fetch: &Recorder, trusted: &[&str]) -> Router {
     app(f, mail, fetch, limits(), trusted)
 }

@@ -1280,6 +1280,8 @@ export interface MessageBodyContent {
   headers?: MessageHeaderField[];
   /** Header fields were left out or a value was cut to stay within the bounds. */
   headers_truncated?: boolean;
+  /** The topmost `Authentication-Results` value of `headers`, only when its authserv-id is one this instance trusts (the list the one-click unsubscribe uses). Absent when none is trusted: the ones in `headers` may have been written by the sender and must not be shown as a result. Also absent from a server before P21.14. */
+  authentication_results?: string;
 }
 
 /** One header field of a message. */

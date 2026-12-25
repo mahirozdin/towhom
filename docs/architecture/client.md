@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-25 — P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-25 — P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -232,7 +232,8 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   cache asks for the `cid:` parts again (`BodySource.inline`) and leaves remote images blocked. HTML over
   `MAX_CACHED_HTML_BYTES` = 512 KiB [PROPOSED] keeps only its text: such a message shows its text at once, is fetched
   again online, and says that it is the simplified version when that fails. A row from before (unknown kind) is fetched
-  once more. The bounded header fields are kept with text and HTML alike (P21.12); the raw source
+  once more. The bounded header fields are kept with text and HTML alike (P21.12), with the authentication result
+  the backend vouches for (`checks`, P21.14; a copy from before it asks once when Details opens); the raw source
   (`BodySource.source`) is asked for on a click and never kept. Measured on 2026-12-25 (UTF-8 bytes of `tests/html-corpus/`, 13 synthetic messages): the 11 HTML messages inside the size
   bound have 217 to 2,381 bytes, the over-limit one 2,703,360. The corpus therefore sets no lower bound for real
   mail; 512 KiB leaves room for one embedded `data:` image of the largest allowed size (256 KiB) and has to be checked against real mailboxes.

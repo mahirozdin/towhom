@@ -25,6 +25,11 @@ export interface HeaderList {
   fields: readonly MessageHeader[];
   /** Fields were left out or a value was cut. */
   cut: boolean;
+  /**
+   * The authentication result the server vouches for; '' = none (P21.14). Absent in a copy from before: its fields alone
+   * say nothing about trust.
+   */
+  checks?: string;
 }
 
 /** A body to cache; without `html` an HTML mail keeps only its text. */

@@ -39,7 +39,9 @@ use tenancy::scopes;
 pub use provider_sync::stream::StreamLimits;
 
 use crate::agents::require_agent_scopes;
-use crate::remote::{HeaderField, header_fields, remote_image_urls, shown_header_fields};
+use crate::remote::{
+    HeaderField, header_fields, remote_image_urls, shown_header_fields, trusted_results,
+};
 use crate::{Caller, Service, ServiceError, now_ms, require_read};
 
 /// A boxed, sendable future (the stream port is object-safe).
@@ -280,6 +282,9 @@ pub struct BodyContent {
     pub headers: Vec<HeaderField>,
     /// Header fields were left out or cut.
     pub headers_truncated: bool,
+    /// The topmost `Authentication-Results` of `headers`, only when a server this instance trusts wrote it
+    /// ([`crate::remote::RemoteConfig::trusted_authserv_ids`], P21.14); `None` without such a list.
+    pub authentication_results: Option<String>,
 }
 
 impl fmt::Debug for BodyContent {
@@ -501,9 +506,15 @@ impl Service {
             .await
             .map_err(stream_error)?;
         let (headers, headers_truncated) = shown_header_fields(&body.header_block);
+        let authentication_results = self
+            .remote
+            .as_ref()
+            .and_then(|r| trusted_results(&headers, &r.trusted_authserv_ids))
+            .map(|f| f.value.clone());
         Ok(BodyContent {
             headers,
             headers_truncated,
+            authentication_results,
             html: body.kind == BodyKind::Html,
             content: body.content,
             simplified: body.simplified,

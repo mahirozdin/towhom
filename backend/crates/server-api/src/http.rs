@@ -3438,6 +3438,7 @@ async fn message_body(
                     .collect(),
             ),
             headers_truncated: Some(b.headers_truncated),
+            authentication_results: b.authentication_results,
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))

@@ -66,6 +66,9 @@ describe('createBodySource', () => {
     const { api } = backend({ '/stream-grant': grant, '/body': () => json(200, { ...answer, headers, headers_truncated: true }) });
     const body = await createBodySource(api)(ACC, MSG);
     expect([body.headers?.length, body.headers?.[0]?.value.length, body.headersCut]).toEqual([200, 8192, true]);
+    expect(body.checks).toBe(''); // the server vouches for no result (P21.14)
+    const vouched = backend({ '/stream-grant': grant, '/body': () => json(200, { ...answer, headers, authentication_results: 'mx.example; dkim=pass' }) });
+    expect((await createBodySource(vouched.api)(ACC, MSG)).checks).toBe('mx.example; dkim=pass');
     const old = backend({ '/stream-grant': grant, '/body': () => json(200, answer) });
     expect(await createBodySource(old.api)(ACC, MSG)).toEqual({ kind: 'text', content: 'x' });
   });

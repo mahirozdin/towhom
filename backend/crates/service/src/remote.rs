@@ -145,7 +145,8 @@ pub struct RemoteConfig {
     /// Bounds.
     pub limits: RemoteLimits,
     /// Authserv-ids of the providers' receiving MTAs whose topmost `Authentication-Results` is trusted for the
-    /// unsubscribe DKIM check (lower case compared). Empty: no message qualifies.
+    /// unsubscribe DKIM check and for the result a body reports (P21.14; lower case compared). Empty: no message
+    /// qualifies and no result is reported.
     pub trusted_authserv_ids: Vec<String>,
     quota: Quota,
 }
@@ -409,24 +410,31 @@ struct DkimPass {
     b_prefix: Option<String>,
 }
 
+/// The topmost `Authentication-Results` when a trusted server wrote it (`trusted` holds lower-case authserv-ids),
+/// else `None`. The ones below it came with the message, whatever server they name (RFC 8601 §5).
+pub(crate) fn trusted_results<'a>(
+    fields: &'a [HeaderField],
+    trusted: &[String],
+) -> Option<&'a HeaderField> {
+    let top = fields.iter().find(|f| f.is("authentication-results"))?;
+    let value = strip_comments(&top.value);
+    let authserv = value
+        .split(';')
+        .next()
+        .and_then(|p| p.split_whitespace().next())?
+        .to_ascii_lowercase();
+    trusted.contains(&authserv).then_some(top)
+}
+
 /// The `dkim=pass` results of the topmost `Authentication-Results` from a trusted authserv-id (`header.d`, or the
 /// domain of `header.i`; plus `header.b`).
 fn trusted_dkim_pass(fields: &[HeaderField], trusted: &[String]) -> Vec<DkimPass> {
-    let Some(top) = fields.iter().find(|f| f.is("authentication-results")) else {
+    let Some(top) = trusted_results(fields, trusted) else {
         return Vec::new();
     };
     let value = strip_comments(&top.value);
-    let mut parts = value.split(';');
-    let authserv = parts
-        .next()
-        .and_then(|p| p.split_whitespace().next())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if authserv.is_empty() || !trusted.contains(&authserv) {
-        return Vec::new();
-    }
     let mut out = Vec::new();
-    for resinfo in parts {
+    for resinfo in value.split(';').skip(1) {
         let mut tokens = resinfo.split_whitespace();
         let Some(method) = tokens.next() else {
             continue;

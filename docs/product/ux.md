@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -411,8 +411,9 @@ collapsed (sender, time, snippet) until clicked. **Real sender and Reply-To** (`
 address always shows next to the display name; a display name showing another address gets a notice, and Reply-To
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Details** (P21.12)
-lists From, To, Cc, Bcc, Reply-To, the date and the topmost `Authentication-Results` (the lower ones came with the message and
-may be made up), then every header field, all as text and bounded; a cut list says so. **Show source**, below them, asks the
+lists From, To, Cc, Bcc, Reply-To, the date and the authentication results, then every header field, all as text and bounded; a cut list says so. The results row (P21.14) shows only what the backend names in `authentication_results`: the topmost
+`Authentication-Results` of a server in `TOWHOM_TRUSTED_AUTHSERV_IDS`. Without one there is no such row; the header itself stays in the
+list below, where a sender can have written it. **Show source**, below them, asks the
 backend for the raw message on the click only and shows at most 1 MiB [PROPOSED] of it escaped in the sandboxed frame; it is
 never kept. The header fields come with the body and are kept with it
 ([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. A

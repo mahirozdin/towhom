@@ -97,6 +97,7 @@ export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySou
     if (body.headers) {
       out.headers = body.headers.slice(0, MAX_HEADERS).map((h) => ({ name: h.name, value: h.value.slice(0, MAX_HEADER_VALUE) }));
       if (body.headers_truncated) out.headersCut = true;
+      out.checks = (body.authentication_results ?? '').slice(0, MAX_HEADER_VALUE);
     }
     if (body.kind !== 'html') return out;
     const parts = shownParts(body.inline.map((p) => ({ contentId: p.content_id, partId: p.part_id, type: p.content_type, size: p.size })));

@@ -30,6 +30,11 @@ export interface MessageBody {
   headers?: readonly MessageHeader[];
   /** Header fields were left out or cut. */
   headersCut?: boolean;
+  /**
+   * The authentication result written by a server the backend trusts; '' = none (P21.14). Never taken from `headers`: the
+   * sender can write those. Absent with `headers` = a copy from before, not asked yet.
+   */
+  checks?: string;
   /** The raw message source, when it is known already; shown escaped in the sandboxed frame, never cached. */
   source?: string;
 }
@@ -210,7 +215,7 @@ export interface CachedOpen {
 export async function cachedBody(store: MailStoreCaller, messageId: string): Promise<CachedOpen | null> {
   const row = await store.call('getBody', messageId);
   if (row === null) return null;
-  const headers = row.headers ? { headers: row.headers.fields, ...(row.headers.cut ? { headersCut: true } : {}) } : {};
+  const headers = row.headers ? { headers: row.headers.fields, ...(row.headers.cut ? { headersCut: true } : {}), ...(row.headers.checks === undefined ? {} : { checks: row.headers.checks }) } : {};
   if (row.html !== undefined) {
     return { body: { kind: 'html', content: row.html, ...(row.parts ? { parts: row.parts } : {}), ...headers }, textOnly: null };
   }
@@ -226,7 +231,7 @@ export async function fetchBody(
   now: () => string = () => new Date().toISOString(),
 ): Promise<MessageBody> {
   const body = await source(msg.accountId, msg.messageId, signal);
-  const headers = body.headers ? { headers: { fields: body.headers, cut: body.headersCut === true } } : {};
+  const headers = body.headers ? { headers: { fields: body.headers, cut: body.headersCut === true, ...(body.checks === undefined ? {} : { checks: body.checks }) } } : {};
   await store.call('putBody', msg.messageId, body.kind === 'html'
     ? { kind: 'html', text: bodyText(body), html: body.content, ...(body.parts ? { parts: body.parts } : {}), ...headers }
     : { kind: 'text', text: body.content, ...headers }, now());
