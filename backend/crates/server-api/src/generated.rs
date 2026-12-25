@@ -5494,7 +5494,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "getMessageSource",
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/source",
-        scope: "mail:body",
+        scope: "mail:raw",
         public: false,
     },
     OperationSpec {
@@ -7148,7 +7148,7 @@ pub fn get_message_body_decode(response: &Response<'_>) -> Result<MessageBodyCon
     decode(response)
 }
 
-/// Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:body`.
+/// Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:raw`.
 pub fn get_message_source_request(
     account_id: &str,
     message_id: &str,

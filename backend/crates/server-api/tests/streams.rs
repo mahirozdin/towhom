@@ -24,6 +24,9 @@
 //!   all, longer input cut and marked; `target=raw` opens the message byte for byte as a download, by its own grant and
 //!   under the same size limit; nothing of either is stored (I-06).
 //!
+//! * P21 review r1: the source holds the body and every attachment, so an agent opens it only with `mail:raw`,
+//!   `mail:body` and `mail:attachments`; else 403 `scope_required` for the grant and for the stream (I-11).
+//!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use axum::Router;
@@ -99,12 +102,23 @@ async fn get(app: &Router, path: &str, org: Option<&str>, user: Option<&str>) ->
 }
 
 async fn send(app: &Router, req: wire::Request, user: &str) -> Reply {
+    send_bearer(app, req, &token(user)).await
+}
+
+async fn send_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
-    let res = tower::ServiceExt::oneshot(app.clone(), b.body(Body::empty()).expect("request"))
+    b = b.header("authorization", format!("Bearer {bearer}"));
+    let body = match req.body {
+        Some(json) => {
+            b = b.header("content-type", "application/json");
+            Body::from(json)
+        }
+        None => Body::empty(),
+    };
+    let res = tower::ServiceExt::oneshot(app.clone(), b.body(body).expect("request"))
         .await
         .expect("infallible");
     let status = res.status().as_u16();
@@ -671,4 +685,84 @@ async fn the_source_needs_its_own_grant_and_honours_the_limit() {
     assert_eq!((r.status, r.code().as_str()), (413, "too_large"));
     let hits = f.canary_hits(&["boundary=", "Merhaba Ay"]).await;
     assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// Issues a REST agent grant of U_OWNER_A on ACCT_A with `scopes`; returns its token.
+async fn agent(app: &Router, key: &str, scopes: &[&str]) -> String {
+    let r = send(
+        app,
+        wire::create_agent_grant_request(
+            key,
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: format!("Source agent {key}"),
+                audience: wire::AgentAudience::Rest,
+                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    r.decode(wire::create_agent_grant_decode).token
+}
+
+/// P21 review r1 (I-11): one scope never stands in for another, so the source needs the scope of all it holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_opens_the_source_only_with_every_scope_it_holds() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+    let app = app_with(&f, &mail, |_| {});
+    let grant = |target: &'static str| {
+        wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, None, None, Some(ORG_A))
+    };
+    // The member's own grant: an agent acts for that member, so it matches the agent's stream request too.
+    let own = raw_grant(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0])
+        .await
+        .decode(wire::get_stream_grant_decode);
+    let source =
+        || wire::get_message_source_request(ACCT_A, MSG_A[0], &own.grant, None, Some(ORG_A));
+
+    for (key, scopes) in [
+        ("g-body", &["mail:body"][..]),
+        ("g-raw", &["mail:raw"]),
+        ("g-body-raw", &["mail:body", "mail:raw"]),
+        ("g-body-att", &["mail:body", "mail:attachments"]),
+        ("g-raw-att", &["mail:raw", "mail:attachments"]),
+    ] {
+        let token = agent(&app, key, scopes).await;
+        for req in [grant("raw"), source()] {
+            let r = send_bearer(&app, req, &token).await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (403, "scope_required"),
+                "{scopes:?}"
+            );
+        }
+        // Its body grant is as before.
+        let body = send_bearer(&app, grant("body"), &token).await.status;
+        let want = if scopes.contains(&"mail:body") {
+            200
+        } else {
+            403
+        };
+        assert_eq!(body, want, "{scopes:?}");
+    }
+
+    let all = agent(
+        &app,
+        "g-all",
+        &["mail:body", "mail:raw", "mail:attachments"],
+    )
+    .await;
+    let g = send_bearer(&app, grant("raw"), &all)
+        .await
+        .decode(wire::get_stream_grant_decode);
+    let req = wire::get_message_source_request(ACCT_A, MSG_A[0], &g.grant, None, Some(ORG_A));
+    let r = send_bearer(&app, req, &all).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.decode(wire::get_message_source_decode), message());
 }

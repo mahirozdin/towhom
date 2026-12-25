@@ -3845,7 +3845,7 @@ export interface ApiClient {
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
-  /** Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:body`. */
+  /** Stream the source of one message (raw MIME) as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/source` · scope `mail:raw`. */
   getMessageSource(options: GetMessageSourceOptions): Promise<BinaryResponse>;
   /** List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`. */
   listAttachments(options: ListAttachmentsOptions): Promise<AttachmentList>;

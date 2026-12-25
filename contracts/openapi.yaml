@@ -1392,8 +1392,9 @@ paths:
         Issues an opaque, HMAC-signed grant bound to the organization, the account, the caller, the message and
         the target (`body`, `raw`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
         five minutes (60 s by default). Nothing is fetched or stored: the grant is the short-lived URL's
-        credential, checked again against the caller by the stream endpoint. Needs a live grant on the account
-        (any scope reads); an ungranted, foreign or unknown account or message is not_found.
+        credential, checked again against the caller by the stream endpoint. An agent also needs
+        `mail:raw` and `mail:attachments` for `raw` (scope_required). Needs a live grant on the account (any scope
+        reads); an ungranted, foreign or unknown account or message is not_found.
       tags: [mail]
       x-scope: mail:body
       parameters:
@@ -1476,9 +1477,10 @@ paths:
         `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer` and
         `Cross-Origin-Resource-Policy: same-origin`. The `grant` must have been issued to the caller for exactly this
         account and message with `target=raw`; any other grant is not_found. A message whose stored size is over the
-        limit is too_large before anything is fetched.
+        limit is too_large before anything is fetched. The source holds the body text and every attachment, so an
+        agent also needs `mail:body` and `mail:attachments`, here and for the grant (scope_required).
       tags: [mail]
-      x-scope: mail:body
+      x-scope: mail:raw
       parameters:
         - $ref: '#/components/parameters/XRequestId'
         - $ref: '#/components/parameters/XOrganizationId'

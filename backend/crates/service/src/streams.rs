@@ -33,10 +33,12 @@ use provider_sync::stream::{
     StreamTarget, admit_size,
 };
 use tenancy::authz::{Authorized, Permission};
+use tenancy::scopes;
 
 /// Stream size and archive limits (re-exported for the façades and their tests).
 pub use provider_sync::stream::StreamLimits;
 
+use crate::agents::require_agent_scopes;
 use crate::remote::{HeaderField, header_fields, remote_image_urls, shown_header_fields};
 use crate::{Caller, Service, ServiceError, now_ms, require_read};
 
@@ -422,6 +424,9 @@ impl Service {
         message: MessageId,
         target: &GrantTarget,
     ) -> Result<IssuedGrant, ServiceError> {
+        if matches!(target, GrantTarget::Raw) {
+            require_agent_scopes(scopes::SOURCE_SCOPES)?;
+        }
         let config = self.streams_config()?;
         let target = match target {
             GrantTarget::Body => StreamTarget::Body,
@@ -547,7 +552,8 @@ impl Service {
     }
 
     /// `GET /v1/accounts/{account}/messages/{message}/source?grant=…` (P21.12): the raw message, fetched transiently,
-    /// with its download-only response headers.
+    /// with its download-only response headers. An agent needs the scope of everything it holds
+    /// ([`scopes::SOURCE_SCOPES`]), also for its grant.
     pub async fn stream_source(
         &self,
         caller: &Caller,
@@ -555,6 +561,7 @@ impl Service {
         message: MessageId,
         grant: &str,
     ) -> Result<AttachmentDownload, ServiceError> {
+        require_agent_scopes(scopes::SOURCE_SCOPES)?;
         let config = self.streams_config()?;
         let reference = self
             .open_stream(&config, caller, account, message, StreamTarget::Raw, grant)
