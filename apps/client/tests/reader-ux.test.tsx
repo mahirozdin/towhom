@@ -180,7 +180,7 @@ describe('reader view', () => {
     const headers = [{ name: 'From', value: '"support@bank.example" <x@evil.example>' }, { name: 'X-Evil', value: '<img src=x onerror=alert(1)>' }];
     const source = 'From: x@evil.example\r\nSubject: Fatura\r\n\r\n<script>alert(1)</script>';
     const h = view({ state: ready('<p>gövde</p>', { headers, source }), panel: 'headers' });
-    expect(h.querySelector('[data-action="headers"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(h.querySelector('[data-panel="headers"]')?.getAttribute('aria-label')).toBe('Details');
     expect(Array.from(h.querySelectorAll('.reader-headers dt')).map((e) => e.textContent)).toEqual(['From', 'X-Evil']);
     expect(h.querySelector('.reader-headers')?.querySelector('img')).toBeNull();
     expect(Array.from(h.querySelectorAll('.reader-headers dd')).map((e) => e.textContent)).toEqual(headers.map((x) => x.value));

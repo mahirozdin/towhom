@@ -36,7 +36,7 @@ import { SearchForm } from '../src/features/mail/MailSearch';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { McpConsent, McpConsentSignIn } from '../src/features/mcp/McpConsent';
 import type { McpConsentSource } from '../src/features/mcp/mcpConsent';
-import { ReminderPicker, WorkingHoursEditor } from '../src/features/reminders/Reminders';
+import { ReminderDialog, WorkingHoursEditor } from '../src/features/reminders/Reminders';
 import { LeftBehindData } from '../src/features/signin/SignInScreen';
 import { SignOutQuestion } from '../src/features/signin/SignOutQuestion';
 import { AppLockGate } from '../src/features/security/AppLockGate';
@@ -315,6 +315,12 @@ const BINDINGS = resolveBindings(null, ENV);
 // ---------------------------------------------------------------------------------------------------------------
 // The on-demand panels and dialogs: axe + keyboard, EN and TR.
 
+const readerBar = (kind: 'snooze' | 'followup' | null, size: 'full' | 'phone' = 'full') => (
+  <ActionBar message={msg(1, 'Birinci')} size={size} folders={FOLDERS} onAction={vi.fn()} move={{ open: false, onOpen: vi.fn() }} keysOf={() => 'E'}
+    reminders={{ kind, count: 1, hours: HOURS, from: new Date(NOW), start: vi.fn(), onPick: vi.fn(), onCustom: vi.fn(), onClose: vi.fn() }}
+    tools={{ messageId: msg(1, '').messageId, unsubscribe: true, panel: 'headers', run: vi.fn() }} onPrevious={null} onNext={vi.fn()} onBack={vi.fn()} />
+);
+
 const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][] = [
   ['approval queue with a review open', () => <ApprovalQueue approvals={approvals} now={() => NOW} />,
     async (el) => {
@@ -340,8 +346,11 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
       { key: 'account:acc-b', label: 'Show only Fastmail', run: vi.fn() },
     ]} />)],
   ['shortcut dialog', () => <ShortcutSettings bindings={BINDINGS} env={ENV} onChange={vi.fn()} onClose={vi.fn()} />],
-  ['snooze picker', () => <ReminderPicker kind="snooze" count={2} hours={HOURS} now={new Date(NOW)} onPick={vi.fn()} onClose={vi.fn()} />],
-  ['follow-up picker without working hours', () => <ReminderPicker kind="followup" count={1} hours={null} now={new Date(NOW)} onPick={vi.fn()} onClose={vi.fn()} />],
+  ['snooze: a time of one\'s own', () => <ReminderDialog kind="snooze" hours={HOURS} from={new Date(NOW)} now={new Date(NOW)} onPick={vi.fn()} onClose={vi.fn()} />],
+  ['follow up: a time of one\'s own', () => <ReminderDialog kind="followup" hours={null} from={new Date(NOW)} now={new Date(NOW)} onPick={vi.fn()} onClose={vi.fn()} />],
+  ['the bar over a message with its More menu', () => readerBar(null), (el) => click(el, '[data-action="more"]')],
+  ['the bar over a message with the snooze menu', () => readerBar('snooze')],
+  ['the bar over a message with the follow-up menu, on a phone', () => readerBar('followup', 'phone')],
   ['working hours', () => <WorkingHoursEditor value={HOURS} onSave={vi.fn(async () => undefined)} />],
   ['new smart box form', () => <BoxForm editing={null} busy={false} onSubmit={vi.fn()} onCancel={vi.fn()} />],
   ['AI panel over a message', () => <AiPanel source={ai} subject={{ kind: 'messages', accountId: 'acc-a', messageIds: ['m1'] }}
@@ -349,7 +358,6 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['search form', () => <SearchForm accounts={ACCOUNTS} labels={LABELS} folders={FOLDERS} active={false} onSearch={vi.fn()} onClear={vi.fn()} onClose={vi.fn()} />, (el) => click(el, '[data-action="search-filters"]')],
   ['action bar on a selection with its notice', () => (
     <>
-      <ActionBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} onAction={vi.fn()} />
       <BulkBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} wide={false} narrow move={{ open: false, onOpen: vi.fn() }} keysOf={() => 'E'}
         onClear={vi.fn()} onSnooze={vi.fn()} onAction={vi.fn()} />
       <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} folders={FOLDERS} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />

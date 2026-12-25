@@ -5,6 +5,7 @@
 //   * Details shows From, To, Cc, Reply-To, date and the Authentication-Results the backend vouches for (P21.14: never one
 //     taken from the header list, which the sender can write), then every header field of the answer, as
 //     text (a value with markup stays text), and says when the server cut the list;
+//   * both are in the More menu of the bar over the message (P22.04); what opens takes the focus;
 //   * "Show source" makes one request pair, and none was made before the click; the source stands escaped in the sandboxed
 //     frame; without a connection it says so and the same button tries again;
 //   * the fields survive a cached open without another request, sealed; a copy stored without them asks once, when Details
@@ -72,18 +73,22 @@ describe('message details (P21.12c)', () => {
     const app = await start(server().net);
     await app.open('m-1');
     expect(app.el.querySelector('.reader-headers')).toBeNull();
+    expect(app.el.querySelector('[data-action="headers"]')).toBeNull();
+    await app.press('.reader-bar [data-action="more"]');
     expect(app.el.querySelector('[data-action="headers"]')?.textContent).toBe('Details');
-    await app.press('[data-action="headers"]');
+    await app.press('.reader-bar [data-action="more"]');
+    await app.onOpen('headers');
     const summary = Object.fromEntries(app.pairs('.reader-details')) as Record<string, string>;
     expect(summary).toMatchObject({
       From: 'Ayşe <ayse@example.com>', To: 'me@example.org', Cc: 'Işık <isik@example.com>', 'Reply-To': 'yanit@example.com',
       'Authentication results': 'mx.example; dkim=pass header.d=example.com',
     });
     expect(summary.Date).toContain('2026');
+    expect((document.activeElement as HTMLElement).dataset['panel']).toBe('headers');
     expect(app.pairs('.reader-headers')).toEqual(HEADERS.map((h) => [h.name, h.value]));
     expect(app.el.querySelector('.reader-message img')).toBeNull();
     expect(app.el.querySelector('[data-headers-cut]')).toBeNull();
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     expect(app.el.querySelector('.reader-details')).toBeNull();
   }, TIMEOUT);
 
@@ -92,14 +97,14 @@ describe('message details (P21.12c)', () => {
     const app = await start(net);
     const labels = () => app.pairs('.reader-details').map(([k]) => k);
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.settle();
     expect(labels()).toEqual(['From', 'To', 'Cc', 'Reply-To', 'Date']);
     expect(app.pairs('.reader-headers')).toEqual(HEADERS.map((h) => [h.name, h.value]));
     // the same from the device's copy, without asking again
     await app.open('m-2');
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.settle();
     expect(labels()).not.toContain('Authentication results');
     expect(app.asked('body')).toHaveLength(1);
@@ -112,7 +117,7 @@ describe('message details (P21.12c)', () => {
     await app.open('m-1');
     await app.open('m-2');
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     expect(checks()).toBe(CHECKS);
     expect(app.asked('body')).toHaveLength(1);
     // a copy as P21.12 stored it: the fields, and no word about a trusted result
@@ -120,20 +125,20 @@ describe('message details (P21.12c)', () => {
     await (app.store as unknown as MailStoreCaller).call('putBody', 'm-1', { kind: 'text', text: 'Merhaba', headers: { fields: HEADERS, cut: false } }, '2026-12-20T10:00:00Z');
     net.online = false;
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.settle();
     expect(checks()).toBeUndefined();
     expect(app.pairs('.reader-headers')).toHaveLength(HEADERS.length);
     net.online = true;
     await app.open('m-2');
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.until(() => checks() !== undefined);
     expect(checks()).toBe(CHECKS);
     const asked = app.asked('body').length;
     await app.open('m-2');
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.settle();
     expect(checks()).toBe(CHECKS);
     expect(app.asked('body')).toHaveLength(asked);
@@ -142,8 +147,10 @@ describe('message details (P21.12c)', () => {
   it('Turkish; a cut list says so', async () => {
     const app = await start(server({ cut: true }).net, { language: 'tr' });
     await app.open('m-1');
+    await app.press('.reader-bar [data-action="more"]');
     expect(app.el.querySelector('[data-action="headers"]')?.textContent).toBe('Ayrıntılar');
-    await app.press('[data-action="headers"]');
+    await app.press('.reader-bar [data-action="more"]');
+    await app.onOpen('headers');
     expect(app.pairs('.reader-details').map(([k]) => k)).toEqual(['Kimden', 'Kime', 'Bilgi', 'Yanıt adresi', 'Tarih', 'Kimlik doğrulama sonuçları']);
     expect(app.el.querySelector('[data-headers-cut]')?.textContent).toBe('Bu liste kısaltıldı. Tamamı kaynakta.');
   }, TIMEOUT);
@@ -151,19 +158,21 @@ describe('message details (P21.12c)', () => {
   it('the source is asked for once, on the click, and stands escaped in the sandboxed frame', async () => {
     const app = await start(server().net);
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.settle();
     expect(app.asked('source')).toEqual([]);
     expect(app.asked('stream-grant')).toEqual(['stream-grant?target=body']);
+    await app.press('.reader-bar [data-action="more"]');
     expect(app.el.querySelector('[data-action="source"]')?.textContent).toBe('Show source');
-    await app.press('[data-action="source"]');
+    await app.press('.reader-bar [data-action="more"]');
+    await app.onOpen('source');
     await app.shown('.reader-source iframe');
     const frame = app.el.querySelector('.reader-source iframe');
     expect(frame?.getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(frame?.getAttribute('srcdoc')).toContain('&lt;script&gt;alert(1)&lt;/script&gt; Şule');
-    await app.press('[data-action="source"]');
+    await app.onOpen('source');
     expect(app.el.querySelector('.reader-source')).toBeNull();
-    await app.press('[data-action="source"]');
+    await app.onOpen('source');
     await app.shown('.reader-source iframe');
     expect(app.asked('source')).toHaveLength(1);
     expect(app.asked('stream-grant')).toEqual(['stream-grant?target=body', 'stream-grant?target=raw']);
@@ -179,10 +188,10 @@ describe('message details (P21.12c)', () => {
     await app.open('m-2');
     net.online = false;
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     expect(app.pairs('.reader-headers')).toHaveLength(HEADERS.length);
     expect(app.asked('body')).toHaveLength(1);
-    await app.press('[data-action="source"]');
+    await app.onOpen('source');
     await app.shown('[data-source="offline"]');
     expect(app.el.querySelector('[data-source="offline"]')?.textContent).toContain('needs a connection');
     net.online = true;
@@ -194,7 +203,7 @@ describe('message details (P21.12c)', () => {
     const { net, state } = server({ headers: null });
     const first = await start(net);
     await first.open('m-1');
-    await first.press('[data-action="headers"]');
+    await first.onOpen('headers');
     await first.shown('[data-panel-empty="headers"]');
     await first.settle();
     expect(first.asked('body')).toHaveLength(1); // just fetched: the server has none
@@ -205,12 +214,12 @@ describe('message details (P21.12c)', () => {
     const app = await start(net, { store: () => first.store });
     await app.open('m-1');
     expect(app.asked('body')).toHaveLength(0);
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.shown('.reader-headers');
     expect(app.asked('body')).toHaveLength(1);
     await app.open('m-2');
     await app.open('m-1');
-    await app.press('[data-action="headers"]');
+    await app.onOpen('headers');
     await app.shown('.reader-headers');
     expect(app.asked('body')).toHaveLength(1);
   }, TIMEOUT);

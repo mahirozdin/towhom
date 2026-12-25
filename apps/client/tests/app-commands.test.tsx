@@ -306,10 +306,10 @@ describe('the command palette in the shipped app (P21.10)', () => {
 
   it('the open message has a button for U', async () => {
     const app = await start();
-    expect(app.has('[data-action="close-reader"]')).toBe(false);
+    expect(app.has('.reader-bar')).toBe(false);
     await app.key('j');
     await app.shown(reading('m-a'));
-    await app.press('[data-action="close-reader"]');
+    await app.onOpen('close-reader');
     await app.shown('.reader-message', false);
     expect(document.activeElement).toBe(app.el.querySelector(row('m-a')));
   }, TIMEOUT);

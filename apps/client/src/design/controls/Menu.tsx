@@ -11,11 +11,15 @@ export interface MenuItem {
   label: string;
   /** A second, smaller line. */
   hint?: string;
+  /** A value at the end of the line, such as the time a choice stands for. */
+  detail?: string;
   icon?: IconShape;
   /** The shortcut that does the same, as text. */
   keys?: string;
   /** Present = one choice of a group; true = the chosen one. */
   checked?: boolean;
+  /** Present = the item switches something on and off; true = it is on. */
+  toggled?: boolean;
   disabled?: boolean;
   /** Hooks for tests, on the item. */
   data?: Readonly<Record<`data-${string}`, string>>;
@@ -36,13 +40,17 @@ export interface MenuProps {
   label: string;
   entries: readonly MenuEntry[];
   placement?: MenuPlacement;
+  /** A line over the entries, when the button does not say what they are for. */
+  caption?: string | undefined;
+  /** Hooks for tests, on the menu. */
+  data?: Readonly<Record<`data-${string}`, string>>;
 }
 
 export function Menu({ open, ...panel }: MenuProps) {
   return open ? <MenuPanel {...panel} /> : null;
 }
 
-function MenuPanel({ onClose, opener, label, entries, placement = 'start' }: Omit<MenuProps, 'open'>) {
+function MenuPanel({ onClose, opener, label, entries, placement = 'start', caption, data }: Omit<MenuProps, 'open'>) {
   const panel = useRef<HTMLDivElement>(null);
   const items = () => [...(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
   useFocusReturn(panel, opener);
@@ -79,19 +87,22 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start' }: Omi
   };
 
   return (
-    <div ref={panel} className={`menu${placementClass(placement)}`} role="menu" aria-label={label} tabIndex={-1} data-menu-open="" onKeyDown={onKeyDown}>
+    <div ref={panel} className={`menu${placementClass(placement)}`} role="menu" aria-label={label} tabIndex={-1} data-menu-open="" {...data} onKeyDown={onKeyDown}>
+      {caption ? <div role="presentation" className="menu-caption">{caption}</div> : null}
       {entries.map((entry, i) => (entry === 'separator' ? <div key={`separator-${i}`} role="separator" className="menu-separator" /> : (
         <button key={entry.key} type="button" tabIndex={-1} className="menu-item" data-menu-item={entry.key} data-label={entry.label} disabled={entry.disabled} {...entry.data}
-          {...(entry.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemradio', 'aria-checked': entry.checked })}
+          {...(entry.checked !== undefined ? { role: 'menuitemradio', 'aria-checked': entry.checked }
+            : entry.toggled !== undefined ? { role: 'menuitemcheckbox', 'aria-checked': entry.toggled } : { role: 'menuitem' })}
           onClick={() => {
             onClose();
             entry.onSelect();
           }}>
           {entry.icon ? <Icon of={entry.icon} /> : null}
           <span className="menu-text">{entry.label}{entry.hint ? <small>{entry.hint}</small> : null}</span>
-          {entry.keys || entry.checked ? <span className="spacer" /> : null}
+          {entry.detail || entry.keys || entry.checked || entry.toggled ? <span className="spacer" /> : null}
+          {entry.detail ? <span className="menu-detail"> {entry.detail}</span> : null}
           {entry.keys ? <kbd>{entry.keys}</kbd> : null}
-          {entry.checked ? <Icon of={check} /> : null}
+          {entry.checked || entry.toggled ? <Icon of={check} /> : null}
         </button>
       )))}
     </div>

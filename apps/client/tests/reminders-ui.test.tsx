@@ -7,7 +7,8 @@
 //   * Snooze on the open message (button or the B shortcut) opens a picker; a preset creates one snooze for that message
 //     at the preset time and the row leaves the list without any mail action queued (I-07: no enqueueAction);
 //   * the row comes back when its snooze ends, also without a server round trip;
-//   * Escape closes the picker without a change; a custom time in the past is refused with a message;
+//   * Escape closes the menu without a change; a time of the user's own is chosen in a dialog that says the result and refuses
+//     the past (P22.04; the clock change: tests/reminder-clock-change.test.ts);
 //   * the lists of the tree (P22.03) show snoozes with their subject and Unsnooze, follow-ups with replied / uncertain / waiting, scheduled
 //     sends with their state and reason, Cancel only where the caller may cancel, and says whether push is available;
 //   * working hours: an empty day set or an inverted window is refused; a valid form is saved as entered;
@@ -175,7 +176,7 @@ async function mount(opts: { locale?: Locale; source?: ReturnType<typeof sourceF
     await settle();
   };
   const rows = () => [...el.querySelectorAll<HTMLElement>('.inbox-row')].map((r) => r.dataset.messageId);
-  const picker = () => el.querySelector('[role="dialog"].reminder-picker');
+  const picker = () => el.querySelector('[data-reminder-picker]');
   return { el, f, s, clock, click, press, setValue, rows, picker, rerender: (k: number) => act(async () => render(k)) };
 }
 
@@ -220,7 +221,7 @@ describe('snooze and follow up on a message (UX-09)', () => {
     const dialog = r.picker() as HTMLElement;
     expect(dialog).not.toBeNull();
     const first = dialog.querySelector<HTMLElement>('[data-preset="laterToday"]') as HTMLElement;
-    await act(async () => first.focus());
+    expect(document.activeElement).toBe(first);
     const key = async (k: string, code: string, target: Element) => {
       await act(async () => {
         target.dispatchEvent(new KeyboardEvent('keydown', { key: k, code, bubbles: true, cancelable: true }));
@@ -238,13 +239,6 @@ describe('snooze and follow up on a message (UX-09)', () => {
     (document.activeElement as HTMLElement | null)?.blur();
     await key('/', 'Slash', document.body);
     expect(document.activeElement?.id).not.toBe('mail-search-text');
-    // Tab still reaches the trap: Shift+Tab from the first stop wraps to the last one inside the dialog.
-    await act(async () => first.focus());
-    await act(async () => {
-      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
-    });
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).not.toBe(first);
     // Once closed, the shortcuts work again.
     await r.press('Escape', first);
     expect(r.picker()).toBeNull();
@@ -253,23 +247,64 @@ describe('snooze and follow up on a message (UX-09)', () => {
     expect(document.activeElement?.id).toBe('mail-search-text');
   });
 
-  it('follow up with a custom time; a time in the past is refused', async () => {
+  it('each preset says its real time; Follow up is in the More menu; a time of the user\'s own is chosen in a dialog, one in the past is refused', async () => {
     const r = await mount();
     await r.click('.inbox-row[data-message-id="m3"]');
+    await r.click('.reader-bar [data-action="more"]');
     await r.click('[data-action="follow-up"]');
     expect(r.picker()?.getAttribute('data-reminder-picker')).toBe('followup');
-    const input = r.el.querySelector<HTMLInputElement>('#reminder-custom-time') as HTMLInputElement;
-    await r.setValue(input, '2020-01-01T09:00');
-    expect(r.picker()?.querySelector('[role="alert"]')).not.toBeNull();
-    expect(r.el.querySelector<HTMLButtonElement>('[data-action="reminder-custom"]')?.disabled).toBe(true);
-    await r.setValue(input, '2030-01-07T09:00');
+    expect(r.picker()?.querySelector('.menu-caption')?.textContent).toBe('Remind me if no reply to 1 message(s) by');
+    const expected = `Fri ${new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(new Date('2026-12-11T06:00:00Z'))}`;
+    expect(r.picker()?.querySelector('[data-preset="tomorrow"] .menu-detail')?.textContent?.trim()).toBe(expected);
+    await r.click('[data-action="reminder-pick"]');
+    expect(r.picker()).toBeNull();
+    const date = r.el.querySelector<HTMLInputElement>('#reminder-custom-date') as HTMLInputElement;
+    const clock = r.el.querySelector<HTMLInputElement>('#reminder-custom-clock') as HTMLInputElement;
+    const set = () => r.el.querySelector<HTMLButtonElement>('[data-action="reminder-custom"]') as HTMLButtonElement;
+    expect(document.activeElement).toBe(date);
+    await r.setValue(date, '2020-01-01');
+    expect(r.el.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('Choose a time in the future.');
+    expect(set().disabled).toBe(true);
+    await r.setValue(date, '');
+    expect(r.el.querySelector('[role="dialog"] [role="alert"]')).toBeNull();
+    expect(set().disabled).toBe(true);
+    await r.setValue(date, '2030-01-07');
+    await r.setValue(clock, '09:00');
     await r.click('[data-action="reminder-custom"]');
     expect(r.s.created).toHaveLength(1);
     expect(r.s.created[0]?.kind).toBe('followup');
     expect(r.s.created[0]?.target).toEqual({ messageId: 'm3' });
-    expect(new Date(r.s.created[0]?.at ?? '').getFullYear()).toBe(2030);
+    expect(r.s.created[0]?.at).toBe(new Date(2030, 0, 7, 9, 0).toISOString());
     // A follow-up never hides the message.
     expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+    expect((document.activeElement as HTMLElement).dataset['action']).toBe('more');
+  });
+
+  it('snooze: the sentence says when the message is back; Cancel changes nothing', async () => {
+    const r = await mount();
+    await r.click('.inbox-row[data-message-id="m2"]');
+    await r.click('[data-action="snooze"]');
+    await r.click('[data-action="reminder-pick"]');
+    expect(r.el.querySelector('[role="dialog"] h2')?.textContent).toBe('When should it come back?');
+    await r.setValue(r.el.querySelector('#reminder-custom-date') as HTMLInputElement, '2030-01-07');
+    await r.setValue(r.el.querySelector('#reminder-custom-clock') as HTMLInputElement, '14:30');
+    expect(r.el.querySelector('[data-reminder-result]')?.textContent).toMatch(/^Returns to your inbox on Monday, January 7, 2030 at 2:30.PM\.$/);
+    await r.click('[data-action="reminder-close"]');
+    expect(r.el.querySelector('[role="dialog"]')).toBeNull();
+    expect(r.s.created).toEqual([]);
+    expect((document.activeElement as HTMLElement).dataset['action']).toBe('snooze');
+  });
+
+  it('ticked messages: the menu opens in the bar over the list', async () => {
+    const r = await mount();
+    await r.click('[data-select="m1"]');
+    await r.click('[data-select="m3"]');
+    (document.activeElement as HTMLElement | null)?.blur();
+    await r.press('b', document.body);
+    expect(r.picker()?.closest('.mail-list .mail-actions-bulk')).not.toBeNull();
+    await r.click('[data-preset="nextWeek"]');
+    expect(r.s.created.map((c) => c.target)).toEqual([{ messageId: 'm3' }, { messageId: 'm1' }]);
+    expect(r.rows()).toEqual(['m2']);
   });
 });
 
@@ -369,7 +404,7 @@ describe('the lists of reminders (UX-09, P22.03)', () => {
     const s = sourceFixture({ hours: ISTANBUL, reminders: [rem({ id: 's1' })] });
     const r = await mount({ source: s, locale: 'tr' });
     await r.click('.inbox-row[data-message-id="m2"]');
-    const snooze = r.el.querySelector('[data-action="snooze"]')?.textContent ?? '';
+    const snooze = r.el.querySelector('[data-action="snooze"]')?.getAttribute('aria-label') ?? '';
     expect(snooze).not.toBe('');
     expect(snooze).not.toBe('Snooze');
     await r.click('[data-library="snoozed"]');

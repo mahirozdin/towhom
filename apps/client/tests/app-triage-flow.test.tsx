@@ -190,13 +190,16 @@ describe('spam (P21.02b)', () => {
   it('"Report spam" moves to the Spam folder, "Not spam" back to the inbox', async () => {
     const app = await start();
     await app.open('m-b');
-    await app.press(`${IN_READER} [data-action="spam"]`);
+    await app.onOpen('spam');
     await app.notice('Moved to Spam: 1 messages');
     await app.reads('m-c');
     await app.show('.tree-item[data-folder-id="f-junk"]');
     await app.open('m-b');
+    await app.press(`${IN_READER} [data-action="more"]`);
+    await app.shown(`${IN_READER} [data-action="not-spam"]`);
     expect(app.has(`${IN_READER} [data-action="spam"]`)).toBe(false);
-    await app.press(`${IN_READER} [data-action="not-spam"]`);
+    await app.press(`${IN_READER} [data-action="more"]`);
+    await app.onOpen('not-spam');
     await app.notice('Moved to Inbox: 1 messages');
     expect(await app.requests(2)).toEqual([
       { action: 'move', message_ids: ['m-b'], target_folder_id: 'f-junk' },
@@ -208,6 +211,8 @@ describe('spam (P21.02b)', () => {
     const none = await start({ junk: false });
     await none.open('m-b');
     await none.shown(`${IN_READER} [data-action="archive"]`);
+    await none.press(`${IN_READER} [data-action="more"]`);
+    await none.shown(`${IN_READER} [data-action="close-reader"]`);
     expect(none.has('[data-action="spam"], [data-action="not-spam"]')).toBe(false);
 
     const two = await start({ two: true });

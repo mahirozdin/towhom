@@ -546,15 +546,22 @@ for (const [name, query, width] of [['EN', '', 1280], ['TR on a phone', '&locale
     await page.setViewportSize({ width, height: 800 });
     await harness(page, 'reader', `?open=r2${query}`);
     const card = page.locator('.reader-message[data-message-id="r2"]');
-    await card.locator('[data-action="headers"]').focus();
-    await page.keyboard.press('Enter');
+    const more = card.locator('[data-action="more"]');
+    const choose = async (tool: string) => {
+      await more.focus();
+      await page.keyboard.press('Enter');
+      expect(await serious(page)).toEqual([]);
+      while (await page.evaluate((t) => (document.activeElement as HTMLElement | null)?.dataset['action'] !== t, tool)) await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+    };
+    await choose('headers');
     await expect(card.locator('.reader-details')).toBeVisible();
-    await expect(card.locator('.reader-headers')).toBeVisible();
-    // the next stops: the list, which scrolls, then the source button
+    // what opened has the focus; the next stop is the list, which scrolls
+    await expect(card.locator('[data-panel="headers"]')).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(card.locator('.reader-headers')).toBeFocused();
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Enter');
+    expect(await serious(page, '.reader-panel')).toEqual([]);
+    await choose('source');
     await expect(card.locator('.reader-source iframe')).toBeVisible();
     expect(await serious(page, '.reader-panel')).toEqual([]);
   });

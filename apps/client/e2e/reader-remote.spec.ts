@@ -68,15 +68,19 @@ test('web: remote images on action through the proxy, links in the system browse
   await expect(page).toHaveURL(new RegExp(`${HARNESS}\\?open=n1$`));
 
   // one-click unsubscribe: confirm first
-  const unsub = card.locator('.reader-unsubscribe');
-  await unsub.locator('[data-action="unsubscribe"]').click();
-  await expect(unsub.locator('p')).toHaveText('Unsubscribe from this mailing list? The ToWhom server will send a one-click unsubscribe request to shop.example.');
-  await unsub.locator('[data-action="unsubscribe-cancel"]').click();
+  const unsubscribe = async () => {
+    await card.locator('[data-action="more"]').click();
+    await card.locator('[data-action="unsubscribe"]').click();
+  };
+  await unsubscribe();
+  const dialog = page.locator('[role="dialog"]');
+  await expect(dialog.locator('[data-unsubscribe="confirm"]')).toHaveText('Unsubscribe from this mailing list? The ToWhom server will send a one-click unsubscribe request to shop.example.');
+  await dialog.locator('[data-action="unsubscribe-cancel"]').click();
   expect((await hostState(page)).unsubscribed).toEqual([]);
-  await unsub.locator('[data-action="unsubscribe"]').click();
-  await unsub.locator('[data-action="unsubscribe-confirm"]').click();
-  await expect(unsub).toHaveAttribute('data-unsubscribe', 'done');
-  await expect(unsub.locator('[role="status"]')).toHaveText('Unsubscribe request sent. Mail already on its way may still arrive.');
+  await unsubscribe();
+  await dialog.locator('[data-action="unsubscribe-confirm"]').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card.locator('[data-unsubscribe="done"]')).toHaveText('Unsubscribe request sent. Mail already on its way may still arrive.');
 
   const state = await hostState(page);
   expect(state.unsubscribed).toEqual([['acc-a', 'n1']]);
@@ -91,6 +95,8 @@ test('web: no unsubscribe for mail in Spam, images still blocked', async ({ page
   const card = page.locator('.reader-message[data-message-id="s1"]');
   await expect(card).toHaveAttribute('data-reader', 'ready');
   await expect(card.locator('[data-unsubscribe="withheld"]')).toHaveText('Unsubscribe is not offered because this message looks like spam or phishing.');
+  await card.locator('[data-action="more"]').click();
+  await expect(card.locator('[data-action="headers"]')).toBeVisible();
   await expect(card.locator('[data-action="unsubscribe"]')).toHaveCount(0);
   await expect(card.locator('.reader-remote')).toHaveAttribute('data-remote', 'blocked');
   expect((await hostState(page)).proxied).toEqual([]);
@@ -101,6 +107,7 @@ test('web: Turkish remote content and unsubscribe', async ({ page }) => {
   const { errors } = await open(page, '?open=n1&locale=tr');
   const card = page.locator('.reader-message[data-message-id="n1"]');
   await expect(card.locator('[data-action="load-remote"]')).toHaveText('Görselleri yükle');
+  await card.locator('[data-action="more"]').click();
   await expect(card.locator('[data-action="unsubscribe"]')).toHaveText('Abonelikten çık');
   expect(errors).toEqual([]);
 });

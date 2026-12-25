@@ -12,7 +12,13 @@
 // P22.02: behind another screen the reader keeps its state while its effects end: images that were loading are offered
 // again, a source that was loading is asked for again, and an unsubscribe on its way still gets its answer.
 // message's attachments from its metadata (Attachments.tsx): sandboxed preview and save on click, never auto-open.
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Dialog } from '../../design/controls/Dialog';
+import { IconButton } from '../../design/controls/IconButton';
+import { Menu } from '../../design/controls/Menu';
+import { Notice } from '../../design/controls/Notice';
+import { circleCheck } from '../../design/icons/entry';
+import { ellipsis, mailX } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
 import { splitQuoted } from '../../reader/quotes';
@@ -30,6 +36,8 @@ import {
   BodyOfflineError, BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, cachedBody, fetchBody,
 } from '../../store/mailbox';
 import type { RemoteEnvelope } from './mailSearch';
+import { toolItems } from './MailActions';
+import type { MessageTool, MessageTools, ReaderPanel } from './messageTools';
 import { AttachmentList } from './Attachments';
 import type { AttachmentServices } from './attachmentFiles';
 
@@ -38,8 +46,6 @@ export type ReaderState =
   /** `simplified`: only the text of an HTML message is here, and the message itself could not be fetched (P21.08). */
   | { readonly step: 'ready'; readonly body: MessageBody; readonly simplified?: boolean }
   | { readonly step: 'error'; readonly reason: 'unavailable' | 'offline' | 'failed' };
-
-export type ReaderPanel = 'none' | 'headers' | 'source';
 
 /** Backend services behind remote content (P11.04); production: TODO P8.20, until then both report unavailable. */
 export interface RemoteContentSources {
@@ -60,6 +66,9 @@ type RemoteStep =
   | { readonly step: 'unavailable' };
 
 type UnsubscribeStep = 'idle' | 'confirm' | 'sending' | 'done' | 'failed' | 'unavailable';
+const UNSUBSCRIBE_TEXT = {
+  sending: 'mail.reader.unsubscribeSending', done: 'mail.reader.unsubscribeDone', failed: 'mail.reader.unsubscribeFailed', unavailable: 'mail.reader.unsubscribeUnavailable',
+} as const;
 
 /** Bounds of the headers view: header values are untrusted and may be huge. */
 export const MAX_SHOWN_HEADERS = 200;
@@ -71,6 +80,21 @@ export function shownHeaders(headers: readonly MessageHeader[]): MessageHeader[]
     name: h.name.replace(/[\p{Cc}]/gu, ' ').slice(0, 256),
     value: h.value.replace(/\r?\n[ \t]+/g, ' ').replace(/[\p{Cc}]/gu, ' ').slice(0, MAX_HEADER_VALUE),
   }));
+}
+
+/** What the message offers itself, in its own head: the other open messages of a conversation, and readers without a bar. */
+function MessageMenu({ tools }: { tools: MessageTools }) {
+  const t = useT();
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const { unsubscribe, view } = toolItems(tools, t);
+  return (
+    <span className="menu-layer">
+      <IconButton ref={button} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+      <Menu open={open} onClose={() => setOpen(false)} opener={button} label={t('mail.actions.more')} placement="end"
+        entries={[...unsubscribe, ...(unsubscribe.length > 0 ? ['separator' as const] : []), ...view]} />
+    </span>
+  );
 }
 
 function useDateText(iso: string): string {
@@ -107,6 +131,8 @@ export interface MessageCardProps {
   onHeadersNeeded?(): void;
   /** P21.12: the message source from the backend; omitted = unavailable. */
   readSource?: BodySource['source'];
+  /** P22.04: a bar shows what the message offers; null = nothing (now). Omitted = the head of the message has the menu. */
+  onTools?(tools: MessageTools | null): void;
 }
 
 type SourceStep =
@@ -278,10 +304,20 @@ function useUnsubscribe(message: StoredMessage, source: UnsubscribeSource) {
   return { step, setStep, send };
 }
 
+/** The menu may be in the bar over the reader: it gets values and one function that stays, so only a change reaches it. */
+function useMessageTools(messageId: string | null, unsubscribe: boolean, panel: ReaderPanel, onTool: (tool: MessageTool) => void): MessageTools | null {
+  const latest = useRef(onTool);
+  useEffect(() => {
+    latest.current = onTool;
+  });
+  const run = useCallback((tool: MessageTool) => latest.current(tool), []);
+  return useMemo(() => (messageId === null ? null : { messageId, unsubscribe, panel, run }), [messageId, unsubscribe, panel, run]);
+}
+
 export function MessageCard({
   message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
   remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true, attachmentFiles,
-  headersLoading = false, onHeadersNeeded, readSource,
+  headersLoading = false, onHeadersNeeded, readSource, onTools,
 }: MessageCardProps) {
   const t = useT();
   const when = useDateText(message.receivedAt);
@@ -299,14 +335,25 @@ export function MessageCard({
   const loaded = 'images' in remote ? { remoteImages: remote.images } : {};
   const san = sanitizer ? { sanitizer, ...loaded } : loaded;
   const { source, load: loadSource } = useSource(message, body?.source, readSource);
-  const toggleDetails = () => {
-    if (panel === 'none' && (!body?.headers || body.checks === undefined)) onHeadersNeeded?.();
-    onPanel?.(panel === 'none' ? 'headers' : 'none');
-  };
-  const toggleSource = () => {
-    if (panel !== 'source' && source.step !== 'ready') loadSource();
-    onPanel?.(panel === 'source' ? 'headers' : 'source');
-  };
+  const goToPanel = useRef(false);
+  const panelBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!goToPanel.current) return;
+    goToPanel.current = false;
+    panelBox.current?.focus();
+  }, [panel]);
+  const canLeave = offer.kind === 'one-click' && (unsub.step === 'idle' || unsub.step === 'confirm' || unsub.step === 'failed');
+  const tools = useMessageTools(body === null ? null : message.messageId, canLeave, panel, (tool) => {
+    if (tool === 'unsubscribe') {
+      unsub.setStep('confirm');
+      return;
+    }
+    goToPanel.current = panel !== tool;
+    if (tool === 'headers' && panel !== tool && (!body?.headers || body.checks === undefined)) onHeadersNeeded?.();
+    if (tool === 'source' && panel !== tool && source.step !== 'ready') loadSource();
+    onPanel?.(panel === tool ? 'none' : tool);
+  });
+  useEffect(() => onTools?.(tools), [onTools, tools]);
   return (
     <section className="reader-message" data-message-id={message.messageId} data-reader={state.step}>
       <header className="reader-head">
@@ -321,6 +368,7 @@ export function MessageCard({
         {facts.replyTo.length > 0 ? (
           <p className="reader-warning" role="note" data-warning="reply-to">{t('mail.reader.replyTo', { addresses: facts.replyTo.join(', ') })}</p>
         ) : null}
+        {tools && !onTools ? <MessageMenu tools={tools} /> : null}
       </header>
       {message.envelope?.attachments?.length ? (
         <AttachmentList attachments={message.envelope.attachments} at={{ accountId: message.accountId, messageId: message.messageId }}
@@ -336,28 +384,27 @@ export function MessageCard({
       {body && offer.kind === 'withheld' ? (
         <p className="reader-note" role="note" data-unsubscribe="withheld">{t('mail.reader.unsubscribeWithheld')}</p>
       ) : null}
-      {body && offer.kind === 'one-click' ? (
+      {body && offer.kind === 'one-click' && unsub.step === 'confirm' ? (
+        <Dialog title={t('mail.reader.unsubscribeTitle', { sender: shownName })} onClose={() => unsub.setStep('idle')} actions={(
+          <>
+            <button type="button" className="btn btn-secondary" data-autofocus="" data-action="unsubscribe-cancel" onClick={() => unsub.setStep('idle')}>{t('mail.reader.unsubscribeCancel')}</button>
+            <button type="button" className="btn btn-primary" data-action="unsubscribe-confirm" onClick={unsub.send}>{t('mail.reader.unsubscribe')}</button>
+          </>
+        )}>
+          <p data-unsubscribe="confirm">{t('mail.reader.unsubscribeConfirm', { host: offer.host })}</p>
+        </Dialog>
+      ) : null}
+      {body && offer.kind === 'one-click' && unsub.step !== 'idle' && unsub.step !== 'confirm' ? (
         <div className="reader-unsubscribe" data-unsubscribe={unsub.step}>
-          {unsub.step === 'idle' ? (
-            <button type="button" data-action="unsubscribe" onClick={() => unsub.setStep('confirm')}>{t('mail.reader.unsubscribe')}</button>
-          ) : null}
-          {unsub.step === 'confirm' ? (
-            <div role="group" aria-label={t('mail.reader.unsubscribe')}>
-              <p>{t('mail.reader.unsubscribeConfirm', { host: offer.host })}</p>
-              <button type="button" data-action="unsubscribe-confirm" onClick={unsub.send}>{t('mail.reader.unsubscribeYes')}</button>
-              <button type="button" data-action="unsubscribe-cancel" onClick={() => unsub.setStep('idle')}>{t('mail.reader.unsubscribeCancel')}</button>
-            </div>
-          ) : null}
-          {unsub.step === 'sending' ? <p role="status">{t('mail.reader.unsubscribeSending')}</p> : null}
-          {unsub.step === 'done' ? <p role="status">{t('mail.reader.unsubscribeDone')}</p> : null}
-          {unsub.step === 'failed' || unsub.step === 'unavailable' ? (
-            <p role="alert">
-              {t(unsub.step === 'failed' ? 'mail.reader.unsubscribeFailed' : 'mail.reader.unsubscribeUnavailable')}
-            </p>
-          ) : null}
-          {unsub.step === 'failed' ? (
-            <button type="button" data-action="unsubscribe-retry" onClick={unsub.send}>{t('mail.reader.retry')}</button>
-          ) : null}
+          <Notice {...(unsub.step === 'failed' || unsub.step === 'unavailable' ? { tone: 'danger' as const } : { icon: unsub.step === 'done' ? circleCheck : mailX })}
+            {...(unsub.step === 'failed' ? { action: (
+              <button type="button" className="btn btn-link" data-action="unsubscribe-retry" onClick={() => {
+                unsub.send();
+                document.getElementById('reader-subject')?.focus(); // the button leaves
+              }}>{t('mail.reader.retry')}</button>
+            ) } : {})}>
+            {t(UNSUBSCRIBE_TEXT[unsub.step])}
+          </Notice>
         </div>
       ) : null}
       {state.step === 'ready' && state.simplified ? (
@@ -383,16 +430,10 @@ export function MessageCard({
       ) : null}
       {body && split ? (
         <>
-          <div className="reader-tools">
-            <button type="button" data-action="headers" aria-pressed={panel !== 'none'} onClick={toggleDetails}>{t('mail.reader.details')}</button>
-          </div>
           {panel !== 'none' ? (
-            <div className="reader-panel">
-              <MessageDetails message={message} participants={participants} when={when} body={body} loading={headersLoading} />
-              <button type="button" data-action="source" aria-expanded={panel === 'source'} onClick={toggleSource}>
-                {t(panel === 'source' ? 'mail.reader.hideSource' : 'mail.reader.showSource')}
-              </button>
-              {panel === 'source' ? <SourceView source={source} onRetry={loadSource} {...(sanitizer ? { sanitizer } : {})} /> : null}
+            <div className="reader-panel" ref={panelBox} tabIndex={-1} role="group" aria-label={t(panel === 'headers' ? 'mail.reader.details' : 'mail.reader.sourceTitle')} data-panel={panel}>
+              {panel === 'headers' ? <MessageDetails message={message} participants={participants} when={when} body={body} loading={headersLoading} />
+                : <SourceView source={source} onRetry={loadSource} {...(sanitizer ? { sanitizer } : {})} />}
             </div>
           ) : null}
           <ReaderFrame body={split.main} title={t('mail.reader.frameTitle')} {...san} />
@@ -460,7 +501,7 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
       <h2 id="reader-subject" tabIndex={-1}>{subject}</h2>
       {onArchive ? (
         <div className="reader-actions">
-          <button type="button" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>
+          <button type="button" className="btn btn-secondary" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>
         </div>
       ) : null}
       {list ? (
@@ -592,9 +633,11 @@ function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, j
 
 export interface MessageReaderProps extends LoadedProps {
   onArchive?(): void;
+  /** P22.04: the bar over the reader shows what the opened message offers; a stable function. */
+  onTools?(tools: MessageTools | null): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools }: MessageReaderProps) {
   const { state, participants, retry, details } = useMessage(message, store, bodySource, readEnvelope);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
@@ -629,6 +672,6 @@ export function MessageReader({ message, store, bodySource, sanitizer, remoteCon
       quotedOpen={quotedOpen} onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel}
       thread={thread} expanded={expanded} onExpand={(id) => setExpanded((s) => new Set(s).add(id))}
       renderExpanded={(m) => <ThreadMessage message={m} store={store} bodySource={bodySource} junkFolders={junk} {...san} {...rc} />}
-      {...junkProps(message, junk)} {...san} {...rc} {...(onArchive ? { onArchive } : {})} />
+      {...junkProps(message, junk)} {...san} {...rc} {...(onArchive ? { onArchive } : {})} {...(onTools ? { onTools } : {})} />
   );
 }

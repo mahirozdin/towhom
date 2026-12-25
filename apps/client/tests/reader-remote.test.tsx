@@ -240,16 +240,14 @@ function staticCard(props: Partial<MessageCardProps>, locale: Locale = 'en'): Do
 }
 
 describe('reader card (static)', () => {
-  it('shows the blocked notice with a Load images action and the Unsubscribe action, EN and TR', () => {
+  it('shows the blocked notice with a Load images action, EN and TR', () => {
     const en = staticCard({});
     expect(en.querySelector('.reader-remote')?.getAttribute('data-remote')).toBe('blocked');
     expect(en.querySelector('.reader-remote')?.getAttribute('data-remote-count')).toBe('2');
     expect(en.querySelector('[data-action="load-remote"]')?.textContent).toBe('Load images');
-    expect(en.querySelector('[data-action="unsubscribe"]')?.textContent).toBe('Unsubscribe');
     expect(en.querySelector('iframe.reader-frame')?.getAttribute('data-remote-blocked')).toBe('2');
     const tr = staticCard({}, 'tr');
     expect(tr.querySelector('[data-action="load-remote"]')?.textContent).toBe('Görselleri yükle');
-    expect(tr.querySelector('[data-action="unsubscribe"]')?.textContent).toBe('Abonelikten çık');
     expect(tr.querySelector('.reader-remote [role="note"]')?.textContent).toBe('Gizliliğinizi korumak için bu iletideki uzak görseller engellendi.');
   });
 
@@ -337,11 +335,13 @@ describe('reader card (interactive)', () => {
   it('unsubscribe asks first, cancel sends nothing, confirm sends the message ID only', async () => {
     const unsubscribe = vi.fn<UnsubscribeSource>(() => Promise.resolve());
     const { el, click, unmount } = await mount({ remoteContent: { images: vi.fn(), unsubscribe } });
+    await click('[data-action="more"]');
     await click('[data-action="unsubscribe"]');
-    expect(el.querySelector('[data-unsubscribe="confirm"] p')?.textContent)
+    expect(el.querySelector('[data-unsubscribe="confirm"]')?.textContent)
       .toBe('Unsubscribe from this mailing list? The ToWhom server will send a one-click unsubscribe request to news.example.');
     await click('[data-action="unsubscribe-cancel"]');
     expect(unsubscribe).not.toHaveBeenCalled();
+    await click('[data-action="more"]');
     await click('[data-action="unsubscribe"]');
     await click('[data-action="unsubscribe-confirm"]');
     expect(unsubscribe).toHaveBeenCalledTimes(1);
@@ -352,6 +352,7 @@ describe('reader card (interactive)', () => {
 
   it('reports an unavailable server and a failed request (with retry)', async () => {
     const off = await mount({ remoteContent: { images: vi.fn(), unsubscribe: () => Promise.reject(new UnsubscribeUnavailableError()) } });
+    await off.click('[data-action="more"]');
     await off.click('[data-action="unsubscribe"]');
     await off.click('[data-action="unsubscribe-confirm"]');
     expect(off.el.querySelector('[data-unsubscribe] [role="alert"]')?.textContent).toBe('This sender offers no verified one-click unsubscribe.');
@@ -359,6 +360,7 @@ describe('reader card (interactive)', () => {
     off.el.remove();
     const fail = vi.fn(() => Promise.reject(new Error('500')));
     const f = await mount({ remoteContent: { images: vi.fn(), unsubscribe: fail } });
+    await f.click('[data-action="more"]');
     await f.click('[data-action="unsubscribe"]');
     await f.click('[data-action="unsubscribe-confirm"]');
     expect(f.el.querySelector('[data-unsubscribe]')?.getAttribute('data-unsubscribe')).toBe('failed');

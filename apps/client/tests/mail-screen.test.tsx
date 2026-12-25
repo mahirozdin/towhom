@@ -207,8 +207,8 @@ describe('reader: cache first, else skeleton then backend fetch', () => {
     expect(view({ step: 'skeleton' })).not.toContain('data-action="archive"');
     const withArchive = (locale: Locale) => renderToStaticMarkup(
       <I18nProvider locale={locale}><MessageReaderView message={msg} state={{ step: 'skeleton' }} onArchive={() => undefined} /></I18nProvider>);
-    expect(withArchive('en')).toMatch(/<button type="button" data-action="archive">Archive<\/button>/);
-    expect(withArchive('tr')).toMatch(/<button type="button" data-action="archive">Arşivle<\/button>/);
+    expect(withArchive('en')).toMatch(/<button type="button" class="btn btn-secondary" data-action="archive">Archive<\/button>/);
+    expect(withArchive('tr')).toMatch(/<button type="button" class="btn btn-secondary" data-action="archive">Arşivle<\/button>/);
   });
 });
 

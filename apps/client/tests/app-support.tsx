@@ -333,6 +333,12 @@ export function ways(el: HTMLElement) {
       if (!el.querySelector(at)) await press('.mail-list .mail-actions [data-action="more"]');
       await press(at);
     },
+    /** An action on the open message: in the bar over it, or in its More menu (P22.04). */
+    async onOpen(action: string) {
+      const at = `.reader-bar [data-action="${action}"]`;
+      if (!el.querySelector(at)) await press('.reader-bar [data-action="more"]');
+      await press(at);
+    },
     backToMail: () => press('[data-action="settings-back"]'),
     /** Onboarding for one more mailbox. */
     async addAccount() {

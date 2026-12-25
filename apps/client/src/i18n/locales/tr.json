@@ -167,6 +167,7 @@
   "mail.reader.remoteUnavailable": "Bu sunucu henüz uzak görselleri yükleyemiyor.",
   "mail.reader.remoteOffline": "Görselleri yüklemek için bağlantı gerekiyor. Çevrimiçi olduğunuzda yeniden deneyin.",
   "mail.reader.unsubscribe": "Abonelikten çık",
+  "mail.reader.unsubscribeTitle": "{sender} listesinden çıkılsın mı?",
   "mail.reader.unsubscribeConfirm": "Bu e-posta listesinden çıkılsın mı? ToWhom sunucusu {host} adresine tek tıkla abonelikten çıkma isteği gönderecek.",
   "mail.reader.unsubscribeYes": "Evet, abonelikten çık",
   "mail.reader.unsubscribeCancel": "Vazgeç",
@@ -900,8 +901,7 @@
   "reminders.picker.followupHint": "Bu iletiyi belirten bir yanıt hatırlatmayı kapatır. Yalnızca aynı konuşmaya ait görünen bir yanıt belirsiz olarak gösterilir.",
   "reminders.picker.custom": "Tarih ve saat seçin",
   "reminders.picker.pastTime": "Gelecekte bir zaman seçin.",
-  "reminders.picker.set": "Ayarla",
-  "reminders.picker.close": "Kapat",
+  "reminders.picker.cancel": "Vazgeç",
   "reminders.preset.laterToday": "Bugün daha sonra",
   "reminders.preset.tomorrow": "Yarın",
   "reminders.preset.nextWeek": "Gelecek hafta",
@@ -1494,5 +1494,7 @@
   "mcpConsent.problem.forbidden": "Burada ajan erişimi veremezsiniz.",
   "mcpConsent.problem.failed": "Olmadı. Bağlantınızı kontrol edip tekrar deneyin.",
   "time.date": "Tarih",
-  "time.clock": "Saat"
+  "time.clock": "Saat",
+  "time.returns": "{time} tarihinde gelen kutunuza döner.",
+  "time.snoozeTitle": "Ne zaman geri gelsin?"
 }

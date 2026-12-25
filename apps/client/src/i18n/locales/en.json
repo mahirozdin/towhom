@@ -167,6 +167,7 @@
   "mail.reader.remoteUnavailable": "This server cannot load remote images yet.",
   "mail.reader.remoteOffline": "Loading images needs a connection. Try again when you are online.",
   "mail.reader.unsubscribe": "Unsubscribe",
+  "mail.reader.unsubscribeTitle": "Unsubscribe from {sender}?",
   "mail.reader.unsubscribeConfirm": "Unsubscribe from this mailing list? The ToWhom server will send a one-click unsubscribe request to {host}.",
   "mail.reader.unsubscribeYes": "Yes, unsubscribe",
   "mail.reader.unsubscribeCancel": "Cancel",
@@ -900,8 +901,7 @@
   "reminders.picker.followupHint": "A reply that names this message closes the reminder. A reply that only seems to belong to the conversation is shown as uncertain.",
   "reminders.picker.custom": "Pick a date and time",
   "reminders.picker.pastTime": "Choose a time in the future.",
-  "reminders.picker.set": "Set",
-  "reminders.picker.close": "Close",
+  "reminders.picker.cancel": "Cancel",
   "reminders.preset.laterToday": "Later today",
   "reminders.preset.tomorrow": "Tomorrow",
   "reminders.preset.nextWeek": "Next week",
@@ -1494,5 +1494,7 @@
   "mcpConsent.problem.forbidden": "You may not grant agent access here.",
   "mcpConsent.problem.failed": "That did not work. Check your connection and try again.",
   "time.date": "Date",
-  "time.clock": "Time"
+  "time.clock": "Time",
+  "time.returns": "Returns to your inbox on {time}.",
+  "time.snoozeTitle": "When should it come back?"
 }

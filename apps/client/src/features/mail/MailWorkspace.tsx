@@ -35,7 +35,7 @@
 // (useWorkspaceCommands.tsx); every command is also a button, so no action needs a shortcut or a gesture.
 // P21.10: Gmail's keys. The current row (`lastRow`) is the row focused or opened last: O opens it, X selects it, and J / K go
 // on from it after U closed the message. The composer opens with the focus in it, so what is typed next is text.
-// P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
+// P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (in its bar, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
 // Follow-ups lists (P22.03: entries of the tree, shown in the list pane; features/reminders). View state only (I-07).
 // P21.07: a new message starts from the mailbox of the folder, of the filter, of the open message, or the one that sent
@@ -99,6 +99,7 @@ import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsT
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
 import { rowAccounts } from './rowAccount';
+import type { MessageTools } from './messageTools';
 import { MessageReader, type RemoteContentSources } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
@@ -242,6 +243,8 @@ const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 const OPEN_ACCOUNTS_SETTING = 'tree.open_accounts';
 /** From this window width the bulk bar has room for "Move to" (p22-design.md, P22.03a). */
 const WIDE_BAR_PX = 1280;
+/** From this window width the reader's bar holds every one of its actions (P22.04a). */
+const FULL_BAR_PX = 768;
 /** Device setting: the mailbox that sent last (P21.07). */
 const LAST_SENDER_SETTING = 'compose.last_account';
 
@@ -349,6 +352,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     envelopes.current.set(m.messageId, read);
     return read;
   }, [envelopeSource]);
+  /** P22.04: what the open message offers in the bar over it. The bar follows a render later: it never delays the text. */
+  const [tools, setTools] = useState<MessageTools | null>(null);
+  const takeTools = useCallback((next: MessageTools | null) => startTransition(() => setTools(next)), []);
   const [stage, setStage] = useState<PaneStage>('list');
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -1106,11 +1112,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
   const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
   const moveMenu = (at: 'list' | 'reader') => ({ open: moveAt === at, onOpen: (on: boolean) => setMoveAt(on ? at : null) });
-  const openMove = () => {
+  /** The bar over what a command acts on now, brought on screen: its menu opens there. */
+  const barFor = (): 'list' | 'reader' => {
     const at = state.items.some((m) => selected.has(m.messageId)) ? 'list' : 'reader';
     if (!panes[at]) go(at);
-    setMoveAt(at);
+    return at;
   };
+  const openMove = () => setMoveAt(barFor());
   /** The palette found no command: the text is searched for. */
   const searchFor = (text: string): (() => void) | null => {
     const fields = { ...EMPTY_FIELDS, text };
@@ -1166,7 +1174,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         if (m && !m.remoteOnly) toggleSelected(m);
       } } : {}),
     } : {}),
-    ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
+    ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets(), barFor()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
     ...(state.items.length > 0 && entry === null ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
     ...(classification ? {
@@ -1221,6 +1229,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     <IconButton icon={menu} data-action="toggle-sidebar" label={panes.sidebar ? t('mail.workspace.hideSidebar') : t('mail.workspace.showSidebar')}
       aria-expanded={panes.sidebar} onClick={() => (layout === 'three' ? setCollapsed((c) => !c) : setDrawer((d) => !d))} />
   );
+  /** The place of the open message in the list on screen. */
+  const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
   /** Lists over every mailbox name the mailbox of a row when there are several. */
   const listAccount = (accounts?.length ?? 0) > 1 ? { account } : {};
   const behind = drawerOpen ? { inert: true } : {};
@@ -1270,7 +1280,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
               <BulkBar targets={bulk} folders={folders} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
                 move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
-                onSnooze={handlers['mail.snooze']} />
+                onSnooze={handlers['mail.snooze']} reminders={rem.menu('list', bulk)} />
             </header>
           ) : searchOpen ? <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1> : (
           <header className="pane-header">
@@ -1361,14 +1371,24 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       ) : null}
       {panes.reader ? (
         <section className="workspace-pane mail-detail workspace-reader" {...behind} aria-labelledby={layout === 'one' ? 'workspace-reader-back' : undefined}>
-          {layout === 'one' ? (
+          {composing && layout === 'one' ? (
             <header className="pane-header">
-              <button type="button" data-action="back" onClick={() => go('list')}>{t('mail.workspace.back')}</button>
+              <IconButton icon={arrowLeft} data-action="back" label={t('mail.workspace.back')} onClick={() => go('list')} />
               <h2 id="workspace-reader-back" className="pane-title" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2>
             </header>
           ) : null}
-          {commands && layout !== 'one' && readerUsed ? (
-            <button type="button" data-action="close-reader" onClick={closeReader}>{t('commands.cmd.back')}</button>
+          {composing && commands && layout !== 'one' ? (
+            <header className="reader-bar">
+              <IconButton icon={arrowLeft} data-action="close-reader" label={t('commands.cmd.back')} {...keysProp('nav.back')} onClick={closeReader} />
+            </header>
+          ) : null}
+          {open && !composing ? (
+            <ActionBar message={open} size={layout === 'one' ? 'phone' : width >= FULL_BAR_PX ? 'full' : 'short'} folders={folders}
+              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')}
+              reminders={rem.menu('reader', [open])} tools={tools} keysOf={cmd.keysOf} onBack={layout === 'one' ? () => go('list') : closeReader}
+              onPrevious={at > 0 ? () => step(-1) : null} onNext={entry === null && at < state.items.length - 1 ? () => step(1) : null}>
+              {layout === 'one' ? <h2 id="workspace-reader-back" className="visually-hidden" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2> : null}
+            </ActionBar>
           ) : null}
           {composing && composeFrom ? (
             <Composer key={compose.turn} handle={composer} {...(compose.sendAt ? { sendAt: compose.sendAt } : {})} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
@@ -1387,19 +1407,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               }} />
           ) : open ? (
             <>
-              {open.remoteOnly ? <p className="reader-note" role="note" data-remote-only="true">{t('mail.search.remoteOnly')}</p> : (
-                <>
-                  {actions ? <ActionBar targets={[open]} folders={folders} move={moveMenu('reader')} moveKeys={cmd.keysOf('mail.move')} onAction={(r) => act(r, [open])} /> : null}
-                  {rem.buttons(open)}
-                </>
-              )}
+              {open.remoteOnly ? <p className="reader-note" role="note" data-remote-only="true">{t('mail.search.remoteOnly')}</p> : null}
               <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
                 <button type="button" data-action="reply" onClick={() => answer(open, 'reply')}>{t('mail.compose.reply')}</button>
                 <button type="button" data-action="reply-all" onClick={() => answer(open, 'replyAll')}>{t('mail.compose.replyAll')}</button>
                 <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
               </div>
               {unanswered === open.messageId ? <p role="alert" data-answer="failed">{t('mail.search.remoteUnread')}</p> : null}
-              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource} readEnvelope={readEnvelope}
+              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource} readEnvelope={readEnvelope} onTools={takeTools}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
               {ai && !open.remoteOnly ? (
                 <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
@@ -1416,7 +1431,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       ) : null}
       {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} />}
       {cmd.overlay}
-      {rem.picker}
+      {rem.dialog}
     </div>
   );
   return health ? <SyncHealthProvider {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })}>{workspace}</SyncHealthProvider> : workspace;

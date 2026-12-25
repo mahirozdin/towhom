@@ -2,7 +2,8 @@
 // Snoozed, Scheduled and Follow-ups (P12.04, UX-09: "capability-aware; state and cancel visible"; docs/product/ux.md).
 //   - `useReminders`: the workspace's reminder state over a `RemindersSource` (sync/reminders.ts): the caller's
 //     reminders, scheduled sends and working hours; which list rows a live snooze hides (the row returns by itself at
-//     its time, also offline); the picker for Snooze / Follow up on the open message or the selection.
+//     its time, also offline); the menu for Snooze / Follow up in the bar of the open message or
+//     of the selection, and the dialog for a time of the user's own (P22.04).
 //   - `list`: the three lists of the list pane (ReminderLists.tsx, P22.03), `counts` for their entries in the mailbox tree.
 //   - P12.10: a send scheduled in the composer waits on this device until the backend takes it (offline, or the
 //     backend answered `waiting_for_sync`): Scheduled lists it first as waiting for sync, cancellable here
@@ -16,8 +17,11 @@
 //   - `WorkingHoursEditor`: days and a daily window in a time zone (UX-12 setting; the backend pushes due reminders
 //     only inside them, and the presets start at the next working start); in Settings since P22.03.
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
-import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { trapTab } from '../../design/focusTrap';
+import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
+import { Dialog } from '../../design/controls/Dialog';
+import { Menu } from '../../design/controls/Menu';
+import { calendar, calendarClock, clock, sun } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import { OpenDraftsContext } from '../../composer/openDrafts';
@@ -29,7 +33,7 @@ import type {
 import type { MailHints } from '../../sync/hints';
 import { ReminderLoads } from './reminderLoads';
 import { ReminderList, type ReminderListName, type ReminderListProps, type ReminderListsData, type ReminderLoad, type WaitingSend, reminderCounts } from './ReminderLists';
-import { type SnoozePreset, clockToMinutes, customTime, deviceTimeZone, hiddenBySnooze, isTimeZone, minutesToClock, nextSnoozeEnd, presetTime } from './reminderTime';
+import { type SnoozePreset, clockToMinutes, customTime, deviceTimeZone, hiddenBySnooze, isTimeZone, localFields, minutesToClock, nextSnoozeEnd, presetTime, shortTime } from './reminderTime';
 
 export interface WorkspaceReminders {
   source: RemindersSource;
@@ -44,7 +48,15 @@ export interface WorkspaceReminders {
 interface Picking {
   kind: ReminderKind;
   messages: readonly StoredMessage[];
+  /** The bar whose menu it is. */
+  at: ReminderBar;
+  /** The menu was left for the dialog with a date and a time. */
+  custom: boolean;
+  from: Date;
 }
+
+/** The bar over the list (ticked messages) or over the open message. */
+export type ReminderBar = 'list' | 'reader';
 
 const PRESETS: readonly SnoozePreset[] = ['laterToday', 'tomorrow', 'nextWeek'];
 
@@ -52,28 +64,21 @@ function useNow(now?: () => Date): () => Date {
   return useCallback(() => (now ? now() : new Date()), [now]);
 }
 
-function useTime() {
-  const locale = useLocale();
-  return useCallback((iso: string | Date) => {
-    const d = typeof iso === 'string' ? new Date(iso) : iso;
-    return Number.isNaN(d.getTime()) ? '' : new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(d);
-  }, [locale]);
-}
-
 export interface RemindersState {
   /** Leaves out what a live snooze hides. */
   visible(items: readonly StoredMessage[]): StoredMessage[];
-  /** Opens the picker for `messages`. */
-  start(kind: ReminderKind, messages: readonly StoredMessage[]): void;
+  /** Opens the menu for `messages` in one of the bars. */
+  start(kind: ReminderKind, messages: readonly StoredMessage[], at: ReminderBar): void;
   /** One of the lists, for the list pane. */
   list(name: ReminderListName, props: Pick<ReminderListProps, 'account' | 'currentId' | 'onOpen'>): ReactNode;
   /** The entries of each list; null without reminders. */
   counts: Record<ReminderListName, number> | null;
   /** A change that did not go through, whatever list shows. */
   problem: ReactNode;
-  picker: ReactNode;
-  /** Snooze / Follow up buttons for the open message. */
-  buttons(message: StoredMessage): ReactNode;
+  /** Snooze and Follow up in a bar over `messages`; undefined without reminders. */
+  menu(at: ReminderBar, messages: readonly StoredMessage[]): ReminderMenuControl | undefined;
+  /** The dialog for a time of the user's own. */
+  dialog: ReactNode;
   /** P12.10: the user's working hours (null until loaded or without reminders), for the composer's send times. */
   hours: WorkingHoursView | null;
   /** P12.10: reload (a send was scheduled). */
@@ -187,26 +192,29 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
     onCancel: cancel, onCancelSend: cancelSend, onCancelWaiting: cancelWaiting,
   } : null;
 
+  const start = (kind: ReminderKind, messages: readonly StoredMessage[], at: ReminderBar) => {
+    if (config && messages.length > 0) setPicking({ kind, messages, at, custom: false, from: now() });
+  };
+
   return {
     visible,
     hours,
     refresh: () => void reload(),
-    start: (kind, messages) => {
-      if (config && messages.length > 0) setPicking({ kind, messages });
-    },
+    start,
     list: (name, props) => (lists ? <ReminderList name={name} {...lists} {...props} /> : null),
     counts: lists && reminderCounts(lists),
     problem: failed ? <ReminderProblem /> : null,
-    picker: config && picking ? (
-      <ReminderPicker kind={picking.kind} count={picking.messages.length} hours={hours} now={now()} onPick={pick}
-        onClose={() => setPicking(null)} />
+    menu: (at, messages) => {
+      if (!config) return undefined;
+      const mine = picking?.at === at && !picking.custom ? picking : null;
+      return {
+        kind: mine?.kind ?? null, count: (mine?.messages ?? messages).length, hours, from: mine?.from ?? now(),
+        start: (kind) => start(kind, messages, at), onPick: pick, onClose: () => setPicking(null), onCustom: () => setPicking(mine && { ...mine, custom: true }),
+      };
+    },
+    dialog: config && picking?.custom ? (
+      <ReminderDialog kind={picking.kind} hours={hours} from={picking.from} now={now()} onPick={pick} onClose={() => setPicking(null)} />
     ) : null,
-    buttons: (m) => (config ? (
-      <span className="reminder-buttons" role="group">
-        <button type="button" data-action="snooze" onClick={() => setPicking({ kind: 'snooze', messages: [m] })}><ButtonLabel kind="snooze" /></button>
-        <button type="button" data-action="follow-up" onClick={() => setPicking({ kind: 'followup', messages: [m] })}><ButtonLabel kind="followup" /></button>
-      </span>
-    ) : null),
   };
 }
 
@@ -214,57 +222,73 @@ function ReminderProblem() {
   return <p role="alert" className="reminder-error list-notice">{useT()('reminders.actionFailed')}</p>;
 }
 
-function ButtonLabel({ kind }: { kind: ReminderKind }) {
-  const t = useT();
-  return <>{kind === 'snooze' ? t('reminders.action.snooze') : t('reminders.action.followup')}</>;
-}
+const PRESET_ICON = { laterToday: clock, tomorrow: sun, nextWeek: calendar } as const;
 
-export interface ReminderPickerProps {
-  kind: ReminderKind;
+/** What a bar needs to offer Snooze and Follow up: who opens the menu, and what a choice does. */
+export interface ReminderMenuControl {
+  /** The menu that is open in this bar. */
+  kind: ReminderKind | null;
   count: number;
   hours: WorkingHoursView | null;
+  /** The moment the menu opened: the presets count from it. */
+  from: Date;
+  start(kind: ReminderKind): void;
+  onPick(at: Date): void;
+  onCustom(): void;
+  onClose(): void;
+}
+
+/** Snooze / Follow up: three presets, each with its real time on this device, and the way to any other time (P22.04). */
+export function ReminderMenu({ control, opener }: { control: ReminderMenuControl; opener: RefObject<HTMLElement | null> }) {
+  const t = useT();
+  const locale = useLocale();
+  const { kind, count, hours, from, onPick, onCustom, onClose } = control;
+  if (kind === null) return null;
+  const title = kind === 'snooze' ? t('reminders.picker.snoozeTitle', { count }) : t('reminders.picker.followupTitle', { count });
+  return (
+    <Menu open onClose={onClose} opener={opener} label={title} data={{ 'data-reminder-picker': kind }} {...(kind === 'followup' ? { caption: title } : {})}
+      entries={[
+        ...PRESETS.map((p) => {
+          const when = presetTime(p, from, hours);
+          return { key: p, label: t(`reminders.preset.${p}`), detail: shortTime(when, from, locale), icon: PRESET_ICON[p], data: { 'data-preset': p }, onSelect: () => onPick(when) };
+        }),
+        'separator' as const,
+        { key: 'custom', label: t('reminders.picker.custom'), icon: calendarClock, data: { 'data-action': 'reminder-pick' }, onSelect: onCustom },
+      ]} />
+  );
+}
+
+export interface ReminderDialogProps {
+  kind: ReminderKind;
+  hours: WorkingHoursView | null;
+  /** The moment Snooze or Follow up was chosen. */
+  from: Date;
   now: Date;
   onPick(at: Date): void;
   onClose(): void;
 }
 
-/** Snooze / Follow up time choice: three presets and a custom time; Escape or Close leaves without a change. */
-export function ReminderPicker({ kind, count, hours, now, onPick, onClose }: ReminderPickerProps) {
+/** Any other time, in the device's time zone. The sentence says the time that counts: a clock change can move it. */
+export function ReminderDialog({ kind, hours, from, now, onPick, onClose }: ReminderDialogProps) {
   const t = useT();
-  const time = useTime();
-  const title = useId();
-  const [custom, setCustom] = useState('');
-  const at = customTime(custom, now);
+  const locale = useLocale();
+  const [value, setValue] = useState<DateTimeValue>(() => localFields(presetTime('tomorrow', from, hours)));
+  const at = customTime(`${value.date}T${value.clock}`, now);
+  const past = at === null && value.date !== '' && value.clock !== '';
+  const time = at && new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeStyle: 'short' }).format(at);
   return (
-    <div className="reminder-picker" role="dialog" aria-modal="true" aria-labelledby={title} data-reminder-picker={kind}
-      onKeyDown={(e) => {
-        if (trapTab(e, e.currentTarget)) return;
-        if (e.key === 'Escape') onClose();
-      }}>
-      <h3 id={title}>{kind === 'snooze' ? t('reminders.picker.snoozeTitle', { count }) : t('reminders.picker.followupTitle', { count })}</h3>
-      {kind === 'followup' ? <p className="reminder-hint">{t('reminders.picker.followupHint')}</p> : null}
-      <ul className="reminder-presets">
-        {PRESETS.map((p) => {
-          const when = presetTime(p, now, hours);
-          return (
-            <li key={p}>
-              <button type="button" data-preset={p} autoFocus={p === 'laterToday'} onClick={() => onPick(when)}>
-                {t(`reminders.preset.${p}`)} <span className="reminder-when">{time(when)}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <label className="reminder-custom">
-        <span>{t('reminders.picker.custom')}</span>
-        <input type="datetime-local" id="reminder-custom-time" value={custom} onChange={(e) => setCustom(e.currentTarget.value)} />
-      </label>
-      {custom !== '' && at === null ? <p role="alert" className="reminder-error">{t('reminders.picker.pastTime')}</p> : null}
-      <div className="reminder-picker-actions">
-        <button type="button" data-action="reminder-custom" disabled={at === null} onClick={() => at && onPick(at)}>{t('reminders.picker.set')}</button>
-        <button type="button" data-action="reminder-close" onClick={onClose}>{t('reminders.picker.close')}</button>
-      </div>
-    </div>
+    <Dialog className="reminder-dialog" title={kind === 'snooze' ? t('time.snoozeTitle') : t('reminders.action.followup')} onClose={onClose} actions={(
+      <>
+        <button type="button" className="btn btn-secondary" data-action="reminder-close" onClick={onClose}>{t('reminders.picker.cancel')}</button>
+        <button type="button" className="btn btn-primary" data-action="reminder-custom" disabled={at === null} onClick={() => at && onPick(at)}>
+          {kind === 'snooze' ? t('reminders.action.snooze') : t('reminders.action.followup')}
+        </button>
+      </>
+    )}>
+      <DateTimeFields id="reminder-custom" value={value} onChange={setValue} min={localFields(now).date} {...(past ? { error: t('reminders.picker.pastTime') } : {})} />
+      <p role="status" data-reminder-result="">{time === null ? null : kind === 'snooze' ? t('time.returns', { time }) : t('reminders.status.waiting', { time })}</p>
+      {kind === 'followup' ? <p className="field-hint">{t('reminders.picker.followupHint')}</p> : null}
+    </Dialog>
   );
 }
 

@@ -239,6 +239,13 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '.workspace-reader .mail-actions [data-action="archive"]');
     await sent(app, 'POST', /^\/v1\/actions$/, before);
   } },
+  // what the open message offers is in the bar over it (P22.04)
+  onTools: { async probe(app) {
+    await tap(app, row(TASK));
+    await need(app, '.reader-message[data-reader="ready"]');
+    await app.onOpen('source');
+    await sent(app, 'GET', new RegExp(`/messages/${TASK}/stream-grant\\?target=raw$`));
+  } },
   health: { async probe(app) {
     await need(app, '[data-sync-foot][data-level="ok"]');
     app.net.online = false;

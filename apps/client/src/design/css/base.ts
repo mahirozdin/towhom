@@ -42,7 +42,7 @@ kbd { display: inline-block; min-inline-size: 1.375rem; padding: 0 0.3125rem; bo
 .btn-icon { display: inline-grid; place-items: center; inline-size: var(--density-control); block-size: var(--density-control); flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
 .btn-icon:is(:hover, .hover, [aria-pressed="true"]) { color: var(--color-text); }
 .btn-icon[aria-pressed="true"] .icon { fill: var(--color-star); stroke: var(--color-star); }
-.btn-icon:disabled { background: none; color: var(--color-text-muted); opacity: 0.5; cursor: default; }
+.btn-icon:is(:disabled, [aria-disabled="true"]:not([aria-busy])) { background: none; color: var(--color-text-muted); opacity: 0.5; cursor: default; }
 .btn-split { display: inline-flex; }
 .btn-split > :first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
 .btn-split > :last-child { padding: 0 var(--space-2); border-start-start-radius: 0; border-end-start-radius: 0; margin-inline-start: 1px; }
@@ -104,6 +104,8 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-item:has(.menu-text small) { min-block-size: 3.25rem; }
 .menu-item > .menu-text { display: grid; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .menu-item small { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.menu-detail { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.menu > .menu-caption { max-inline-size: 20rem; padding-block: 0.375rem; }
 .menu-separator { block-size: 1px; margin: 0.375rem; background: var(--color-border); }
 .menu-layer { position: relative; display: inline-flex; }
 .menu-layer > .menu { inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; max-inline-size: calc(100vw - 2rem); }

@@ -270,7 +270,8 @@ describe('Settings and back (P22.02a)', () => {
     });
     const app = await start(net);
     await app.press(row('m-a'));
-    await app.tap('[data-action="unsubscribe"]');
+    await app.tap('.reader-message[data-reader="ready"] iframe');
+    await app.onOpen('unsubscribe');
     await app.press('[data-action="unsubscribe-confirm"]');
     await app.shown('[data-unsubscribe="sending"]');
     await app.toSettings();

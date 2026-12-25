@@ -1,68 +1,161 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Action bar, result/undo notice and mark-read preference of the mail workspace (P11.06; logic in mailActions.ts).
-import { useRef, useState } from 'react';
+// The bar over the open message (P22.04), the bar over ticked rows (P22.03), the result/undo notice and the mark-read
+// preference of the mail workspace (P11.06; logic in mailActions.ts).
+import { type ReactNode, useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
-import { Menu, type MenuItem } from '../../design/controls/Menu';
-import { x } from '../../design/icons/entry';
-import { alarmClock, archive, ellipsis, folderInput, mail, mailOpen, octagonAlert, star, trash2 } from '../../design/icons/mail';
-import { useT } from '../../i18n/I18nProvider';
+import { Menu, type MenuEntry, type MenuItem } from '../../design/controls/Menu';
+import type { IconShape } from '../../design/Icon';
+import { arrowLeft, x } from '../../design/icons/entry';
+import {
+  alarmClock, archive, chevronDown, chevronUp, clock, code, ellipsis, folderInput, list, mail, mailOpen, mailX, octagonAlert, star, trash2,
+} from '../../design/icons/mail';
+import { type Translate, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import type { CommandId } from '../commands/shortcuts';
 import { FolderList, MoveMenu, type MoveMenuControl } from './MoveMenu';
+import { ReminderMenu, type ReminderMenuControl } from '../reminders/Reminders';
+import type { MessageTools } from './messageTools';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
   type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
   destinationFolder, doneCount, failedCount, moveTargets, spamRequest,
 } from './mailActions';
 
+/** How much of the reader's bar has room (p22-design.md, P22.04a): what does not stand in it comes first in its More menu. */
+export type BarSize = 'full' | 'short' | 'phone';
+
 export interface ActionBarProps {
-  /** The messages the bar acts on. */
-  targets: readonly StoredMessage[];
-  /** Provider folders of the active mailboxes (the move menu lists those of the targets' mailbox). */
+  /** The open message. */
+  message: StoredMessage;
+  size: BarSize;
+  /** Provider folders of the active mailboxes (the move menu lists those of the message's mailbox). */
   folders: readonly MailboxFolder[];
-  onAction(request: ActionRequest): void;
-  /** P22.02: who opens the folder menu (the command does); omitted = only its button. */
-  move?: MoveMenuControl | undefined;
-  /** The shortcut of that menu, as text. */
-  moveKeys?: string | undefined;
+  /** Omitted = nothing can be changed here (a message this device does not hold, a workspace that only reads). */
+  onAction?: ((request: ActionRequest) => void) | undefined;
+  move: MoveMenuControl;
+  /** Omitted = nothing can be snoozed or followed up here. */
+  reminders?: ReminderMenuControl | undefined;
+  /** What the message offers itself; null while its text is not there. */
+  tools: MessageTools | null;
+  /** The messages before and after it in the list; null at its ends. */
+  onPrevious: (() => void) | null;
+  onNext: (() => void) | null;
+  onBack(): void;
+  keysOf(command: CommandId): string | undefined;
+  /** The heading that takes the focus when the message opens on a phone. */
+  children?: ReactNode;
 }
 
-export function ActionBar({ targets, folders, onAction, move, moveKeys }: ActionBarProps) {
+type Keys = (command: CommandId) => { keys?: string };
+const keysProps = (keysOf: (command: CommandId) => string | undefined): Keys => (command) => {
+  const keys = keysOf(command);
+  return keys === undefined ? {} : { keys };
+};
+const item = (action: string, label: string, icon: IconShape, onSelect: () => void, more: Partial<MenuItem> = {}): MenuItem =>
+  ({ key: action, label, icon, onSelect, ...more, data: { 'data-action': action } });
+/** Groups with a line between them; an empty group has none. */
+const grouped = (...groups: readonly MenuItem[][]): MenuEntry[] =>
+  groups.filter((g) => g.length > 0).flatMap((g, i): MenuEntry[] => (i === 0 ? g : ['separator', ...g]));
+
+/** The entries for what a message offers itself: in the bar's menu, or in the menu of its own head (MessageReader.tsx). */
+export function toolItems(tools: MessageTools, t: Translate): { unsubscribe: MenuItem[]; view: MenuItem[] } {
+  return {
+    unsubscribe: tools.unsubscribe ? [item('unsubscribe', t('mail.reader.unsubscribe'), mailX, () => tools.run('unsubscribe'))] : [],
+    view: [
+      item('headers', t('mail.reader.details'), list, () => tools.run('headers'), { toggled: tools.panel === 'headers' }),
+      item('source', t(tools.panel === 'source' ? 'mail.reader.hideSource' : 'mail.reader.showSource'), code, () => tools.run('source')),
+    ],
+  };
+}
+
+/** The one bar over the open message: each action stands in it or in its More menu, never in both (P22.04). */
+export function ActionBar({ message, size, folders, onAction, move, reminders, tools, onPrevious, onNext, onBack, keysOf, children }: ActionBarProps) {
   const t = useT();
-  if (targets.length === 0) return null;
-  const accounts = new Set(targets.map((m) => m.accountId));
-  const single = accounts.size === 1 ? [...accounts][0] : undefined;
-  const allSeen = targets.every((m) => m.flags.seen);
-  const allFlagged = targets.every((m) => m.flags.flagged);
+  const more = useRef<HTMLButtonElement>(null);
+  const snooze = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const withKeys = keysProps(keysOf);
+  const targets = [message];
+  const { seen, flagged } = message.flags;
   const moveTo = moveTargets(targets, folders);
   const spam = spamRequest(targets, folders);
+  const act = onAction ?? (() => undefined);
+  const can = onAction !== undefined;
+  const starring = { action: flagged ? 'unstar' : 'star', label: t(flagged ? 'mail.actions.unstar' : 'mail.actions.star'), run: () => act({ kind: 'set_flagged', value: !flagged }) };
+  const reading = { action: seen ? 'unread' : 'read', label: t(seen ? 'mail.actions.unread' : 'mail.actions.read'), icon: seen ? mail : mailOpen, run: () => act({ kind: 'set_read', value: !seen }) };
+  const offered = tools?.messageId === message.messageId ? toolItems(tools, t) : null;
+  const step = (action: 'previous' | 'next', run: (() => void) | null) => ({
+    action, icon: action === 'previous' ? chevronUp : chevronDown, label: t(`commands.cmd.${action}`), run, keys: withKeys(`nav.${action}`),
+  });
+  const steps = [step('previous', onPrevious), step('next', onNext)];
+  const entries = grouped(
+    size === 'full' || !can ? [] : [
+      item(starring.action, starring.label, star, starring.run, withKeys('mail.star')),
+      item(reading.action, reading.label, reading.icon, reading.run),
+    ],
+    size === 'short' ? steps.map((s) => item(s.action, s.label, s.icon, () => s.run?.(), { ...s.keys, disabled: s.run === null })) : [],
+    [
+      ...(can && reminders ? [item('follow-up', t('reminders.action.followup'), clock, () => reminders.start('followup'))] : []),
+      ...(can && spam ? [item(spam.spam ? 'spam' : 'not-spam', t(spam.spam ? 'mail.actions.spam' : 'mail.actions.notSpam'), octagonAlert, () => act(spam))] : []),
+      ...(offered?.unsubscribe ?? []),
+    ],
+    offered?.view ?? [],
+    size === 'phone' ? [] : [item('close-reader', t('commands.cmd.back'), arrowLeft, onBack, withKeys('nav.back'))],
+  );
   return (
-    <div className="mail-actions" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
-      <button type="button" data-action="archive" onClick={() => onAction({ kind: 'archive' })}>{t('mail.actions.archive')}</button>
-      <button type="button" data-action="trash" onClick={() => onAction({ kind: 'trash' })}>{t('mail.actions.trash')}</button>
-      <button type="button" data-action={allFlagged ? 'unstar' : 'star'} aria-pressed={allFlagged}
-        onClick={() => onAction({ kind: 'set_flagged', value: !allFlagged })}>
-        {allFlagged ? t('mail.actions.unstar') : t('mail.actions.star')}
-      </button>
-      <button type="button" data-action={allSeen ? 'unread' : 'read'}
-        onClick={() => onAction({ kind: 'set_read', value: !allSeen })}>
-        {allSeen ? t('mail.actions.unread') : t('mail.actions.read')}
-      </button>
-      {spam ? (
-        <button type="button" data-action={spam.spam ? 'spam' : 'not-spam'} onClick={() => onAction(spam)}>
-          {spam.spam ? t('mail.actions.spam') : t('mail.actions.notSpam')}
-        </button>
+    <header className="reader-bar" data-size={size}>
+      {size === 'phone' ? <IconButton icon={arrowLeft} data-action="back" label={t('mail.workspace.back')} onClick={onBack} /> : null}
+      {children}
+      {size === 'phone' ? <span className="spacer" /> : null}
+      <div className={can ? 'mail-actions' : 'reader-tools'} role="toolbar" aria-label={t('mail.actions.toolbar')}>
+        {can ? (
+          <>
+            <IconButton icon={archive} data-action="archive" label={t('mail.actions.archive')} {...withKeys('mail.archive')} onClick={() => act({ kind: 'archive' })} />
+            <IconButton icon={trash2} data-action="trash" label={t('mail.actions.trash')} {...withKeys('mail.trash')} onClick={() => act({ kind: 'trash' })} />
+            <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')}
+              onMove={(f) => act({ kind: 'move', targetFolderId: f.folderId, targetAccountId: message.accountId })} />
+            {reminders ? (
+              <span className="menu-layer">
+                <IconButton ref={snooze} icon={alarmClock} data-action="snooze" label={t('reminders.action.snooze')} {...withKeys('mail.snooze')}
+                  aria-haspopup="menu" aria-expanded={reminders.kind === 'snooze'} onClick={() => (reminders.kind === 'snooze' ? reminders.onClose() : reminders.start('snooze'))} />
+                {reminders.kind === 'snooze' ? <ReminderMenu control={reminders} opener={snooze} /> : null}
+              </span>
+            ) : null}
+            {size === 'full' ? (
+              <>
+                <IconButton icon={star} data-action={starring.action} label={starring.label} pressed={flagged} {...withKeys('mail.star')} onClick={starring.run} />
+                <IconButton icon={reading.icon} data-action={reading.action} label={reading.label} onClick={reading.run} />
+              </>
+            ) : null}
+          </>
+        ) : null}
+        {entries.length > 0 ? (
+          <span className="menu-layer">
+            <IconButton ref={more} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+            <Menu open={open} onClose={() => setOpen(false)} opener={more} label={t('mail.actions.more')} entries={entries} />
+            {can && reminders?.kind === 'followup' ? <ReminderMenu control={reminders} opener={more} /> : null}
+          </span>
+        ) : null}
+      </div>
+      {size === 'full' ? (
+        <>
+          <span className="spacer" />
+          {steps.map((s) => (
+            // not `disabled`: at the end of the list the focus would fall to the page
+            <IconButton key={s.action} icon={s.icon} data-action={s.action} label={s.label} tooltip="end" {...s.keys} {...(s.run ? {} : { 'aria-disabled': true })} onClick={() => s.run?.()} />
+          ))}
+        </>
       ) : null}
-      {single === undefined ? null : (
-        <MoveMenu folders={moveTo} control={move} keys={moveKeys}
-          onMove={(f) => onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single })} />
-      )}
-    </div>
+    </header>
   );
 }
 
-export interface BulkBarProps extends Omit<ActionBarProps, 'move' | 'moveKeys'> {
+export interface BulkBarProps {
+  /** The ticked messages. */
+  targets: readonly StoredMessage[];
+  folders: readonly MailboxFolder[];
+  onAction(request: ActionRequest): void;
   /** From 1280 px "Move to" has its own button; below that it is the first item of More. */
   wide: boolean;
   /** A list under 360 px: the count is a number to the eye, and the whole text to a screen reader. */
@@ -70,12 +163,14 @@ export interface BulkBarProps extends Omit<ActionBarProps, 'move' | 'moveKeys'> 
   onClear(): void;
   /** Omitted = nothing can be snoozed here. */
   onSnooze?: (() => void) | undefined;
+  /** The menu of snooze times (P22.04). */
+  reminders?: ReminderMenuControl | undefined;
   move: MoveMenuControl;
   keysOf(command: CommandId): string | undefined;
 }
 
 /** The bar over ticked rows; it stands in place of the list head (P22.03). */
-export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onSnooze, move, keysOf }: BulkBarProps) {
+export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onSnooze, reminders, move, keysOf }: BulkBarProps) {
   const t = useT();
   const more = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -88,17 +183,12 @@ export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onS
   const onMove = (f: MailboxFolder) => {
     if (single !== undefined) onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single });
   };
-  const withKeys = (command: CommandId) => {
-    const keys = keysOf(command);
-    return keys === undefined ? {} : { keys };
-  };
-  const item = (action: string, label: string, icon: MenuItem['icon'] & {}, onSelect: () => void, command?: CommandId): MenuItem =>
-    ({ key: action, label, icon, onSelect, data: { 'data-action': action }, ...(command ? withKeys(command) : {}) });
+  const withKeys = keysProps(keysOf);
   const entries = [
-    ...(!wide && moveTo.length > 0 ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), 'mail.move')] : []),
-    item(allFlagged ? 'unstar' : 'star', allFlagged ? t('mail.actions.unstar') : t('mail.actions.star'), star, () => onAction({ kind: 'set_flagged', value: !allFlagged }), 'mail.star'),
+    ...(!wide && moveTo.length > 0 ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), withKeys('mail.move'))] : []),
+    item(allFlagged ? 'unstar' : 'star', allFlagged ? t('mail.actions.unstar') : t('mail.actions.star'), star, () => onAction({ kind: 'set_flagged', value: !allFlagged }), withKeys('mail.star')),
     ...(spam ? [item(spam.spam ? 'spam' : 'not-spam', spam.spam ? t('mail.actions.spam') : t('mail.actions.notSpam'), octagonAlert, () => onAction(spam))] : []),
-    ...(onSnooze ? [item('snooze', t('reminders.action.snooze'), alarmClock, onSnooze, 'mail.snooze')] : []),
+    ...(onSnooze ? [item('snooze', t('reminders.action.snooze'), alarmClock, onSnooze, withKeys('mail.snooze'))] : []),
   ];
   const count = t('mail.actions.selected', { count: targets.length });
   return (
@@ -116,6 +206,7 @@ export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onS
         <IconButton ref={more} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
         <Menu open={open} onClose={() => setOpen(false)} opener={more} label={t('mail.actions.more')} entries={entries} placement="end" />
         {wide ? null : <FolderList open={move.open && moveTo.length > 0} opener={more} folders={moveTo} onClose={() => move.onOpen(false)} onMove={onMove} />}
+        {reminders && reminders.kind !== null ? <ReminderMenu control={reminders} opener={more} /> : null}
       </span>
     </div>
   );
