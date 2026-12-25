@@ -83,11 +83,13 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     expect(views(app)).toEqual(['all']);
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
     expect(promised(app)).toEqual([]);
+    expect(aiRequests(app)).toEqual([]);
     // the views that depend on the user stay
+    await openSettings(app);
     await app.press('#screener-enabled');
+    await app.backToMail();
     await app.until(() => views(app).length > 1);
     expect(views(app)).toEqual(['all', 'screener', 'screened_out']);
-    expect(aiRequests(app)).toEqual([]);
   }, TIMEOUT);
 
   it('shows no result a model gave earlier', async () => {
@@ -260,7 +262,7 @@ describe('a server that offers both (P21.11)', () => {
       { method: 'GET', path: '/v1/ai/byok-keys', answer: () => ({ keys: [] }) },
     ] });
     expect(title(app)).toBe('Important');
-    expect(views(app)).toEqual(['important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed', 'all']);
+    expect(views(app)).toEqual(['all', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
     expect(app.el.querySelector('[data-library="boxes"]')).not.toBeNull();
     await app.addAccount();
     expect(text(app)).toContain('Step 3 of 6');

@@ -729,9 +729,7 @@ account dot, and settings and three tabs sit in the sidebar.
 **Split:** **P22.03a** row, density, selection · **P22.03b** tree, foot, health · **P22.03c** the lists behind the new
 rows · **P22.03d** search head and results.
 
-**State** (2026-12-25; remove this paragraph with the last part): part a is committed. The machine stopped during part b; its
-unfinished drafts are in the git-ignored folder `.faz/next` (`MailboxTree.tsx`, `SyncHealth.tsx`, `b.py`). Nothing there was
-applied or tested: read it before using it. Parts b, c and d are open, and so are the Playwright runs over part a.
+**State** (2026-12-26; remove this paragraph with the last part): parts a and b are committed; c and d are open.
 
 States: `mail/default`, `mail/dense`, `mail/select`, `mail/select-dense`, `mail/unsent`, `search/results`,
 `search/server`.

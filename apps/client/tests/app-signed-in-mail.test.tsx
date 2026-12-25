@@ -39,9 +39,8 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null && (b.el.textContent ?? '').includes('Action Required'));
     expect(b.el.querySelector('[data-screen="mail"] .workspace')).not.toBeNull();
 
-    // Mail: the workspace with the Screener switch and the action views in the sidebar.
+    // Mail: the workspace with the action views in the sidebar; the Screener switch is in Settings (P22.03).
     const text = b.el.textContent ?? '';
-    expect(text).toContain('Screener: first-time senders wait for my decision');
     expect(text).toContain('Action Required');
     expect(text).toContain('Awaiting Reply');
     expect(text).toContain('Possibly missed');
@@ -73,6 +72,9 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     await b.settle();
     expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('mail');
     expect(b.el.querySelector('#smart-boxes-title')).toBeNull();
+    await b.openSettings();
+    await b.until(() => b.el.querySelector('#screener-enabled') !== null);
+    expect(b.el.textContent).toContain('Screener: first-time senders wait for my decision');
     await b.signOut();
     await b.settle();
     expect(b.el.querySelector('[data-screen="mail"] .workspace')).toBeNull();

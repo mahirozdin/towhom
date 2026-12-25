@@ -75,7 +75,7 @@ describe('live channel in the real app (P21.09a)', () => {
     app.box.deliver(mail('m-2', '2026-12-21T09:00:00Z'));
     await app.tick();
     await app.shows('m-2');
-    expect(app.el.querySelector('.sync-health')?.getAttribute('data-level')).toBe('ok');
+    expect(app.el.querySelector('[data-sync-foot]')?.getAttribute('data-level')).toBe('ok');
     expect(app.el.querySelector('[role="alert"]')).toBeNull();
     await app.until(() => app.live.sockets.length > 1 && app.live.last.state === 'connecting');
     await act(async () => app.live.last.open());

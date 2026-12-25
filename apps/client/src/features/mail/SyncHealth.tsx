@@ -1,32 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Connection / sync health and offline scope (P11.09, UX-13 with the offline part of UX-12; model in syncHealth.ts).
-//   - status line (role="status"): offline / server unavailable / signed out / provider outage / needs attention /
-//     syncing / up to date, with the last successful sync and what is still waiting; "Retry now" runs every mailbox's
-//     sync at once;
-//   - details: each mailbox's connection and last sync, the pending operations (waiting, retrying, being confirmed,
+//   - `SyncHealthProvider` reads the runtimes and the store once for all parts below it (`useSyncHealth`), so that a run that
+//     starts or ends renders them and not the workspace; the parts (P22.03): `SyncFoot`, a dot and a short text in the foot
+//     of the sidebar, opens the details; `SyncProblem`, over the list and only while something is wrong: offline / server
+//     unavailable / signed out / provider outage / needs attention, what to know, the last successful sync, what is still
+//     waiting, and "Retry now", which runs every mailbox's sync at once; a hidden status line tells every change of the
+//     state to screen readers; `ReconnectNotices`, one for each mailbox whose provider refused the sign-in (P20.13);
+//   - details (a dialog): each mailbox's connection and last sync, the pending operations (waiting, retrying, being confirmed,
 //     queued sends) and the changes that were rolled back, each with its reason, Retry and Dismiss;
 //   - storage: what the device holds, the quota the surface reports and, unless storage is persistent, that the device
 //     may clear the offline copy (it downloads again from the server);
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, also in Settings since P12.05).
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { Dialog } from '../../design/controls/Dialog';
+import { Icon } from '../../design/Icon';
+import { triangleAlert } from '../../design/icons/entry';
+import { wifiOff } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
+import type { MailboxAccount } from '../../store/importance';
 import type { StorageStatus } from '../../platform/adapter';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { MailboxScope } from '../../store/offlineScope';
 import type { LocalAction } from '../../store/outboxApply';
 import type { RuntimeHealth } from '../../sync/runtime';
 import { formatSize } from './Attachments';
+import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { OfflineScopeList } from './OfflineScopeList';
-import { type HealthInputs, type SyncHealthView, buildSyncHealth, relativeTime, rollbackReason } from './syncHealth';
+import { type HealthInputs, type HealthLevel, type SyncHealthView, buildSyncHealth, relativeTime, rollbackReason } from './syncHealth';
 
-/** A mail runtime as the panel sees it (MailRuntime implements it). */
+/** A mail runtime as the health parts see it (MailRuntime implements it). */
 export interface HealthRuntime {
   readonly health: RuntimeHealth;
   subscribe(fn: () => void): () => void;
   kick(): Promise<unknown>;
 }
 
-export interface SyncHealthPanelProps {
+export interface SyncHealthProps {
   store: MailStoreCaller;
   runtimes: readonly HealthRuntime[];
   /** Mailbox labels by account ID (default: the provider preset). */
@@ -36,7 +45,7 @@ export interface SyncHealthPanelProps {
   /** A new value reloads (the store changed underneath). */
   refreshKey?: number;
   now?: () => Date;
-  /** Called after the panel changed the store (retry, dismiss, scope). */
+  /** Called after the user changed the store (retry, dismiss, scope). */
   onChanged?(): void;
 }
 
@@ -55,7 +64,24 @@ function useRuntimeHealth(runtimes: readonly HealthRuntime[]): readonly RuntimeH
   return useMemo(() => JSON.parse(key) as RuntimeHealth[], [key]);
 }
 
-export function SyncHealthPanel({ store, runtimes, labels, storage, refreshKey, now = () => new Date(), onChanged }: SyncHealthPanelProps) {
+interface SyncHealthState {
+  level: HealthLevel | 'unknown' | 'loading';
+  /** Null while loading, or when the device could not be read. */
+  view: SyncHealthView | null;
+  /** The last success, in words. */
+  when(iso: string | null): string;
+  retryAll(): void;
+  openDetails(): void;
+}
+
+const SyncHealthContext = createContext<SyncHealthState | null>(null);
+
+/** The state of the sync, for the parts under a SyncHealthProvider; null without one. */
+export function useSyncHealth(): SyncHealthState | null {
+  return useContext(SyncHealthContext);
+}
+
+export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKey, now = () => new Date(), onChanged, children }: SyncHealthProps & { children: ReactNode }) {
   const t = useT();
   const locale = useLocale();
   const health = useRuntimeHealth(runtimes);
@@ -114,101 +140,159 @@ export function SyncHealthPanel({ store, runtimes, labels, storage, refreshKey, 
     await store.call('dismissAction', a.actionId).catch(() => undefined);
     changed();
   };
-  if (failed && !loaded) return <section className="sync-health" data-level="unknown"><p role="status">{t('mail.health.loadFailed')}</p></section>;
-  if (!loaded) return <section className="sync-health" data-level="loading" aria-busy="true" />;
 
-  const view: SyncHealthView = buildSyncHealth({ ...loaded.inputs, runtimes: health });
+  const view = loaded ? buildSyncHealth({ ...loaded.inputs, runtimes: health }) : null;
   const at = now();
   const when = (iso: string | null) => {
     if (iso === null) return t('mail.health.never');
     return relativeTime(iso, at, locale) ?? t('mail.health.justNow');
   };
-  const label = (id: string) => labels?.get(id) ?? loaded.inputs.accounts.find((a) => a.accountId === id)?.providerPreset ?? id;
-  const issue = view.level === 'ok' || view.level === 'syncing' ? null : view.level;
-  const problem = issue !== null;
-  const totalBytes = loaded.scopes.reduce((n, s) => n + s.cachedBytes, 0);
+  const label = (id: string) => labels?.get(id) ?? loaded?.inputs.accounts.find((a) => a.accountId === id)?.providerPreset ?? id;
+  const state: SyncHealthState = {
+    level: view?.level ?? (failed ? 'unknown' : 'loading'), view, when, retryAll, openDetails: () => setDetails(true),
+  };
 
   return (
-    <section className="sync-health" data-level={view.level} aria-labelledby="sync-health-title">
-      <div className="sync-health-bar">
-        <h2 id="sync-health-title" className="visually-hidden">{t('mail.health.title')}</h2>
-        <p className="sync-health-status" role="status" aria-live="polite">
-          <span className="sync-health-level">{t(`mail.health.level.${view.level}`)}</span>{' '}
-          <span className="sync-health-last">{t('mail.health.lastSync', { when: when(view.lastSyncAt) })}</span>
-          {view.waiting + view.queuedSends > 0 ? (
-            <>{' '}<span className="sync-health-waiting">{t('mail.health.waitingShort', { count: view.waiting + view.queuedSends })}</span></>
-          ) : null}
-        </p>
-        {problem ? (
-          <button type="button" data-action="sync-retry" disabled={view.running} onClick={retryAll}>
-            {view.running ? t('mail.health.retrying') : t('mail.health.retry')}
-          </button>
-        ) : null}
-        <button type="button" data-action="sync-details" aria-expanded={details} aria-controls="sync-health-details"
-          onClick={() => setDetails((d) => !d)}>
-          {details ? t('mail.health.hideDetails') : t('mail.health.showDetails')}
-        </button>
-      </div>
-      {issue !== null ? <p className="sync-health-explain">{t(`mail.health.explain.${issue}`)}</p> : null}
-      {details ? (
-        <div id="sync-health-details" className="sync-health-details">
-          <h3>{t('mail.health.mailboxes')}</h3>
-          <ul className="sync-health-mailboxes">
-            {view.mailboxes.map((m) => (
-              <li key={m.accountId} data-account-id={m.accountId} data-issue={m.issue ?? m.problem ?? 'ok'}>
-                <span className="mailbox-name" dir="auto">{label(m.accountId)}</span>{' '}
-                <span className="mailbox-state">
-                  {m.issue !== null ? t(`mail.health.issue.${m.issue}`) : m.problem !== null ? t(`mail.health.problem.${m.problem}`) : t('mail.health.issue.ok')}
-                </span>{' '}
-                <span className="mailbox-last">{t('mail.health.lastSync', { when: when(m.lastSuccessAt) })}</span>
-              </li>
-            ))}
-          </ul>
+    <SyncHealthContext value={state}>
+      {children}
+      {details && loaded && view ? (
+        <Dialog title={t('mail.health.title')} wide described={false} onClose={() => setDetails(false)}
+          actions={<button type="button" className="btn btn-secondary" data-action="sync-details-close" onClick={() => setDetails(false)}>{t('mail.why.close')}</button>}>
+          <div id="sync-health-details" className="sync-health-details">
+            <h3>{t('mail.health.mailboxes')}</h3>
+            <ul className="sync-health-mailboxes">
+              {view.mailboxes.map((m) => (
+                <li key={m.accountId} data-account-id={m.accountId} data-issue={m.issue ?? m.problem ?? 'ok'}>
+                  <span className="mailbox-name" dir="auto">{label(m.accountId)}</span>{' '}
+                  <span className="mailbox-state">
+                    {m.issue !== null ? t(`mail.health.issue.${m.issue}`) : m.problem !== null ? t(`mail.health.problem.${m.problem}`) : t('mail.health.issue.ok')}
+                  </span>{' '}
+                  <span className="mailbox-last">{t('mail.health.lastSync', { when: when(m.lastSuccessAt) })}</span>
+                </li>
+              ))}
+            </ul>
 
-          <h3>{t('mail.health.pending')}</h3>
-          <ul className="sync-health-pending">
-            <li data-count="waiting">{t('mail.health.waiting', { count: view.waiting })}</li>
-            <li data-count="retrying">{t('mail.health.retryingCount', { count: view.retrying })}</li>
-            <li data-count="confirming">{t('mail.health.confirming', { count: view.confirming })}</li>
-            <li data-count="sends">{t('mail.health.queuedSends', { count: view.queuedSends })}</li>
-            {view.failedSends > 0 ? <li data-count="failed-sends">{t('mail.health.failedSends', { count: view.failedSends })}</li> : null}
-          </ul>
-          {view.rolledBack.length > 0 ? (
-            <>
-              <h3>{t('mail.health.rolledBack')}</h3>
-              <ul className="sync-health-rolled-back">
-                {view.rolledBack.map((a) => (
-                  <li key={a.actionId} data-action-id={a.actionId}>
-                    <span className="rolled-back-text">
-                      {t('mail.health.rolledBackItem', {
-                        action: actionLabel(t, a), count: a.messageIds.length, mailbox: label(a.accountId),
-                        reason: t(`mail.health.reason.${rollbackReason(a.errorCode)}`),
-                      })}
-                    </span>
-                    <button type="button" data-action="action-retry" onClick={() => void retryAction(a)}>{t('mail.health.retryAction')}</button>
-                    <button type="button" data-action="action-dismiss" onClick={() => void dismissAction(a)}>{t('mail.health.dismissAction')}</button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
+            <h3>{t('mail.health.pending')}</h3>
+            <ul className="sync-health-pending">
+              <li data-count="waiting">{t('mail.health.waiting', { count: view.waiting })}</li>
+              <li data-count="retrying">{t('mail.health.retryingCount', { count: view.retrying })}</li>
+              <li data-count="confirming">{t('mail.health.confirming', { count: view.confirming })}</li>
+              <li data-count="sends">{t('mail.health.queuedSends', { count: view.queuedSends })}</li>
+              {view.failedSends > 0 ? <li data-count="failed-sends">{t('mail.health.failedSends', { count: view.failedSends })}</li> : null}
+            </ul>
+            {view.rolledBack.length > 0 ? (
+              <>
+                <h3>{t('mail.health.rolledBack')}</h3>
+                <ul className="sync-health-rolled-back">
+                  {view.rolledBack.map((a) => (
+                    <li key={a.actionId} data-action-id={a.actionId}>
+                      <span className="rolled-back-text">
+                        {t('mail.health.rolledBackItem', {
+                          action: actionLabel(t, a), count: a.messageIds.length, mailbox: label(a.accountId),
+                          reason: t(`mail.health.reason.${rollbackReason(a.errorCode)}`),
+                        })}
+                      </span>
+                      <button type="button" className="btn btn-secondary" data-action="action-retry" onClick={() => void retryAction(a)}>{t('mail.health.retryAction')}</button>
+                      <button type="button" className="btn btn-quiet" data-action="action-dismiss" onClick={() => void dismissAction(a)}>{t('mail.health.dismissAction')}</button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
 
-          <h3>{t('mail.health.storage')}</h3>
-          <p className="sync-health-storage" data-persisted={space?.persisted ? 'true' : 'false'}>
-            {t('mail.health.storageUsed', { size: formatSize(totalBytes, locale) })}
-            {space?.quota !== undefined ? <>{' '}{t('mail.health.storageQuota', {
-              usage: formatSize(space.usage ?? 0, locale), quota: formatSize(space.quota, locale),
-            })}</> : null}
-          </p>
-          {space?.persisted ? null : <p className="sync-health-eviction">{t('mail.health.eviction')}</p>}
+            <h3>{t('mail.health.storage')}</h3>
+            <p className="sync-health-storage" data-persisted={space?.persisted ? 'true' : 'false'}>
+              {t('mail.health.storageUsed', { size: formatSize(loaded.scopes.reduce((n, s) => n + s.cachedBytes, 0), locale) })}
+              {space?.quota !== undefined ? <>{' '}{t('mail.health.storageQuota', {
+                usage: formatSize(space.usage ?? 0, locale), quota: formatSize(space.quota, locale),
+              })}</> : null}
+            </p>
+            {space?.persisted ? null : <p className="sync-health-eviction">{t('mail.health.eviction')}</p>}
 
-          <h3>{t('mail.health.scope')}</h3>
-          <p className="sync-health-scope-note">{t('mail.health.scopeNote')}</p>
-          <OfflineScopeList store={store} scopes={loaded.scopes} label={label} now={now} onChanged={changed} />
-        </div>
+            <h3>{t('mail.health.scope')}</h3>
+            <p className="sync-health-scope-note">{t('mail.health.scopeNote')}</p>
+            <OfflineScopeList store={store} scopes={loaded.scopes} label={label} now={now} onChanged={changed} />
+          </div>
+        </Dialog>
       ) : null}
-    </section>
+    </SyncHealthContext>
   );
+}
+
+/** Without the full stop of a sentence: it stands in a line with something after it. */
+const short = (text: string) => text.replace(/\.$/, '');
+
+/** In the foot of the sidebar: how the sync stands, in a few words; opens the details. */
+export function SyncFoot() {
+  const t = useT();
+  const health = useSyncHealth();
+  if (!health || health.level === 'loading') return <span data-sync-foot="" data-level="loading" aria-busy="true" />;
+  const { level, view, when } = health;
+  if (level === 'unknown' || !view) return <span className="sync-foot" data-sync-foot="" data-level="unknown"><span className="sync-dot" /><span>{short(t('mail.health.loadFailed'))}</span></span>;
+  const text = level === 'ok' ? `${short(t('mail.health.level.ok'))}, ${when(view.lastSyncAt)}`
+    : level === 'attention' && view.mailboxes.some((m) => m.issue === 'sign_in') ? t('mail.health.issue.sign_in')
+      : short(t(`mail.health.level.${level}`));
+  return (
+    <button type="button" className="sync-foot" data-sync-foot="" data-level={level} data-action="sync-details" aria-haspopup="dialog" title={t('mail.health.showDetails')} onClick={health.openDetails}>
+      <span className="sync-dot" /><span>{text}</span>
+    </button>
+  );
+}
+
+/** Over the list while something is wrong that is not one mailbox's sign-in or an unsent message: those have their own place. */
+export function SyncProblem() {
+  const t = useT();
+  const health = useSyncHealth();
+  if (!health) return null;
+  const { level, view, when } = health;
+  const told = level === 'loading' ? null : level === 'unknown' ? t('mail.health.loadFailed') : t(`mail.health.level.${level}`);
+  const problem = view === null || level === 'ok' || level === 'syncing' || level === 'loading' || level === 'unknown'
+    || (level === 'attention' && view.rolledBack.length === 0 && !view.mailboxes.some((m) => m.problem === 'error')) ? null : level;
+  const waiting = view ? view.waiting + view.queuedSends : 0;
+  return (
+    <>
+      <p className="visually-hidden" role="status" data-sync-status={level}>{told}</p>
+      {view && problem !== null ? (
+        <section className="notice list-notice sync-health" data-tone={problem === 'offline' ? 'neutral' : 'warning'} data-level={problem} aria-label={t('mail.health.title')}>
+          <Icon of={problem === 'offline' ? wifiOff : triangleAlert} />
+          <div>
+            <p className="sync-health-status">
+              <b className="sync-health-level">{t(`mail.health.level.${problem}`)}</b>{' '}
+              <span className="sync-health-last">{t('mail.health.lastSync', { when: when(view.lastSyncAt) })}</span>
+              {waiting > 0 ? <>{' '}<span className="sync-health-waiting">{t('mail.health.waitingShort', { count: waiting })}</span></> : null}
+            </p>
+            <p className="sync-health-explain">{t(`mail.health.explain.${problem}`)}</p>
+            <p className="notice-actions">
+              <button type="button" className="btn btn-link" data-action="sync-retry" disabled={view.running} onClick={health.retryAll}>
+                {view.running ? t('mail.health.retrying') : t('mail.health.retry')}
+              </button>
+              {view.rolledBack.length > 0 ? <button type="button" className="btn btn-link" data-action="sync-show" onClick={health.openDetails}>{t('mail.health.showDetails')}</button> : null}
+            </p>
+          </div>
+        </section>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * A mailbox whose provider refused the sign-in, with the way to renew it. The form belongs to the mailbox and not to its
+ * state: after a password that was refused too it is open again.
+ */
+export function ReconnectNotices({ accounts, labels }: { accounts: readonly MailboxAccount[]; labels: ReadonlyMap<string, string> }) {
+  const t = useT();
+  return accounts.map((a) => {
+    const asks = a.connectionState === 'auth_required';
+    return (
+      <div key={a.accountId} data-account-id={a.accountId} {...(asks ? { className: 'notice list-notice', 'data-tone': 'warning', 'data-problem': 'sign-in' } : { hidden: true })}>
+        {asks ? <Icon of={triangleAlert} /> : null}
+        <div>
+          {asks ? <p><b dir="auto">{labels.get(a.accountId) ?? a.providerPreset}</b><br />{t('mail.health.issue.sign_in')}</p> : null}
+          <ReconnectMailbox accountId={a.accountId} providerPreset={a.providerPreset} state={a.connectionState} />
+        </div>
+      </div>
+    );
+  });
 }
 
 function actionLabel(t: ReturnType<typeof useT>, a: LocalAction): string {

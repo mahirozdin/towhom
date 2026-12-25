@@ -125,7 +125,7 @@ export function WhyImportant({ message, view, onClose }: WhyImportantProps) {
       ) : null}
       {decision === 'pending' ? <p>{t('mail.why.pending')}</p> : null}
       <p className="why-caveat">{t('mail.why.caveat')}</p>
-      <button type="button" ref={close} data-action="why-close" onClick={onClose}>{t('mail.why.close')}</button>
+      <button type="button" className="btn btn-secondary" ref={close} data-action="why-close" onClick={onClose}>{t('mail.why.close')}</button>
     </section>
   );
 }
@@ -227,7 +227,7 @@ export function ImportantInbox({ store, bodySource, onArchive, refreshKey }: Imp
           showImportance={view === 'review'}
           emptyText={view === 'important' ? t('mail.unified.importantEmpty') : t('mail.unified.reviewEmpty')}
           rowAside={(m) => (
-            <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
+            <button type="button" className="btn btn-link inbox-why" data-action="why" data-message-id={m.messageId}
               aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>
               {view === 'important' ? t('mail.why.open') : t('mail.why.openReview')}
             </button>

@@ -8,7 +8,7 @@
 //     (provider inbox of the active mailboxes; Spam never counts), so each count equals what its list shows;
 //   * without any decided category the Smart group is absent (never a guessed threshold, never shown empty);
 //   * while the Screener is on, waiting mail is counted only in the Screener, in Smart boxes too;
-//   * the tree shows Focus / Smart / Library / System in that order, every name in English and Turkish;
+//   * the tree shows the combined boxes / Focus / Smart / Library / the accounts in that order (P22.03), every name in English and Turkish;
 //   * nothing here queues a provider action (I-07).
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -163,8 +163,9 @@ const COUNTS: BoxCounts = {
 describe('box groups — the tree (P10.11)', () => {
   it('Focus counts come from the same read (All Inbox included); Smart has the eleven taxonomy boxes in order', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, COUNTS, new Map(), true, true, ['boxes']);
-    expect(tree.views.map((v) => [v.view, v.count])).toEqual([
-      ['important', 2], ['review', 2], ['action_required', 1], ['awaiting_reply', 1], ['possibly_missed', 1], ['all', 5],
+    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5]]);
+    expect(tree.focus.map((v) => [v.view, v.count])).toEqual([
+      ['important', 2], ['review', 2], ['action_required', 1], ['awaiting_reply', 1], ['possibly_missed', 1],
     ]);
     expect(tree.smart.map((v) => [v.view, v.count])).toEqual([
       ['category_personal', 0], ['category_business', 0], ['category_finance', 1], ['category_security', 0],
@@ -185,30 +186,30 @@ describe('box groups — the tree (P10.11)', () => {
   );
   const sections = (html: string) => [...html.matchAll(/<h2[^>]*class="tree-heading[^"]*"[^>]*>([^<]*)<\/h2>/g)].map((m) => m[1]);
 
-  it('shows Focus, Smart, Library and System in that order, in English', () => {
+  it('shows the combined boxes, Focus, Smart, Library and the accounts in that order, in English', () => {
     const html = render('en', { kind: 'view', view: 'category_incident' });
-    expect(sections(html)).toEqual(['Focus', 'Smart', 'Library', 'System']);
+    expect(sections(html)).toEqual(['Views', 'Focus', 'Smart', 'Library', 'Accounts']);
     expect(html).toMatch(/<section[^>]*data-section="smart"/);
     expect(html).toMatch(/<button[^>]*data-view="category_incident"[^>]*aria-current="page"/);
     for (const name of ['Personal', 'Business', 'Finance &amp; Invoices', 'Security &amp; Accounts', 'Incidents &amp; Outages',
       'Orders &amp; Deliveries', 'Promotions', 'Newsletters', 'Social', 'Support', 'Legal', 'Custom boxes']) {
       expect(html).toContain(`>${name}<`);
     }
-    expect(html).toContain('aria-label="3 unread"');
+    expect(html).toMatch(/<span class="tree-count" data-count="smart" aria-hidden="true">3<\/span><span class="visually-hidden">3 unread<\/span>/);
     expect(html).toMatch(/<button[^>]*data-kind="library"[^>]*data-library="boxes"/);
     expect(html).toContain('Your provider folders are never changed.');
   });
 
   it('is fully translated in Turkish; no Smart section without decided categories', () => {
     const html = render('tr', { kind: 'view', view: 'all' });
-    expect(sections(html)).toEqual(['Odak', 'Akıllı kutular', 'Kitaplık', 'Sistem']);
+    expect(sections(html)).toEqual(['Görünümler', 'Odak', 'Akıllı kutular', 'Kitaplık', 'Hesaplar']);
     for (const name of ['Kişisel', 'İş', 'Finans ve Faturalar', 'Güvenlik ve Hesaplar', 'Olaylar ve Kesintiler',
       'Siparişler ve Teslimatlar', 'Kampanyalar', 'Bültenler', 'Sosyal', 'Destek', 'Hukuk', 'Özel kutular']) {
       expect(html).toContain(`>${name}<`);
     }
-    expect(html).toContain('aria-label="3 okunmamış"');
+    expect(html).toContain('>3 okunmamış<');
     const plain = render('tr', { kind: 'view', view: 'all' }, { ...COUNTS, categories: null });
     expect(plain).not.toContain('data-section="smart"');
-    expect(sections(plain)).toEqual(['Odak', 'Kitaplık', 'Sistem']);
+    expect(sections(plain)).toEqual(['Görünümler', 'Odak', 'Kitaplık', 'Hesaplar']);
   });
 });

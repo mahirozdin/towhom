@@ -52,7 +52,7 @@ const ENVELOPES: [string, string, string, string][] = [
 async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-workspace' }, { persistent: false });
   await store.call('upsertAccount', acct('acc-a', 'gmail'));
-  await store.call('upsertAccount', acct('acc-b', 'fastmail', 'auth_required'));
+  await store.call('upsertAccount', acct('acc-b', 'fastmail', withLong ? 'connected' : 'auth_required'));
   await store.call('upsertAccount', acct('acc-c', 'gmail', 'disabled'));
   await store.call('upsertFolders', 'acc-a', [
     fold('a-in', 'Gelen Kutusu', 'inbox'), fold('a-imp', 'Important', 'important'), fold('a-sent', 'Gönderilmiş', 'sent'),

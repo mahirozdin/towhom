@@ -382,7 +382,7 @@ describe('a send scheduled for later (P21.06)', () => {
     expect(app.seen.some((s) => s.path === '/v1/operations/op-1')).toBe(false);
     await app.tap(row('m-b'));
     await app.tap('.reminder-item[data-operation-id="op-1"] [data-action="cancel-send"]');
-    await app.tap('[data-section="library"] [data-library="drafts"]');
+    await app.tap('[data-section="views"] [data-library="drafts"]');
     await app.shown('.draft-row');
     expect(app.has('.outgoing')).toBe(false);
     await app.tap('.draft-row');

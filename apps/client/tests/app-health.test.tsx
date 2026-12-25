@@ -20,7 +20,8 @@ const mail = (id: string, minute: number, folders = ['f-inbox']): Mail => ({
   subject: `Konu ${id}`, snippet: 'Merhaba', seen: true,
 });
 const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
-const level = (l: string) => `.sync-health[data-level="${l}"]`;
+/** In the foot of the sidebar; over the list there is a notice only while something is wrong (P22.03). */
+const level = (l: string) => `[data-sync-foot][data-level="${l}"]`;
 
 async function start(o: SignInOptions = {}) {
   const net: Net = { online: true, accounts: [ACC] };

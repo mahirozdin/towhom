@@ -392,7 +392,8 @@ describe('on-demand panels and dialogs: no serious axe violation, nothing pointe
         <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />,
         locale, async (el) => {
           await click(el, '.inbox-row[data-message-id="m1"]');
-          await click(el, '[data-action="palette"]');
+          await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true })));
+          await settle();
           expect(el.querySelector('[role="dialog"].command-palette')).not.toBeNull();
         });
       expect({ axe: r.axe, keyboard: r.keyboard }).toEqual({ axe: [], keyboard: [] });

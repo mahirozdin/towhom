@@ -3,7 +3,8 @@
 // P11.09 acceptance, component layer — UX-13 "Offline state, last successful sync, pending operations, reconnect,
 // provider outage, retry, human-readable errors" and the per-mailbox offline cache scope (§6.4) in the UI, over a real
 // LocalStore. Expected:
-//   * the status line says offline / server unavailable / provider outage in plain words with the last sync and what
+//   * P22.03: the foot says in a few words how the sync stands and opens the details; over the list only a problem shows;
+//   * the notice says offline / server unavailable / provider outage in plain words with the last sync and what
 //     is waiting; "Retry now" runs every mailbox's sync;
 //   * details list each mailbox's state and last sync, the pending counts and each rolled-back change with its reason,
 //     Try again (back in the queue, the mailbox's sync runs) and Dismiss (gone);
@@ -13,7 +14,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SyncHealthPanel, type HealthRuntime } from '../src/features/mail/SyncHealth';
+import { SyncFoot, SyncHealthProvider, SyncProblem, type HealthRuntime } from '../src/features/mail/SyncHealth';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import type { StorageStatus } from '../src/platform/adapter';
@@ -95,8 +96,9 @@ async function render(store: LocalStore, runtimes: HealthRuntime[], opts: { loca
   const labels = new Map([['acc-a', 'Gmail (iş)'], ['acc-b', 'Outlook']]);
   await act(async () => root.render(
     <I18nProvider locale={opts.locale ?? 'en'}>
-      <SyncHealthPanel store={caller(store)} runtimes={runtimes} labels={labels} now={() => NOW}
-        {...(opts.storage ? { storage: opts.storage } : {})} />
+      <SyncHealthProvider store={caller(store)} runtimes={runtimes} labels={labels} now={() => NOW} {...(opts.storage ? { storage: opts.storage } : {})}>
+        <SyncFoot /><SyncProblem />
+      </SyncHealthProvider>
     </I18nProvider>,
   ));
   await settle();

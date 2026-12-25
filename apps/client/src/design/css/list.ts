@@ -9,6 +9,13 @@ export const listCss = `
 [dir="rtl"] .pane-header { padding-inline: 1.25rem 0.75rem; }
 .pane-title { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xl); line-height: 1.4; font-weight: var(--font-weight-semibold); letter-spacing: -0.015em; }
 .pane-title:focus-visible { outline-offset: -2px; }
+/* The native select lies over its text and icon: it is what is clicked, focused and read. */
+.unified-filter { position: relative; flex: 0 1 auto; min-inline-size: 0; font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.unified-filter-text { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unified-filter > select { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; opacity: 0; cursor: pointer; }
+.unified-filter > select > option { color: var(--color-text); background: var(--color-surface-raised); }
+.unified-filter:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.action-window > .input { inline-size: auto; }
 .mail-actions-bulk { display: flex; align-items: center; flex: none; gap: 0.125rem; min-block-size: 3.75rem; padding: 0.25rem 0.75rem; border-block-end: 1px solid var(--color-border); }
 .mail-actions-count { margin-inline: 0.25rem 0.5rem; font-weight: var(--font-weight-semibold); white-space: nowrap; }
 

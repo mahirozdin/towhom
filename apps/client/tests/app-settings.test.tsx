@@ -237,7 +237,7 @@ async function openSettings(store: MailRuntimeStore, seen: Seen[], opts: Paramet
 }
 
 // P12.21 added the Sender addresses section after the mailboxes.
-const SECTIONS = ['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'devices', 'approvals', 'developer', 'privacy', 'data'];
+const SECTIONS = ['server', 'mailboxes', 'senders', 'reading', 'offline', 'notifications', 'ai', 'devices', 'approvals', 'developer', 'privacy', 'data'];
 
 describe('the signed-in app opens Settings with the production sources (P12.13)', { timeout: 30_000 }, () => {
   it('reaches every delivered section; every source asks the session server in the store organization', async () => {

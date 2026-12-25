@@ -11,6 +11,8 @@ export const narrowCss = `
   .mailbox-tree { padding-inline: 0.5rem; }
   .pane-header { padding-inline-start: 1rem; }
   .inbox-account { max-inline-size: 6.5rem; }
+  .unified-filter-text { display: none; }
+  .unified-filter { padding-inline: 0.5rem; }
 }
 .workspace[data-layout="two"] .pane-header { gap: 0; padding-inline: 0.5rem; }
 .workspace[data-layout="two"] .pane-title { font-size: var(--font-size-lg); }

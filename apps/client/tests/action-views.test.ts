@@ -115,9 +115,9 @@ describe('action views — store (UX-08)', () => {
 
   it('the tree shows the action views only when the workspace can correct them; EN + TR names', () => {
     const counts = { importantUnread: 0, review: 0 };
-    expect(buildMailboxTree([], [], counts, new Map(), true).views.map((v) => v.view)).toEqual(['important', 'review', 'all']);
-    expect(buildMailboxTree([], [], counts, new Map(), true, true).views.map((v) => v.view))
-      .toEqual(['important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed', 'all']);
+    expect(buildMailboxTree([], [], counts, new Map(), true).focus.map((v) => v.view)).toEqual(['important', 'review']);
+    expect(buildMailboxTree([], [], counts, new Map(), true, true).focus.map((v) => v.view))
+      .toEqual(['important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
     const names = (l: Locale) => ['mail.action.required', 'mail.action.awaiting', 'mail.action.missed'].map((k) => translate(l, k as never));
     expect(names('en')).toEqual(['Action Required', 'Awaiting Reply', 'Possibly missed']);
     expect(names('tr')).toEqual(['İşlem Bekleyenler', 'Yanıt Bekleyenler', 'Gözden kaçmış olabilir']);

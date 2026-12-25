@@ -68,7 +68,7 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
   if (!open) {
     return (
       <div className="mailbox-reconnect" data-reconnect="offer">
-        <button type="button" data-action="mailbox-reconnect" onClick={() => setOpen(true)}>{t('mail.reconnect.action')}</button>
+        <button type="button" className="btn btn-link" data-action="mailbox-reconnect" onClick={() => setOpen(true)}>{t('mail.reconnect.action')}</button>
       </div>
     );
   }
@@ -76,7 +76,7 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
     <div className="mailbox-reconnect" data-reconnect="open" role="group" aria-label={t('mail.reconnect.action')}>
       <p>{t(oauth ? 'mail.reconnect.introOauth' : 'mail.reconnect.intro')}</p>
       {oauth ? (
-        <button type="button" disabled={busy} onClick={authorize}>{t('onboarding.microsoft.signIn')}</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={authorize}>{t('onboarding.microsoft.signIn')}</button>
       ) : (
         <form onSubmit={submit}>
           {preset.method === 'app_password' ? (
@@ -86,9 +86,9 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
             <p><a href={preset.passwordPage} target="_blank" rel="noopener noreferrer">{t('onboarding.password.open')}</a></p>
           ) : null}
           <label htmlFor={`${id}-secret`}>{t(preset.method === 'app_password' ? 'onboarding.password.appLabel' : 'onboarding.password.label')}</label>
-          <input id={`${id}-secret`} type="password" autoComplete="off" spellCheck={false} value={secret}
+          <input id={`${id}-secret`} className="input" type="password" autoComplete="off" spellCheck={false} value={secret}
             aria-invalid={invalid !== null} onChange={(e) => setSecret(e.target.value)} />
-          <button type="submit" disabled={busy}>{t(busy ? 'mail.reconnect.saving' : 'mail.reconnect.submit')}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{t(busy ? 'mail.reconnect.saving' : 'mail.reconnect.submit')}</button>
         </form>
       )}
       {invalid ? <p role="alert">{t(invalid)}</p> : null}
@@ -98,9 +98,9 @@ export function ReconnectMailbox({ accountId, providerPreset, state, onRenewed }
         </p>
       ) : null}
       {problem === 'step_up' || problem === 'unsaved' ? (
-        <button type="button" data-action="sign-in-again" onClick={signInAgain}>{t('mail.reconnect.signInAgain')}</button>
+        <button type="button" className="btn btn-secondary" data-action="sign-in-again" onClick={signInAgain}>{t('mail.reconnect.signInAgain')}</button>
       ) : null}
-      <button type="button" onClick={() => {
+      <button type="button" className="btn btn-quiet" onClick={() => {
         setSecret('');
         setInvalid(null);
         setProblem(null);

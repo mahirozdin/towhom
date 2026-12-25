@@ -184,12 +184,14 @@ describe('Settings and back (P22.02a)', () => {
     const net = world({}, [...many, mail('m-a', 1)]);
     const app = hands(await openApp(net));
     await app.shown(row('m-0'));
+    await app.toSettings();
     await app.shown('#mark-read-preference');
     await act(async () => {
       const choice = app.el.querySelector<HTMLSelectElement>('#mark-read-preference') as HTMLSelectElement;
       choice.value = 'delay';
       choice.dispatchEvent(new Event('change', { bubbles: true }));
     });
+    await app.toMail();
     await app.type('#mail-search-text', 'Konu');
     await app.submit('#mail-search-text');
     await app.shown('.workspace[data-search="active"]');

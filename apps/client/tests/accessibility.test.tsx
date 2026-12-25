@@ -172,9 +172,7 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
     it(`workspace with the command palette open (${locale})`, async () => {
       const el = await mount(
         <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
-      const open = el.querySelector<HTMLElement>('[data-action="palette"]');
-      expect(open).not.toBeNull();
-      await act(async () => open?.click());
+      await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true })));
       await settle();
       expect(el.querySelector('[role="dialog"].command-palette')).not.toBeNull();
       expect(await serious(el)).toEqual([]);

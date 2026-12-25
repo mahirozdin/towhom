@@ -647,7 +647,7 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await page.keyboard.press('Shift+R');
   await expect(listTitle).not.toHaveText(important ?? '');
   // the focused row left with the old list: the focus moved to the list heading, not to <body>
-  expect(await focused(page)).toBe('h2');
+  expect(await focused(page)).toBe('h1');
   await page.keyboard.press('Control+k');
   await page.keyboard.type('Go to Important');
   await page.keyboard.press('Enter');

@@ -33,6 +33,7 @@ type Harness = {
   actions(): Promise<{ kind: string; accountId: string; messageIds: string[]; value: boolean | null; targetFolderId: string | null; state: string }[]>;
   removeMessages(ids: string[]): Promise<void>;
   setting(k: string): Promise<unknown>;
+  set(k: string, v: string): Promise<void>;
   bodyCalls(): string[];
   queued(): number;
 };
@@ -189,7 +190,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   run: async (page: Page, url: HarnessUrl) => {
   const errors = await open(page, url(''));
   // default preference: at once; a cached body renders without asking the backend and without a skeleton
-  await expect(page.locator('#mark-read-preference')).toHaveValue('open');
+  expect(await h(page, (x) => x.setting('mail.markRead'))).toBeNull();
   await page.locator('.inbox-row[data-message-id="a1"]').click();
   const card = page.locator('.reader-message[data-message-id="a1"]');
   await expect(card).toHaveAttribute('data-reader', 'ready');
@@ -199,7 +200,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   expect(await h(page, (x) => x.bodyCalls())).toEqual([]);
 
   // never: opening leaves the message unread; an uncached body shows a skeleton, then the fetched body
-  await page.locator('#mark-read-preference').selectOption('manual');
+  await h(page, (x) => x.set('mail.markRead', 'manual'));
   await expect.poll(() => h(page, (x) => x.setting('mail.markRead'))).toBe('manual');
   await page.locator('.inbox-row[data-message-id="a3"]').click();
   await expect(page.locator('.reader-message[data-message-id="a3"] .reader-skeleton')).toBeAttached();
@@ -211,7 +212,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   expect((await outbox(page)).length).toBe(1);
 
   // after a delay (1 s in this harness): still unread right after the switch, read once the delay passed
-  await page.locator('#mark-read-preference').selectOption('delay');
+  await h(page, (x) => x.set('mail.markRead', 'delay'));
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-unread', 'true');
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-unread', 'false', { timeout: 5000 });
   await expect.poll(() => outbox(page)).toEqual([
@@ -235,7 +236,6 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await page.locator(`${LIST_BAR} [data-action="trash"]`).click();
   await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Çöp kutusuna taşındı: 1 ileti');
   await expect(page.locator('.mail-notice [data-action="undo"]')).toHaveText('Geri al');
-  await expect(page.locator('#mark-read-preference option')).toHaveText(['Okundu olarak işaretle', '3 saniye sonra okundu olarak işaretle', 'Okunmamış bırak']);
   expect(errors).toEqual([]);
 } },
 ];

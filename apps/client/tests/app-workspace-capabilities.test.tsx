@@ -164,7 +164,9 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
   screener: { async probe(app) {
     app.net.routes?.push({ method: 'POST', path: '/v1/classifications/m-first/override', answer: () => (
       { message_id: 'm-first', decision: 'pending', reasons: [], provenance: 'model', screener: 'allow' }) });
+    await app.openSettings();
     await tap(app, '#screener-enabled');
+    await app.backToMail();
     await tap(app, '[data-view="screener"]');
     // received after the switch, from a sender the user does not know
     app.box.deliver(mail('m-first', new Date(Date.now() + 60_000).toISOString(), [INBOX], { from: { name: '', address: 'yeni@example.net' } }));
@@ -236,7 +238,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await sent(app, 'POST', /^\/v1\/actions$/, before);
   } },
   health: { async probe(app) {
-    await need(app, '.sync-health[data-level="ok"]');
+    await need(app, '[data-sync-foot][data-level="ok"]');
     app.net.online = false;
     await act(async () => app.c.online());
     await need(app, '.sync-health[data-level="offline"] [data-action="sync-retry"]:not(:disabled)');
@@ -244,7 +246,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     const before = app.seen.length;
     await app.press('[data-action="sync-retry"]');
     await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/changes`), before);
-    await need(app, '.sync-health[data-level="ok"]');
+    await need(app, '[data-sync-foot][data-level="ok"]');
   } },
   search: { async probe(app) {
     await app.type('#mail-search-text', 'fatura');
@@ -331,6 +333,10 @@ const SETTINGS: Record<SettingsCapability, Probe> = {
   plan: asks('GET', /^\/v1\/entitlements$/),
   security: ofMember('/v1/sessions'),
   approvals: ofMember('/v1/approvals'),
+  reading: { async probe(app) {
+    await need(app, '#mark-read-preference');
+    await need(app, '#screener-enabled');
+  } },
   push: { async probe(app) {
     await tap(app, '[data-push-device] button');
     await sent(app, 'PUT', /^\/v1\/devices\/[^/]+\/push$/);
@@ -463,6 +469,7 @@ describe('proof by violation (P21.01)', () => {
     const { App } = await import('../src/app/App');
     const app = await world({ app: App });
     await expect((REGISTRY.screener as Probe).probe(app)).rejects.toThrow('the app shows no #screener-enabled');
+    await app.backToMail();
     // the rest of the area works: it is the screener that is missing
     await (REGISTRY.actionViews as Probe).probe(app);
   }, TIMEOUT);

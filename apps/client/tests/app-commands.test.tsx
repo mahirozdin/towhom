@@ -179,7 +179,7 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await app.requests(1);
     await app.key('c');
     await app.type('#composer-body', 'Yarım kalan');
-    await app.press('[data-section="library"] [data-library="drafts"]');
+    await app.press('[data-section="views"] [data-library="drafts"]');
     await app.shown('[data-action="delete-draft"]');
     await app.press('[data-action="delete-draft"]');
     await app.shown('.mail-notice[data-notice="draft"]');

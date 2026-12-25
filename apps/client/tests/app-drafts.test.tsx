@@ -241,7 +241,7 @@ describe('the last save on leaving (P21.05a)', () => {
   }, TIMEOUT);
 });
 
-const DRAFTS = '[data-section="library"] [data-library="drafts"]';
+const DRAFTS = '[data-section="views"] [data-library="drafts"]';
 const DRAFT_ROW = '.draft-row';
 /** What the rows of the Drafts view say. */
 const listed = (app: { el: HTMLElement }) => [...app.el.querySelectorAll(DRAFT_ROW)].map((r) => [

@@ -141,7 +141,8 @@ const FOLDERS: MailboxFolder[] = [
 describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
   it('builds a views section and one section per active mailbox, with All Inbox unread = sum of inbox unread', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 4 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]), true);
-    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4], ['all', 5]]);
+    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5]]);
+    expect(tree.focus.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4]]);
     expect(tree.mailboxes.map((m) => [m.accountId, m.label, m.folders.map((x) => x.folderId)])).toEqual([
       ['acc-a', 'gmail 1', ['a-in', 'a-imp', 'a-user']],
       ['acc-b', 'gmail 2', ['b-in']],
@@ -168,7 +169,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).not.toContain('aria-current="page" data-kind="folder"');
     // a zero count is not shown; a non-zero one is announced
     expect(html).not.toContain('data-count="review"');
-    expect(html).toContain('aria-label="1 unread"');
+    expect(html).toContain('>1 unread<');
   });
 
   it('shows each mailbox under its own identity and a mailbox that is not syncing', () => {
@@ -188,7 +189,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).toContain('Tüm Gelen Kutusu');
     expect(html).toContain('Sağlayıcı klasörü');
     expect(html).toContain('Oturum açılması gerekiyor');
-    expect(html).toContain('aria-label="1 okunmamış"');
+    expect(html).toContain('>1 okunmamış<');
   });
 });
 

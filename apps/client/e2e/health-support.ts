@@ -6,7 +6,7 @@
 // store Worker (e2e/harness/health.tsx). The scenarios run in Chromium, Firefox and WebKit (health.spec.ts) and in the
 // Electron shell (health-electron.spec.ts), all four in verify:smoke (playwright.surfaces.config.ts).
 // Expected:
-//   * after a successful run: "Up to date. Last synced just now."; no Retry button;
+//   * after a successful run: "Up to date, just now" in the foot of the sidebar; no notice and no Retry button;
 //   * no response: "Offline." with what still works; changes made offline (opening marks read, archive) are kept and
 //     counted as waiting;
 //   * the server answers 503: "The ToWhom server is not available."; Retry now runs the sync again; once the server is
@@ -25,7 +25,8 @@ type Harness = { setNetwork(m: string): void; kick(): Promise<void>; degrade(): 
 const h = <T,>(page: Page, fn: (x: Harness) => T | Promise<T>) =>
   page.evaluate(`(async () => (${fn.toString()})(globalThis.__towhomE2E))()`) as Promise<T>;
 
-const line = (page: Page) => page.locator('.sync-health');
+/** In the foot of the sidebar; over the list there is a notice only while something is wrong (P22.03). */
+const line = (page: Page) => page.locator('[data-sync-foot]');
 
 async function open(page: Page, url: string): Promise<string[]> {
   const errors: string[] = [];
@@ -48,7 +49,8 @@ export const SCENARIOS: Scenario[] = [
     run: async (page, url) => {
       const errors = await open(page, url(''));
       await expect(line(page)).toHaveAttribute('data-level', 'ok');
-      await expect(page.locator('.sync-health-status')).toHaveText('Up to date. Last synced just now.');
+      await expect(line(page)).toHaveText('Up to date, just now');
+      await expect(page.locator('.sync-health')).toHaveCount(0);
       await expect(page.locator('[data-action="sync-retry"]')).toHaveCount(0);
 
       // the connection drops
@@ -83,7 +85,8 @@ export const SCENARIOS: Scenario[] = [
         await h(page, (x) => x.kick());
         return h(page, (x) => x.actions());
       }).toEqual([['set_read', 'acc-a', 'ACCEPTED'], ['archive', 'acc-a', 'ACCEPTED']]);
-      await expect(page.locator('.sync-health-status')).toHaveText('Up to date. Last synced just now.');
+      await expect(line(page)).toHaveText('Up to date, just now');
+      await expect(page.locator('.sync-health')).toHaveCount(0);
 
       // the backend reports Outlook degraded
       await h(page, (x) => x.degrade());
@@ -126,6 +129,7 @@ export const SCENARIOS: Scenario[] = [
       expect(await h(page, (x) => x.body('a3'))).toBeNull();
       expect(await h(page, (x) => x.actions())).toEqual([]);
       // the messages are still listed
+      await page.locator('[data-action="sync-details-close"]').click();
       await page.locator('.tree-item[data-view="all"]').click();
       await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveCount(1);
       expect(errors).toEqual([]);

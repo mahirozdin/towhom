@@ -79,6 +79,8 @@ Object.assign(globalThis, {
     folder: (folderId: string) => store.call('listMessages', { accountId: 'acc-a', folderId }),
     requests: () => requests.map((r) => ({ messageId: r.messageId, kind: r.body.kind, idempotencyKey: r.idempotencyKey })),
     screener: () => store.call('getScreener'),
+    /** The switch, which is in Settings (P22.03). */
+    turn: (on: boolean) => store.call('setScreener', on).then(() => refresh?.()),
   },
 });
 

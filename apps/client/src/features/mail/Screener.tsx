@@ -38,10 +38,10 @@ export function ScreenerRowActions({ message, denied, busy, onDecide }: Screener
   const off = busy || sender === '';
   return (
     <span className="screener-actions" role="group" aria-label={sender}>
-      <button type="button" data-action="screener-allow" data-message-id={message.messageId} disabled={off}
+      <button type="button" className="btn btn-secondary" data-action="screener-allow" data-message-id={message.messageId} disabled={off}
         onClick={() => onDecide(message, 'allow')}>{t('mail.screener.allow')}</button>
       {denied ? null : (
-        <button type="button" data-action="screener-deny" data-message-id={message.messageId} disabled={off}
+        <button type="button" className="btn btn-quiet" data-action="screener-deny" data-message-id={message.messageId} disabled={off}
           onClick={() => onDecide(message, 'deny')}>{t('mail.screener.deny')}</button>
       )}
     </span>
@@ -55,9 +55,9 @@ export interface ScreenerNotice {
 export function ScreenerNoticeBar({ notice, onDismiss }: { notice: ScreenerNotice; onDismiss(): void }) {
   const t = useT();
   return (
-    <div className="mail-notice" data-screener-notice={notice.kind}>
-      <p role="status" className="mail-notice-text">{t(`mail.screener.${notice.kind}`)}</p>
-      <button type="button" data-action="dismiss-screener-notice" onClick={onDismiss}>{t('mail.screener.dismiss')}</button>
+    <div className="notice list-notice" data-screener-notice={notice.kind}>
+      <div><p role="status" className="mail-notice-text">{t(`mail.screener.${notice.kind}`)}</p></div>
+      <button type="button" className="btn btn-quiet" data-action="dismiss-screener-notice" onClick={onDismiss}>{t('mail.screener.dismiss')}</button>
     </div>
   );
 }

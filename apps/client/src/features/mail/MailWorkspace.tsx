@@ -18,9 +18,9 @@
 // P21.03: wired in the shipped app. A result this device does not hold (`remoteOnly`) opens and can be answered; its headers
 // are read once, when it opens (`search.envelope`), and it has no action until it arrives by sync. Another mailbox, view
 // or folder ends the search.
-// P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
-// the per-mailbox offline scope (SyncHealth.tsx).
-// P10.06 (`screener`, UX-10): the Screener switch (default off) in the sidebar; while on, the Screener and Screened out
+// P11.09 (`health`): the state of connection and sync (SyncHealth.tsx): a few words in the foot of the sidebar, which open the
+// details, and a notice over the list while something is wrong (P22.03).
+// P10.06 (`screener`, UX-10): while the Screener is on (its switch is in Settings since P22.03), the Screener and Screened out
 // views list first-time senders' and denied senders' mail (the store keeps them out of the inbox views), each row with
 // Allow / Deny. A decision goes to the backend override first and the store records the backend's answer; nothing is
 // moved, deleted or queued at the provider (I-07).
@@ -58,7 +58,8 @@ import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
-import { menu, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
+import { arrowLeft } from '../../design/icons/entry';
+import { listFilter, menu, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
@@ -78,7 +79,7 @@ import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
 import { DraftList } from './DraftsView';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
-import { ActionBar, BulkBar, MarkReadSetting } from './MailActions';
+import { ActionBar, BulkBar } from './MailActions';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
@@ -96,8 +97,8 @@ import { rowAccounts } from './rowAccount';
 import { MessageReader, type RemoteContentSources } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
-import { SyncHealthPanel, type SyncHealthPanelProps } from './SyncHealth';
-import { ScreenerNoticeBar, ScreenerRowActions, ScreenerSetting, type ScreenerNotice } from './Screener';
+import { ReconnectNotices, SyncFoot, SyncHealthProvider, type SyncHealthProps, SyncProblem } from './SyncHealth';
+import { ScreenerNoticeBar, ScreenerRowActions, type ScreenerNotice } from './Screener';
 import type { ScreenerChoice } from '../../store/screener';
 import type { ScreenerDecider } from '../../sync/screener';
 import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
@@ -160,7 +161,7 @@ export interface MailWorkspaceProps {
   onSettings?(): void;
 }
 
-export type WorkspaceHealth = Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
+export type WorkspaceHealth = Omit<SyncHealthProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
 
 export interface WorkspaceArrivals {
   /** What a clicked notification asks for: that message, or (`messageId: null`) all inboxes; `done` once it was taken. */
@@ -223,14 +224,14 @@ function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic
 }
 
 // An action's urgent update (the optimistic layer: rows leave, flags flip) must stay within the ≤ 50 ms feedback
-// budget, so the panes it does not change skip that render: the mailbox tree, the mark-read setting and the open
+// budget, so the panes it does not change skip that render: the mailbox tree and the open
 // message's reader re-render only when their own props change (their callbacks are stable).
 const Tree = memo(MailboxTree);
-const MarkRead = memo(MarkReadSetting);
 const Reader = memo(MessageReader);
-const ScreenerSwitch = memo(ScreenerSetting);
 
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
+/** Device setting: the mailboxes whose folders show in the tree (P22.03). */
+const OPEN_ACCOUNTS_SETTING = 'tree.open_accounts';
 /** From this window width the bulk bar has room for "Move to" (p22-design.md, P22.03a). */
 const WIDE_BAR_PX = 1280;
 /** Device setting: the mailbox that sent last (P21.07). */
@@ -358,7 +359,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [searchFailed, setSearchFailed] = useState(false);
   /** What the search form starts with: the fields last searched, or empty after the search ended (a new `turn`). */
   const [searched, setSearched] = useState<{ turn: number; fields: SearchFields }>({ turn: 0, fields: EMPTY_FIELDS });
-  const [screenerOn, setScreenerOn] = useState(false);
   const [screenerNotice, setScreenerNotice] = useState<ScreenerNotice | null>(null);
   const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
   // P10.07: the list's date filter (days, null = any time) and the moment it starts from, fixed when it is chosen
@@ -467,22 +467,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   useEffect(() => {
     if (!actions) return undefined;
     let live = true;
-    // a choice made here meanwhile wins; one that cannot be read never marks anything
-    const known = (v: MarkReadPreference) => live && setMarkRead((now) => now ?? v);
-    store.call('getSetting', MARK_READ_SETTING).then((v) => known(markReadPreference(v)), () => known('manual'));
+    // read again on the way back from Settings, where it is chosen; one that cannot be read never marks anything
+    store.call('getSetting', MARK_READ_SETTING).then((v) => live && setMarkRead(markReadPreference(v)), () => live && setMarkRead((now) => now ?? 'manual'));
     return () => {
       live = false;
     };
-  }, [store, actions]);
-
-  useEffect(() => {
-    if (!screener) return undefined;
-    let live = true;
-    store.call('getScreener').then((v) => live && setScreenerOn(v.enabled), () => undefined);
-    return () => {
-      live = false;
-    };
-  }, [store, screener]);
+  }, [store, actions, refreshKey]);
 
   const shownKey = useRef(refreshKey);
   useEffect(() => {
@@ -546,6 +536,26 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, []);
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
+  // P22.03: the mailboxes whose folders show in the tree: the first one until the user chose, then the stored choice.
+  const [chosenOpen, setChosenOpen] = useState<readonly string[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    store.call('getSetting', OPEN_ACCOUNTS_SETTING).then((v) => {
+      if (live && Array.isArray(v)) setChosenOpen((now) => now ?? v.filter((x): x is string => typeof x === 'string'));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store]);
+  const firstAccount = accounts?.[0]?.accountId;
+  const openAccounts = useMemo<ReadonlySet<string>>(() => new Set(chosenOpen ?? (firstAccount === undefined ? [] : [firstAccount])), [chosenOpen, firstAccount]);
+  const showAccounts = useCallback((ids: readonly string[]) => {
+    setChosenOpen(ids);
+    void store.call('setSetting', OPEN_ACCOUNTS_SETTING, ids).catch(() => undefined);
+  }, [store]);
+  const toggleAccount = useCallback((id: string) => {
+    showAccounts(openAccounts.has(id) ? [...openAccounts].filter((x) => x !== id) : [...openAccounts, id]);
+  }, [openAccounts, showAccounts]);
   const libraryEntries = library?.entries;
   const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? []),
     [accounts, folders, counts, labels, classification, actionViews, libraryEntries]);
@@ -596,6 +606,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (isSearch) endSearch();
     setDraftsOpen(false);
     setSelection(s);
+    if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
     setTaskNotice(null);
     setSelected(new Set());
@@ -604,7 +615,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setComposing(false);
     setDrawer(false);
     go('list');
-  }, [go, chooseWindow, isSearch, endSearch]);
+  }, [go, chooseWindow, isSearch, endSearch, openAccounts, showAccounts]);
   // P21.05: the drafts of this device, read again whenever one was saved, queued or deleted
   const openDrafts = useContext(OpenDraftsContext);
   const [draftTurn, setDraftTurn] = useState(0);
@@ -741,18 +752,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     });
     kick?.(gone.accountId); // sets its timer for the end of Undo
   };
-  const changeMarkRead = useCallback((v: MarkReadPreference) => {
-    setMarkRead(v);
-    void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
-  }, [store]);
-  const changeScreener = useCallback((on: boolean) => {
-    setScreenerOn(on);
-    void store.call('setScreener', on).then((v) => {
-      setScreenerOn(v.enabled);
-      setMetaKey((n) => n + 1);
-      return pager.refresh();
-    }, () => setScreenerOn(!on));
-  }, [store, pager]);
   // Allow / Deny: the backend override first, then the store records the backend's answer; rows leave on refresh
   const decide = useCallback((m: StoredMessage, choice: ScreenerChoice) => {
     if (!screener) return;
@@ -861,7 +860,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     <TaskCorrectionButton view={actionView} message={m} busy={correcting.has(m.messageId)} onCorrect={correct} />
   ) : null), [actionView, correcting, correct]);
   const whyButton = useCallback((m: StoredMessage) => (
-    <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
+    <button type="button" className="btn btn-link inbox-why" data-action="why" data-message-id={m.messageId}
       aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>
       {whyView === 'important' ? t('mail.why.open') : t('mail.why.openReview')}
     </button>
@@ -1162,7 +1161,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   );
   const behind = drawerOpen ? { inert: true } : {};
 
-  return (
+  const workspace = (
     <div ref={workspaceRoot} className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'} {...(drawerOpen ? { 'data-drawer': 'open' } : {})}
       data-selection={draftsOpen ? 'library:drafts' : current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
@@ -1188,15 +1187,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : null}
           <div className="sidebar-scroll">
             <Tree tree={tree} selected={draftsOpen ? null : current} openEntry={draftsOpen ? 'drafts' : null} draftCount={draftList?.length ?? 0} onSelect={select}
-              {...(library ? { onLibrary: openLibrary } : {})} />
-            {actions && markRead !== null ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
-            {screener ? <ScreenerSwitch on={screenerOn} onChange={changeScreener} /> : null}
+              openAccounts={openAccounts} onToggleAccount={toggleAccount} {...(library ? { onLibrary: openLibrary } : {})} />
             {rem.panel}
           </div>
-          {onSettings ? (
+          {onSettings || health ? (
             <div className="sidebar-foot">
+              {health ? <SyncFoot /> : null}
               <span className="spacer" />
-              <IconButton icon={settingsIcon} data-action="settings" label={t('shell.openSettings')} tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)} />
+              {onSettings ? <IconButton icon={settingsIcon} data-action="settings" label={t('shell.openSettings')} tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)} /> : null}
             </div>
           ) : null}
         </aside>
@@ -1206,7 +1204,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {...(commands ? { style: { touchAction: 'pan-y pinch-zoom' } } : {})}>
           {bulk.length > 0 ? (
             <header>
-              <h2 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h2>
+              <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
               <BulkBar targets={bulk} folders={folders} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
                 move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
                 onSnooze={handlers['mail.snooze']} />
@@ -1214,18 +1212,20 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : (
           <header className="pane-header">
             {layout === 'one' ? (
-              <button type="button" data-action="back" onClick={() => go('nav')}>{t('mail.workspace.back')}</button>
+              <IconButton icon={arrowLeft} data-action="back" label={t('mail.workspace.back')} onClick={() => go('nav')} />
             ) : layout === 'two' || collapsed ? toggleSidebar : null}
-            <h2 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto">{title}</h2>
+            <h1 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto" title={title}>{title}</h1>
             {searching || draftsOpen ? null : (
-              <span className="pane-kind" data-kind={current.kind}>
+              <span className="pane-kind visually-hidden" data-kind={current.kind}>
                 {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
               </span>
             )}
-            <span className="pane-spacer" />
+            <span className="spacer" />
             {!searching && !draftsOpen && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
-              <label className="unified-filter">
-                <span>{t('mail.unified.accountFilter')}</span>
+              <label className="btn btn-quiet unified-filter">
+                <Icon of={listFilter} />
+                <span className="visually-hidden">{t('mail.unified.accountFilter')}</span>
+                <span className="unified-filter-text" aria-hidden="true">{active === null ? t('mail.unified.allAccounts') : labels.get(active)}</span>
                 <select id="workspace-account-filter" value={active ?? ''} onChange={(e) => {
                   setFilter(e.currentTarget.value === '' ? null : e.currentTarget.value);
                   setWhy(null);
@@ -1236,15 +1236,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               </label>
             ) : null}
             {!searching && !draftsOpen && windowed ? <ActionWindowFilter view={windowed} days={dateWindow.days} onChange={chooseWindow} /> : null}
-            {cmd.openPalette ? (
-              <button type="button" data-action="palette" aria-haspopup="dialog" onClick={cmd.openPalette}>{t('commands.cmd.paletteOpen')}</button>
-            ) : null}
             {sendFrom && !panes.sidebar ? (
               <IconButton icon={squarePen} data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} />
             ) : null}
           </header>
           )}
-          {health ? <SyncHealthPanel {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
+          {health ? <SyncProblem /> : null}
+          <ReconnectNotices accounts={accounts ?? []} labels={labels} />
           {search && !draftsOpen ? (
             <SearchForm key={searched.turn} accounts={accounts ?? []} labels={labels} folders={folders} active={searching} initial={searched.fields}
               onSearch={(q, fields) => {
@@ -1286,7 +1284,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 : !searching && actionView ? { rowAside: correctButton } : {})} />
           )}
           {searching && found && query.folderId === undefined && !query.includeJunkTrash ? (
-            <button type="button" data-action="search-junk-trash" onClick={() => startSearch({ ...query, includeJunkTrash: true })}>
+            <button type="button" className="btn btn-link search-more" data-action="search-junk-trash" onClick={() => startSearch({ ...query, includeJunkTrash: true })}>
               {t('mail.search.junkTrash')}
             </button>
           ) : null}
@@ -1352,4 +1350,5 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       {rem.picker}
     </div>
   );
+  return health ? <SyncHealthProvider {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })}>{workspace}</SyncHealthProvider> : workspace;
 }

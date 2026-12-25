@@ -169,6 +169,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
       {section === 'settings' && settings ? (
         <div className="settings-screen">
           <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
+            reading={{ markRead: actions !== undefined, screener: screener !== undefined }}
             onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
         </div>
       ) : null}

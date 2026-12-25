@@ -65,6 +65,7 @@ async function seed(): Promise<void> {
 }
 
 const seeded = seed();
+let refresh: () => void = () => undefined;
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
@@ -72,6 +73,8 @@ Object.assign(globalThis, {
     message: (id: string) => store.call('getMessage', id),
     removeMessages: (ids: string[]) => store.call('removeMessages', ids),
     setting: (k: string) => store.call('getSetting', k),
+    /** What Settings does (P22.03: the choice is there and not beside the mail). */
+    set: (k: string, v: string) => store.call('setSetting', k, v).then(() => refresh()),
     bodyCalls: () => [...bodyCalls],
     queued: () => queued,
   },
@@ -86,8 +89,10 @@ const ACTIONS = { onQueued: () => void queued++, markReadDelayMs: 1000, noticeMs
 
 function Harness() {
   const [ready, setReady] = useState(false);
+  const [key, setKey] = useState(0);
   useEffect(() => {
     let live = true;
+    refresh = () => setKey((n) => n + 1);
     void seeded.then(() => live && setReady(true));
     return () => {
       live = false;
@@ -96,7 +101,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={ACTIONS} width={1280} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={ACTIONS} width={1280} refreshKey={key} /> : null}
       </I18nProvider>
     </main>
   );

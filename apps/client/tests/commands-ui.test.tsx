@@ -156,14 +156,11 @@ describe('command palette (UX-06)', () => {
     await r.unmount();
   });
 
-  it('opens with Cmd+K on macOS (not Ctrl+K) and shows ⌘K; the Commands button opens it without a keyboard', async () => {
+  it('opens with Cmd+K on macOS (not Ctrl+K) and shows ⌘K', async () => {
     const r = await mount({ device: 'macos' });
     await r.press('k', { ctrlKey: true });
     expect(r.palette()).toBeNull();
     await r.press('k', { metaKey: true });
-    expect(r.palette()).not.toBeNull();
-    await r.press('Escape', {}, r.el.querySelector('.command-palette input') as Element);
-    await r.click('[data-action="palette"]');
     expect(r.palette()).not.toBeNull();
     await r.unmount();
   });

@@ -28,6 +28,8 @@
 // gave earlier is here: an AI consent to withdraw, a key to remove.
 // P22.02: the signed-in devices with the app lock, and the approval queue, are here and nowhere else; the menu leads back to
 // the mail and signs out, and the mailboxes offer "Add account".
+// P22.03: what the mail does on this device (mark as read, the Screener) left the sidebar and is a section here; P22.07 gives it
+// its page.
 // Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
 import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
@@ -44,7 +46,10 @@ import type { AiSource } from '../ai/aiPanel';
 import { DeveloperSettings } from '../developer/DeveloperSettings';
 import type { DeveloperSource } from '../developer/developerSettings';
 import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
+import { MarkReadSetting } from '../mail/MailActions';
+import { MARK_READ_SETTING, type MarkReadPreference, markReadPreference } from '../mail/mailActions';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
+import { ScreenerSetting } from '../mail/Screener';
 import { PlanPanel } from '../plan/PlanPanel';
 import { Icon } from '../../design/Icon';
 import { arrowLeft } from '../../design/icons/entry';
@@ -112,6 +117,8 @@ export interface SettingsProps {
   onChanged?(): void;
   /** The signed-in devices and the app lock (P12.07); omitted = no such section. */
   security?: DeviceSecurityProps | undefined;
+  /** P22.03: how mail is read here: the choice when a message counts as read, and the Screener switch; omitted = no such section. */
+  reading?: { markRead: boolean; screener: boolean } | undefined;
   /** Agent send requests that wait for the member (P14.03, I-08); omitted = no such section. */
   approvals?: ApprovalQueueProps | undefined;
   /** Back to the mail (P22.02). */
@@ -163,6 +170,7 @@ export function Settings(props: SettingsProps) {
     { id: 'server', title: 'settings.server.title' },
     { id: 'mailboxes', title: 'settings.mailboxes.title' },
     ...(props.senders ? [{ id: 'senders', title: 'settings.senders.title' as MessageKey }] : []),
+    ...(props.reading ? [{ id: 'reading', title: 'settings.page.reading' as MessageKey }] : []),
     { id: 'offline', title: 'settings.offline.title' },
     { id: 'notifications', title: 'settings.notifications.title' },
     { id: 'ai', title: 'settings.ai.title' },
@@ -205,6 +213,11 @@ export function Settings(props: SettingsProps) {
           ) : null}
         </Section>
       ) : null}
+      {props.reading ? (
+        <Section id="reading" title={t('settings.page.reading')}>
+          <ReadingSettings store={store} {...props.reading} onChanged={onChanged} />
+        </Section>
+      ) : null}
       <Section id="offline" title={t('settings.offline.title')}>
         <p>{t('mail.health.scopeNote')}</p>
         {scopes ? <OfflineScopeList store={store} scopes={scopes} label={label} {...(props.now ? { now: props.now } : {})} onChanged={changed} /> : null}
@@ -242,6 +255,37 @@ export function Settings(props: SettingsProps) {
       ) : null}
       {props.plan ? <PlanPanel source={props.plan} classification={classification} ai={ai} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
     </div>
+  );
+}
+
+/** Both are read from this device; the lists follow the Screener as soon as they are read again. */
+function ReadingSettings({ store, markRead, screener, onChanged }: { store: MailStoreCaller; markRead: boolean; screener: boolean; onChanged: (() => void) | undefined }) {
+  const [choice, setChoice] = useState<MarkReadPreference | null>(null);
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    store.call('getSetting', MARK_READ_SETTING).then((v) => live && setChoice(markReadPreference(v)), () => undefined);
+    store.call('getScreener').then((v) => live && setOn(v.enabled), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store]);
+  const choose = (v: MarkReadPreference) => {
+    setChoice(v);
+    void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
+  };
+  const turn = (next: boolean) => {
+    setOn(next);
+    void store.call('setScreener', next).then((v) => {
+      setOn(v.enabled);
+      onChanged?.();
+    }, () => setOn(!next));
+  };
+  return (
+    <>
+      {markRead && choice !== null ? <MarkReadSetting value={choice} onChange={choose} /> : null}
+      {screener && on !== null ? <ScreenerSetting on={on} onChange={turn} /> : null}
+    </>
   );
 }
 

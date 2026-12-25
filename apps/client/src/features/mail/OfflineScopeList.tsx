@@ -61,7 +61,7 @@ export function OfflineScopeList({ store, scopes, label, now = () => new Date(),
           <li key={s.accountId} data-account-id={s.accountId} data-scope={String(s.scope)}>
             <label>
               <span dir="auto">{label(s.accountId)}</span>
-              <select name="offline-scope" value={String(s.scope)} disabled={step.step === 'confirm'}
+              <select className="input" name="offline-scope" value={String(s.scope)} disabled={step.step === 'confirm'}
                 onChange={(e) => {
                   const v = e.currentTarget.value;
                   const next = OFFLINE_SCOPES.find((o) => String(o) === v);
@@ -77,10 +77,10 @@ export function OfflineScopeList({ store, scopes, label, now = () => new Date(),
                   count: step.change.purgedBodies, size: formatSize(step.change.purgedBytes, locale),
                   scope: t(`mail.health.scopeOption.${step.change.scope}`),
                 })}</p>
-                <button type="button" data-action="scope-confirm" onClick={() => void applyScope(s.accountId, step.change.scope)}>
+                <button type="button" className="btn btn-danger" data-action="scope-confirm" onClick={() => void applyScope(s.accountId, step.change.scope)}>
                   {t('mail.health.scopeConfirmYes')}
                 </button>
-                <button type="button" data-action="scope-cancel" onClick={() => setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'idle' } }))}>
+                <button type="button" className="btn btn-quiet" data-action="scope-cancel" onClick={() => setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'idle' } }))}>
                   {t('mail.health.scopeConfirmNo')}
                 </button>
               </div>

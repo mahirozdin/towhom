@@ -327,9 +327,10 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await expect(mailbox).toHaveAttribute('data-state', 'auth_required');
 
     // the new password, in the same account
-    await mailbox.locator('[data-action="mailbox-reconnect"]').click();
-    await mailbox.locator('input[type="password"]').fill(NEW_PASSWORD);
-    await mailbox.getByRole('button', { name: 'Save the new password', exact: true }).click();
+    const renew = page.locator(`.mail-list [data-account-id="${accountId}"]`); // over the list since P22.03
+    await renew.locator('[data-action="mailbox-reconnect"]').click();
+    await renew.locator('input[type="password"]').fill(NEW_PASSWORD);
+    await renew.getByRole('button', { name: 'Save the new password', exact: true }).click();
     await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
     await expect(mailbox).toHaveCount(1);
     await expect(mailbox).toHaveAttribute('data-account', accountId as string);
