@@ -6,7 +6,8 @@
 // not be saved) and keeps the lock. One that does not answer loses the lock (`steal`), and so does one that hangs after
 // it said that everything is saved (`closing`); while it is still saving, the lock is never taken from it (P20 review r2).
 // The asking tab then withdraws; when that crosses `closing`, the tab that closed for nobody goes on again (P20.16).
-// Whoever gets the lock says `held`: until then the tab that let go may still need what only it has.
+// Whoever gets the lock says `held`: until then the tab that let go may still need what only it has, and when nobody says
+// so within UNCLAIMED_MS (the asking tab was closed or crashed) it asks for the lock again itself (P20.22).
 // Messages carry no token and no mail: a random tab ID and, for a mailbox-connect redirect, its URL.
 
 /** The slice of the Web Locks API used here. */
@@ -28,7 +29,7 @@ export interface ActiveTabHandlers {
    */
   onTakeOver(closing: () => boolean): Promise<boolean>;
   /**
-   * Every tab that asked gave up after `closing` had said yes, and this tab holds the lock (still, or again): start as
+   * Every tab that asked gave up or went away after `closing` had said yes, and this tab holds the lock (still, or again): start as
    * the active tab. Called once `onTakeOver` has settled.
    */
   onWithdrawn(): void;
@@ -47,6 +48,8 @@ export const LOCK_GRACE_MS = 500;
 export const ANSWER_MS = 3000;
 /** How long it has, once it answered, to save, and then again to close [PROPOSED]. */
 export const CLOSE_MS = 10_000;
+/** How long a tab that let go waits for the word that another one holds the lock, before it asks for it again [PROPOSED]. */
+export const UNCLAIMED_MS = 1000;
 /** How long `deliver` waits for the active tab's receipt. */
 const RECEIPT_MS = 1000;
 
@@ -71,7 +74,11 @@ export class ActiveTab {
   private leaving: 'no' | 'saving' | 'closing' = 'no';
   /** The tabs this one let go for; one that gave up before it heard so still says `withdrawn`. */
   private leftFor = new Set<string>();
-  /** The request for the lock after all of them withdrew; null once settled or claimed by `takeOver`. */
+  /** Runs from letting go until another tab says `held`: a closed or crashed one never says anything. */
+  private unclaimed: ReturnType<typeof setTimeout> | undefined;
+  /** "Use here" was pressed here and is not settled yet. */
+  private asking = false;
+  /** The request for the lock after all of them withdrew or went away; null once settled or claimed by `takeOver`. */
   private resuming: Promise<boolean> | null = null;
   private release: () => void = () => undefined;
   private waiting: AbortController | null = null;
@@ -101,6 +108,7 @@ export class ActiveTab {
       this.takers.delete(m.id);
       if (this.leftFor.delete(m.id) && this.leftFor.size === 0) void this.resume();
     } else if (m.t === 'held') {
+      clearTimeout(this.unclaimed);
       if (!this.active) this.handlers.onTaken();
     } else if (m.t === 'delivered' && m.id === this.id) this.received();
     else if (m.t === 'take' && this.active) {
@@ -124,6 +132,8 @@ export class ActiveTab {
           if (this.active) this.handlers.onWithdrawn();
         } else if (left) {
           this.leftFor = new Set(takers);
+          // Not when the lock was taken from this tab meanwhile, or its page is gone.
+          if (this.active) this.unclaimed = setTimeout(() => void this.resume(), UNCLAIMED_MS);
           this.letGo();
         } else for (const id of takers) this.post({ t: 'kept', id });
       });
@@ -135,7 +145,8 @@ export class ActiveTab {
 
   /** Nobody took the lock this tab let go: takes it back, unless another tab holds it or "Use here" was pressed here. */
   private async resume(): Promise<void> {
-    if (this.active || this.waiting) return;
+    clearTimeout(this.unclaimed);
+    if (this.stopped || this.active || this.waiting) return;
     const request = this.start();
     this.resuming = request;
     const held = await request;
@@ -224,6 +235,16 @@ export class ActiveTab {
    * saved; never when it says that it cannot stop, or has not said within CLOSE_MS that its text is saved.
    */
   async takeOver(): Promise<TakeOver> {
+    this.asking = true;
+    try {
+      return await this.ask();
+    } finally {
+      this.asking = false;
+    }
+  }
+
+  private async ask(): Promise<TakeOver> {
+    clearTimeout(this.unclaimed);
     this.leftFor.clear();
     const resuming = this.resuming;
     this.resuming = null;
@@ -275,6 +296,9 @@ export class ActiveTab {
   /** The page goes away: gives up the lock (or the wait for it) and the channel. */
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.unclaimed);
+    // The active tab may still be saving for this one: it need not close.
+    if (this.asking) this.post({ t: 'withdrawn', id: this.id });
     this.waiting?.abort();
     this.letGo();
     this.channel?.close();

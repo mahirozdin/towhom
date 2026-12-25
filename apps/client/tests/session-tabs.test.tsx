@@ -5,7 +5,8 @@
 // second tab says so and offers "Use here"; the first then saves the open composer, closes the store and lets go; one
 // that does not answer within 3 s loses the lock; one that cannot save what is being written keeps the session, and the
 // asking tab says so, also when the save is only slow (P20 review r1, r2); when the asking tab gives up just as that save
-// ends, one of the two tabs still has the mail (P20.16); a mailbox-connect redirect never takes over; without Web Locks the
+// ends, one of the two tabs still has the mail (P20.16); the same when the asking tab is closed or crashes meanwhile
+// (P20.22); a mailbox-connect redirect never takes over; without Web Locks the
 // app runs as a single window.
 import { act } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -287,6 +288,68 @@ describe('one active tab (P20.03b)', () => {
     await past(2000);
     expect(a.has(SIGNED_IN)).toBe(true);
     expect((await a.client.call('listDrafts'))[0]?.body).toContain('Tam o anda kaydedilen metin');
+  });
+
+  /** The asking tab goes away during the first tab's save: closed with a goodbye, or gone without a word. */
+  const askerGone = async (how: 'closed' | 'crashed', tabs?: { a: Tab; b: Tab }) => {
+    const a = tabs?.a ?? await open();
+    const b = tabs?.b ?? await open();
+    await a.click('New message');
+    await a.type('#composer-body', 'Soran sekme gitti; çğış');
+    const real = a.client.call.bind(a.client) as (...x: unknown[]) => Promise<unknown>;
+    const saves: (() => void)[] = [];
+    const spy = vi.spyOn(a.client, 'call').mockImplementation(((method: string, ...args: unknown[]) => (method === 'saveDraft'
+      ? new Promise((resolve) => { saves.push(() => resolve(real(method, ...args))); }) : real(method, ...args))) as never);
+    await b.click('Use here');
+    await past(1000);
+    if (how === 'crashed') b.mute();
+    await b.unmount();
+    expect(a.has(SIGNED_IN)).toBe(true);
+    spy.mockRestore();
+    await act(async () => saves.forEach((save) => save()));
+    return a;
+  };
+
+  it('a tab closed while the first one saves for it leaves the mail and the composer open there', async () => {
+    const a = await askerGone('closed');
+    await past(5000);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.log).not.toContain('close');
+    expect(a.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toContain('Soran sekme gitti; çğış');
+  });
+
+  it('a tab that vanishes while the first one saves for it: the mail opens again in the first, which is active', async () => {
+    const a = await askerGone('crashed');
+    await past(5000);
+    expect(a.log).toContain('close');
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect(a.text()).toContain(SUBJECT);
+    expect((await a.client.call('listDrafts'))[0]?.body).toContain('Soran sekme gitti; çğış');
+    // It holds the lock again: a new tab has to ask, and gets the mail.
+    const c = await open();
+    expect(c.has(ELSEWHERE)).toBe(true);
+    await c.click('Use here');
+    await past(3000);
+    expect(c.has(SIGNED_IN)).toBe(true);
+    expect(a.has(ELSEWHERE)).toBe(true);
+  });
+
+  it.each(UNRECORDED)('a tab that vanishes does not cost a session that is only in the first tab (%s)', async (_name, o) => {
+    const a = await askerGone('crashed', await unrecorded(o));
+    await past(5000);
+    expect(a.has(SIGNED_IN)).toBe(true);
+    expect((await a.client.call('listDrafts'))[0]?.body).toContain('Soran sekme gitti; çğış');
+  });
+
+  it('a tab that got the mail but whose word of it is lost keeps it', async () => {
+    const a = await open();
+    const b = await open();
+    await b.click('Use here');
+    b.mute();
+    await past(5000);
+    expect(b.has(SIGNED_IN)).toBe(true);
+    expect(a.has(ELSEWHERE)).toBe(true);
+    expect(a.has(SIGNED_IN)).toBe(false);
   });
 
   it('a third tab that starts in between gets the lock, and the first one drops what it kept', async () => {
