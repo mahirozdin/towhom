@@ -251,7 +251,7 @@ describe('what it says and does (P21.09b)', () => {
   it('the click on a summary shows the inbox', async () => {
     const app = await start();
     await app.arrives(mail('b-1'), mail('b-2'), mail('b-3'), mail('b-4'));
-    await app.press('.tree-item[data-view="important"]');
+    await app.press('.tree-item[data-folder-id="f-archive"]');
     await act(async () => app.shown[0]?.onclick?.());
     await app.settle();
     expect(app.has('.workspace[data-selection="view:all"]')).toBe(true);

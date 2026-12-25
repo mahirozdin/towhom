@@ -16,7 +16,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Composer } from '../src/features/mail/Composer';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
-import { Onboarding } from '../src/features/onboarding/Onboarding';
+import { RemainingBoxes } from '../src/features/boxes/RemainingBoxes';
+import { InboxIntro, Onboarding } from '../src/features/onboarding/Onboarding';
 import { Settings } from '../src/features/settings/Settings';
 import type { DeveloperSource } from '../src/features/developer/developerSettings';
 import type { OnboardingApi } from '../src/features/onboarding/mailboxConnect';
@@ -122,7 +123,7 @@ const server: ServerIdentity = {
   address: { kind: 'custom', address: 'https://mail.example.org' },
   endpoint: { httpBase: 'https://mail.example.org/v1', wsBase: 'wss://mail.example.org/v1' } as ServerIdentity['endpoint'],
   instanceId: 'https://mail.example.org/v1', name: 'Örnek Posta', official: false, apiVersion: '1',
-  features: [], webPush: false, mobilePush: 'none' as ServerIdentity['mobilePush'],
+  features: ['classification', 'ai'], webPush: false, mobilePush: 'none' as ServerIdentity['mobilePush'],
 };
 
 describe('axe on the component screens', { timeout: 30_000 }, () => {
@@ -150,15 +151,26 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
           .map((k) => [k, vi.fn(pending)]),
       ) as unknown as OnboardingApi;
       const el = await mount(
-        <Onboarding api={api} openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
+        <Onboarding api={api} classification ai openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
           notificationsAvailable enableNotifications={vi.fn(async () => true)} onFinish={vi.fn()} />, locale);
       expect(el.querySelectorAll('button').length).toBeGreaterThan(1);
       expect(await serious(el)).toEqual([]);
     });
 
+    it(`a server without a decision model: the introduction and the boxes from before (P21.11, ${locale})`, async () => {
+      const box = { id: 'b-1', name: 'Faturalar', version: 1, status: 'active' as const, labels: [], definition: {} };
+      const el = await mount(
+        <>
+          <InboxIntro classification={false} last onContinue={vi.fn()} />
+          <RemainingBoxes boxes={[box, { ...box, id: 'b-2', name: 'Okul' }]} remove={vi.fn(async () => undefined)} />
+        </>, locale);
+      expect(el.querySelectorAll('button')).toHaveLength(3);
+      expect(await serious(el)).toEqual([]);
+    });
+
     it(`workspace with the command palette open (${locale})`, async () => {
       const el = await mount(
-        <MailWorkspace store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
+        <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
       const open = el.querySelector<HTMLElement>('[data-action="palette"]');
       expect(open).not.toBeNull();
       await act(async () => open?.click());

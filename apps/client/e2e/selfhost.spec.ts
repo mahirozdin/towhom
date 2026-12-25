@@ -140,7 +140,7 @@ test('web: the official web client signs in with the bootstrap code, connects St
   await expect(page.locator('#signed-in-title')).toHaveAttribute('data-instance-official', 'false');
 
   // onboarding step 3: the mail server as "Other", IMAP + SMTP over implicit TLS
-  await expect(signedIn).toContainText('Step 3 of 6');
+  await expect(signedIn).toContainText('Step 3 of 5');
   await page.locator('button[data-preset="other"]').click();
   await page.locator('#other-email').fill(MAIL_USER);
   await page.locator('#other-email').press('Enter');
@@ -156,10 +156,11 @@ test('web: the official web client signs in with the bootstrap code, connects St
   if (await confirmServers.count()) await confirmServers.check();
   await page.locator('#other-secret').fill(MAIL_PASSWORD);
   await page.getByRole('button', { name: 'Connect mailbox', exact: true }).click();
-  await expect(signedIn).toContainText('Step 4 of 6', { timeout: 90_000 });
+  await expect(signedIn).toContainText('Step 4 of 5', { timeout: 90_000 });
   await page.getByRole('button', { name: 'Continue to your inbox', exact: true }).click();
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
+  // P21.11: this server has no decision model and no AI provider, so the introduction of All Inbox is the last step
+  await expect(signedIn).toContainText('Step 5 of 5');
+  await page.getByRole('button', { name: 'Finish', exact: true }).click();
   await expect(page.locator('[data-onboarding="done"]')).toBeVisible();
 
   await withCalls(calls, () => readAndSend(page, 'web', 1));

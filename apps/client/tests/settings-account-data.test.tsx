@@ -304,7 +304,7 @@ describe('Your data', () => {
 describe('Settings integration', () => {
   const server: ServerIdentity = {
     address: { kind: 'official' }, endpoint: { httpBase: 'https://api.example/v1', wsBase: 'wss://api.example/v1' } as ServerIdentity['endpoint'],
-    instanceId: 'official', name: 'ToWhom', official: true, apiVersion: '1', features: [], webPush: false,
+    instanceId: 'official', name: 'ToWhom', official: true, apiVersion: '1', features: ['ai'], webPush: false,
     mobilePush: 'none' as ServerIdentity['mobilePush'],
   } as ServerIdentity;
   const store = { call: vi.fn(() => Promise.resolve([])) } as unknown as MailStoreCaller;

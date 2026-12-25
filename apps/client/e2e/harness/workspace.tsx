@@ -154,7 +154,7 @@ function Harness() {
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
         {ready && withSends ? <OutgoingBar store={store} onOpen={setDraftId} /> : null}
-        {ready ? <MailWorkspace reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
+        {ready ? <MailWorkspace classification reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
           {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
       </I18nProvider>

@@ -75,7 +75,7 @@ import {
 } from './mailActions';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
-import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
+import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
@@ -93,6 +93,11 @@ import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
   bodySource: BodySource;
+  /**
+   * P21.11: the server sorts mail (its `classification` flag, ADR-0030). Without it the workspace starts on All Inbox and
+   * has no view, command, label or explanation that only a decision model can fill.
+   */
+  classification: boolean;
   /** P20.05: runs the mail runtimes now (a queued or held Send, a deleted draft), or that mailbox's; omitted = it waits for their next run. */
   kick?(accountId?: string): void;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
@@ -213,6 +218,9 @@ const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 const LAST_SENDER_SETTING = 'compose.last_account';
 
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
+const ALL_INBOX: MailboxSelection = { kind: 'view', view: 'all' };
+/** The commands of views only a decision model fills. */
+const MODEL_COMMANDS: readonly CommandId[] = ['nav.important', 'nav.review'];
 
 /** What the composer writes: a new message, an answer, or a draft opened again. */
 interface Composing {
@@ -237,10 +245,12 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, reopen, arrivals, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, library }: MailWorkspaceProps) {
   const t = useT();
+  const start = classification ? IMPORTANT : ALL_INBOX;
+  const actionViews = classification ? corrections : undefined;
   const layout = paneLayout(useWidth(fixedWidth));
-  const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
+  const [selection, setSelection] = useState<MailboxSelection>(start);
   const [filter, setFilter] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [folders, setFolders] = useState<MailboxFolder[]>([]);
@@ -318,16 +328,19 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const screenerGone = selection.kind === 'view' && (selection.view === 'screener' || selection.view === 'screened_out') && counts.screener === undefined;
   // a Smart box falls back while no categories are decided (the Smart group is not shown, P10.11)
   const smartGone = selection.kind === 'view' && categoryOf(selection.view) !== null && !('categories' in counts && counts.categories !== null);
-  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone || smartGone ? IMPORTANT : selection;
+  // P21.11: the server stopped sorting mail while such a view was open
+  const modelGone = selection.kind === 'view' && !classification && needsModel(selection.view);
+  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone || smartGone || modelGone ? start : selection;
   const active = filter !== null && !known(filter) ? null : filter;
 
-  const since = dateWindow.since;
+  const windowed = current.kind === 'view' && (isActionView(current.view) || current.view === 'possibly_missed') ? current.view : null;
+  const since = windowed ? dateWindow.since : undefined;
   const pager = useMemo(() => current.kind === 'view'
     ? new MessagePager(store, {
       inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), ...(since === undefined ? {} : { since }) },
     })
     : new MessagePager(store, { accountId: current.accountId, folderId: current.folderId }),
-  // `current` is the selection state or the IMPORTANT constant: its identity changes only on a new selection.
+  // `current` is the selection state or a constant (`start`): its identity changes only on a new selection.
   [store, current, active, since]);
   const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
   const [draftsOpen, setDraftsOpen] = useState(false);
@@ -470,8 +483,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
   const libraryEntries = library?.entries;
-  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, actionViews !== undefined, libraryEntries ?? []),
-    [accounts, folders, counts, labels, actionViews, libraryEntries]);
+  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? []),
+    [accounts, folders, counts, labels, classification, actionViews, libraryEntries]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   // P20.08: the open message's snippet and attachments are wanted before those of the rows around it.
   const openId = open?.messageId;
@@ -545,9 +558,9 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       hostLibrary?.(entry);
       return;
     }
-    select(IMPORTANT);
+    select(start);
     setDraftsOpen(true);
-  }, [hostLibrary, select]);
+  }, [hostLibrary, select, start]);
   const composeFrom = compose.accountId ?? sendFrom;
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
@@ -900,17 +913,19 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
     ...(state.items.length > 0 && !draftsOpen ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
-    'nav.important': () => select({ kind: 'view', view: 'important' }),
-    'nav.review': () => select({ kind: 'view', view: 'review' }),
-    'nav.all': () => select({ kind: 'view', view: 'all' }),
+    ...(classification ? {
+      'nav.important': () => select(IMPORTANT),
+      'nav.review': () => select({ kind: 'view', view: 'review' }),
+    } : {}),
+    'nav.all': () => select(ALL_INBOX),
     ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
   };
   const switchAccount = useCallback((accountId: string) => {
     setFilter(accountId);
     setWhy(null);
-    if (current.kind === 'folder') select(IMPORTANT);
+    if (current.kind === 'folder') select(start);
     else if (isSearch) endSearch();
-  }, [current.kind, select, isSearch, endSearch]);
+  }, [current.kind, select, start, isSearch, endSearch]);
   const onGesture = (command: CommandId, messageId: string) => {
     const m = state.items.find((x) => x.messageId === messageId);
     if (!m || !actions) return;
@@ -918,7 +933,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
   };
   const cmd = useWorkspaceCommands({
-    store, config: commands, handlers, onAccount: switchAccount, onGesture,
+    store, config: commands, handlers, onAccount: switchAccount, onGesture, ...(classification ? {} : { absent: MODEL_COMMANDS }),
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
 
@@ -929,7 +944,6 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
   const title = draftsOpen ? t('mail.drafts.title') : searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
-  const windowed = current.kind === 'view' && (isActionView(current.view) || current.view === 'possibly_missed') ? current.view : null;
   const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
@@ -1031,7 +1045,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
           <InboxList key={searching ? 'search' : 'list'} state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
-            showImportance={!searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
+            showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
             {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}
             emptyText={emptyText}

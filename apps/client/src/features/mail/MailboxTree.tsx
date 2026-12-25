@@ -58,22 +58,25 @@ export interface MailboxTreeModel {
 /**
  * The tree of the active mailboxes; folders of mailboxes that are not active are dropped. `actionViews` (P10.07): the
  * Action Required, Awaiting Reply and Possibly missed views, shown when the workspace can correct them (UX-08).
+ * Without `classification` (the server sorts no mail, ADR-0030) there is no view that only a decision model fills.
  */
 export function buildMailboxTree(
   accounts: readonly MailboxAccount[], folders: readonly MailboxFolder[], counts: InboxCounts | BoxCounts, labels: ReadonlyMap<string, string>,
-  actionViews = false, library: readonly LibraryEntry[] = [],
+  classification: boolean, actionViews = false, library: readonly LibraryEntry[] = [],
 ): MailboxTreeModel {
   const active = new Set(accounts.map((a) => a.accountId));
   const box: Partial<BoxCounts> = counts;
   // All Inbox: from the same read as the other views when the store gave it (P10.11), else the folders' unread.
   const inboxUnread = box.allUnread
     ?? folders.filter((f) => active.has(f.accountId) && f.role === 'inbox').reduce((n, f) => n + f.unread, 0);
-  const categories = box.categories ?? null;
+  const categories = classification ? box.categories ?? null : null;
   return {
     views: [
-      { view: 'important', count: counts.importantUnread },
-      { view: 'review', count: counts.review },
-      ...(actionViews ? [
+      ...(classification ? [
+        { view: 'important' as const, count: counts.importantUnread },
+        { view: 'review' as const, count: counts.review },
+      ] : []),
+      ...(classification && actionViews ? [
         { view: 'action_required' as const, count: box.actionRequired ?? 0 },
         { view: 'awaiting_reply' as const, count: box.awaitingReply ?? 0 },
         { view: 'possibly_missed' as const, count: box.possiblyMissed ?? 0 },
@@ -96,6 +99,10 @@ export function buildMailboxTree(
     })),
   };
 }
+
+/** The views that depend on the user or the provider; a decision model fills every other one (ADR-0030). */
+const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'screener', 'screened_out']);
+export const needsModel = (view: InboxView): boolean => !WITHOUT_MODEL.has(view);
 
 export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
   a === null ? false : a.kind === 'view' ? b.kind === 'view' && a.view === b.view

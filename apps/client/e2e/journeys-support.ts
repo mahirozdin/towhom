@@ -39,6 +39,10 @@ const err = (code: string) => ({ error: { code, message: code, retryable: false,
  * under the build's official `/api` base). It records what arrived so the journey can check the protocol.
  */
 export class ProductBackend {
+  /** What the server says it offers; P21.11: the journeys run with both flags, a server without them is in a11y.spec.ts. */
+  features: string[] = ['classification', 'ai'];
+  /** The user's custom boxes. */
+  boxes: unknown[] = [];
   /** Requests that reached it: "METHOD /path". */
   readonly hits: string[] = [];
   /** Requests it had no answer for. */
@@ -74,7 +78,7 @@ export class ProductBackend {
     if (method === 'GET' && path === '/health') return reply(200, { status: 'ok', provider: 'fake' });
     if (method === 'GET' && path === '/v1/capabilities') {
       return reply(200, { instance: { name: 'ToWhom', official: true }, api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
-        features: [], push: { web_push: false, mobile: 'none' } });
+        features: this.features, push: { web_push: false, mobile: 'none' } });
     }
     if (method === 'GET' && path === '/v1/auth/authorize') {
       // the server's sign-in page: the user signs in there and the page sends the browser back to the redirect URI
@@ -116,6 +120,7 @@ export class ProductBackend {
     }
     if (method === 'GET' && path === '/v1/ai/consent') return reply(200, { granted: false, version: '1' });
     if (method === 'GET' && path === '/v1/entitlements') return reply(200, { managed_ai_credits: false, ai_trial_days: 0 });
+    if (method === 'GET' && path === '/v1/smart-boxes') return reply(200, { boxes: this.boxes });
     // the signed-in shell polls the approval queue (UX-16, P14.03); a fresh account has none
     if (method === 'GET' && path === '/v1/approvals') return reply(200, { approvals: [] });
     // The signed-in shell polls reminders, scheduled sends and working hours (P12.10).

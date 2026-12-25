@@ -3,11 +3,11 @@
 //   - ByokKeys (inside the AI section): the member's own model keys — provider, optional custom URL, the date the
 //     consent was given — each removable at once. Adding one needs the explicit consent tick; the key field is a
 //     password field that is cleared once the key is stored, and the key is never shown again (the backend never
-//     answers it);
+//     answers it). `removeOnly` (P21.11, a server without AI): the stored keys, if any, and nothing to add one with;
 //   - AccountData ("Your data"): download what ToWhom stores about the member as a JSON file, and delete the account:
 //     the retention rule is stated first, the deletion is confirmed with an explicit tick, a stale sign-in asks for a
 //     fresh one, and after the request this device signs out (every session was revoked at the backend).
-import { type FormEvent, useEffect, useId, useState } from 'react';
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AccountDeletion, ByokKey } from '../../generated/api';
@@ -31,7 +31,7 @@ function useDay() {
 
 type Keys = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly keys: readonly ByokKey[] };
 
-export function ByokKeys({ source, providers }: { source: ByokSource; providers: readonly string[] }) {
+export function ByokKeys({ source, providers, removeOnly = false }: { source: ByokSource; providers: readonly string[]; removeOnly?: boolean }) {
   const t = useT();
   const day = useDay();
   const ids = useId();
@@ -46,6 +46,10 @@ export function ByokKeys({ source, providers }: { source: ByokSource; providers:
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'saved' | 'removed'; provider: string } | null>(null);
   const [problem, setProblem] = useState<ByokProblem | null>(null);
+  const removed = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (notice?.kind === 'removed') removed.current?.focus(); // the button went with its key
+  }, [notice]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -90,12 +94,15 @@ export function ByokKeys({ source, providers }: { source: ByokSource; providers:
     ).finally(() => setBusy(false));
   };
 
+  // Nothing stored, or not readable (such a server may not serve keys at all): nothing to show.
+  if (removeOnly && notice === null && (keys.step !== 'ready' || keys.keys.length === 0)) return null;
+
   return (
     <div className="settings-byok" data-byok={keys.step}>
       <h3>{t('settings.byok.title')}</h3>
-      <p>{t('settings.byok.intro')}</p>
+      {removeOnly ? null : <p>{t('settings.byok.intro')}</p>}
       {keys.step === 'failed' ? <p role="alert">{t('settings.byok.loadFailed')}</p> : null}
-      {keys.step === 'ready' && keys.keys.length === 0 ? <p>{t('settings.byok.none')}</p> : null}
+      {!removeOnly && keys.step === 'ready' && keys.keys.length === 0 ? <p>{t('settings.byok.none')}</p> : null}
       {keys.step === 'ready' && keys.keys.length > 0 ? (
         <ul className="settings-byok-keys">
           {keys.keys.map((k) => (
@@ -111,6 +118,7 @@ export function ByokKeys({ source, providers }: { source: ByokSource; providers:
           ))}
         </ul>
       ) : null}
+      {removeOnly ? null : (
       <form className="settings-byok-add" onSubmit={submit} aria-labelledby={`${ids}-add`}>
         <h4 id={`${ids}-add`}>{t('settings.byok.add')}</h4>
         <label htmlFor={`${ids}-provider`}>{t('settings.byok.provider')}</label>
@@ -132,9 +140,10 @@ export function ByokKeys({ source, providers }: { source: ByokSource; providers:
           {busy ? t('settings.byok.saving') : t('settings.byok.save')}
         </button>
       </form>
+      )}
       <div role="status" aria-live="polite">
         {notice?.kind === 'saved' ? <p data-byok-notice="saved">{t('settings.byok.saved', { provider: notice.provider })}</p> : null}
-        {notice?.kind === 'removed' ? <p data-byok-notice="removed">{t('settings.byok.removed', { provider: notice.provider })}</p> : null}
+        {notice?.kind === 'removed' ? <p data-byok-notice="removed" tabIndex={-1} ref={removed}>{t('settings.byok.removed', { provider: notice.provider })}</p> : null}
       </div>
       {problem ? <p role="alert" data-byok-problem={problem}>{t(BYOK_PROBLEM[problem])}</p> : null}
     </div>

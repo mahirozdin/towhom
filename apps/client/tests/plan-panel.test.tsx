@@ -53,7 +53,7 @@ async function render(source: PlanSource, props: { mailboxCount?: number; custom
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    root?.render(<I18nProvider locale={locale}><PlanPanel source={source} {...props} /></I18nProvider>);
+    root?.render(<I18nProvider locale={locale}><PlanPanel source={source} classification ai {...props} /></I18nProvider>);
   });
   await act(async () => {});
   return host;

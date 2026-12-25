@@ -86,7 +86,7 @@ async function mount(server: ServerSearchSource, locale: Locale = 'en') {
   await act(async () => {
     root.render(
       <I18nProvider locale={locale}>
-        <MailWorkspace store={store} bodySource={unavailableBodySource} width={1280} search={{ server }} actions={{}} />
+        <MailWorkspace classification store={store} bodySource={unavailableBodySource} width={1280} search={{ server }} actions={{}} />
       </I18nProvider>,
     );
   });

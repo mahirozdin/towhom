@@ -82,7 +82,7 @@ async function mountAndOpen(markReadDelayMs?: number) {
   const root = createRoot(host);
   await act(async () => root.render(
     <I18nProvider locale="en">
-      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={markReadDelayMs === undefined ? {} : { markReadDelayMs }} />
+      <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={markReadDelayMs === undefined ? {} : { markReadDelayMs }} />
     </I18nProvider>,
   ));
   await settle();

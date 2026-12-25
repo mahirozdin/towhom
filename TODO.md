@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.17–P20.20 (review), P20.21–P20.23 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.11 |
+| P21 | IN_PROGRESS | Live MVP: wiring | P21.10 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -705,7 +705,7 @@ Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wirin
 - [x] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** Parts a, b: sealed HTML cache; stable scroll position. [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place). Kritik yol.
 - [x] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** Parts a, b: live channel client; local notification while the app is open. [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced). Kritik yol.
 - [ ] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** Usual keys, also on a Turkish Q keyboard. [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
-- [ ] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** Start on All Inbox; nothing promised that this server lacks. [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
+- [x] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** Start on All Inbox; nothing promised that this server lacks. [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
 - [ ] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** Parts a to d: addresses, localized folder names, suggestions, headers. [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe). Kritik yol.
 
 ### Kabul kriterleri

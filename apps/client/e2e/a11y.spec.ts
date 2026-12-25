@@ -21,6 +21,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
+import { ProductBackend } from './journeys-support';
 import { ridesOutNetworkChange, test } from './network-change';
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -186,6 +187,51 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
     expect(await serious(page)).toEqual([]);
+    await context.close();
+  });
+}
+
+const NAMES = {
+  'en-GB': { connect: 'Connect', go: 'Continue in your browser', open: 'Continue to your inbox', finish: 'Finish', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { connect: 'Bağlan', go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', finish: 'Bitir', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+} as const;
+for (const locale of ['en-GB', 'tr-TR'] as const) {
+  test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ locale, viewport: { width: 1280, height: 800 } });
+    const page = ridesOutNetworkChange(await context.newPage());
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const fake = new ProductBackend();
+    fake.features = [];
+    fake.boxes = [{ id: 'b-1', name: 'Faturalar', version: 1, status: 'active',
+      definition: JSON.stringify({ name: 'Faturalar', version: 1, semantic: [{ label: 'Ödenecek faturalar', min_score: 0.5 }] }) }];
+    await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    const names = NAMES[locale];
+    const press = async (name: string, within = 'body') => {
+      await page.locator(within).getByRole('button', { name, exact: true }).focus();
+      await page.keyboard.press('Enter');
+    };
+    await page.goto('/');
+    await press(names.connect);
+    await press(names.go);
+    await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click({ timeout: 20_000 });
+    await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
+    await page.locator('#password-secret').fill('abcd-efgh-ijkl-mnop');
+    await page.keyboard.press('Enter');
+    await press(names.open);
+    await expect(page.locator('[data-step="intro"]')).toBeVisible();
+    await expect(page.locator('#workspace-list-title')).toHaveText(names.all, { timeout: 45_000 });
+    expect(await serious(page)).toEqual([]);
+    await press(names.finish);
+    await press(names.boxes, '.mail-sections');
+    await expect(page.locator('.box-item')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
+    await press(names.settings, '.mail-sections');
+    await expect(page.locator('[data-classification="off"]')).toBeVisible();
+    await expect(page.locator('[data-ai="unavailable"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
     await context.close();
   });
 }

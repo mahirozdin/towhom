@@ -14,6 +14,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
+import { RemainingBoxes, useRemainingBoxes } from '../boxes/RemainingBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { Settings, type SettingsProps } from '../settings/Settings';
@@ -29,6 +30,8 @@ export interface SignedInMailProps {
   store: MailStoreCaller;
   /** Message bodies through the backend (`createBodySource`). */
   bodySource: BodySource;
+  /** P21.11: the server sorts mail (its `classification` flag); without it nothing here promises that (ADR-0030). */
+  classification: boolean;
   /** The attachments of one message through the backend (`createAttachmentLister`), for a forward. */
   listAttachments?: AttachmentLister;
   /** P21.04: attachment bytes through the backend and the surface's save dialog; omitted = unavailable. */
@@ -49,8 +52,8 @@ export interface SignedInMailProps {
   search?: WorkspaceSearch;
   /** Screener decisions (`createScreenerDecider`). */
   screener: WorkspaceScreener;
-  /** Action view corrections (`createTaskCorrector`). */
-  actionViews: WorkspaceActionViews;
+  /** Action view corrections (`createTaskCorrector`); omitted = no action views (the server does not sort mail). */
+  actionViews?: WorkspaceActionViews;
   /** Custom boxes (`createSmartBoxSource`). */
   smartBoxes: SmartBoxSource;
   /** P12.10: snooze, follow-up, scheduled sends and working hours (`createRemindersSource`); omitted = none. */
@@ -69,8 +72,9 @@ type Section = 'mail' | 'boxes' | 'settings';
 
 /** P10.11: the mail tree's Library group: Drafts (P21.05, shown by the workspace) and the Custom boxes section. */
 const LIBRARY = ['drafts', 'boxes'] as const;
+const WITHOUT_BOXES = ['drafts'] as const;
 
-export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -78,6 +82,9 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
     setDraftId(id);
     setSection('mail');
   }, []);
+  // Without a decision model only boxes from before are here, to be deleted; the section stays until the user leaves it.
+  const remaining = useRemainingBoxes(smartBoxes, !classification, refreshKey);
+  const hasBoxes = classification || (remaining.boxes?.length ?? 0) > 0;
   const wanted = arrivals?.wanted ?? null;
   const [asked, setAsked] = useState(wanted);
   if (wanted !== asked) {
@@ -89,7 +96,9 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
     <div className="signed-in-mail" data-mail-section={section}>
       <nav className="mail-sections" aria-label={t('session.nav.label')}>
         <button type="button" aria-pressed={section === 'mail'} onClick={() => setSection('mail')}>{t('session.nav.mail')}</button>
-        <button type="button" aria-pressed={section === 'boxes'} onClick={() => setSection('boxes')}>{t('session.nav.boxes')}</button>
+        {hasBoxes || section === 'boxes' ? (
+          <button type="button" aria-pressed={section === 'boxes'} onClick={() => setSection('boxes')}>{t('session.nav.boxes')}</button>
+        ) : null}
         {settings ? (
           <button type="button" aria-pressed={section === 'settings'} onClick={() => setSection('settings')}>{t('session.nav.settings')}</button>
         ) : null}
@@ -103,8 +112,9 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
           {...(attachmentFiles ? { attachmentFiles } : {})}
           {...(remoteContent ? { remoteContent } : {})}
           screener={screener}
-          actionViews={actionViews}
-          library={{ entries: LIBRARY, open: () => setSection('boxes') }}
+          classification={classification}
+          {...(actionViews ? { actionViews } : {})}
+          library={{ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: () => setSection('boxes') }}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
           {...(drafts ? { drafts } : {})}
@@ -119,6 +129,8 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
         />
       ) : section === 'settings' && settings ? (
         <Settings store={store} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />
+      ) : !classification ? (
+        <RemainingBoxes {...remaining} />
       ) : (
         <SmartBoxes source={smartBoxes} store={store} />
       )}

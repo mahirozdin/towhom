@@ -32,13 +32,15 @@ export const COMMAND_LABEL: Readonly<Record<CommandId, MessageKey>> = {
 export interface ShortcutSettingsProps {
   bindings: Bindings;
   env: ShortcutEnv;
+  /** Commands that do not exist here: not listed, and their keys can be taken. */
+  absent?: readonly CommandId[];
   onChange(next: Bindings): void;
   onClose(): void;
 }
 
 type Status = { kind: 'saved'; command: CommandId; chord: string | null } | { kind: 'refused'; check: Exclude<BindingCheck, { ok: true }>; chord: string | null };
 
-export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutSettingsProps) {
+export function ShortcutSettings({ bindings, env, absent = [], onChange, onClose }: ShortcutSettingsProps) {
   const t = useT();
   const id = useId();
   const [recording, setRecording] = useState<CommandId | null>(null);
@@ -47,6 +49,8 @@ export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutS
   const keys = env.keys;
   const shown = (chord: string | null) => (chord === null ? t('commands.shortcuts.none') : formatChord(chord, keys));
   const label = (c: CommandId) => t(COMMAND_LABEL[c]);
+  const check = (c: CommandId, chord: string | null) =>
+    checkBinding({ ...bindings, ...Object.fromEntries(absent.map((a) => [a, null])) }, c, chord, env);
 
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -72,10 +76,10 @@ export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutS
     }
     const chord = chordFromEvent(e, keys);
     if (chord === null && ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph'].includes(e.key)) return; // still holding modifiers
-    const check = checkBinding(bindings, command, chord, env);
+    const result = check(command, chord);
     setRecording(null);
-    if (check.ok) set(command, chord);
-    else setStatus({ kind: 'refused', check, chord });
+    if (result.ok) set(command, chord);
+    else setStatus({ kind: 'refused', check: result, chord });
   };
   const onDialogKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (trapTab(e, e.currentTarget)) return;
@@ -113,7 +117,7 @@ export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutS
             </tr>
           </thead>
           <tbody>
-            {COMMAND_IDS.map((c, i) => {
+            {COMMAND_IDS.filter((c) => !absent.includes(c)).map((c, i) => {
               const chord = bindings[c];
               const isDefault = chord === DEFAULT_BINDINGS[c];
               return (
@@ -145,9 +149,9 @@ export function ShortcutSettings({ bindings, env, onChange, onClose }: ShortcutS
                       <button type="button" data-action="reset" aria-label={t('commands.shortcuts.reset', { command: label(c) })}
                         onClick={() => {
                           const d = DEFAULT_BINDINGS[c];
-                          const check = d === null ? ({ ok: true } as const) : checkBinding(bindings, c, d, env);
-                          if (check.ok) set(c, d);
-                          else setStatus({ kind: 'refused', check, chord: d });
+                          const result = d === null ? ({ ok: true } as const) : check(c, d);
+                          if (result.ok) set(c, d);
+                          else setStatus({ kind: 'refused', check: result, chord: d });
                         }}>{t('commands.shortcuts.resetShort')}</button>
                     ) : null}
                   </td>

@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-25 — P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-25 — P21.11, P21.03, P21.07, P21.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -58,7 +58,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 
 | Method + path | Purpose | Example scope |
 |---|---|---|
-| GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05) | public/minimal |
+| GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05). `features` (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)): `classification` = a selected decision model with its calibration record, `ai` = a registered model provider can serve requests; both follow the wired configuration, not momentary health. Today no instance has either, so the list is empty; clients read a missing flag as "not offered" | public/minimal |
 | GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
 | GET/POST /v1/memberships, PATCH/DELETE /v1/memberships/{id}, POST …/accept, GET /v1/me/invitations | Members, invitations by product user ID, role change, removal (P14.01, KR40, [memberships](#memberships-and-invitations)) | org:read / org:manage / profile:read / profile:write |
 | GET/POST /v1/organizations, GET/POST /v1/teams, PUT/DELETE /v1/teams/{id}/members/{membership_id} | The caller's organizations, creating company organizations, teams and their members (API only in MVP; P14.25, [organizations](#organizations-teams-grants-policies)) | org:read / org:manage |

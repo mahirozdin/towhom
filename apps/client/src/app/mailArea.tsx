@@ -32,7 +32,7 @@ import { createSenderAliasSource } from '../features/settings/senderAliases';
 import { createAccountDisconnector, createTelemetryConsentSource } from '../features/settings/settings';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
-import type { ServerIdentity } from '../session/handshake';
+import { type ServerIdentity, offers } from '../session/handshake';
 import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
 import { createEnvelopeReader } from '../sync/envelopes';
@@ -52,6 +52,8 @@ export interface MailAreaProps {
   organizationId: string;
   /** The session's open local store. */
   store: MailStoreCaller;
+  /** P21.11: what the server says it offers (its latest handshake): without `classification` nothing here sorts mail (ADR-0030). */
+  features: ServerIdentity['features'];
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey: number;
   /** P20.05: runs the mail runtimes now (a Send was queued); P21.02: with an account ID, that mailbox's (a mail action). */
@@ -89,7 +91,8 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, features, refreshKey, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+  const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
   const sources = useMemo(() => {
@@ -105,13 +108,13 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       remoteContent: { images: createRemoteImageSource(api, o), unsubscribe: createUnsubscribeSource(api, o) },
       search: { server: createServerSearchSource(api, o), envelope: createEnvelopeReader(api, o) },
       screener: { decide: createScreenerDecider(api, o) },
-      actionViews: { correct: createTaskCorrector(api, o) },
+      ...(classification ? { actionViews: { correct: createTaskCorrector(api, o) } } : {}),
       smartBoxes: createSmartBoxSource(api, o),
       reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
       senders: identities.choices,
       drafts: { api, organizationId, temporary: publicComputer },
     };
-  }, [api, organizationId, canPush, surface, publicComputer, identities]);
+  }, [api, organizationId, canPush, surface, publicComputer, identities, classification]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const t = useT();
   const newMail = useMemo<NewMailSwitch>(() => ({
@@ -147,5 +150,5 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail]);
-  return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail store={store} classification={classification} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

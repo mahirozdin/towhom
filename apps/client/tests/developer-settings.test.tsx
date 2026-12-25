@@ -39,7 +39,7 @@ const ORG = '01900000-0000-7000-8000-0000000000aa';
 const apiError = (status: number, code: ApiError['code']) =>
   new ApiError({ status, code, message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined });
 
-const SERVER = { endpoint: { httpBase: 'https://posta.örnek.test/v1', wsBase: 'wss://posta.örnek.test/v1' } } as Pick<ServerIdentity, 'endpoint'>;
+const SERVER = { endpoint: { httpBase: 'https://posta.örnek.test/v1', wsBase: 'wss://posta.örnek.test/v1' }, features: ['ai'] } as unknown as Pick<ServerIdentity, 'endpoint' | 'features'>;
 
 function grant(over: Partial<AgentGrant> = {}): AgentGrant {
   return {

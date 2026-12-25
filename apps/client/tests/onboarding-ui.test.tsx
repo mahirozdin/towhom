@@ -77,6 +77,8 @@ function baseProps(api: OnboardingApi, over: Partial<Props> = {}): Props {
     redirectUri: 'https://app.example/auth/callback',
     defaultScope: 30,
     notificationsAvailable: true,
+    classification: true,
+    ai: true,
     enableNotifications: vi.fn(async () => true),
     pollMs: 20,
     onFinish: vi.fn(),
@@ -237,6 +239,27 @@ describe('onboarding journey — Gmail', () => {
     await wait(60);
     expect(el().querySelector('[data-reconnect]')).toBeNull();
     expect(text()).toContain('Your mail is arriving.');
+  });
+
+  it('a server without a decision model and AI: five steps, the last one introduces All Inbox (P21.11)', async () => {
+    const api = fakeApi(['connected']);
+    const props = baseProps(api, { classification: false, ai: false });
+    await render(props);
+    expect(text()).toContain('Step 3 of 5');
+    await click('iCloud Mail');
+    await type('#password-email', 'ali@icloud.com');
+    await type('#password-secret', 'abcd-efgh-ijkl-mnop');
+    await submit('#password-secret');
+    expect(text()).toContain('Step 4 of 5');
+    await click('Continue to your inbox');
+    expect(text()).toContain('Step 5 of 5');
+    expect(text()).toContain('All Inbox shows every message.');
+    expect(text()).not.toMatch(/Important|VIP|categor|Needs review|AI/);
+    expect(document.activeElement?.textContent).toBe('Step 5 of 5');
+    await click('Finish');
+    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'icloud' });
+    expect(api.getAiConsent).not.toHaveBeenCalled();
+    expect(api.getEntitlements).not.toHaveBeenCalled();
   });
 
   it('skipping step 4 and step 6 changes nothing on the server', async () => {

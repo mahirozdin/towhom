@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P21.09, P21.03, P21.08, P21.07, P21.06
+> Last updated: 2026-12-25 — P21.11, P21.09, P21.03, P21.08, P21.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -72,7 +72,9 @@ replaced here, P20.13) and history coverage (`GET …/backfill`, never 100 % whi
 the backfill plan; notifications asked in context (only where the surface can show them; on a server that does not sort mail the text
 promises every new message, only while the app is open, and the button turns on the same switch as in Settings, P21.09); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
-(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
+(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. **What the server lacks is
+not introduced (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** without the `classification`
+flag step 5 introduces All Inbox only, and without the `ai` flag there is no step 6 and the count is "of 5". Locked by
 `apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
 Electron the shipped app runs steps 1–6 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
 P12.09); devices are MV-03; MV-02 usability is still owner-run.
@@ -108,6 +110,17 @@ each marked; the Important tab counts unread Important mail and the review tab i
 (reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
 not certainties). Results reach the client store through sync (P10.10: snapshot messages and `priority.updated`
 changes carry the user's classification; [classification in sync](../architecture/sync.md#classification-in-sync-p1010)).
+
+**A server without a decision model or AI (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** the
+app follows the server's `features` ([REST](../api/rest.md#endpoint-map)); a missing or unknown flag means "not offered".
+Without `classification` the start and fallback view is All Inbox, and there is no Important, Needs review, action view
+(UX-08) or Smart box, no such command or shortcut row, no row label and no "Why important?", also when an earlier model
+left results on the device. Custom boxes (UX-07) from before can only be deleted (`features/boxes/RemainingBoxes.tsx`);
+the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off. Without `ai` Settings
+says that the server does not offer AI and shows only what the user can take back: a recorded consent and stored keys.
+The plan panel has no row, and agent access no scope, for what is not offered. With a flag the documented screens are
+back without a new client. Locked by `apps/client/tests/app-without-model.test.tsx` and an axe and keyboard case in
+`apps/client/e2e/a11y.spec.ts`.
 
 **UX-07 in code (P10.05):** `apps/client/src/features/boxes/SmartBoxes.tsx` over `/v1/smart-boxes`
 (`apps/client/src/sync/smartBoxes.ts`): create from a name and one sentence, preview on existing mail with coverage

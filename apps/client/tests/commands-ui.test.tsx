@@ -90,17 +90,18 @@ const settle = () => act(async () => {
   for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 5));
 });
 
-async function mount(opts: { settings?: Record<string, unknown>; locale?: Locale; device?: 'linux' | 'macos' | 'web' } = {}) {
+async function mount(opts: { classification?: boolean; settings?: Record<string, unknown>; locale?: Locale; device?: 'linux' | 'macos' | 'web' } = {}) {
   const f = fixture(opts.settings);
   host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(
+  const show = (classification: boolean) => act(async () => root.render(
     <I18nProvider locale={opts.locale ?? 'en'}>
-      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
+      <MailWorkspace classification={classification} store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
         commands={{ device: opts.device ?? 'web' }} />
     </I18nProvider>,
   ));
+  await show(opts.classification ?? true);
   await settle();
   const el = host;
   const press = async (k: string, over: Partial<KeyboardEventInit> & { code?: string } = {}, target: Element = document.activeElement ?? document.body) => {
@@ -128,7 +129,8 @@ async function mount(opts: { settings?: Record<string, unknown>; locale?: Locale
   const options = () => [...el.querySelectorAll<HTMLElement>('.command-palette [role="option"]')].map((o) => o.dataset.command);
   const rows = () => [...el.querySelectorAll<HTMLElement>('.inbox-row')].map((r) => r.dataset.messageId);
   const openId = () => el.querySelector('.inbox-row[aria-current="true"]')?.getAttribute('data-message-id') ?? null;
-  return { el, f, press, click, type, palette, options, rows, openId, unmount: () => act(() => root.unmount()) };
+  const title = () => el.querySelector('#workspace-list-title')?.textContent;
+  return { el, f, show, title, press, click, type, palette, options, rows, openId, unmount: () => act(() => root.unmount()) };
 }
 
 describe('command palette (UX-06)', () => {
@@ -391,6 +393,43 @@ describe('gestures with non-gesture alternatives', () => {
     const bar = r.el.querySelector('.workspace-reader .mail-actions');
     expect(bar?.querySelector('[data-action="archive"]')).not.toBeNull();
     expect(bar?.querySelector('[data-action="read"], [data-action="unread"]')).not.toBeNull();
+    await r.unmount();
+  });
+});
+
+describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
+  it('has no command, shortcut or shortcut row for Important and Needs review, and their keys are free', async () => {
+    const r = await mount({ classification: false });
+    expect(r.title()).toBe('All Inbox');
+    await r.press('i', { shiftKey: true });
+    await r.press('r', { shiftKey: true });
+    expect(r.title()).toBe('All Inbox');
+    await r.press('k', { ctrlKey: true });
+    expect(r.options()).toContain('nav.all');
+    expect(r.options().filter((o) => o === 'nav.important' || o === 'nav.review')).toEqual([]);
+    const input = r.el.querySelector<HTMLInputElement>('.command-palette input') as HTMLInputElement;
+    await r.type(input, 'keyboard shortcuts');
+    await r.press('Enter', {}, input);
+    expect(r.el.querySelector('[data-shortcut="nav.all"]')).not.toBeNull();
+    expect(r.el.querySelector('[data-shortcut="nav.important"], [data-shortcut="nav.review"]')).toBeNull();
+    await r.click('[data-shortcut="nav.next"] [data-action="record"]');
+    await r.press('i', { shiftKey: true }, r.el.querySelector('[data-shortcut="nav.next"] [data-action="record"]') as Element);
+    expect(r.el.querySelector('[data-shortcut="nav.next"]')?.getAttribute('data-keys')).toBe('Shift+I');
+    await r.unmount();
+  });
+
+  it('the flag going away while Important is open falls back to All Inbox; coming back moves nobody', async () => {
+    const r = await mount();
+    expect(r.title()).toBe('Important');
+    await r.show(false);
+    await settle();
+    expect(r.title()).toBe('All Inbox');
+    expect(r.f.inboxQueries.at(-1)).toMatchObject({ view: 'all' });
+    await r.press('a', { shiftKey: true });
+    await r.show(true);
+    await settle();
+    expect(r.title()).toBe('All Inbox');
+    expect(r.el.querySelector('[data-view="important"]')).not.toBeNull();
     await r.unmount();
   });
 });

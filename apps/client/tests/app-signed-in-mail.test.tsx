@@ -23,7 +23,7 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
   it('shows the mail area once the store is open; custom boxes act in the store organization; sign-out removes it', async () => {
     const store = await storeDevice();
     const seen: Seen[] = [];
-    const net = { online: false };
+    const net = { online: false, features: ['classification'] };
     const c = connectivity();
     const b = await signedIn(store, seen, net, c);
     await b.settle();
@@ -111,7 +111,7 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     const before = b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length;
     await b.submit('#gmail-secret');
     await b.until(() => b.tree().includes(ACC2));
-    expect(b.el.textContent).toContain('Step 4 of 6');
+    expect(b.el.textContent).toContain('Step 4 of 5');
     expect(b.tree()).toEqual([ACC2]);
     expect(b.el.textContent).not.toContain(NONE);
     expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);

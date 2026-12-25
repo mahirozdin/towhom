@@ -98,8 +98,8 @@ All rows are new tests; none existed when this was decided.
 
 | Rule | Added by |
 |---|---|
-| Real app without flags: starts on All Inbox; no model-fed view, shortcut, palette entry, row label, AI control or onboarding claim; Settings states both. With the flags: blueprint behaviour | `TODO.md` P21.11 |
-| Capabilities report each flag only when its configuration is complete | P21.11 |
+| Real app without flags: starts on All Inbox; no model-fed view, shortcut, palette entry, row label, AI control or onboarding claim; Settings states both. With the flags: blueprint behaviour | P21.11 (`apps/client/tests/app-without-model.test.tsx`) |
+| Capabilities report each flag only when its configuration is complete | P21.11 (`backend/bin/api/tests/root.rs`; `ai`: `backend/crates/service/tests/byok.rs`; `classification` has no setting yet, its test comes with the model binding) |
 | Notifications without a model: first snapshot 0, backfill 0, new unread inbox message 1, same change twice 1, already read 0, other folder 0; with a model only `important` | P21.09 (`apps/client/tests/app-notify.test.tsx`) |
 | The shipped app wires these sources (no test-only props) | P21.01 |
 

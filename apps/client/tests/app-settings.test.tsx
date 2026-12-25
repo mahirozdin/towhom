@@ -80,7 +80,7 @@ function backend(seen: Seen[]): typeof fetch {
   const caps = (name: string) => ({
     instance: { name, official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
-    features: [],
+    features: ['classification', 'ai'],
     push: { web_push: false, mobile: 'none' },
   });
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });

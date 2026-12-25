@@ -140,7 +140,7 @@ const FOLDERS: MailboxFolder[] = [
 
 describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
   it('builds a views section and one section per active mailbox, with All Inbox unread = sum of inbox unread', () => {
-    const tree = buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 4 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]));
+    const tree = buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 4 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]), true);
     expect(tree.views.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4], ['all', 5]]);
     expect(tree.mailboxes.map((m) => [m.accountId, m.label, m.folders.map((x) => x.folderId)])).toEqual([
       ['acc-a', 'gmail 1', ['a-in', 'a-imp', 'a-user']],
@@ -151,7 +151,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
 
   const render = (locale: Locale, selected: MailboxSelection) => renderToStaticMarkup(
     <I18nProvider locale={locale}>
-      <MailboxTree tree={buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 0 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]))}
+      <MailboxTree tree={buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 0 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]), true)}
         selected={selected} onSelect={() => undefined} />
     </I18nProvider>,
   );

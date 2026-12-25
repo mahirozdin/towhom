@@ -24,12 +24,14 @@
 //   - your data (P12.11, AccountData.tsx): download what ToWhom stores about the member, and delete the account
 //     (ADR-0015 retention rule stated, confirmed, step-up protected; this device signs out afterwards);
 //   - plan: the plan and credit panel (P15.06).
+// P21.11 (ADR-0030): a server that does not sort mail, or has no AI, is said so once each. Without AI only what the member
+// gave earlier is here: an AI consent to withdraw, a key to remove.
 // Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
 import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AiConsent, ConnectionState, Model } from '../../generated/api';
-import type { ServerIdentity } from '../../session/handshake';
+import { type ServerIdentity, offers } from '../../session/handshake';
 import { addressText } from '../../session/serverAddress';
 import type { MailboxAccount } from '../../store/importance';
 import { isUnsent } from '../../store/drafts';
@@ -116,6 +118,8 @@ function Section({ id, title, children }: { id: string; title: string; children:
 export function Settings(props: SettingsProps) {
   const t = useT();
   const { store, labels, onChanged, refreshKey } = props;
+  const classification = offers(props.server, 'classification');
+  const ai = offers(props.server, 'ai');
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [scopes, setScopes] = useState<MailboxScope[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -165,6 +169,7 @@ export function Settings(props: SettingsProps) {
         <ServerSettings server={props.server} checkServer={props.checkServer} onSwitchServer={props.onSwitchServer} />
       </Section>
       <Section id="mailboxes" title={t('settings.mailboxes.title')}>
+        {classification ? null : <p data-classification="off">{t('settings.sorting.off')}</p>}
         {loadFailed ? <p role="alert">{t('settings.loadFailed')}</p> : null}
         {accounts ? (
           <MailboxSettings store={store} accounts={accounts} label={label} disconnect={props.disconnect} onChanged={changed} />
@@ -189,7 +194,7 @@ export function Settings(props: SettingsProps) {
         <NotificationSettings source={props.notifications} />
       </Section>
       <Section id="ai" title={t('settings.ai.title')}>
-        <AiSettings source={props.ai} byok={props.byok} />
+        {ai ? <AiSettings source={props.ai} byok={props.byok} /> : <AiNotOffered source={props.ai} byok={props.byok} />}
       </Section>
       {props.developer ? (
         <Section id="developer" title={t('settings.developer.title')}>
@@ -202,7 +207,7 @@ export function Settings(props: SettingsProps) {
       <Section id="privacy" title={t('settings.privacy.title')}>
         <p>{t('settings.privacy.remoteImages')}</p>
         <p>{t('settings.privacy.noTraining')}</p>
-        <p>{t('settings.privacy.choices')}</p>
+        <p>{t(ai ? 'settings.privacy.choices' : 'settings.privacy.choicesNoAi')}</p>
         {props.telemetry ? <TelemetrySettings source={props.telemetry} /> : null}
       </Section>
       {props.accountData ? (
@@ -211,7 +216,7 @@ export function Settings(props: SettingsProps) {
             {...(props.onAccountDeleted ? { onDeleted: props.onAccountDeleted } : {})} />
         </Section>
       ) : null}
-      {props.plan ? <PlanPanel source={props.plan} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
+      {props.plan ? <PlanPanel source={props.plan} classification={classification} ai={ai} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
     </div>
   );
 }
@@ -564,6 +569,43 @@ function TelemetrySettings({ source }: { source: TelemetryConsentSource }) {
       <p id="settings-telemetry-hint">{t('settings.privacy.telemetry.hint')}</p>
       {saveFailed ? <p role="alert">{t('settings.privacy.telemetry.failed')}</p> : null}
     </div>
+  );
+}
+
+/**
+ * A server without AI (P21.11): one look for what the member gave earlier, so that it can be taken back. What cannot be
+ * read is not shown: this server has no use for it, and the next visit asks again.
+ */
+function AiNotOffered({ source, byok }: { source: SettingsProps['ai']; byok: ByokSource | undefined }) {
+  const t = useT();
+  const [consent, setConsent] = useState<'none' | 'granted' | 'saving' | 'failed' | 'withdrawn'>('none');
+  const outcome = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!source) return undefined;
+    const ctl = new AbortController();
+    source.consent(ctl.signal).then((c) => !ctl.signal.aborted && c.granted && setConsent('granted'), () => undefined);
+    return () => ctl.abort();
+  }, [source]);
+  useEffect(() => {
+    if (consent === 'withdrawn') outcome.current?.focus(); // the button is gone
+  }, [consent]);
+  const withdraw = () => {
+    setConsent('saving');
+    source?.setConsent(false).then((c) => setConsent(c.granted ? 'failed' : 'withdrawn'), () => setConsent('failed'));
+  };
+  return (
+    <>
+      <p data-ai="unavailable">{t('settings.ai.unavailable')}</p>
+      {consent === 'withdrawn' ? <p role="status" tabIndex={-1} ref={outcome} data-ai-consent="not_granted">{t('settings.ai.notAllowed')}</p>
+        : consent === 'none' ? null : (
+          <>
+            {consent === 'failed' ? <p role="alert">{t('ai.consent.failed')}</p> : null}
+            <p data-ai-consent="granted">{t('settings.ai.allowed')}</p>
+            <button type="button" data-action="ai-withdraw" disabled={consent === 'saving'} onClick={withdraw}>{t('ai.consent.withdraw')}</button>
+          </>
+        )}
+      {byok ? <ByokKeys source={byok} providers={[]} removeOnly /> : null}
+    </>
   );
 }
 

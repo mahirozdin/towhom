@@ -204,6 +204,9 @@ const rules: [string, string[]][] = [
   ['.mailbox-last, .scope-held, .sync-health-scope-note, .sync-health-eviction', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
   ['.sync-health-scopes li', ['display: grid;', 'row-gap: var(--space-1);']],
   // P10.05 custom smart boxes (UX-07): list with drag reorder, form, preview with coverage and clarification.
+  // P21.11: the shell's own buttons keep the smallest allowed target size (WCAG 2.5.8); its design is P22
+  ['.signed-in > button, .mail-sections button, .onboarding button, [data-onboarding="done"] button, .settings button, .smart-boxes button', ['min-block-size: var(--density-control);']],
+  ['.settings nav a', ['display: inline-block;', 'min-block-size: var(--density-control);']],
   ['.smart-boxes', ['display: grid;', 'row-gap: var(--space-3);', 'padding-block-end: var(--space-3);']],
   ['.boxes-intro, .box-explain, .box-coverage, .boxes-empty, .box-why, .box-problem', [
     'margin: 0;', 'padding-inline: var(--density-row-padding-x);', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;',

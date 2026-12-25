@@ -41,6 +41,8 @@ export interface CommandContext {
   config: WorkspaceCommands | undefined;
   /** Commands available right now (palette.open and shortcuts.open are the layer's own). */
   handlers: Partial<Record<CommandId, () => void>>;
+  /** Commands this server has no use for (ADR-0030): also not listed among the shortcuts, and their keys are free. */
+  absent?: readonly CommandId[];
   /** Active mailboxes for "Switch to …" (only offered with more than one). */
   accounts: readonly { accountId: string; label: string }[];
   onAccount(accountId: string): void;
@@ -62,7 +64,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, accounts, onAccount, onGesture }: CommandContext): { overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null } {
+export function useWorkspaceCommands({ store, config, handlers, absent, accounts, onAccount, onGesture }: CommandContext): { overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null } {
   const t = useT();
   const locale = useLocale();
   const env = useMemo(() => shortcutEnv(config?.device ?? 'web', config?.web), [config?.device, config?.web]);
@@ -167,7 +169,7 @@ export function useWorkspaceCommands({ store, config, handlers, accounts, onAcco
   const node = !enabled ? null : overlay === 'palette' ? (
     <CommandPalette commands={commands} bindings={bindings} keys={env.keys} onClose={() => setOverlay(null)} />
   ) : overlay === 'shortcuts' ? (
-    <ShortcutSettings bindings={bindings} env={env} onChange={changeBindings} onClose={() => setOverlay(null)} />
+    <ShortcutSettings bindings={bindings} env={env} {...(absent ? { absent } : {})} onChange={changeBindings} onClose={() => setOverlay(null)} />
   ) : null;
   return { overlay: node, gestures, openPalette: enabled ? all['palette.open'] ?? null : null };
 }

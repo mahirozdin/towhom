@@ -98,7 +98,7 @@ export async function handshake(
     typeof inst['official'] !== 'boolean' ||
     !isStr(ver['current']) ||
     !Array.isArray(ver['supported']) ||
-    !Array.isArray(features) ||
+    (features !== undefined && !Array.isArray(features)) ||
     typeof p['web_push'] !== 'boolean' ||
     !MOBILE_PUSH.includes(p['mobile'] as MobilePushMode)
   ) {
@@ -114,13 +114,21 @@ export async function handshake(
     name,
     official: address.kind === 'official' && inst['official'] === true,
     apiVersion: ver['current'] as string,
-    features: Object.freeze(features.filter(isStr)),
+    features: Object.freeze((features ?? []).filter(isStr)),
     webPush: p['web_push'] as boolean,
     mobilePush: p['mobile'] as MobilePushMode,
     ...(p['web_push'] === true && isStr(p['vapid_public_key']) && VAPID_KEY.test(p['vapid_public_key'])
       ? { vapidPublicKey: p['vapid_public_key'] }
       : {}),
   });
+}
+
+/**
+ * Whether the server says it offers `feature` (ADR-0030): `classification` = it sorts mail with a decision model, `ai` =
+ * an AI provider can answer. A missing flag means "not offered"; it is never inferred from the data on this device.
+ */
+export function offers(server: Pick<ServerIdentity, 'features'>, feature: 'classification' | 'ai'): boolean {
+  return server.features.includes(feature);
 }
 
 /** The local profile of an organization on a verified server. */

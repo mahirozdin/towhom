@@ -143,7 +143,7 @@ function Harness() {
   return (
     <main id="app-root" data-ready={shown} data-failed={failed ?? ''}>
       <I18nProvider locale="en">
-        {shown ? <MailWorkspace store={store} bodySource={bodySource} search={SEARCH} /> : null}
+        {shown ? <MailWorkspace classification store={store} bodySource={bodySource} search={SEARCH} /> : null}
       </I18nProvider>
     </main>
   );

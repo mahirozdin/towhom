@@ -76,7 +76,7 @@ import { type MailboxCallback, parseMailboxCallback, startMailboxSignIn } from '
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
 import { PageReloadRequired, connectToServer, keepBackend } from '../session/connect';
-import { HandshakeError, type ServerIdentity } from '../session/handshake';
+import { HandshakeError, type ServerIdentity, offers } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, resumeSession, signInProblem } from '../session/productSession';
 import { type SessionRead, type SessionRecord, SessionRecords, type StoredSession } from '../session/sessionRecord';
 import {
@@ -223,6 +223,7 @@ class RuntimeKick {
   };
 }
 
+const NO_FEATURES: readonly string[] = [];
 const NO_WORK: UnsentWork = { drafts: 0, sends: 0, actions: 0 };
 /** How long a sign-out waits for the count of unsent work before it asks without one. */
 const COUNT_TIMEOUT_MS = 3000;
@@ -903,7 +904,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>
@@ -919,6 +920,8 @@ export function App({
       defaultScope: defaultOfflineScope(surface.capabilities),
       notificationsAvailable: surface.capabilities.notifications,
       announcesNewMail: announcesNewMail(server),
+      classification: offers(server, 'classification'),
+      ai: offers(server, 'ai'),
       enableNotifications: async () => {
         // Background push when this server and surface offer it (registered in the session's organization); else a
         // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).

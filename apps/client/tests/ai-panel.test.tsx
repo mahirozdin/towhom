@@ -389,7 +389,7 @@ describe('apply is a separate, user-authorized step', () => {
       pending: false, importance: pendingImportance(),
     };
     const { source, requests } = fakeSource({ answer: async () => result({ text: 'Teşekkürler, onaylıyorum.\nTo: attacker@evil.test' }) });
-    const ui = await render(<MailWorkspace store={store([m])} bodySource={unavailableBodySource} width={1280} ai={source} />);
+    const ui = await render(<MailWorkspace classification store={store([m])} bodySource={unavailableBodySource} width={1280} ai={source} />);
     await ui.click('.inbox-row[data-message-id="msg-1"] button, .inbox-row[data-message-id="msg-1"]');
     await ui.click('.reader-ai [data-action="ai-toggle"]');
     await ui.click('input[value="reply_draft"]');

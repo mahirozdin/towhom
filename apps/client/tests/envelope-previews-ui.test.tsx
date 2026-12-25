@@ -64,7 +64,7 @@ it('names the rows on screen, the open message first, and fills in a preview tha
   const render = (refreshKey: number) => act(async () => {
     root.render(
       <I18nProvider locale="en">
-        <MailWorkspace store={f.store} bodySource={bodySource} width={1280} refreshKey={refreshKey} onVisible={onVisible} />
+        <MailWorkspace classification store={f.store} bodySource={bodySource} width={1280} refreshKey={refreshKey} onVisible={onVisible} />
       </I18nProvider>,
     );
     for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 5));
@@ -140,7 +140,7 @@ it.each([
   const click = (selector: string) => steps(() => host.querySelector<HTMLElement>(selector)?.click());
   await steps(() => root.render(
     <I18nProvider locale="en">
-      <MailWorkspace store={f.store} bodySource={bodySource} width={1280}
+      <MailWorkspace classification store={f.store} bodySource={bodySource} width={1280}
         listAttachments={() => new Promise((resolve) => { answer = resolve; })} />
     </I18nProvider>,
   ));

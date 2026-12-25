@@ -4,12 +4,17 @@
 // downgrade, the over-limit notice: the user picks which mailboxes stay active, the others stop syncing after a grace
 // period, nothing is deleted and every mailbox can still be disconnected or exported. Top-ups are only ever an
 // explicit purchase. Classification is shown as included on every plan.
+// P21.11: what this server does not offer (sorting with its custom boxes, AI) has no row and no notice (ADR-0030).
 import { useCallback, useEffect, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import { type LimitView, type PlanSource, type PlanView, buildPlanView, knownPlan } from './planPanel';
 
 export interface PlanPanelProps {
   source: PlanSource;
+  /** The server sorts mail (its `classification` flag). */
+  classification: boolean;
+  /** The server offers AI (its `ai` flag). */
+  ai: boolean;
   /** Connected mailboxes now (the local store); omitted = not shown against the limit. */
   mailboxCount?: number;
   /** Custom smart boxes of this member now; omitted = not shown against the limit. */
@@ -18,7 +23,7 @@ export interface PlanPanelProps {
 
 type State = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly view: PlanView };
 
-export function PlanPanel({ source, mailboxCount, customBoxCount }: PlanPanelProps) {
+export function PlanPanel({ source, classification, ai, mailboxCount, customBoxCount }: PlanPanelProps) {
   const t = useT();
   const [state, setState] = useState<State>({ step: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -74,20 +79,28 @@ export function PlanPanel({ source, mailboxCount, customBoxCount }: PlanPanelPro
       <dl>
         <dt>{t('plan.mailboxes')}</dt>
         <dd data-limit="mailboxes">{limitText(v.mailboxes)}</dd>
-        <dt>{t('plan.customBoxes')}</dt>
-        <dd data-limit="custom_boxes">{limitText(v.customBoxes)}</dd>
-        <dt>{t('plan.classification')}</dt>
-        <dd>{t('plan.classificationIncluded')}</dd>
-        <dt>{t('plan.byok')}</dt>
-        <dd>{v.byok ? t('plan.yes') : t('plan.no')}</dd>
-        <dt>{t('plan.credits')}</dt>
-        <dd data-credits={v.managedCredits ? 'managed' : 'none'}>
-          {!v.managedCredits
-            ? t('plan.credits.none')
-            : v.credits
-              ? t('plan.credits.balance', { available: v.credits.available, reserved: v.credits.reserved })
-              : t('plan.credits.failed')}
-        </dd>
+        {classification ? (
+          <>
+            <dt>{t('plan.customBoxes')}</dt>
+            <dd data-limit="custom_boxes">{limitText(v.customBoxes)}</dd>
+            <dt>{t('plan.classification')}</dt>
+            <dd>{t('plan.classificationIncluded')}</dd>
+          </>
+        ) : null}
+        {ai ? (
+          <>
+            <dt>{t('plan.byok')}</dt>
+            <dd>{v.byok ? t('plan.yes') : t('plan.no')}</dd>
+            <dt>{t('plan.credits')}</dt>
+            <dd data-credits={v.managedCredits ? 'managed' : 'none'}>
+              {!v.managedCredits
+                ? t('plan.credits.none')
+                : v.credits
+                  ? t('plan.credits.balance', { available: v.credits.available, reserved: v.credits.reserved })
+                  : t('plan.credits.failed')}
+            </dd>
+          </>
+        ) : null}
       </dl>
       {v.mailboxes.over ? (
         <div role="alert" data-notice="over_limit">
@@ -95,9 +108,9 @@ export function PlanPanel({ source, mailboxCount, customBoxCount }: PlanPanelPro
           <p>{t('plan.overLimit.keep')}</p>
         </div>
       ) : v.mailboxes.full ? <p data-notice="full">{t('plan.full')}</p> : null}
-      {v.managedCredits ? <p data-notice="top_up">{t('plan.topUp')}</p> : null}
-      {v.credits && v.credits.available === 0 ? <p role="status" data-notice="no_credits">{t('plan.credits.empty')}</p> : null}
-      {v.trialDays !== null ? <p data-notice="trial">{t('plan.trial', { days: v.trialDays })}</p> : null}
+      {ai && v.managedCredits ? <p data-notice="top_up">{t('plan.topUp')}</p> : null}
+      {ai && v.credits && v.credits.available === 0 ? <p role="status" data-notice="no_credits">{t('plan.credits.empty')}</p> : null}
+      {ai && v.trialDays !== null ? <p data-notice="trial">{t('plan.trial', { days: v.trialDays })}</p> : null}
     </section>
   );
 }

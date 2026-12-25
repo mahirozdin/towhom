@@ -6,7 +6,7 @@
 // The test file sets `// @vitest-environment jsdom` and calls `cleanUpApps()` once.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { API_VERSION, ApiError, type AccountSummary, type AttachmentPart, type FolderMeta, type MailActionRequest, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
@@ -83,8 +83,8 @@ export interface Net {
   accounts?: string[] | null;
   /** What the account list says about the message limit of an account (`message_limit_bytes`). */
   limits?: Record<string, number>;
-  /** The `features` list of the capabilities answer. */
-  features?: string[];
+  /** The `features` list of the capabilities answer (default: empty; null = the answer has none). */
+  features?: string[] | null;
   /** The `push` block of the capabilities answer (default: no push). */
   push?: Record<string, unknown>;
   /** Asked in order before the built-in answers. */
@@ -124,7 +124,7 @@ export function backend(seen: Seen[], net: Net): typeof fetch {
       return json({
         instance: { name: 'Example Mail', official: false },
         api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
-        features: net.features ?? [],
+        ...(net.features === null ? {} : { features: net.features ?? [] }),
         push: net.push ?? { web_push: false, mobile: 'none' },
       });
     }
@@ -347,6 +347,8 @@ export interface SignInOptions {
   publicComputer?: boolean;
   /** Replaced parts of the surface. */
   adapter?: Partial<PlatformAdapter>;
+  /** The browser's language once the app is signed in (default: English); undone by `vi.restoreAllMocks()`. */
+  language?: string;
   /** The live channel (P21.09); without one the app polls. */
   webSocket?: WebSocketCtor;
   /** Wraps the device's store (a fault, a late answer). */
@@ -366,6 +368,7 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   await a.settle();
   const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
   await unmount();
+  if (o.language !== undefined) vi.spyOn(globalThis.navigator, 'languages', 'get').mockReturnValue([o.language]);
   const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`, o.adapter);
   return mount(<Shown adapter={back.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
 }
@@ -377,7 +380,7 @@ export async function openApp(net: Net, o: SignInOptions = {}) {
   const seen: Seen[] = [];
   const c = connectivity();
   const b = await signedIn(store, seen, net, c, o);
-  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  await b.until(() => b.el.querySelector('nav.mail-sections') !== null);
   /** The accounts of the mail tree, in order. */
   const tree = () => [...b.el.querySelectorAll('[data-section="mailbox"]')].map((x) => x.getAttribute('data-account'));
   return { ...b, store, seen, net, c, tree };

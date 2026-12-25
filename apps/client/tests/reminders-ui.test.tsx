@@ -145,7 +145,7 @@ async function mount(opts: { locale?: Locale; source?: ReturnType<typeof sourceF
   const reminders = { source: s.source, pushAvailable: opts.push ?? false, now: () => new Date(clock.t) };
   const render = (refreshKey: number) => root.render(
     <I18nProvider locale={opts.locale ?? 'en'}>
-      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
+      <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
         commands={{ device: 'web' }} reminders={reminders} refreshKey={refreshKey} />
     </I18nProvider>,
   );

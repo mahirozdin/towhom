@@ -376,7 +376,7 @@ describe('on-demand panels and dialogs: no serious axe violation, nothing pointe
 
     it(`workspace with a message open and the palette (${locale})`, async () => {
       const r = await audit(
-        <MailWorkspace store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />,
+        <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />,
         locale, async (el) => {
           await click(el, '.inbox-row[data-message-id="m1"]');
           await click(el, '[data-action="palette"]');

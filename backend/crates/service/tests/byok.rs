@@ -475,6 +475,24 @@ async fn ai_requests_and_search_use_byok_only_for_the_callers_stored_providers()
             access: Arc::new(FixedAccess(vec![ModelSource::Byok])),
             timeout: Duration::from_secs(10),
         });
+    // P21.11: the `ai` flag needs all three: requests, a model whose provider is here, and the store for its keys.
+    let ai = || AiConfig {
+        ledger: ledger.clone(),
+        access: Arc::new(FixedAccess(vec![ModelSource::Byok])),
+        timeout: Duration::from_secs(10),
+    };
+    assert!(service.offers_ai());
+    assert!(!f.service.offers_ai());
+    assert!(!f.service.clone().with_ai(ai()).offers_ai());
+    assert!(!f.service.clone().with_models(two_byok()).offers_ai());
+    assert!(
+        !f.service
+            .clone()
+            .with_models(two_byok())
+            .with_ai(ai())
+            .offers_ai(),
+        "models for the member's own key without a key store"
+    );
     let a = caller(U_OWNER_A, Some(ORG_A));
     let chosen_unfit = ServiceError::AiUnavailable("The chosen model cannot serve this request");
     let none_fits = ServiceError::AiUnavailable("No model can serve this request");

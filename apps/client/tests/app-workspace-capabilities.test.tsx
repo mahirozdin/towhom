@@ -36,7 +36,7 @@ type SettingsCapability = Exclude<
 >;
 
 type World = MountedApp & { box: ReturnType<typeof mailbox> };
-interface Probe { probe(app: World): Promise<void>; options?: SignInOptions }
+interface Probe { probe(app: World): Promise<void>; options?: SignInOptions; features?: string[] }
 type Entry = Probe | { notWired: string; until: `P${number}.${string}` };
 
 // ------------------------------------------------------------------------------------------------ the fake mailbox
@@ -51,7 +51,8 @@ const mail = (id: string, receivedAt: string, folders: string[], over: Partial<M
 const senderAddress = (address: string, source: string) => ({ address, source, status: 'verified', usable: true });
 
 async function world(o: SignInOptions = {}, more: Partial<Net> = {}): Promise<World> {
-  const net: Net = { online: true, ...more };
+  // a server that sorts mail; what one without a decision model leaves out is app-without-model.test.tsx (P21.11)
+  const net: Net = { online: true, features: ['classification'], ...more };
   const box = mailbox(net, ACC, {
     folders: [folder(INBOX, 'INBOX', 'inbox'), folder(ARCHIVE, 'Arşiv', 'archive')],
     mails: [mail(TASK, '2026-12-20T09:00:00Z', [INBOX], {
@@ -110,6 +111,8 @@ const override = new RegExp(`^/v1/classifications/${TASK}/override$`);
 const announced = notifications('granted');
 
 const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = {
+  // the server's flag, not a source: it decides the start view
+  classification: { probe: (app) => need(app, '.tree-item[data-view="important"][aria-current="page"]') },
   bodySource: { async probe(app) {
     await tap(app, row(TASK));
     await sent(app, 'GET', new RegExp(`/messages/${TASK}/stream-grant\\?target=body$`));
@@ -264,7 +267,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Geri gelsin');
   } },
   // the click of a new-mail notification opens its message (P21.09)
-  arrivals: { options: { adapter: announced.adapter }, async probe(app) {
+  arrivals: { options: { adapter: announced.adapter }, features: [], async probe(app) {
     await (app.store as unknown as MailStoreCaller).call('setSetting', 'notify.new_mail', true);
     app.box.deliver(mail('m-new', new Date(Date.now() + 60_000).toISOString(), [INBOX]));
     vi.spyOn(document, 'hasFocus').mockReturnValue(false);
@@ -340,8 +343,8 @@ const probes = Object.entries(REGISTRY).flatMap(([name, e]) => ('probe' in e ? [
 afterEach(() => vi.restoreAllMocks());
 
 describe('every capability is wired in the real app (P21.01)', () => {
-  it.each(probes)('%s', async (_name, { probe, options }) => {
-    await probe(await world(options));
+  it.each(probes)('%s', async (_name, { probe, options, features }) => {
+    await probe(await world(options, features ? { features } : {}));
   }, TIMEOUT);
 
   it('settings: every source', async () => {
@@ -352,7 +355,7 @@ describe('every capability is wired in the real app (P21.01)', () => {
         registerServiceWorker: async () => 'registered',
         subscribePush: async () => ({ endpoint: 'https://push.example.net/1', keys: { p256dh: 'p', auth: 'a' } }),
       },
-    }, { push: { web_push: true, mobile: 'none', vapid_public_key: btoa(`\u0004${'k'.repeat(64)}`).replace(/=+$/, '') } });
+    }, { features: [], push: { web_push: true, mobile: 'none', vapid_public_key: btoa(`\u0004${'k'.repeat(64)}`).replace(/=+$/, '') } });
     app.seen.length = 0;
     await app.click('Settings');
     const failed: string[] = [];
@@ -360,6 +363,29 @@ describe('every capability is wired in the real app (P21.01)', () => {
       await probe(app).catch((e: unknown) => failed.push(`settings.${name}: ${(e as Error).message}`));
     }
     expect(failed).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('the action views belong to a server that sorts mail (P21.11)', () => {
+  afterEach(() => {
+    vi.doUnmock('../src/features/mail/SignedInMail');
+    vi.resetModules();
+  });
+
+  it.each([[['classification'], true], [[], false]])('features %j: actionViews handed over = %s', async (features, handed) => {
+    vi.resetModules();
+    const props: SignedInMailProps[] = [];
+    vi.doMock('../src/features/mail/SignedInMail', async (load) => {
+      const real = await load<typeof import('../src/features/mail/SignedInMail')>();
+      return { ...real, SignedInMail: (p: SignedInMailProps) => {
+        props.push(p);
+        return <real.SignedInMail {...p} />;
+      } };
+    });
+    const { App } = await import('../src/app/App');
+    await world({ app: App }, { features });
+    expect(props.length).toBeGreaterThan(0);
+    expect(props.every((p) => (p.actionViews !== undefined) === handed && p.classification === handed)).toBe(true);
   }, TIMEOUT);
 });
 
