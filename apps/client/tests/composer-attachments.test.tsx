@@ -312,6 +312,8 @@ describe('attachments reach the provider draft through the backend', () => {
         pins.push(revision);
         return revision;
       },
+      moveSend: async () => null,
+      recordDraftProvider: async () => undefined,
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
       failSend: async () => undefined,
@@ -319,7 +321,7 @@ describe('attachments reach the provider draft through the backend', () => {
     const results = await dispatchPendingSends(queue, api);
     expect(results[0]?.outcome).toBe('sent');
     expect(calls.map((c) => c.op)).toEqual(['create', 'upload', 'send']);
-    expect(calls[1]?.upload?.idempotencyKey).toBe(`draft-${D1}-send-1-aa-r1`);
+    expect(calls[1]?.upload?.idempotencyKey).toBe(`autosave-${D1}-upload-a-1`);
     expect(pins).toEqual([2]);
     expect(calls[2]?.body).toEqual({ draft_revision: 2, undo_window_seconds: 0 });
   });

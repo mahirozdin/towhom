@@ -1266,6 +1266,21 @@ export class LocalStore {
   }
 
   /**
+   * The provider's copy of a claimed send holds a version this device did not save (or is gone): the send goes on
+   * under a new draft ID, as `queueSend` does for a known conflict, with its key and its claim. Null = it is not queued
+   * under `sendKey` any more.
+   */
+  moveSend(draftId: string, sendKey: string): Promise<LocalDraft | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return null;
+      const moved: LocalDraft = { ...newCopy(prev), sendRevision: null };
+      await this.replaceDraft(draftId, moved);
+      return moved;
+    });
+  }
+
+  /**
    * Records the backend revision the send key is submitted with, before the send request; returns the recorded
    * revision (an earlier one wins), or null when the draft is no longer queued under `sendKey`.
    */

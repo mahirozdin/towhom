@@ -2,20 +2,22 @@
 // Dispatch of queued sends (P8.16; docs/architecture/sync.md#p816-draft-and-send-endpoints, I-03, I-08). A draft the
 // user queued with Send (store/drafts.ts, `pending_send`, one send key) goes to the backend only, through the
 // generated client:
+// Each draft waits for this device's own provider save of it (OpenDrafts.exclusive, P21 review r1), then:
 //   0. claimSend: the dispatcher takes the queued draft from the store (null = cancelled, sent or claimed by another
 //      run: skipped). A live claim refuses the user's local cancel, so a cancel can never restore an editable draft
 //      while its send is on the way; the claim ends with finishSend (taken), failSend (refused) or releaseSend (kept queued). From the
 //      pin on (step 1) the local cancel stays refused even without a claim (a lost answer, a request outlasting the
 //      claim): the backend may hold the send, so undo is a cancel of the backend operation (P8 review r2).
-//   1. createDraft with the local draft ID: the backend composes the plain-text message and saves it to the
-//      provider's Drafts. 409 = the backend already holds this draft (an earlier dispatch got that far): getDraft
-//      gives its revision; unless a send already holds it, updateDraft from that revision makes the provider copy
-//      equal to the local one (a queued draft is read-only locally, so the local copy is the truth). The revision is
+//   1. The draft is saved to the provider's Drafts like an autosave (composer/autosave.ts): created under the local draft
+//      ID, or updated from the revision this device saved last (`provider`), and what the save reached is kept with the
+//      local draft, so a run that stopped half way goes on from there. A copy that holds another version (another device,
+//      an agent) or is gone is left alone: the send moves to a new draft ID (moveSend) and is saved there. The revision is
 //      then pinned to the send key in the store (pinSendRevision) before the send request.
 //   2. sendDraft with the draft's send key as Idempotency-Key and the pinned revision. A retry after a lost response
 //      skips step 1 and replays exactly that request, so the backend returns the first operation (whatever its state
 //      by now) and one Send is one send. A 409 for a pinned revision means the backend never recorded the key with it
-//      (the draft moved): the pin is dropped and the next run saves again under the same key.
+//      (the draft moved): the pin is dropped and the next run saves again under the same key; so does a 409 for the
+//      first request, unless a send already held the draft.
 //      The Undo Send hold on the device is over by then, so the request asks for no second one at the backend
 //      (`undo_window_seconds: 0`, P20.06).
 //   3. Taken → the local draft stays as `sending` with its operation until the outcome is known (P21.06,
@@ -32,16 +34,20 @@
 // Nothing here sends without the user's Send: only `pending_send` drafts with a send key are dispatched.
 // The production caller is the mail runtime (src/sync/runtime.ts): every run dispatches its account's queued sends
 // after the outbox flush, so a Send pressed offline leaves when the runtime runs again (tick, `online`, kick).
-import { ApiError, type ApiClient, type DraftContent, type Operation } from '../generated/api';
-import type { LocalDraft, SendAnswer, SendOutcome } from '../store/drafts';
-import { type AttachmentApi, attachmentsField, uploadMissing } from '../composer/attachments';
-import { draftContent } from '../composer/content';
+import { ApiError, type ApiClient, type Operation } from '../generated/api';
+import type { DraftAttachment, DraftProvider, LocalDraft, SendAnswer, SendOutcome } from '../store/drafts';
+import type { AttachmentApi } from '../composer/attachments';
+import { autosaveProviderDraft, providerState } from '../composer/autosave';
+import type { OpenDrafts } from '../composer/openDrafts';
 
 export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft' | 'sendDraft'> & Partial<AttachmentApi>;
 
 export interface DraftQueue {
   listDrafts(accountId?: string): Promise<LocalDraft[]>;
   claimSend(draftId: string, sendKey: string): Promise<LocalDraft | null>;
+  /** The send goes on under a new draft ID; null = it is not queued any more. */
+  moveSend(draftId: string, sendKey: string): Promise<LocalDraft | null>;
+  recordDraftProvider(draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
   pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null>;
   releaseSend(draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
   /** Resolves to what the answer already says about the send. */
@@ -52,7 +58,8 @@ export interface DraftQueue {
 /** The store Worker calls behind a {@link DraftQueue} (LocalStoreClient.call, or a test double). */
 export interface DraftQueueCaller {
   call(method: 'listDrafts', accountId?: string): Promise<LocalDraft[]>;
-  call(method: 'claimSend', draftId: string, sendKey: string): Promise<LocalDraft | null>;
+  call(method: 'claimSend' | 'moveSend', draftId: string, sendKey: string): Promise<LocalDraft | null>;
+  call(method: 'recordDraftProvider', draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
   call(method: 'pinSendRevision', draftId: string, sendKey: string, revision: number): Promise<number | null>;
   call(method: 'releaseSend', draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
   call(method: 'finishSend', draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null>;
@@ -64,6 +71,8 @@ export function storeClientDraftQueue(store: DraftQueueCaller): DraftQueue {
   return {
     listDrafts: (accountId) => store.call('listDrafts', accountId),
     claimSend: (draftId, sendKey) => store.call('claimSend', draftId, sendKey),
+    moveSend: (draftId, sendKey) => store.call('moveSend', draftId, sendKey),
+    recordDraftProvider: (draftId, provider, placed) => store.call('recordDraftProvider', draftId, provider, placed),
     pinSendRevision: (draftId, sendKey, revision) => store.call('pinSendRevision', draftId, sendKey, revision),
     releaseSend: (draftId, sendKey, unpin) => store.call('releaseSend', draftId, sendKey, unpin),
     finishSend: (draftId, sendKey, answer) => store.call('finishSend', draftId, sendKey, answer),
@@ -78,6 +87,8 @@ export interface DispatchOptions {
   accountId?: string;
   /** P21.06: a send the provider had accepted by the time the backend answered (a replayed request). */
   onSent?(draft: LocalDraft): void;
+  /** The page's drafts: a send waits until this device's own provider save of its draft ended. */
+  open?: OpenDrafts;
 }
 
 const STATE_OF: Record<Operation['status'], SendAnswer['state']> = {
@@ -94,46 +105,45 @@ export type DispatchResult =
   | { draftId: string; outcome: 'retry'; code?: string }
   | { draftId: string; outcome: 'failed'; code: string };
 
-/** P12.20: plain or rich content (composer/content.ts). */
-function content(d: LocalDraft): DraftContent {
-  return draftContent(d);
-}
-
-/** P12.18: the original a reply or forward names (omitted for a new conversation). */
-function original(d: LocalDraft): { original_message_id?: string } {
-  return d.originalMessageId ? { original_message_id: d.originalMessageId } : {};
-}
-
 function conflict(e: unknown): boolean {
   return e instanceof ApiError && e.status === 409 && e.code === 'conflict';
 }
 
-/** Saves the draft at the backend (create, or bring an existing unheld copy up to date); its revision. */
-async function saveDraft(api: DraftApi, d: LocalDraft, org: { organizationId?: string }): Promise<number> {
-  const key = `draft-${d.draftId}-${d.sendKey ?? ''}`;
-  const upload: AttachmentApi = {
-    addDraftAttachment: (x) => (api.addDraftAttachment ? api.addDraftAttachment(x) : Promise.reject(new Error('no upload'))),
-  };
-  const parts = { ...org, key: (a: { key: string }, revision: number) => `${key}-a${a.key}-r${revision}` };
-  try {
-    const created = await api.createDraft({
-      ...org,
-      idempotencyKey: key,
-      body: { draft_id: d.draftId, account_id: d.accountId, content: content(d), ...original(d), ...attachmentsField(d, null) },
-    });
-    return (await uploadMissing(upload, d, null, created, parts)).revision;
-  } catch (e) {
-    if (!conflict(e)) throw e;
+interface SavedSend {
+  revision: number;
+  /** A send holds the draft already. */
+  held: boolean;
+}
+
+/**
+ * Saves a claimed draft at the backend; null = it is not queued any more. Throws what stopped the save. `onMoved` is told
+ * the draft it goes on with when the provider's copy was not this device's.
+ */
+async function saveDraft(
+  store: DraftQueue, api: DraftApi, claimed: LocalDraft, sendKey: string, org: { organizationId?: string }, onMoved: (d: LocalDraft) => void,
+): Promise<SavedSend | null> {
+  let d = claimed;
+  for (let moved = false; ; moved = true) {
+    let error: unknown;
+    if (!d.provider?.conflict) {
+      const r = await autosaveProviderDraft(api, d, d.provider?.revision ?? null, {
+        ...org,
+        online: true, // the run just reached the server
+        ...(d.provider?.unresolved ? { unresolved: true, lost: d.provider.lost } : {}),
+        onError: (e) => { error = e; },
+      });
+      if (r.outcome === 'held' && r.revision !== null) return { revision: r.revision, held: true };
+      if (r.outcome !== 'conflict') await store.recordDraftProvider(d.draftId, providerState(r, d.edit ?? 0, d.provider), r.attachments ?? []);
+      if (r.outcome === 'saved' && r.revision !== null) return { revision: r.revision, held: false };
+      const gone = error instanceof ApiError && error.status === 404 && typeof d.provider?.revision === 'number';
+      if (r.outcome !== 'conflict' && !gone) throw error;
+    }
+    if (moved) throw error ?? new Error('draft: a new draft is in conflict'); // stays queued
+    const next = await store.moveSend(d.draftId, sendKey);
+    if (!next) return null;
+    d = next;
+    onMoved(next);
   }
-  const existing = await api.getDraft({ ...org, draftId: d.draftId });
-  if (existing.held) return existing.revision;
-  const updated = await api.updateDraft({
-    ...org,
-    draftId: d.draftId,
-    idempotencyKey: `${key}-r${existing.revision}`,
-    body: { base_revision: existing.revision, content: content(d), ...original(d), ...attachmentsField(d, existing.revision) },
-  });
-  return (await uploadMissing(upload, d, existing.revision, updated, parts)).revision;
 }
 
 function waitingForSync(e: unknown): boolean {
@@ -157,14 +167,22 @@ export async function dispatchPendingSends(
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const queued = (await store.listDrafts(o.accountId)).filter((d) => d.status === 'pending_send' && d.sendKey);
   const results: DispatchResult[] = [];
-  for (const listed of queued) {
+  const dispatch = async (listed: LocalDraft): Promise<DispatchResult | null> => {
     const sendKey = listed.sendKey as string;
-    const d = await store.claimSend(listed.draftId, sendKey);
-    if (!d) continue;
+    let d = await store.claimSend(listed.draftId, sendKey);
+    if (!d) return null;
     const pinned = typeof d.sendRevision === 'number' ? d.sendRevision : null;
+    // Whether a 409 can only mean that the draft moved: a replayed request, or a draft no send held.
+    let free = pinned !== null;
     try {
-      const revision = pinned ?? (await store.pinSendRevision(d.draftId, sendKey, await saveDraft(api, d, org)));
-      if (revision === null) continue;
+      let revision = pinned;
+      if (revision === null) {
+        const saved = await saveDraft(store, api, d, sendKey, org, (next) => { d = next; });
+        if (!saved) return null;
+        revision = await store.pinSendRevision(d.draftId, sendKey, saved.revision);
+        if (revision === null) return null;
+        free = !saved.held;
+      }
       const operation = await api.sendDraft({
         ...org,
         draftId: d.draftId,
@@ -172,18 +190,22 @@ export async function dispatchPendingSends(
         body: { draft_revision: revision, ...(d.sendAt ? { send_at: d.sendAt } : { undo_window_seconds: 0 }) },
       });
       if (await store.finishSend(d.draftId, sendKey, sendAnswer(operation)) === 'sent') o.onSent?.(d);
-      results.push({ draftId: d.draftId, outcome: 'sent', operation });
+      return { draftId: d.draftId, outcome: 'sent', operation };
     } catch (e) {
       const result = outcome(d.draftId, e);
       // The pin stays (and refuses a local cancel) while the backend may hold the send: it is dropped only when the
-      // backend definitely did not record it: a 409 for a replayed pinned request.
-      const stale = pinned !== null && conflict(e);
+      // backend definitely did not record it: a 409 for the pinned revision.
+      const stale = free && conflict(e);
       const end = result.outcome === 'failed' && !stale
         ? store.failSend(d.draftId, sendKey, result.code, pinned !== null)
         : store.releaseSend(d.draftId, sendKey, stale);
       await end.catch(() => undefined);
-      results.push(stale ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : result);
+      return stale ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : result;
     }
+  };
+  for (const listed of queued) {
+    const result = await (o.open ? o.open.exclusive(listed.draftId, () => dispatch(listed)) : dispatch(listed));
+    if (result) results.push(result);
   }
   return results;
 }

@@ -294,7 +294,7 @@ export class MailRuntime {
     const flushed = await this.outbox.flush();
     const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
     const since = Date.now();
-    const o = { ...org, accountId: this.opts.accountId, onSent: (d: LocalDraft) => this.opts.openDrafts?.sent(d) };
+    const o = { ...org, accountId: this.opts.accountId, onSent: (d: LocalDraft) => this.opts.openDrafts?.sent(d), ...(this.opts.openDrafts ? { open: this.opts.openDrafts } : {}) };
     this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, o);
     const refused = this.sends.filter((x) => x.outcome === 'failed').length;
     const known = await followSends(this.opts.store, this.opts.api, {

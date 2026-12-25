@@ -2,15 +2,17 @@
 // P8.16 acceptance (client half): queued sends (`pending_send`, one send key) reach the backend only through the
 // generated client (I-03). Expected behaviour from docs/architecture/sync.md (drafts, send chain) and
 // contracts/openapi.yaml: the draft is created with its local ID and plain-text content, then sent with the draft's
-// send key as Idempotency-Key and the revision the backend returned; a draft the backend already holds (an earlier
-// dispatch got that far) is read back and brought up to date unless a send holds it; a lost send response replays
+// send key as Idempotency-Key and the revision the backend returned; the provider's copy is
+// brought up to date only from the revision this device saved, else the text goes out under a new draft ID, and a send
+// waits for this device's own save of its draft (P21 review r1); a lost send response replays
 // under the same key and the revision first sent (one send at the backend, P8 review r1); a cancel cannot race a
 // dispatch in flight; the local draft goes once the provider accepted the send (P21.06); network failures and retryable
 // errors keep it queued with the same key; other refusals make it a failed send and report the code; plain drafts and
 // other accounts are never sent (I-08).
 import { describe, expect, it } from 'vitest';
 import { createApiClient, type SendState } from '../src/generated/api';
-import type { LocalDraft } from '../src/store/drafts';
+import type { DraftProvider, LocalDraft } from '../src/store/drafts';
+import { OpenDrafts } from '../src/composer/openDrafts';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import { dispatchPendingSends, type DraftQueue } from '../src/sync/drafts';
@@ -45,6 +47,19 @@ class Queue {
     if (!d || d.claimedAt) return Promise.resolve(null);
     d.claimedAt = '2026-12-12T08:01:00Z';
     return Promise.resolve({ ...d });
+  }
+  moveSend(id: string, key: string) {
+    const d = this.find(id, key);
+    if (!d) return Promise.resolve(null);
+    const { provider: _provider, ...rest } = d;
+    void _provider;
+    const moved: LocalDraft = { ...rest, draftId: '01900000-0000-7000-8000-0000000de0ff' };
+    this.drafts = this.drafts.map((x) => (x === d ? moved : x));
+    return Promise.resolve({ ...moved });
+  }
+  recordDraftProvider(id: string, provider: DraftProvider) {
+    Object.assign(this.drafts.find((d) => d.draftId === id) ?? {}, { provider });
+    return Promise.resolve();
   }
   pinSendRevision(id: string, key: string, revision: number) {
     const d = this.find(id, key);
@@ -82,6 +97,8 @@ function backend(opts: {
   onSend?: () => Promise<void>;
   /** A definite refusal of the send request (nothing recorded). */
   refuseSend?: () => Response | undefined;
+  /** A refusal of an attachment upload (nothing stored). */
+  refuseUpload?: () => Response | undefined;
 } = {}) {
   const calls: Call[] = [];
   const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown }>();
@@ -91,8 +108,16 @@ function backend(opts: {
     if (!new URL(input).pathname.match(/^\/v1\/drafts\/./) && init.method === 'POST') await opts.onCreate?.();
     const url = new URL(input);
     const headers = new Headers(init.headers);
-    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method ?? 'GET', path: url.pathname, key: headers.get('idempotency-key'), org: headers.get('x-organization-id'), body });
+    const upload = drafts.get(url.pathname.match(/^\/v1\/drafts\/([^/]+)\/attachments$/)?.[1] ?? '');
+    if (upload) {
+      const refused = opts.refuseUpload?.();
+      if (refused) return refused;
+      if (Number(url.searchParams.get('base_revision')) !== upload.revision) return err(409, 'conflict');
+      upload.revision += 1;
+      return json(200, view(url.pathname.split('/')[3] as string));
+    }
     const m = url.pathname.match(/^\/v1\/drafts(?:\/([^/]+))?(\/send)?$/);
     if (!m) return Promise.resolve(err(404, 'not_found'));
     const [, id, send] = m;
@@ -195,10 +220,10 @@ describe('dispatchPendingSends', () => {
     expect(q.drafts).toEqual([]);
   });
 
-  it('a draft the backend already holds unsent is brought up to date before sending', async () => {
+  it('the revision this device saved last is brought up to date before sending', async () => {
     const b = backend();
     b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: { to: [], cc: [], subject: 'old', body_text: 'old' } });
-    const q = new Queue([draft(D1)]);
+    const q = new Queue([draft(D1, { provider: { revision: 3, saved: 1 } })]);
     const out = await dispatchPendingSends(q, b.api);
     expect(out.at(0)?.outcome).toBe('sent');
     const patch = b.calls.find((c) => c.method === 'PATCH');
@@ -239,15 +264,17 @@ describe('dispatchPendingSends', () => {
     expect(q.drafts).toEqual([]);
   });
 
-  it('a pinned revision the backend never recorded is dropped and the next run saves again under the same key', async () => {
+  it('a pinned revision the backend never recorded is dropped and the next run sends under a new draft ID and the same key', async () => {
     const b = backend();
     b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: { to: [], cc: [], subject: 'old', body_text: 'old' } });
-    const q = new Queue([draft(D1, { sendRevision: 2 })]);
+    const q = new Queue([draft(D1, { sendRevision: 2, provider: { revision: 2, saved: 1 } })]);
     expect(await dispatchPendingSends(q, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'conflict' }]);
     expect(q.drafts.at(0)).toMatchObject({ status: 'pending_send', sendKey: `key-${D1}`, sendRevision: null });
     const second = await dispatchPendingSends(q, b.api);
     expect(second.at(0)?.outcome).toBe('sent');
-    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4, undo_window_seconds: 0 } });
+    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 1, undo_window_seconds: 0 } });
+    // P21 review r1: revision 3 is another editor's version
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 3, held: false, content: { subject: 'old' } });
     expect(b.sends.size).toBe(1);
   });
 });
@@ -410,6 +437,118 @@ describe('what became of a send (P21.06)', () => {
     expect(again.attachments).toEqual([bytes]);
     expect(again.provider).toBeUndefined();
     expect((await store.queueSend(again.draftId)).sendKey).not.toBe(sendKey);
+  });
+});
+
+describe('a send never writes over a version this device did not save (P21 review r1)', () => {
+  const other = { to: [], cc: [], subject: 'agent', body_text: 'changed elsewhere' };
+
+  it.each([
+    ['this device saved revision 3, another editor revision 4', 3, 4],
+    ['this device never saved it, the backend is past the first revision', null, 2],
+  ])('%s: the text goes out under a new draft ID', async (_name, known, now) => {
+    const store = await realStore([D1]);
+    if (known !== null) await store.recordDraftProvider(D1, { revision: known, saved: 0 });
+    const b = backend();
+    b.drafts.set(D1, { revision: now, held: false, account: ACC, content: other });
+    const out = await dispatchPendingSends(store, b.api);
+    expect(out).toEqual([{ draftId: expect.not.stringMatching(D1), outcome: 'sent', operation: expect.anything() }]);
+    expect(b.drafts.get(D1)).toEqual({ revision: now, held: false, account: ACC, content: other });
+    const id = out.at(0)?.draftId as string;
+    expect(b.drafts.get(id)?.content).toMatchObject({ subject: 'Toplantı', body_text: 'Yarın 10:00' });
+    expect((await store.listDrafts()).map((d) => [d.draftId, d.status])).toEqual([[id, 'sending']]);
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('an editor that saves between the save and the send request: the next run sends under a new ID', async () => {
+    const store = await realStore([D1]);
+    let raced = false;
+    const b = backend({
+      onSend: async () => {
+        const d = b.drafts.get(D1);
+        if (raced || !d) return;
+        raced = true;
+        Object.assign(d, { revision: d.revision + 1, content: other });
+      },
+    });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'conflict' }]);
+    expect((await dispatchPendingSends(store, b.api)).at(0)?.outcome).toBe('sent');
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 2, held: false, content: other });
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a draft a send of someone else holds is refused once, not tried forever', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    b.drafts.set(D1, { revision: 1, held: true, account: ACC, content: other });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'failed', code: 'conflict' }]);
+    expect(b.sends.size).toBe(0);
+  });
+
+  it('a provider copy that is gone does not stop the send', async () => {
+    const store = await realStore([D1]);
+    await store.recordDraftProvider(D1, { revision: 3, saved: 0 });
+    const b = backend();
+    expect((await dispatchPendingSends(store, b.api)).at(0)?.outcome).toBe('sent');
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('its own save that stopped half way is no other version: the next run goes on from it', async () => {
+    const store = await realStore([]);
+    const file = { key: 'k1', name: 'rapor.pdf', type: 'application/pdf', size: 3, data: 'YWJj' };
+    await store.saveDraft({ draftId: D1, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Rapor', body: 'Ekte', attachments: [file, { ...file, key: 'k2' }] });
+    await store.queueSend(D1);
+    const uploads = [undefined, err(503, 'provider_unavailable')];
+    const b = backend({ refuseUpload: () => uploads.shift() });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'provider_unavailable' }]);
+    expect(b.drafts.get(D1)?.revision).toBe(2);
+    expect((await dispatchPendingSends(store, b.api)).at(0)).toMatchObject({ draftId: D1, outcome: 'sent' });
+    expect(b.drafts.size).toBe(1);
+  });
+});
+
+describe("a send waits for this device's own save of the draft (P21 review r1)", () => {
+  it('Send pressed while the autosave is on its way goes out after it, from the revision it reached', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    b.drafts.set(D1, { revision: 1, held: false, account: ACC, content: {} });
+    const open = new OpenDrafts();
+    let finish = () => {};
+    void open.exclusive(D1, async () => {
+      await new Promise<void>((r) => { finish = r; });
+      Object.assign(b.drafts.get(D1) as object, { revision: 2 });
+      await store.recordDraftProvider(D1, { revision: 2, saved: 1 });
+    });
+    const run = dispatchPendingSends(store, b.api, { open });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(b.calls).toEqual([]);
+    finish();
+    expect(await run).toMatchObject([{ draftId: D1, outcome: 'sent' }]);
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 3, content: { subject: 'Toplantı' } });
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a cancel while it waits takes the send back', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    const open = new OpenDrafts();
+    let finish = () => {};
+    void open.exclusive(D1, () => new Promise<void>((r) => { finish = r; }));
+    const run = dispatchPendingSends(store, b.api, { open });
+    await new Promise((r) => setTimeout(r, 20));
+    await store.cancelSend(D1);
+    finish();
+    expect(await run).toEqual([]);
+    expect(b.calls).toEqual([]);
+  });
+
+  it('a conflict that save found sends under a new ID', async () => {
+    const store = await realStore([D1]);
+    await store.recordDraftProvider(D1, { revision: 1, saved: 0, conflict: true });
+    const b = backend();
+    b.drafts.set(D1, { revision: 2, held: false, account: ACC, content: 'other' });
+    expect((await dispatchPendingSends(store, b.api)).at(0)?.outcome).toBe('sent');
+    expect(b.drafts.get(D1)).toMatchObject({ revision: 2, held: false, content: 'other' });
   });
 });
 

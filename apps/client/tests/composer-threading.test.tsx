@@ -155,6 +155,8 @@ describe('the original reaches the backend', () => {
       listDrafts: async () => drafts,
       claimSend: async (id) => drafts.find((d) => d.draftId === id) ?? null,
       pinSendRevision: async (_id, _key, revision) => revision,
+      moveSend: async () => null,
+      recordDraftProvider: async () => undefined,
       releaseSend: async () => undefined,
       finishSend: async () => undefined,
       failSend: async () => undefined,
@@ -169,10 +171,10 @@ describe('the original reaches the backend', () => {
         }
         return { draft_id: a.body.draft_id, account_id: 'acc-1', revision: 1, held: false };
       },
-      getDraft: async (a) => ({ draft_id: a.draftId, account_id: 'acc-1', revision: 3, held: false }),
+      getDraft: async (a) => ({ draft_id: a.draftId, account_id: 'acc-1', revision: 1, held: false }),
       updateDraft: async (a) => {
         bodies.push(a.body);
-        return { draft_id: a.draftId, account_id: 'acc-1', revision: 4, held: false };
+        return { draft_id: a.draftId, account_id: 'acc-1', revision: 2, held: false };
       },
       sendDraft: async (a) => ({
         operation_id: `op-${a.draftId}`, account_id: 'acc-1', kind: 'send', state: 'pending_undo', provider_confirmed: false,
@@ -182,7 +184,7 @@ describe('the original reaches the backend', () => {
     expect(bodies).toEqual([
       expect.objectContaining({ draft_id: D1, original_message_id: ORIGINAL }),
       expect.objectContaining({ draft_id: D2, original_message_id: ORIGINAL }),
-      expect.objectContaining({ base_revision: 3, original_message_id: ORIGINAL }),
+      expect.objectContaining({ base_revision: 1, original_message_id: ORIGINAL }),
     ]);
   });
 });

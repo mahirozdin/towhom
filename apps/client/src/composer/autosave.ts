@@ -73,6 +73,8 @@ export interface AutosaveOptions {
   unresolved?: boolean;
   /** P12.36: the file of that upload (`AutosaveResult.lost`). */
   lost?: LostUpload | undefined;
+  /** Told the error of an attempt that ends as `failed` (the queued send decides by it whether to try again). */
+  onError?: (e: unknown) => void;
 }
 
 /** P12.20: plain or rich content (composer/content.ts). */
@@ -191,7 +193,8 @@ export async function autosaveProviderDraft(
     let now: Draft;
     try {
       now = await api.getDraft({ ...org, draftId: draft.draftId });
-    } catch {
+    } catch (e) {
+      o.onError?.(e);
       return { outcome: 'failed', revision, ...open };
     }
     if (now.held) return { outcome: 'held', revision };
@@ -222,6 +225,7 @@ export async function autosaveProviderDraft(
         }
         // P12.35: any other error (429, 5xx, no answer) settles nothing: the next save retries by the key again.
         // P12.36: the lost file stays named until its upload is settled (the revision moved past it).
+        o.onError?.(e);
         const still = reached.revision === revision ? open : { unresolved: true as const };
         return { ...(reached.outcome === 'failed' ? still : {}), ...reached, ...own(reached.attachments) };
       }
@@ -265,6 +269,7 @@ export async function autosaveProviderDraft(
       return { outcome: existing.held ? 'held' : 'conflict', revision: reached.revision };
     }
   } catch (e) {
+    o.onError?.(e);
     if (e instanceof ApiError && e.code === 'too_large') return { ...reached, tooLarge: true };
     return reached;
   }

@@ -10,6 +10,7 @@
 // P20.05a (ADR-0032 "User work first"): the envelope fill runs in its own single-flight lane that no run awaits; a queued
 // send leaves when its undo delay ends, whatever the fill or the feed read does; `stop()` aborts the fill.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OpenDrafts } from '../src/composer/openDrafts';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
@@ -305,7 +306,7 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
   };
 
   /** An envelope endpoint whose answers the test gives: every request stays open until then. */
-  async function setup() {
+  async function setup(openDrafts?: OpenDrafts) {
     const n = network();
     const client = await (await device()).start();
     const asked: { ids: string[]; signal: AbortSignal | undefined; answer(): void; fail(e: unknown): void }[] = [];
@@ -324,7 +325,7 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
     const onChange = vi.fn();
     const at = { t: Date.parse('2026-12-09T10:00:00Z') };
     const rt = new MailRuntime({
-      api: { ...n.api, getMessageEnvelopes }, store: store as unknown as RuntimeStoreCaller, accountId: ACC, onChange,
+      api: { ...n.api, getMessageEnvelopes }, store: store as unknown as RuntimeStoreCaller, accountId: ACC, onChange, ...(openDrafts ? { openDrafts } : {}),
       timers: { setInterval: () => 1, clearInterval: () => undefined }, now: () => new Date(at.t),
     });
     const queue = async (holdMs = 0, sendAt: string | null = null) => {
@@ -342,6 +343,23 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
     expect(x.onChange).toHaveBeenCalledTimes(1);
     expect(await inboxIds(x.client, x.inbox.folder_id)).toHaveLength(3);
     await until(() => x.asked.length === 1);
+    x.rt.stop();
+  });
+
+  it("a queued send waits for this device's own save of its draft (P21 review r1)", async () => {
+    const open = new OpenDrafts();
+    const x = await setup(open);
+    await x.rt.start();
+    await x.queue();
+    let finish = () => {};
+    const save = open.exclusive(DRAFT, () => new Promise<void>((r) => { finish = r; }));
+    const run = x.rt.kick();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(x.drafts.size).toBe(0);
+    finish();
+    await save;
+    expect(await run).toMatchObject({ dispatched: 1 });
+    expect(x.sends).toHaveLength(1);
     x.rt.stop();
   });
 
