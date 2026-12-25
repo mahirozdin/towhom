@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.25 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | — |
+| P21 | DONE | Live MVP: wiring | — |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -690,7 +690,7 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 ## P21 — Wiring: what is built works in the shipped app
 
 - **ID:** P21
-- **Durum:** IN_PROGRESS
+- **Durum:** DONE
 - **Bağımlılık:** P20
 - **Amaç:** Every built capability works in the real app, and a gate test keeps it so.
 - **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0030](docs/adr/0030-start-view-without-decision-model.md), [ADR-0034](docs/adr/0034-client-caches-sanitized-html.md)
