@@ -31,7 +31,7 @@ import { BoxForm } from '../src/features/boxes/SmartBoxes';
 import { CommandPalette } from '../src/features/commands/CommandPalette';
 import { ShortcutSettings } from '../src/features/commands/ShortcutSettings';
 import { resolveBindings, shortcutEnv } from '../src/features/commands/shortcuts';
-import { ActionBar, ActionNoticeBar } from '../src/features/mail/MailActions';
+import { ActionBar, ActionNoticeBar, BulkBar } from '../src/features/mail/MailActions';
 import { SearchForm } from '../src/features/mail/MailSearch';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { McpConsent, McpConsentSignIn } from '../src/features/mcp/McpConsent';
@@ -349,9 +349,11 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['search form', () => <SearchForm accounts={ACCOUNTS} labels={LABELS} folders={FOLDERS} active={false} onSearch={vi.fn()} onClear={vi.fn()} />],
   ['action bar on a selection with its notice', () => (
     <>
-      <ActionBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} selection={{ onClear: vi.fn() }} onAction={vi.fn()} />
+      <ActionBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} onAction={vi.fn()} />
+      <BulkBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} wide={false} narrow move={{ open: false, onOpen: vi.fn() }} keysOf={() => 'E'}
+        onClear={vi.fn()} onSnooze={vi.fn()} onAction={vi.fn()} />
       <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} folders={FOLDERS} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />
-    </>)],
+    </>), (el) => click(el, '[data-action="more"]')],
   ['account deletion info', () => <AccountDeletionInfo />],
 ];
 

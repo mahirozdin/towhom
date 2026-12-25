@@ -17,6 +17,8 @@ export interface MenuItem {
   /** Present = one choice of a group; true = the chosen one. */
   checked?: boolean;
   disabled?: boolean;
+  /** Hooks for tests, on the item. */
+  data?: Readonly<Record<`data-${string}`, string>>;
   onSelect(): void;
 }
 export type MenuEntry = MenuItem | 'separator';
@@ -79,7 +81,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start' }: Omi
   return (
     <div ref={panel} className={`menu${placementClass(placement)}`} role="menu" aria-label={label} tabIndex={-1} data-menu-open="" onKeyDown={onKeyDown}>
       {entries.map((entry, i) => (entry === 'separator' ? <div key={`separator-${i}`} role="separator" className="menu-separator" /> : (
-        <button key={entry.key} type="button" tabIndex={-1} className="menu-item" data-menu-item={entry.key} data-label={entry.label} disabled={entry.disabled}
+        <button key={entry.key} type="button" tabIndex={-1} className="menu-item" data-menu-item={entry.key} data-label={entry.label} disabled={entry.disabled} {...entry.data}
           {...(entry.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemradio', 'aria-checked': entry.checked })}
           onClick={() => {
             onClose();

@@ -17,6 +17,7 @@ import { type BodySource, type MailStoreCaller, MessagePager } from '../../store
 import { Composer } from './Composer';
 import { InboxList } from './InboxList';
 import { MessageReader } from './MessageReader';
+import { rowAccounts } from './rowAccount';
 
 const NO_ADDRESSES: ReadonlyMap<string, string> = new Map();
 
@@ -187,6 +188,8 @@ export function ImportantInbox({ store, bodySource, onArchive, refreshKey }: Imp
   }, [pager, refreshKey]);
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
+  const named = useMemo(() => rowAccounts(accounts ?? [], labels), [accounts, labels]);
+  const account = useCallback((id: string) => named.get(id), [named]);
   const sendFrom = active ?? accounts?.[0]?.accountId ?? null;
   const archive = onArchive && open ? () => {
     const m = open;
@@ -220,7 +223,7 @@ export function ImportantInbox({ store, bodySource, onArchive, refreshKey }: Imp
             setOpen(m);
             setComposing(false);
           }}
-          {...(active === null && (accounts?.length ?? 0) > 1 ? { accountLabel: (id: string) => labels.get(id) ?? '' } : {})}
+          {...(active === null && (accounts?.length ?? 0) > 1 ? { account } : {})}
           showImportance={view === 'review'}
           emptyText={view === 'important' ? t('mail.unified.importantEmpty') : t('mail.unified.reviewEmpty')}
           rowAside={(m) => (

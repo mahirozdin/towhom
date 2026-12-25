@@ -152,6 +152,7 @@ describe('P11-K2 an optimistic action re-renders only what it changes', () => {
   it('star on a selection: the marker shows; only the starred row renders, not the other rows, the tree or the setting', async () => {
     const r = await mount();
     await act(async () => r.q('[data-select="m2"]').click());
+    await act(async () => r.q('.mail-list .mail-actions [data-action="more"]').click());
     await settle();
     const counts = await urgentUpdate(r.q, '.mail-list .mail-actions [data-action="star"]',
       () => r.el.querySelector('.inbox-row[data-message-id="m2"][data-flagged="true"]') !== null);

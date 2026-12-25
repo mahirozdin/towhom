@@ -186,14 +186,15 @@ export const SCENARIOS: Scenario[] = [
       await page.locator('.tree-item[data-folder-id="a-user"]').click();
       await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
       const list = page.locator('.inbox');
+      const ROW = await list.evaluate((el) => el.querySelector('li')?.getBoundingClientRect().height ?? 0);
       const deliver = (n: number) => page.evaluate((k) => (globalThis as unknown as { __towhomE2E: { deliver(n: number): Promise<void> } }).__towhomE2E.deliver(k), n);
       /** The rows inside the list's viewport with their distance from its top edge. */
       const seen = () => list.evaluate((el) => {
         const top = el.getBoundingClientRect().top;
         return [...el.querySelectorAll('.inbox-row')].map((r) => ({ id: r.getAttribute('data-message-id'), y: Math.round(r.getBoundingClientRect().top - top) }))
-          .filter((r) => r.y > -64 && r.y < el.clientHeight);
+          .filter((r) => r.y > -100 && r.y < el.clientHeight);
       });
-      await list.evaluate((el) => { el.scrollTop = 30 * 64 + 20; });
+      await list.evaluate((el, top) => { el.scrollTop = top; }, 30 * ROW + 20);
       await expect(page.locator('.inbox-row[data-message-id="l1169"]')).toBeVisible();
       const before = await seen();
       expect(before.length).toBeGreaterThan(5);
@@ -212,7 +213,7 @@ export const SCENARIOS: Scenario[] = [
         requestAnimationFrame(look);
       });
       await deliver(3);
-      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(33 * 64 + 20);
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(33 * ROW + 20);
       await expect(list).toHaveAttribute('data-inbox', 'ready');
       expect(await seen()).toEqual(before);
       expect(await page.evaluate(() => (globalThis as unknown as { __moved: number[] }).__moved)).toEqual([]);
@@ -222,6 +223,32 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.inbox-row[data-message-id="l1203"]')).toBeInViewport();
       expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
       expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'enough whole rows fit, and another density keeps the first message at the top',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await open(page, url('?long=1'));
+      await page.locator('.tree-item[data-folder-id="a-user"]').click();
+      await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
+      const list = page.locator('.inbox');
+      /** The rows that are whole inside the list, from the top. */
+      const whole = () => list.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return [...el.querySelectorAll('.inbox-row')].map((r) => ({ id: r.getAttribute('data-message-id'), at: r.getBoundingClientRect() }))
+          .filter((r) => r.at.top >= box.top - 0.5 && r.at.bottom <= box.bottom + 0.5).map((r) => r.id);
+      });
+      const density = (name: 'compact' | 'comfortable') => page.evaluate((d) => (globalThis as unknown as { __towhomE2E: { density(d: string): void } }).__towhomE2E.density(d), name);
+      await expect.poll(async () => (await whole()).length).toBeGreaterThanOrEqual(10);
+      await list.evaluate((el) => { el.scrollTop = 40 * (el.querySelector('li')?.getBoundingClientRect().height ?? 0); });
+      await expect.poll(async () => (await whole())[0]).toBe('l1159');
+      await density('compact');
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(async () => (await whole()).length).toBeGreaterThanOrEqual(14);
+      expect((await whole())[0]).toBe('l1159');
+      await density('comfortable');
+      await expect.poll(async () => (await whole())[0]).toBe('l1159');
     },
   },
   {

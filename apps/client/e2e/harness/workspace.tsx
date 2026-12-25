@@ -6,14 +6,14 @@
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
 // `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
 // (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P21.08 adds `long=1` (200 more messages in Projeler/2026;
-// `deliver(n)` puts n newer ones on top, as a sync does); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
 import { OutgoingBar } from '../../src/features/mail/OutgoingBar';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import type { Locale } from '../../src/i18n';
-import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
+import { applyAppearance, buildLayoutStylesheet, buildStylesheet, saveAppearance } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
@@ -119,6 +119,7 @@ Object.assign(globalThis, {
     seeded,
     actions: () => store.call('listActions'),
     deliver: (n: number) => addLong(n).then(() => synced()),
+    density: (density: 'compact' | 'comfortable') => saveAppearance(null, { density }),
   },
 });
 

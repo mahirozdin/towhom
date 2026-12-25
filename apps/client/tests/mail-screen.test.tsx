@@ -10,7 +10,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ComposerView, type ComposerStatus } from '../src/features/mail/Composer';
-import { InboxList, ROW_HEIGHT } from '../src/features/mail/InboxList';
+import { rowHeight } from '../src/design/appearance';
+import { InboxList } from '../src/features/mail/InboxList';
 import { MessageReaderView } from '../src/features/mail/MessageReader';
 import { shouldLoadMore, visibleRange } from '../src/features/mail/virtualList';
 import { I18nProvider } from '../src/i18n/I18nProvider';
@@ -149,8 +150,8 @@ describe('virtualized list', () => {
     const items = Array.from({ length: 10_000 }, (_, i) => stored(i));
     const html = render({ items, hasMore: true, loading: false, error: false });
     const rows = html.match(/data-message-id=/g) ?? [];
-    expect(rows.length).toBe(Math.ceil(640 / ROW_HEIGHT) + 1 + 5);
-    expect(html).toContain(`height:${10_000 * ROW_HEIGHT}px`);
+    expect(rows.length).toBe(Math.ceil(640 / rowHeight()) + 1 + 5);
+    expect(html).toContain(`height:${10_000 * rowHeight()}px`);
     expect(html).toContain('Gönderen 0');
     expect(html).not.toContain('Gönderen 9999');
   });

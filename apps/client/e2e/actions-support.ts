@@ -119,6 +119,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
     await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-flagged', 'false');
     await select(page, 'a3');
     await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Selected: 1');
+    await page.locator(`${LIST_BAR} [data-action="more"]`).click(); // P22.03: Star is in the menu
   }, () => feedback(page, { click: `${LIST_BAR} [data-action="star"]` }, '.inbox-row[data-message-id="a3"][data-flagged="true"]'));
   await expect(page.locator('.inbox-row[data-message-id="a3"] .inbox-star')).toHaveText('Starred');
 
@@ -230,7 +231,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await page.locator('.tree-item[data-view="all"]').click();
   await select(page, 'a3');
   await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Seçili: 1');
-  await expect(page.locator(`${LIST_BAR} [data-action="archive"]`)).toHaveText('Arşivle');
+  await expect(page.locator(`${LIST_BAR} [data-action="archive"]`)).toHaveAccessibleName('Arşivle');
   await page.locator(`${LIST_BAR} [data-action="trash"]`).click();
   await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Çöp kutusuna taşındı: 1 ileti');
   await expect(page.locator('.mail-notice [data-action="undo"]')).toHaveText('Geri al');

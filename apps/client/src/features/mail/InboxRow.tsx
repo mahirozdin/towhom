@@ -1,18 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// One row of the inbox list (InboxList.tsx): the selection checkbox (P11.06), the row button with its mailbox,
-// source badge, sender, subject, snippet, star, pending and importance markers, and an optional control beside it.
+// One row of the message list (InboxList.tsx; P22.03): who, what, when and which mailbox. The selection checkbox (P11.06)
+// lies over the avatar, before the row button: its area is there all the time, so a touch screen needs no gesture.
 // Every prop is a value or a stable callback, so InboxList memoizes the row: an optimistic action (P11-K2, ≤ 50 ms
 // feedback) re-renders only the rows it changed, not the whole list.
+// The order of the elements is the accessible name: unread, sender, subject, snippet, marks, date, mailbox; the grid of
+// design/css/list.ts places them.
 import type { ReactNode } from 'react';
-import { useT } from '../../i18n/I18nProvider';
+import { Avatar } from '../../design/controls/Avatar';
+import { Icon, type IconShape } from '../../design/Icon';
+import { server } from '../../design/icons/entry';
+import { paperclip, refreshCw, star } from '../../design/icons/mail';
+import { useLocale, useT } from '../../i18n/I18nProvider';
+import { parseMailbox } from '../../reader/sender';
 import type { StoredMessage } from '../../store/localStore';
-
-export const ROW_HEIGHT = 64;
+import { type RowAccount, RowAccountName } from './rowAccount';
+import { rowDate } from './rowDate';
 
 export interface InboxRowProps {
   message: StoredMessage;
-  /** Position in the whole list (0-based); the row is placed at index × ROW_HEIGHT. */
+  /** Position in the whole list (0-based); the row is placed at index × height. */
   index: number;
+  /** The height of every row in px (design rowHeight()). */
+  height: number;
+  /** Two lines: without the avatar and the snippet. */
+  compact: boolean;
+  /** The day it is, YYYY-MM-DD (rowDate.ts). */
+  today: string;
   /** aria-setsize: the list length, or -1 while more pages exist. */
   setSize: number;
   /** The row is the open message. */
@@ -21,41 +34,58 @@ export interface InboxRowProps {
   /** Selection checkbox state; undefined = no selection checkbox. */
   checked?: boolean;
   onToggle?(message: StoredMessage): void;
-  accountLabel?(accountId: string): string;
+  account?(accountId: string): RowAccount | undefined;
   showImportance: boolean;
   rowAside?(message: StoredMessage): ReactNode;
   rowBadge?(message: StoredMessage): string | null;
 }
 
+/** An icon that means something: its text is for whoever does not see it. */
+function Mark({ of, text, filled = false }: { of: IconShape; text: string; filled?: boolean }) {
+  return <><Icon of={of} small filled={filled} /><span className="visually-hidden">{text}</span></>;
+}
+
 export function InboxRowView({
-  message: m, index, setSize, current, onOpen, checked, onToggle, accountLabel, showImportance, rowAside, rowBadge,
+  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge,
 }: InboxRowProps) {
   const t = useT();
-  const sender = m.envelope?.sender || t('mail.message.noSender');
+  const locale = useLocale();
+  const raw = m.envelope?.sender.trim() ?? '';
+  const from = parseMailbox(raw);
+  const sender = from.name || from.address || t('mail.message.noSender');
   const subject = m.envelope?.subject || t('mail.message.noSubject');
   const badge = rowBadge ? rowBadge(m) : null;
+  const date = rowDate(m.receivedAt, today, locale, t);
+  const mailbox = account?.(m.accountId);
+  const uncertain = showImportance && (m.importance.decision === 'needs_review' || m.importance.decision === 'pending') ? m.importance.decision : null;
   return (
-    <li aria-setsize={setSize} aria-posinset={index + 1}
-      style={{ position: 'absolute', top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0, display: 'flex', alignItems: 'center' }}>
+    <li className="inbox-item" aria-setsize={setSize} aria-posinset={index + 1} {...(checked === undefined ? {} : { 'data-checked': checked })}
+      style={{ top: index * height, height }}>
       {checked !== undefined && onToggle ? (
-        <input type="checkbox" className="inbox-select" data-select={m.messageId} checked={checked}
-          aria-label={t('mail.actions.select', { subject })} onChange={() => onToggle(m)} />
+        <label className="inbox-select-hit">
+          <input type="checkbox" className="inbox-select checkbox" data-select={m.messageId} checked={checked}
+            aria-label={t('mail.actions.select', { subject })} onChange={() => onToggle(m)} />
+        </label>
       ) : null}
-      <button type="button" className="inbox-row" style={{ flex: '1 1 auto', minWidth: 0 }} data-message-id={m.messageId} data-unread={!m.flags.seen}
+      <button type="button" className="inbox-row" data-message-id={m.messageId} data-unread={!m.flags.seen}
         data-pending={m.pending} data-flagged={m.flags.flagged} data-account={m.accountId} data-importance={m.importance.decision}
         aria-current={current} onClick={() => onOpen(m)}>
-        {accountLabel ? <span className="inbox-account">{accountLabel(m.accountId)}</span> : null}
-        {badge ? <span className="inbox-source" data-source="server">{badge}</span> : null}
-        <span className="inbox-sender">{sender}</span>
-        <span className="inbox-subject">{subject}</span>
-        {m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}
-        {m.flags.flagged ? <span className="inbox-star">{t('mail.message.starred')}</span> : null}
-        {m.pending ? <span className="inbox-pending">{t('mail.message.pending')}</span> : null}
-        {showImportance && (m.importance.decision === 'needs_review' || m.importance.decision === 'pending') ? (
-          <span className="inbox-importance">{t(`mail.importance.${m.importance.decision}`)}</span>
-        ) : null}
+        {compact ? null : <span className="inbox-avatar"><Avatar name={sender} /></span>}
+        {m.flags.seen ? null : <span className="inbox-unread"><span className="visually-hidden">{t('mail.message.unread')}</span></span>}
+        <span className="inbox-sender" title={raw || sender}>{sender}</span>
+        <span className="inbox-subject" title={subject}>{subject}</span>
+        {!compact && m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}
+        <span className="inbox-meta">
+          {m.envelope?.hasAttachments ? <span className="inbox-attachment"><Mark of={paperclip} text={t('mail.message.attachment')} /></span> : null}
+          {m.flags.flagged ? <span className="inbox-star"><Mark of={star} text={t('mail.message.starred')} filled /></span> : null}
+          {m.pending ? <span className="inbox-pending"><Mark of={refreshCw} text={t('mail.message.pending')} /></span> : null}
+          {uncertain ? <span className="inbox-importance">{t(`mail.importance.${uncertain}`)}</span> : null}
+          {date ? <time className="inbox-date" dateTime={m.receivedAt} title={date.full}>{date.short}</time> : null}
+          {badge ? <span className="inbox-source" data-source="server" title={badge}><Mark of={server} text={badge} /></span> : null}
+        </span>
+        {mailbox ? <RowAccountName account={mailbox} /> : null}
       </button>
-      {rowAside ? rowAside(m) : null}
+      {rowAside ? <span className="inbox-aside">{rowAside(m)}</span> : null}
     </li>
   );
 }

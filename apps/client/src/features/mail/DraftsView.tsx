@@ -5,16 +5,19 @@
 // provider's copy goes to its Trash (sync/draftDeletes.ts). A draft written in another mail program is in the provider's Drafts folder.
 import { IconButton } from '../../design/controls/IconButton';
 import { x } from '../../design/icons/entry';
+import { trash2 } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { LocalDraft } from '../../store/drafts';
+import { EntryRow } from './EntryRow';
+import type { RowAccount } from './rowAccount';
 
 export interface DraftListProps {
   /** Null while they are read for the first time. */
   drafts: readonly LocalDraft[] | null;
   /** The draft open in the composer. */
   currentId: string | null;
-  /** Mailbox names; shown when there is more than one mailbox. */
-  accountLabel?(accountId: string): string;
+  /** The mailbox of a draft; shown when there is more than one. */
+  account?(accountId: string): RowAccount | undefined;
   onOpen(draftId: string): void;
   onDelete(draft: LocalDraft): void;
 }
@@ -59,28 +62,24 @@ export function draftRecipients(d: LocalDraft): string {
   return fields.map((f) => f.split(/[,;\n]/).map((a) => a.trim()).filter(Boolean).join(', ')).filter(Boolean).join(', ');
 }
 
-export function DraftList({ drafts, currentId, accountLabel, onOpen, onDelete }: DraftListProps) {
+export function DraftList({ drafts, currentId, account, onOpen, onDelete }: DraftListProps) {
   const t = useT();
   const locale = useLocale();
   if (drafts === null) return null;
   if (drafts.length === 0) return <p className="inbox-empty">{t('mail.drafts.empty')}</p>;
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   return (
-    <ul className="draft-list" aria-labelledby="workspace-list-title">
-      {drafts.map((d) => (
-        <li key={d.draftId} data-draft-id={d.draftId}>
-          <button type="button" className="inbox-row draft-row" aria-current={d.draftId === currentId} onClick={() => onOpen(d.draftId)}>
-            {accountLabel ? <span className="inbox-account">{accountLabel(d.accountId)}</span> : null}
-            <span className="inbox-sender" dir="auto">{draftRecipients(d) || t('mail.drafts.noRecipient')}</span>
-            <span className="inbox-subject" dir="auto">{d.subject || t('mail.message.noSubject')}</span>
-            <span className="inbox-snippet">{t('mail.drafts.changed', { time: time.format(Date.parse(d.updatedAt)) })}</span>
-          </button>
-          <button type="button" data-action="delete-draft" onClick={() => onDelete(d)}
-            aria-label={t('mail.drafts.deleteNamed', { subject: d.subject || t('mail.message.noSubject') })}>
-            {t('mail.drafts.delete')}
-          </button>
-        </li>
-      ))}
+    <ul className="draft-list entry-list" aria-labelledby="workspace-list-title">
+      {drafts.map((d) => {
+        const subject = d.subject || t('mail.message.noSubject');
+        return (
+          <EntryRow key={d.draftId} data={{ 'data-draft-id': d.draftId }} className="draft-row" name={draftRecipients(d) || t('mail.drafts.noRecipient')} subject={subject}
+            line={t('mail.drafts.changed', { time: time.format(Date.parse(d.updatedAt)) })} date={d.updatedAt} account={account?.(d.accountId)}
+            current={d.draftId === currentId} onOpen={() => onOpen(d.draftId)}>
+            <IconButton icon={trash2} data-action="delete-draft" label={t('mail.drafts.deleteNamed', { subject })} tooltip="end" onClick={() => onDelete(d)} />
+          </EntryRow>
+        );
+      })}
     </ul>
   );
 }

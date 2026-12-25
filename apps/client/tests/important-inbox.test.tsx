@@ -228,14 +228,14 @@ describe('Unified Inbox components (EN + TR)', () => {
     const html = (locale: Locale) => renderToStaticMarkup(
       <I18nProvider locale={locale}>
         <InboxList state={{ items, hasMore: false, loading: false, error: false }} selectedId={null} onOpen={() => undefined}
-          onLoadMore={() => undefined} accountLabel={(id) => (id === 'acc-b' ? 'generic' : 'gmail 1')} showImportance
+          onLoadMore={() => undefined} account={(id) => ({ label: id, short: id === 'acc-b' ? 'generic' : 'gmail 1', index: 0 })} showImportance
           rowAside={(m) => <button type="button" data-action="why" data-message-id={m.messageId}>{translate(locale, 'mail.why.open')}</button>} />
       </I18nProvider>);
     const en = html('en');
     expect(en.match(/data-action="why"/g)).toHaveLength(3);
     expect(en.match(/Why important\?/g)).toHaveLength(3);
     expect(en).toContain('data-importance="needs_review"');
-    expect(en).toContain('<span class="inbox-account">generic</span>');
+    expect(en).toMatch(/class="inbox-account".*?<span>generic<\/span>/);
     expect(en).toContain('Needs review');
     expect(en).toContain('Not classified yet');
     const tr = html('tr');

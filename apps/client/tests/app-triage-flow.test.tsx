@@ -213,8 +213,10 @@ describe('spam (P21.02b)', () => {
     const two = await start({ two: true });
     await two.shown('[data-select="n-a"]');
     await two.press('[data-select="m-a"]');
+    await two.press(`${IN_LIST} [data-action="more"]`);
     await two.shown(`${IN_LIST} [data-action="spam"]`);
     await two.press('[data-select="n-a"]');
+    await two.shown(`${IN_LIST} [data-action="snooze"]`);
     expect(two.has(`${IN_LIST} [data-action="spam"]`)).toBe(false);
   }, TIMEOUT);
 });

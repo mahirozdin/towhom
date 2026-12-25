@@ -8,13 +8,14 @@
 //   * another selection starts at the top.
 import { act } from 'react';
 import { describe, expect, it } from 'vitest';
-import { ROW_HEIGHT } from '../src/features/mail/InboxList';
+import { rowHeight } from '../src/design/appearance';
 import { anchoredScrollTop } from '../src/features/mail/virtualList';
 import { MessagePager, type MailStoreCaller } from '../src/store/mailbox';
 import { ACC, cleanUpApps, mailbox, openApp, storeDevice, type Mail, type Net } from './app-support';
 import { account, folder, message } from './store-support';
 
 cleanUpApps();
+const ROW_HEIGHT = rowHeight();
 
 const TIMEOUT = 60_000;
 const T0 = Date.parse('2026-12-01T00:00:00Z');

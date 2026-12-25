@@ -408,7 +408,7 @@ describe('the other controls', () => {
     // "Ada" = 65 + 100 + 97 = 262 → 262 % 6 + 1 = 5
     await mount(<><Avatar name="Ada" /><Avatar name="ilker  can öz" small /><Avatar name="" /><Avatar name="田中 太郎" /><Avatar name="<x@example.org>" /></>, 'tr');
     const all = [...document.querySelectorAll<HTMLElement>('.avatar')];
-    expect(all.map((a) => a.textContent)).toEqual(['A', 'İÖ', '?', '田太', 'X']);
+    expect(all.map((a) => a.textContent)).toEqual(['A', 'İC', '?', '田太', 'X']);
     expect(all[0]?.dataset['tint']).toBe('5');
     expect(all.every((a) => a.getAttribute('aria-hidden') === 'true')).toBe(true);
     expect(all[1]?.classList.contains('avatar-sm')).toBe(true);

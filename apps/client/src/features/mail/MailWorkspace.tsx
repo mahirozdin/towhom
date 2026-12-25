@@ -78,7 +78,7 @@ import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
 import { DraftList } from './DraftsView';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
-import { ActionBar, MarkReadSetting } from './MailActions';
+import { ActionBar, BulkBar, MarkReadSetting } from './MailActions';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
@@ -92,6 +92,7 @@ import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buil
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
+import { rowAccounts } from './rowAccount';
 import { MessageReader, type RemoteContentSources } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
@@ -230,6 +231,8 @@ const Reader = memo(MessageReader);
 const ScreenerSwitch = memo(ScreenerSetting);
 
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
+/** From this window width the bulk bar has room for "Move to" (p22-design.md, P22.03a). */
+const WIDE_BAR_PX = 1280;
 /** Device setting: the mailbox that sent last (P21.07). */
 const LAST_SENDER_SETTING = 'compose.last_account';
 
@@ -282,7 +285,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
-  const layout = paneLayout(useWidth(fixedWidth));
+  const width = useWidth(fixedWidth);
+  const layout = paneLayout(width);
   const [selection, setSelection] = useState<MailboxSelection>(start);
   const [filter, setFilter] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
@@ -838,7 +842,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     arrivalFocus.current = false;
     (document.getElementById('reader-subject') ?? listHeading.current)?.focus();
   });
-  const accountLabel = useCallback((id: string) => labels.get(id) ?? '', [labels]);
+  const rowNames = useMemo(() => rowAccounts(accounts ?? [], labels), [accounts, labels]);
+  const account = useCallback((id: string) => rowNames.get(id), [rowNames]);
   const fromServer = useCallback((m: StoredMessage) => (found?.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null), [found, t]);
   const toggleSelected = useCallback((m: StoredMessage) => setSelected((prev) => {
     const next = new Set(prev);
@@ -994,6 +999,22 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const row = [...(workspaceRoot.current?.querySelectorAll<HTMLElement>('.inbox-row') ?? [])].find((r) => r.dataset.messageId === want.messageId);
     (row ?? (want.orList ? listHeading.current : null))?.focus();
   });
+  /** The ticked rows of the list on screen: the bulk bar acts on them. */
+  const bulk = actions && !draftsOpen ? state.items.filter((m) => selected.has(m.messageId)) : [];
+  const clearSelection = () => setSelected(new Set());
+  const selecting = bulk.length > 0;
+  useEffect(() => {
+    if (!selecting) return undefined;
+    // after every menu, dialog and field: they take their Escape themselves
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[aria-modal="true"], [data-menu-open]')) return;
+      const at = e.target;
+      if (at instanceof HTMLElement && at.matches('input:not([type="checkbox"]), textarea, select, [contenteditable]')) return;
+      setSelected(new Set());
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [selecting]);
   const currentRow = () => state.items.find((m) => m.messageId === lastRow.current) ?? state.items[0];
   /** Back to the list: closes what the reader pane shows (in one pane as its Back button does). */
   const closeReader = () => {
@@ -1183,6 +1204,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       {panes.list ? (
         <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind}
           {...(commands ? { style: { touchAction: 'pan-y pinch-zoom' } } : {})}>
+          {bulk.length > 0 ? (
+            <header>
+              <h2 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h2>
+              <BulkBar targets={bulk} folders={folders} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
+                move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
+                onSnooze={handlers['mail.snooze']} />
+            </header>
+          ) : (
           <header className="pane-header">
             {layout === 'one' ? (
               <button type="button" data-action="back" onClick={() => go('nav')}>{t('mail.workspace.back')}</button>
@@ -1214,6 +1243,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <IconButton icon={squarePen} data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} />
             ) : null}
           </header>
+          )}
           {health ? <SyncHealthPanel {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
           {search && !draftsOpen ? (
             <SearchForm key={searched.turn} accounts={accounts ?? []} labels={labels} folders={folders} active={searching} initial={searched.fields}
@@ -1240,17 +1270,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             </p>
           ) : null}
           {taskNotice ? <TaskCorrectionNoticeBar notice={taskNotice} onDismiss={() => setTaskNotice(null)} /> : null}
-          {actions && selected.size > 0 ? (
-            <ActionBar targets={state.items.filter((m) => selected.has(m.messageId))} folders={folders}
-              move={moveMenu('list')} moveKeys={cmd.keysOf('mail.move')} selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
-          ) : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           {draftsOpen ? (
-            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...((accounts?.length ?? 0) > 1 ? { accountLabel } : {})} />
+            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...((accounts?.length ?? 0) > 1 ? { account } : {})} />
           ) : (
           <InboxList key={searching ? 'search' : 'list'} state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
-            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
+            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { account } : {})}
             showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
             {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}

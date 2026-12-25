@@ -4,11 +4,16 @@ import { useLocale } from '../../i18n/I18nProvider';
 
 const COLOURS = 6;
 
-/** The first letters of the first and the last word; signs before a word do not count. */
+/** A letter or digit with its accents. */
+const LETTER = /[\p{L}\p{N}]\p{M}*/u;
+/** A picture of one or more emoji that are drawn as one. */
+const PICTURE = /\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)*/u;
+
+/** The first letters of the first two words that have one; an address gives one, a name of pictures its first picture. */
 function initials(name: string, locale: string): string {
-  const letters = name.split(/\s+/).flatMap((word) => /[\p{L}\p{N}]/u.exec(word)?.[0] ?? []);
-  const chosen = letters.length > 1 ? [letters[0], letters.at(-1)] : letters;
-  return chosen.join('').toLocaleUpperCase(locale) || '?';
+  const words = /^\S+@\S+$/.test(name) ? [name] : name.split(/\s+/);
+  const letters = words.flatMap((word) => LETTER.exec(word)?.[0] ?? []).slice(0, 2);
+  return letters.join('').toLocaleUpperCase(locale) || (PICTURE.exec(name)?.[0] ?? '?');
 }
 
 /** The number of a name's colours: the same for the same name on every device. */

@@ -75,7 +75,10 @@ it('names the rows on screen, the open message first, and fills in a preview tha
   expect(shown.length).toBeGreaterThan(5);
   expect(shown.length).toBeLessThan(30); // the rows on screen, not the whole list
   const row = host.querySelector<HTMLElement>('.inbox-row[data-message-id="m45"]');
-  expect(row?.textContent).toBe('Ayşe 45 <a45@example.org>Konu 45');
+  expect(row?.querySelector('.inbox-sender')?.textContent).toBe('Ayşe 45');
+  expect(row?.querySelector('.inbox-sender')?.getAttribute('title')).toBe('Ayşe 45 <a45@example.org>');
+  expect(row?.querySelector('.inbox-subject')?.textContent).toBe('Konu 45');
+  expect(row?.querySelector('.inbox-snippet')).toBeNull();
 
   await act(async () => {
     row?.click();

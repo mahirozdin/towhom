@@ -92,7 +92,6 @@ export const BENCH: BenchConfig = { listRuns: 20, openRuns: 24, searchRuns: 20, 
  * Self-contained: Playwright serializes it into the page.
  */
 export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: number[]; calibration: number[] }> {
-  const ROW = 64;
   const WARMUP = 2;
   const $ = <T extends Element = HTMLElement>(sel: string) => {
     const el = document.querySelector<T>(sel);
@@ -131,6 +130,8 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
   const setChecked = (el: HTMLInputElement, v: boolean) => {
     if (el.checked !== v) el.click();
   };
+  /** The height of a row, which the app decides (P22.03): read once, when the list stands. */
+  let ROW = 0;
   const firstRow = () => document.querySelector('.inbox-row')?.getAttribute('data-message-id') ?? null;
   const listReady = () => document.querySelector('.inbox')?.getAttribute('data-inbox') === 'ready';
   const scroller = () => $<HTMLDivElement>('.inbox');
@@ -179,6 +180,7 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
       }
     };
     await until(() => firstRow() === 'p0' && listReady(), 'All Inbox');
+    ROW = $('.inbox li').getBoundingClientRect().height;
     const openOne = async (k: number, marker: string, label: string) => {
       const el = scroller();
       // All Inbox leaves out the archived messages (every i % 10 === 9): row index of p<k>

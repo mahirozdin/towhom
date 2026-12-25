@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-25 — P22.02, P22.01, P22.00
+> Last updated: 2026-12-25 — P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -728,6 +728,10 @@ account dot, and settings and three tabs sit in the sidebar.
 
 **Split:** **P22.03a** row, density, selection · **P22.03b** tree, foot, health · **P22.03c** the lists behind the new
 rows · **P22.03d** search head and results.
+
+**State** (2026-12-25; remove this paragraph with the last part): part a is committed. The machine stopped during part b; its
+unfinished drafts are in the git-ignored folder `.faz/next` (`MailboxTree.tsx`, `SyncHealth.tsx`, `b.py`). Nothing there was
+applied or tested: read it before using it. Parts b, c and d are open, and so are the Playwright runs over part a.
 
 States: `mail/default`, `mail/dense`, `mail/select`, `mail/select-dense`, `mail/unsent`, `search/results`,
 `search/server`.

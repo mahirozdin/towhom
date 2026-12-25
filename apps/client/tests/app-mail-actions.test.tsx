@@ -147,7 +147,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.shown('[data-select="n-a"]');
     await app.press('[data-select="m-c"]');
     await app.press('[data-select="n-a"]');
-    await app.press(`${IN_LIST} [data-action="star"]`);
+    await app.onTicked('star');
     await app.requests(3);
     const starred = app.seen.filter((s) => s.path === '/v1/actions').slice(1).map((s) => s.body as Record<string, unknown>);
     expect(starred.map((b) => [b.account_id, b.message_ids]).sort()).toEqual([[ACC, ['m-c']], [ACC2, ['n-a']]]);

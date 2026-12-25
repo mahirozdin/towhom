@@ -5,8 +5,8 @@
 const SCREENS = [
   '.signin', '.signin-left-behind', '.signin-ended', '.app-lock', '.mailbox-returned', '.account-deletion-info', // P22.06
   '.mcp-consent', '.mcp-consent-signin', '.onboarding',
-  '.workspace', '.mail-toolbar', '.unified-views', '.inbox', '.smart-boxes', '.reminders', '.explorer', '.contact-history', '.sync-health', '.screener', // P22.03
-  '.reader', '.mail-actions', '.reminder-picker', '.attachments', '.ai-panel', // P22.04
+  '.mail-toolbar', '.unified-views', '.smart-boxes', '.explorer', '.contact-history', // behind flags or in no screen: P22.08
+  '.workspace-reader', '.reader', '.reminder-picker', '.attachments', '.ai-panel', // P22.04
   '.composer', '.settings', '.device-security', '[data-approvals]', '.plan-panel', '.working-hours', // P22.05, P22.07
 ].join(', ');
 const RESET = 'h1, h2, h3, h4, p, ul, ol, dl, dd, figure, fieldset, legend, button, input, select, textarea';

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // "Move to" (P22.02): a button that opens the folders these messages can go to, by role and then by name, narrowed by typing;
 // Enter takes the first. It is a menu and no `select`, so that the command (`V`, the palette) can open it.
-import { useRef, useState } from 'react';
+import { type RefObject, useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
 import { SearchMenu } from '../../design/controls/SearchMenu';
 import type { IconShape } from '../../design/Icon';
@@ -12,6 +12,8 @@ import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
 const ROLE_ICON: Partial<Record<NonNullable<MailboxFolder['role']>, IconShape>> = {
   inbox, flagged: star, drafts: filePen, sent: send, archive, all: archive, junk: octagonAlert, trash: trash2,
 };
+
+export const folderIcon = (role: MailboxFolder['role']): IconShape => (role && ROLE_ICON[role]) || folder;
 
 /** Who opens it: with it the menu is open as long as the holder says so. */
 export interface MoveMenuControl {
@@ -39,13 +41,23 @@ export function MoveMenu({ folders, onMove, control, keys }: MoveMenuProps) {
     <span className="menu-layer">
       <IconButton ref={button} icon={folderInput} data-action="move" label={t('mail.actions.move')} aria-haspopup="listbox" aria-expanded={open}
         {...(keys === undefined ? {} : { keys })} onClick={() => setOpen(!open)} />
-      <SearchMenu open={open} opener={button} label={t('mail.actions.move')} placeholder={t('mail.actions.findFolder')} empty={t('mail.actions.noFolder')}
-        options={sortFolders(folders).map((f) => ({ key: f.folderId, label: f.name, icon: (f.role && ROLE_ICON[f.role]) || folder, data: { 'data-folder-target': f.folderId } }))}
-        onClose={() => setOpen(false)}
-        onSelect={(id) => {
-          const target = folders.find((f) => f.folderId === id);
-          if (target) onMove(target);
-        }} />
+      <FolderList open={open} opener={button} folders={folders} onClose={() => setOpen(false)} onMove={onMove} />
     </span>
+  );
+}
+
+/** The folders alone, for a bar whose "Move to" is in its More menu (P22.03). */
+export function FolderList({ open, opener, folders, onClose, onMove }: Pick<MoveMenuProps, 'folders' | 'onMove'> & {
+  open: boolean; opener: RefObject<HTMLElement | null>; onClose(): void;
+}) {
+  const t = useT();
+  return (
+    <SearchMenu open={open} opener={opener} label={t('mail.actions.move')} placeholder={t('mail.actions.findFolder')} empty={t('mail.actions.noFolder')}
+      options={sortFolders(folders).map((f) => ({ key: f.folderId, label: f.name, icon: folderIcon(f.role), data: { 'data-folder-target': f.folderId } }))}
+      onClose={onClose}
+      onSelect={(id) => {
+        const target = folders.find((f) => f.folderId === id);
+        if (target) onMove(target);
+      }} />
   );
 }

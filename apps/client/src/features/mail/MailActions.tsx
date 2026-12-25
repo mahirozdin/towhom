@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Action bar, result/undo notice and mark-read preference of the mail workspace (P11.06; logic in mailActions.ts).
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
+import { Menu, type MenuItem } from '../../design/controls/Menu';
 import { x } from '../../design/icons/entry';
+import { alarmClock, archive, ellipsis, folderInput, mail, mailOpen, octagonAlert, star, trash2 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
-import { MoveMenu, type MoveMenuControl } from './MoveMenu';
+import type { CommandId } from '../commands/shortcuts';
+import { FolderList, MoveMenu, type MoveMenuControl } from './MoveMenu';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
   type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
@@ -14,12 +17,10 @@ import {
 } from './mailActions';
 
 export interface ActionBarProps {
-  /** The messages the bar acts on (the selection, or the open message). */
+  /** The messages the bar acts on. */
   targets: readonly StoredMessage[];
   /** Provider folders of the active mailboxes (the move menu lists those of the targets' mailbox). */
   folders: readonly MailboxFolder[];
-  /** Shown as "Selected: n" with a clear button when the bar acts on a selection. */
-  selection?: { onClear(): void };
   onAction(request: ActionRequest): void;
   /** P22.02: who opens the folder menu (the command does); omitted = only its button. */
   move?: MoveMenuControl | undefined;
@@ -27,7 +28,7 @@ export interface ActionBarProps {
   moveKeys?: string | undefined;
 }
 
-export function ActionBar({ targets, folders, selection, onAction, move, moveKeys }: ActionBarProps) {
+export function ActionBar({ targets, folders, onAction, move, moveKeys }: ActionBarProps) {
   const t = useT();
   if (targets.length === 0) return null;
   const accounts = new Set(targets.map((m) => m.accountId));
@@ -38,12 +39,6 @@ export function ActionBar({ targets, folders, selection, onAction, move, moveKey
   const spam = spamRequest(targets, folders);
   return (
     <div className="mail-actions" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
-      {selection ? (
-        <>
-          <span className="mail-actions-count" data-count="selected">{t('mail.actions.selected', { count: targets.length })}</span>
-          <button type="button" data-action="clear-selection" onClick={selection.onClear}>{t('mail.actions.clear')}</button>
-        </>
-      ) : null}
       <button type="button" data-action="archive" onClick={() => onAction({ kind: 'archive' })}>{t('mail.actions.archive')}</button>
       <button type="button" data-action="trash" onClick={() => onAction({ kind: 'trash' })}>{t('mail.actions.trash')}</button>
       <button type="button" data-action={allFlagged ? 'unstar' : 'star'} aria-pressed={allFlagged}
@@ -63,6 +58,65 @@ export function ActionBar({ targets, folders, selection, onAction, move, moveKey
         <MoveMenu folders={moveTo} control={move} keys={moveKeys}
           onMove={(f) => onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single })} />
       )}
+    </div>
+  );
+}
+
+export interface BulkBarProps extends Omit<ActionBarProps, 'move' | 'moveKeys'> {
+  /** From 1280 px "Move to" has its own button; below that it is the first item of More. */
+  wide: boolean;
+  /** A list under 360 px: the count is a number to the eye, and the whole text to a screen reader. */
+  narrow: boolean;
+  onClear(): void;
+  /** Omitted = nothing can be snoozed here. */
+  onSnooze?: (() => void) | undefined;
+  move: MoveMenuControl;
+  keysOf(command: CommandId): string | undefined;
+}
+
+/** The bar over ticked rows; it stands in place of the list head (P22.03). */
+export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onSnooze, move, keysOf }: BulkBarProps) {
+  const t = useT();
+  const more = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const accounts = new Set(targets.map((m) => m.accountId));
+  const single = accounts.size === 1 ? [...accounts][0] : undefined;
+  const allSeen = targets.every((m) => m.flags.seen);
+  const allFlagged = targets.every((m) => m.flags.flagged);
+  const moveTo = moveTargets(targets, folders);
+  const spam = spamRequest(targets, folders);
+  const onMove = (f: MailboxFolder) => {
+    if (single !== undefined) onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single });
+  };
+  const withKeys = (command: CommandId) => {
+    const keys = keysOf(command);
+    return keys === undefined ? {} : { keys };
+  };
+  const item = (action: string, label: string, icon: MenuItem['icon'] & {}, onSelect: () => void, command?: CommandId): MenuItem =>
+    ({ key: action, label, icon, onSelect, data: { 'data-action': action }, ...(command ? withKeys(command) : {}) });
+  const entries = [
+    ...(!wide && moveTo.length > 0 ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), 'mail.move')] : []),
+    item(allFlagged ? 'unstar' : 'star', allFlagged ? t('mail.actions.unstar') : t('mail.actions.star'), star, () => onAction({ kind: 'set_flagged', value: !allFlagged }), 'mail.star'),
+    ...(spam ? [item(spam.spam ? 'spam' : 'not-spam', spam.spam ? t('mail.actions.spam') : t('mail.actions.notSpam'), octagonAlert, () => onAction(spam))] : []),
+    ...(onSnooze ? [item('snooze', t('reminders.action.snooze'), alarmClock, onSnooze, 'mail.snooze')] : []),
+  ];
+  const count = t('mail.actions.selected', { count: targets.length });
+  return (
+    <div className="mail-actions mail-actions-bulk" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
+      <IconButton icon={x} data-action="clear-selection" label={t('mail.actions.clear')} onClick={onClear} />
+      {narrow ? <span className="mail-actions-count" aria-hidden="true">{targets.length}</span> : null}
+      <span className={narrow ? 'visually-hidden' : 'mail-actions-count'} data-count="selected">{count}</span>
+      <span className="spacer" />
+      <IconButton icon={archive} data-action="archive" label={t('mail.actions.archive')} {...withKeys('mail.archive')} onClick={() => onAction({ kind: 'archive' })} />
+      <IconButton icon={trash2} data-action="trash" label={t('mail.actions.trash')} {...withKeys('mail.trash')} onClick={() => onAction({ kind: 'trash' })} />
+      <IconButton icon={allSeen ? mail : mailOpen} data-action={allSeen ? 'unread' : 'read'} label={allSeen ? t('mail.actions.unread') : t('mail.actions.read')} tooltip="end"
+        onClick={() => onAction({ kind: 'set_read', value: !allSeen })} />
+      {wide ? <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} onMove={onMove} /> : null}
+      <span className="menu-layer">
+        <IconButton ref={more} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+        <Menu open={open} onClose={() => setOpen(false)} opener={more} label={t('mail.actions.more')} entries={entries} placement="end" />
+        {wide ? null : <FolderList open={move.open && moveTo.length > 0} opener={more} folders={moveTo} onClose={() => move.onOpen(false)} onMove={onMove} />}
+      </span>
     </div>
   );
 }

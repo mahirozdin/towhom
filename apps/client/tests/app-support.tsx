@@ -325,6 +325,12 @@ export function ways(el: HTMLElement) {
   };
   return {
     openSettings,
+    /** An action on the ticked rows, in the bulk bar or in its More menu (P22.03). */
+    async onTicked(action: string) {
+      const at = `.mail-list .mail-actions [data-action="${action}"]`;
+      if (!el.querySelector(at)) await press('.mail-list .mail-actions [data-action="more"]');
+      await press(at);
+    },
     backToMail: () => press('[data-action="settings-back"]'),
     /** Onboarding for one more mailbox. */
     async addAccount() {
