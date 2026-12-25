@@ -233,12 +233,12 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
       await settle();
       keep(out.searchSimple, i, await runSearch(`search ${words[i % words.length]}`));
     }
-    await clearSearch();
-    $<HTMLButtonElement>('[data-action="search-filters"]').click();
-    await until(() => document.querySelector('#mail-search-filters') !== null, 'filters');
     const people = ['ornek.com.tr', 'bob@example.com', 'Ayşe', 'alice'];
     for (let i = 0; i < cfg.complexRuns + WARMUP; i++) {
       await clearSearch();
+      // A search that ended starts the form anew, with the filters closed (P21.03); opening them is not timed.
+      if (document.querySelector('#mail-search-filters') === null) $<HTMLButtonElement>('[data-action="search-filters"]').click();
+      await until(() => document.querySelector('#mail-search-filters') !== null, 'filters');
       const f = $<HTMLFieldSetElement>('#mail-search-filters');
       setValue($<HTMLInputElement>('#mail-search-text'), words[(i + 3) % words.length] ?? 'invoice');
       setValue(f.querySelector<HTMLInputElement>('input[name="from"]') as HTMLInputElement, people[i % people.length] ?? 'Ayşe');
