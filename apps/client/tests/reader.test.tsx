@@ -10,13 +10,20 @@
 //   * text/plain is escaped, never parsed as HTML;
 //   * a seeded fuzz run leaves no violation and every case finishes within a time bound;
 //   * a link opens only on an explicit click and only for http(s)/mailto, outside the app page.
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { MessageReader } from '../src/features/mail/MessageReader';
+import { I18nProvider } from '../src/i18n/I18nProvider';
 import { externalLinkTarget, readerDocument } from '../src/reader/frame';
 import { MAX_DEPTH, MAX_HTML_BYTES, READER_CSP, READER_SANDBOX } from '../src/reader/policy';
 import { ReaderFrame } from '../src/reader/ReaderFrame';
 import { createMailSanitizer } from '../src/reader/sanitize';
 import { createWebAdapter } from '../src/platform/web';
+import { pendingImportance } from '../src/store/importance';
+import type { StoredMessage } from '../src/store/localStore';
+import { type MailStoreCaller, unavailableBodySource } from '../src/store/mailbox';
 import { fuzzCase } from './reader-support';
 
 const sanitizer = createMailSanitizer(window);
@@ -181,6 +188,31 @@ describe('reader frame', () => {
     expect(srcdoc).not.toMatch(/<script|t\.example/);
     // Nothing outside the frame carries the mail markup.
     expect(html.replace(/srcdoc="[^"]*"/i, '')).not.toContain('Merhaba');
+  });
+
+  // P21.08 (ADR-0034): HTML from the local cache is as untrusted as fetched HTML.
+  it('a hostile body in the cache goes through the client pass and the sandboxed frame like a fetched one', async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const message: StoredMessage = {
+      messageId: 'm', accountId: 'a', threadId: 't', receivedAt: '2026-12-20T09:00:00Z', size: 1, revision: 1, folderIds: [], pending: false,
+      importance: pendingImportance(), flags: { seen: true, flagged: false, answered: false, draft: false }, envelope: null,
+    };
+    for (const [name, probe] of [...PROBES, ['all three', '<script>{{S}}</script><b onclick="{{S}}">x</b><img src="{{B}}">'] as const]) {
+      const answers: Record<string, unknown> = { getBody: { kind: 'html', text: 'x', html: `<p>Merhaba</p>${fill(probe)}` }, listThread: [message] };
+      const store = { call: (method: string) => Promise.resolve(answers[method] ?? []) } as unknown as MailStoreCaller;
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      await act(async () => root.render(<I18nProvider locale="en"><MessageReader message={message} store={store} bodySource={unavailableBodySource} /></I18nProvider>));
+      const frames = [...host.querySelectorAll('iframe')];
+      expect(frames, name).toHaveLength(1);
+      expect(frames[0]?.getAttribute('sandbox'), name).toBe('allow-same-origin');
+      const doc = new DOMParser().parseFromString(frames[0]?.getAttribute('srcdoc') ?? '', 'text/html');
+      expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'), name).toBe(READER_CSP);
+      expect(doc.body.textContent, name).toContain('Merhaba');
+      expect(sanitizer.audit(doc.body.innerHTML), name).toEqual([]);
+      expect(host.querySelectorAll('script, img'), name).toHaveLength(0);
+      await act(async () => root.unmount());
+    }
   });
 
   it('a click opens only http(s) and mailto links, in a new context without opener', async () => {

@@ -40,7 +40,7 @@ function fixture(count: number) {
     listInbox: () => rows,
     getMessage: (id: never) => rows.find((m) => m.messageId === id) ?? null,
     getSetting: () => null,
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     getParticipants: () => [],
     listFolders: () => [],
     listThread: () => [],

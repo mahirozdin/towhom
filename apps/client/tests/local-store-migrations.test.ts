@@ -3,7 +3,10 @@
 // upgrade keeps data, a failing step rolls back whole, a newer database is refused, the list must be contiguous.
 import { describe, expect, it } from 'vitest';
 import { MIGRATIONS, migrate, schemaVersion, StoreSchemaTooNewError, type Migration } from '../src/store/migrations';
-import { memDb } from './store-support';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore } from '../src/store/localStore';
+import { type MailStoreCaller, cachedBody, fetchBody } from '../src/store/mailbox';
+import { account, memDb, message } from './store-support';
 
 // docs/architecture/data-model.md#client-sqlite-schema (blueprint §9.5)
 const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', 'threads', 'participants', 'body_cache',
@@ -88,6 +91,27 @@ describe('local store migrations (P6.01)', () => {
     // 0 none, 1 headers, 2 complete, 3 preview unavailable
     expect(db.selectArrays('SELECT message_id, envelope_state FROM messages ORDER BY message_id')).toEqual([['full', 2], ['none', 0]]);
     expect(db.selectValue("SELECT hex(envelope) FROM messages WHERE message_id = 'full'")).toBe('0102');
+  });
+
+  it('v15 opens the bodies of the previous version as text of an unknown kind; one fetch replaces them (P21.08)', async () => {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+    const before = await LocalStore.open({ db, profile, keyStore });
+    await before.upsertAccount(account('a1'));
+    await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
+    await before.putBody('m1', { kind: 'text', text: 'Fatura ₺120' }, '2026-12-01T11:00:00Z');
+    // back to the schema of v14
+    for (const c of ['kind', 'html', 'parts']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
+    db.exec('PRAGMA user_version = 14');
+    const store = await LocalStore.open({ db, profile, keyStore });
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    expect(await store.getBody('m1')).toEqual({ kind: null, text: 'Fatura ₺120' });
+    const caller = { call: (method: string, ...args: never[]) => (store as unknown as Record<string, (...a: never[]) => Promise<unknown>>)[method]?.(...args) } as unknown as MailStoreCaller;
+    expect(await cachedBody(caller, 'm1')).toEqual({ body: { kind: 'text', content: 'Fatura ₺120' }, textOnly: 'unknown' });
+    const html = '<table><tr><td>Fatura</td></tr></table>';
+    await fetchBody(caller, async () => ({ kind: 'html', content: html }), { accountId: 'a1', messageId: 'm1' });
+    expect(await cachedBody(caller, 'm1')).toEqual({ body: { kind: 'html', content: html }, textOnly: null });
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

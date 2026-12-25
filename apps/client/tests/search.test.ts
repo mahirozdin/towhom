@@ -71,9 +71,9 @@ async function fixture(db?: MemDb, keyStore = new MemoryKeyStore()) {
   await store.putEnvelope('e2', { sender: 'Alice', subject: 'Lunch', snippet: '', hasAttachments: false }, [{ role: 'to', address: 'bob@example.com' }]);
   await store.putEnvelope('e3', { sender: 'Newsletter', subject: 'Weekly invoice digest', snippet: '', hasAttachments: false }, [{ role: 'to', address: 'list@example.com' }]);
   await store.putEnvelope('x1', { sender: 'Ayşe Yılmaz', subject: 'IŞIK faturası', snippet: '' });
-  await store.putBody('t1', 'Çağrı merkezi İSTANBUL şubesi', '2026-11-03T10:00:00Z');
-  await store.putBody('t3', 'istanbul deposundan', '2026-11-20T10:00:00Z');
-  await store.putBody('e1', 'The invoice is attached', '2026-11-15T10:00:00Z');
+  await store.putBody('t1', { kind: 'text', text: 'Çağrı merkezi İSTANBUL şubesi' }, '2026-11-03T10:00:00Z');
+  await store.putBody('t3', { kind: 'text', text: 'istanbul deposundan' }, '2026-11-20T10:00:00Z');
+  await store.putBody('e1', { kind: 'text', text: 'The invoice is attached' }, '2026-11-15T10:00:00Z');
   for (const a of ['acc-tr', 'acc-en', 'acc-off']) await store.setCursor(a, 'c-1', '2026-12-09T00:00:00Z');
   return store;
 }

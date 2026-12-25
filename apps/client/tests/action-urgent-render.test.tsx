@@ -56,7 +56,7 @@ function fixture() {
     listMessages: () => ROWS,
     getSetting: () => 'manual',
     setSetting: () => undefined,
-    getBody: () => 'Cached body',
+    getBody: () => ({ kind: 'text', text: 'Cached body' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox' }],

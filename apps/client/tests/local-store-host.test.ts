@@ -88,7 +88,7 @@ describe('local store Worker protocol (P6.01)', () => {
     const { client } = await setup();
     await expect(client.call('getCursor', 'acc-1')).rejects.toThrow(/no profile is open/);
     await client.open(A, { persistent: true });
-    const err = await client.call('putBody', 'missing', 'x', '2026-12-09T00:00:00Z').catch((e: unknown) => e);
+    const err = await client.call('putBody', 'missing', { kind: 'text', text: 'x' }, '2026-12-09T00:00:00Z').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(LocalStoreError);
     expect((err as Error).message).toBe('local store: unknown message');
     await expect((client.call as (m: string) => Promise<unknown>)('close')).rejects.toThrow(/unknown method/);

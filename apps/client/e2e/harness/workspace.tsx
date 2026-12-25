@@ -5,7 +5,8 @@
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
 // `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
-// (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P21.08 adds `long=1` (200 more messages in Projeler/2026;
+// `deliver(n)` puts n newer ones on top, as a sync does); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -92,6 +93,17 @@ async function seedSends(): Promise<void> {
   }
 }
 
+const LONG = 200;
+const withLong = new URLSearchParams(globalThis.location.search).get('long') === '1';
+let newest = 1000;
+let synced: () => void = () => undefined;
+/** `n` messages in Projeler/2026, each newer than all before. */
+async function addLong(n: number): Promise<void> {
+  const from = newest;
+  newest += n;
+  await store.call('upsertMessages', 'acc-a', Array.from({ length: n }, (_, i) => msg(`l${from + i}`, from + i, ['a-user'], true)));
+}
+
 const withSends = new URLSearchParams(globalThis.location.search).get('sends') === '1';
 const withSenders = new URLSearchParams(globalThis.location.search).get('senders') === '1';
 const sender = (address: string, source: 'account' | 'declared', name?: string) => ({ address, source, status: 'verified' as const, usable: true, ...(name ? { name } : {}) });
@@ -101,11 +113,12 @@ const SENDERS = {
   ] }),
 };
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
-const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : undefined));
+const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : undefined));
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
     actions: () => store.call('listActions'),
+    deliver: (n: number) => addLong(n).then(() => synced()),
   },
 });
 
@@ -128,8 +141,10 @@ document.documentElement.lang = locale;
 function Harness() {
   const [ready, setReady] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     let live = true;
+    synced = () => setRefreshKey((n) => n + 1);
     void seeded.then(() => live && setReady(true));
     return () => {
       live = false;
@@ -139,7 +154,7 @@ function Harness() {
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
         {ready && withSends ? <OutgoingBar store={store} onOpen={setDraftId} /> : null}
-        {ready ? <MailWorkspace reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})}
+        {ready ? <MailWorkspace reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
           {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
       </I18nProvider>

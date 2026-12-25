@@ -30,7 +30,8 @@ import type { AttachmentServices } from './attachmentFiles';
 
 export type ReaderState =
   | { readonly step: 'skeleton' }
-  | { readonly step: 'ready'; readonly body: MessageBody }
+  /** `simplified`: only the text of an HTML message is here, and the message itself could not be fetched (P21.08). */
+  | { readonly step: 'ready'; readonly body: MessageBody; readonly simplified?: boolean }
   | { readonly step: 'error'; readonly reason: 'unavailable' | 'failed' };
 
 export type ReaderPanel = 'none' | 'headers' | 'source';
@@ -214,6 +215,9 @@ export function MessageCard({
           ) : null}
         </div>
       ) : null}
+      {state.step === 'ready' && state.simplified ? (
+        <p className="reader-note" role="note" data-simplified="true">{t('mail.reader.simplified')}</p>
+      ) : null}
       {body && indices.length > 0 ? (
         <div className="reader-remote" ref={remoteBox} tabIndex={-1} data-remote={remote.step} data-remote-count={indices.length}>
           {remote.step === 'blocked' ? <p role="note">{t('mail.reader.remoteBlocked')}</p> : null}
@@ -343,8 +347,9 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
 
 /**
  * Loads one message's body (cache first, else skeleton + backend fetch) and its participants. The body belongs to the
- * message's identity: a new object for the same message (flags flipped by star, read/unread) keeps the loaded body,
- * since reloading would swap a fetched HTML body for the cached plain text and fetch the body twice on open.
+ * message's identity: a new object for the same message (flags flipped by star, read/unread) keeps the loaded body.
+ * A cached body shows at once (P21.08): its `cid:` images are asked for again, and a copy that is only the text is
+ * replaced by the fetched message; without a connection both stay as they are.
  */
 function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: BodySource) {
   const [state, setState] = useState<ReaderState>({ step: 'skeleton' });
@@ -355,8 +360,23 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     const ctrl = new AbortController();
     void (async () => {
       try {
-        const body = (await cachedBody(store, messageId)) ?? (await fetchBody(store, bodySource, { accountId, messageId }, ctrl.signal));
-        if (!ctrl.signal.aborted) setState({ step: 'ready', body });
+        const show = (body: MessageBody, simplified = false) => {
+          if (!ctrl.signal.aborted) setState({ step: 'ready', body, ...(simplified ? { simplified } : {}) });
+        };
+        const cached = await cachedBody(store, messageId);
+        if (ctrl.signal.aborted) return;
+        if (!cached) {
+          show(await fetchBody(store, bodySource, { accountId, messageId }, ctrl.signal));
+          return;
+        }
+        const { body, textOnly } = cached;
+        show(body);
+        if (textOnly) {
+          await fetchBody(store, bodySource, { accountId, messageId }, ctrl.signal).then((b) => show(b), () => show(body, textOnly === 'simplified'));
+        } else if (body.parts?.length && bodySource.inline) {
+          const inline = await bodySource.inline(accountId, messageId, body.parts, ctrl.signal).catch(() => ({}));
+          if (Object.keys(inline).length > 0) show({ ...body, inline });
+        }
       } catch (e) {
         if (!ctrl.signal.aborted) setState({ step: 'error', reason: e instanceof BodyUnavailableError ? 'unavailable' : 'failed' });
       }

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P21.07, P21.06, P21.05, P21.04, P21.02, P20.16
+> Last updated: 2026-12-24 — P21.08, P21.07, P21.06, P21.05, P21.04, P21.02, P20.16
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -343,7 +343,7 @@ address always shows next to the display name; a display name showing another ad
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
 bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps body text only). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
+keeps the body only, P21.08). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
@@ -481,6 +481,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 ### Opening messages
 
 - Opening a message renders from local cache; mark-read follows user preference. If the body is not cached: skeleton, then fetch through the backend. Opening never waits for a full sync. (I-03)
+- An HTML message looks the same on every opening, online and offline (P21.08). Its embedded images are fetched again, so offline they are missing; remote images are blocked again on each opening. A message too large to keep on the device opens offline as text, with a note that this is a simplified version.
   Basic inbox, reader and plain composer: P6.07 ([client](../architecture/client.md#client-rules)); a body the
   server cannot provide shows "not available" with a retry; a queued send says it stays on the device and is sent
   once when the connection allows.
@@ -489,6 +490,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 - Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
 - Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
+- New mail, an action or an undo never empties the list and never moves the row being read; at the very top of the list new mail is visible at once (P21.08). Another selection or search starts at the top.
 
 ### Compose
 

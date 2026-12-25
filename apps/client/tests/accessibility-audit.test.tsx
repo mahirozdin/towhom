@@ -289,7 +289,7 @@ function workspaceStore(): MailStoreCaller {
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
     boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => messages, listMessages: () => messages, getSetting: () => null, setSetting: () => undefined,
-    getBody: () => 'gövde', putBody: () => undefined, getParticipants: () => [], listFolders: () => [], listThread: () => [],
+    getBody: () => ({ kind: 'text', text: 'gövde' }), putBody: () => undefined, getParticipants: () => [], listFolders: () => [], listThread: () => [],
     listAttachments: () => [], enqueueAction: () => undefined,
   };
   return {

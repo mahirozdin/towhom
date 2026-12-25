@@ -146,7 +146,7 @@ describe('newest-first search through time-keyed IDs (P11.11)', { timeout: 60_00
     };
     const rows = corpus();
     const old = await storeWith(rows, keep);
-    await old.putBody('m010', 'quarterly invoice attached', '2026-12-09T00:00:00Z');
+    await old.putBody('m010', { kind: 'text', text: 'quarterly invoice attached' }, '2026-12-09T00:00:00Z');
     await old.applyClassifications('acc-a', rows.filter((r) => r.account === 'acc-a').map((r, k) => ({
       messageId: r.id, decision: k % 2 === 0 ? 'important' : 'not_important', reasons: [], score: 0.9, modelVersion: 'dm', revision: 1,
     })));

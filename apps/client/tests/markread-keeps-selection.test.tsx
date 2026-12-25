@@ -35,7 +35,7 @@ function fixture() {
     listMessages: () => MESSAGES,
     getSetting: () => null,
     setSetting: () => undefined,
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox' }],

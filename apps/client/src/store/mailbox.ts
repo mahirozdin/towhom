@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Query/state layer for the basic mail screen (P6.07). Feature code reads the inbox, message bodies and drafts only
 // through this module; every call goes to the store Worker as paged DTOs (StoredMessage, LocalDraft), never SQL.
-//   - MessagePager: cursor-paged list (keyset `before` = the last row), de-duplicated by message ID, newest first;
+//   - MessagePager: cursor-paged list (keyset `before` = the last row), de-duplicated by message ID, newest first; a
+//     refresh keeps the rows until it can replace them in one step (P21.08);
 //   - openBody: local cache first; if the body is not cached the UI shows a skeleton while it is fetched through the
-//     backend (BodySource), then cached sealed in the local store (plain text for search and offline reading).
+//     backend (BodySource), then cached sealed in the local store: its text for search and quoting, and the backend's
+//     HTML as it came (ADR-0034), never images.
 //     Opening never waits for a full sync (docs/product/ux.md).
 import type { StoreApi, StoreMethod } from './host';
+import type { InlinePart } from './bodyCache';
 import type { DraftInput, DraftProblem, LocalDraft } from './drafts';
 import type { InboxQuery } from './importance';
 import type { ListQuery, StoredMessage } from './localStore';
@@ -19,11 +22,13 @@ export interface MailStoreCaller {
 export interface MessageBody {
   kind: 'html' | 'text';
   content: string;
-  /** Inline parts by Content-ID, as data: URLs. */
+  /** Inline parts by Content-ID, as data: URLs. Never cached. */
   inline?: Readonly<Record<string, string>>;
+  /** The inline parts the HTML may show; cached without their bytes. */
+  parts?: readonly InlinePart[];
   /**
    * The message's header fields in order (P11.03 headers view), when the backend stream delivered them. Shown as text
-   * only, never cached: the local cache keeps the body text alone.
+   * only, never cached.
    */
   headers?: readonly MessageHeader[];
   /** The raw message source (P11.03 source view), when delivered; shown escaped in the sandboxed frame, never cached. */
@@ -36,7 +41,11 @@ export interface MessageHeader {
 }
 
 /** Fetches one message body through the backend (I-03). Production: `createBodySource` (src/sync/streams.ts, P8.15). */
-export type BodySource = (accountId: string, messageId: string, signal?: AbortSignal) => Promise<MessageBody>;
+export interface BodySource {
+  (accountId: string, messageId: string, signal?: AbortSignal): Promise<MessageBody>;
+  /** The `cid:` images of a body that came from the cache, by Content-ID; what cannot be fetched is left out. */
+  inline?(accountId: string, messageId: string, parts: readonly InlinePart[], signal?: AbortSignal): Promise<Readonly<Record<string, string>>>;
+}
 
 export class BodyUnavailableError extends Error {
   constructor() {
@@ -56,6 +65,12 @@ export interface PagerState {
 }
 
 export const PAGE_SIZE = 50;
+/** The most rows the store answers at once (LocalStore MAX_PAGE). */
+const MAX_READ = 500;
+
+const cursor = (last: StoredMessage | undefined): ListQuery['before'] | undefined => (last ? { receivedAt: last.receivedAt, messageId: last.messageId } : undefined);
+/** `a` stands at or below `b` in a newest-first list. */
+const atOrBelow = (a: StoredMessage, b: StoredMessage) => a.receivedAt < b.receivedAt || (a.receivedAt === b.receivedAt && a.messageId <= b.messageId);
 
 export class MessagePager {
   private state: PagerState = { items: [], hasMore: true, loading: false, error: false };
@@ -95,17 +110,16 @@ export class MessagePager {
     if (this.inflight) return this.inflight;
     if (!this.state.hasMore) return Promise.resolve(this.state);
     const gen = this.generation;
-    const last = this.state.items[this.state.items.length - 1];
-    const before = last ? { receivedAt: last.receivedAt, messageId: last.messageId } : undefined;
+    const before = cursor(this.state.items.at(-1));
     this.set({ ...this.state, loading: true, error: false });
     const run = this.fetchPage(before, this.pageSize).then(
       (page) => {
-        if (gen !== this.generation) return this.state;
+        if (gen !== this.generation) return this.latest();
         const seen = new Set(this.state.items.map((m) => m.messageId));
         const fresh = page.filter((m) => !seen.has(m.messageId));
         return this.set({ items: [...this.state.items, ...fresh], hasMore: page.length >= this.pageSize, loading: false, error: false });
       },
-      () => (gen !== this.generation ? this.state : this.set({ ...this.state, loading: false, error: true })),
+      () => (gen !== this.generation ? this.latest() : this.set({ ...this.state, loading: false, error: true })),
     ).finally(() => {
       if (gen === this.generation) this.inflight = null;
     });
@@ -113,12 +127,52 @@ export class MessagePager {
     return run;
   }
 
-  /** Starts over from the newest message (after a sync applied a page or an action changed the view). */
+  /**
+   * Reads the list again from the newest message (after a sync applied a page or an action changed the view). The rows
+   * stay until as many (and at least down to the last one, so that new mail pushes none out) can replace them in one
+   * step; after an error they stay. A refresh a newer one overtook answers when that one does.
+   */
   refresh(): Promise<PagerState> {
-    this.generation++;
+    const gen = ++this.generation;
     this.inflight = null;
-    this.set({ items: [], hasMore: true, loading: false, error: false });
-    return this.loadMore();
+    const held = this.state.items;
+    if (held.length === 0) {
+      this.set({ items: [], hasMore: true, loading: false, error: false });
+      return this.loadMore();
+    }
+    this.set({ ...this.state, loading: true, error: false });
+    const run = this.reread(held, gen).then(
+      (read) => (gen !== this.generation ? this.latest() : this.set({ ...read, loading: false, error: false })),
+      () => (gen !== this.generation ? this.latest() : this.set({ ...this.state, loading: false, error: true })),
+    ).finally(() => {
+      if (gen === this.generation) this.inflight = null;
+    });
+    this.inflight = run;
+    return run;
+  }
+
+  /** What the newest read brings. */
+  private latest(): Promise<PagerState> | PagerState {
+    return this.inflight ?? this.state;
+  }
+
+  private async reread(held: readonly StoredMessage[], gen: number): Promise<Pick<PagerState, 'items' | 'hasMore'>> {
+    const want = Math.max(held.length, this.pageSize);
+    const oldest = held.at(-1);
+    const rows = new Map<string, StoredMessage>();
+    let last: StoredMessage | undefined;
+    let hasMore = true;
+    while (hasMore && gen === this.generation) {
+      const missing = want - rows.size;
+      // at most MAX_READ rows more than before: a large import above the list does not read the whole mailbox
+      if (missing <= 0 && (!last || !oldest || atOrBelow(last, oldest) || -missing >= MAX_READ)) break;
+      const limit = missing > 0 ? Math.min(missing, MAX_READ) : this.pageSize;
+      const page = await this.fetchPage(cursor(last), limit);
+      for (const m of page) if (!rows.has(m.messageId)) rows.set(m.messageId, m);
+      last = page.at(-1) ?? last;
+      hasMore = page.length >= limit;
+    }
+    return { items: [...rows.values()], hasMore };
   }
 
   private set(s: PagerState): PagerState {
@@ -132,13 +186,26 @@ export type BodyOpen =
   | { readonly source: 'cache'; readonly body: MessageBody }
   | { readonly source: 'fetched'; readonly body: MessageBody };
 
-/** The cached body, or null when the UI must show a skeleton and call `fetchBody`. */
-export async function cachedBody(store: MailStoreCaller, messageId: string): Promise<MessageBody | null> {
-  const text = await store.call('getBody', messageId);
-  return text === null ? null : { kind: 'text', content: text };
+export interface CachedOpen {
+  readonly body: MessageBody;
+  /**
+   * The cache holds only the text and the message is to be fetched again: `unknown` = stored before the kind was kept,
+   * `simplified` = an HTML message over the size limit of the cache. Null = the whole body.
+   */
+  readonly textOnly: 'unknown' | 'simplified' | null;
 }
 
-/** Fetches a body through the backend and caches its text (sealed) for search and offline reading. */
+/** The cached body, or null when the UI must show a skeleton and call `fetchBody`. */
+export async function cachedBody(store: MailStoreCaller, messageId: string): Promise<CachedOpen | null> {
+  const row = await store.call('getBody', messageId);
+  if (row === null) return null;
+  if (row.html !== undefined) {
+    return { body: { kind: 'html', content: row.html, ...(row.parts ? { parts: row.parts } : {}) }, textOnly: null };
+  }
+  return { body: { kind: 'text', content: row.text }, textOnly: row.kind === 'text' ? null : row.kind === 'html' ? 'simplified' : 'unknown' };
+}
+
+/** Fetches a body through the backend and caches it sealed: its text, and the HTML as the backend returned it. */
 export async function fetchBody(
   store: MailStoreCaller,
   source: BodySource,
@@ -147,15 +214,16 @@ export async function fetchBody(
   now: () => string = () => new Date().toISOString(),
 ): Promise<MessageBody> {
   const body = await source(msg.accountId, msg.messageId, signal);
-  const text = body.kind === 'html' ? simplifyText(body.content) : body.content;
-  await store.call('putBody', msg.messageId, text, now());
+  await store.call('putBody', msg.messageId, body.kind === 'html'
+    ? { kind: 'html', text: simplifyText(body.content), html: body.content, ...(body.parts ? { parts: body.parts } : {}) }
+    : { kind: 'text', text: body.content }, now());
   return body;
 }
 
 /** Cache first, then the backend. */
 export async function openBody(store: MailStoreCaller, source: BodySource, msg: Pick<StoredMessage, 'accountId' | 'messageId'>, signal?: AbortSignal): Promise<BodyOpen> {
   const cached = await cachedBody(store, msg.messageId);
-  if (cached) return { source: 'cache', body: cached };
+  if (cached) return { source: 'cache', body: cached.body };
   return { source: 'fetched', body: await fetchBody(store, source, msg, signal) };
 }
 

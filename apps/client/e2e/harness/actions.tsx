@@ -57,8 +57,8 @@ async function seed(): Promise<void> {
   ]);
   await store.call('upsertMessages', 'acc-b', [msg('b1', 60, ['b-in']), msg('b2', 5, ['b-in'], true)]);
   for (const [id, sender, subject, snippet] of ENVELOPES) await store.call('putEnvelope', id, { sender, subject, snippet });
-  await store.call('putBody', 'a1', 'Cached body of a1', at(51));
-  await store.call('putBody', 'a2', 'Cached body of a2', at(41));
+  await store.call('putBody', 'a1', { kind: 'text', text: 'Cached body of a1' }, at(51));
+  await store.call('putBody', 'a2', { kind: 'text', text: 'Cached body of a2' }, at(41));
   const params = new URLSearchParams(globalThis.location.search);
   const pref = params.get('markRead');
   if (pref !== null) await store.call('setSetting', 'mail.markRead', pref);

@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { I18nProvider } from '../src/i18n/I18nProvider';
+import type { BodyInput } from '../src/store/bodyCache';
 import { type MailboxAccount, pendingImportance } from '../src/store/importance';
 import type { StoredMessage } from '../src/store/localStore';
 import type { BodySource, MailStoreCaller, MessageBody } from '../src/store/mailbox';
@@ -25,9 +26,9 @@ const HTML: MessageBody = {
   headers: [{ name: 'X-Test-Header', value: 'present' }],
 };
 
-/** A fake store: one unread message, a body cache that keeps text only (like the real one), queued actions accepted. */
+/** A fake store: one unread message, a body cache, queued actions accepted. */
 function fixture() {
-  const bodies = new Map<string, string>();
+  const bodies = new Map<string, BodyInput>();
   const api: Record<string, (...a: never[]) => unknown> = {
     listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'gmail', connectionState: 'connected' }],
     listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox', unread: 1, total: 1 }],
@@ -38,7 +39,7 @@ function fixture() {
     getSetting: () => null,
     setSetting: () => undefined,
     getBody: (id: string) => bodies.get(id) ?? null,
-    putBody: (id: string, text: string) => void bodies.set(id, text),
+    putBody: (id: string, body: BodyInput) => void bodies.set(id, body),
     getParticipants: () => [],
     listFolders: () => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox' }],
     listThread: () => [M],

@@ -349,6 +349,17 @@ CREATE INDEX messages_preview_pending_idx ON messages (account_id, received_at D
     // The largest message the mailbox sends (octets, encoded) as the account list says; NULL = not known.
     sql: 'ALTER TABLE accounts ADD COLUMN message_limit INTEGER;',
   },
+  {
+    version: 15,
+    name: 'HTML in the body cache (P21.08)',
+    // ADR-0034: `body` stays the text; `html` is the backend's sanitized HTML and `parts` the inline part descriptors,
+    // each sealed on its own; `bytes` counts text and HTML. A NULL kind is a row from before this version: it opens as
+    // text and is fetched once more. kind 'html' with a NULL html was over the size limit.
+    sql: `
+ALTER TABLE body_cache ADD COLUMN kind TEXT CHECK (kind IN ('text', 'html'));
+ALTER TABLE body_cache ADD COLUMN html BLOB;
+ALTER TABLE body_cache ADD COLUMN parts BLOB;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

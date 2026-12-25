@@ -39,7 +39,7 @@ export async function loadReplyContext(
   let text = '';
   try {
     await openBody(store, bodySource, message);
-    text = (await store.call('getBody', message.messageId)) ?? '';
+    text = (await store.call('getBody', message.messageId))?.text ?? '';
   } catch {
     // offline and not cached: no quoted text
   }

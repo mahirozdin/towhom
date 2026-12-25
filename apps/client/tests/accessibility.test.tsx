@@ -230,7 +230,7 @@ function workspaceStore(): MailStoreCaller {
     listMessages: () => messages,
     getSetting: () => null,
     setSetting: () => undefined,
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [],

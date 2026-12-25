@@ -77,7 +77,7 @@ async function seed(): Promise<void> {
     ['a3', 'Can Demir <can@example.org>', 'Eski yazışma'],
     ['b1', 'Tanaka 田中 <tanaka@example.jp>', '東京オフィスの件'],
   ]) await store.call('putEnvelope', id as string, { sender: sender as string, subject: subject as string, snippet: '' });
-  for (const id of ['a1', 'a2', 'a3']) await store.call('putBody', id, `Cached body of ${id}`, new Date().toISOString());
+  for (const id of ['a1', 'a2', 'a3']) await store.call('putBody', id, { kind: 'text', text: `Cached body of ${id}` }, new Date().toISOString());
   for (const a of ['acc-a', 'acc-b']) await store.call('setCursor', a, 'c-1', new Date().toISOString());
   await kick();
 }
@@ -93,7 +93,7 @@ Object.assign(globalThis, {
       await kick();
     },
     actions: async () => (await store.call('listActions')).map((a) => [a.kind, a.accountId, a.state]),
-    body: (id: string) => store.call('getBody', id),
+    body: async (id: string) => (await store.call('getBody', id))?.text ?? null,
   },
 });
 

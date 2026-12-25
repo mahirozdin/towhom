@@ -75,8 +75,8 @@
 
 ## Enforcement
 
-`TODO.md` **P21.08** adds the following tests (critical path: [reader rules](../../.claude/rules/mime-reader.md)); none
-exists yet.
+`TODO.md` **P21.08** added the following tests (critical path: [reader rules](../../.claude/rules/mime-reader.md)):
+`apps/client/tests/{app-html-reopen,reader,local-store,local-store-migrations}`.
 
 - **Reopen:** open HTML mail, open another message, go back → table and links present, no second body request; the same
   offline and after a restart.

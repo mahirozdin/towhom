@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P21.05, P21.04, P21.02, P20.16
+> Last updated: 2026-12-24 — P21.08, P21.05, P21.04, P21.02, P20.16
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -116,8 +116,10 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   de-duplicated, single-flight; the next page loads within 10 rows of the end). The list reports its rendered rows
   (`onVisible`), and the runtimes fetch their previews first; a pending preview shows nothing, and an open message takes
   its attachments over when they arrive (P20.08, [sync](sync.md#message-envelopes-p1622)). `MessageReader` opens from the local
-  cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
-  text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
+  cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed
+  with its HTML ([Local storage and offline](#local-storage-and-offline)). A refresh keeps the loaded rows until it has read as many, and at
+  least down to the last one, and replaces them in one step; an error keeps them; `InboxList` holds the first visible
+  row at its place (`anchoredScrollTop`), and a list at the very top stays there (P21.08). The production body source is the scoped body
   stream (engine P8.08; endpoints and the production `createBodySource` in `src/sync/streams.ts`, P8.15: grant, then body, inline `cid:` PNG/JPEG/GIF/WebP as data: URLs); a refused stream (`not_found`, `too_large`, `provider_unavailable`) reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
@@ -217,6 +219,15 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   **Implementation (P6.06):** the instance ID of a profile is the canonical absolute REST base of the verified server
   (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
   distinct server address opens its own store and key pair.
+- **Body cache (P21.08, [ADR-0034](../adr/0034-client-caches-sanitized-html.md)):** `body_cache` holds a body's text (the only source for
+  search and reply quoting), its kind and, for HTML mail, the HTML as the backend returned it plus the descriptors of its
+  inline parts, each sealed on its own (`src/store/bodyCache.ts`, `putBody` / `getBody`). Images are never kept: an open from the
+  cache asks for the `cid:` parts again (`BodySource.inline`) and leaves remote images blocked. HTML over
+  `MAX_CACHED_HTML_BYTES` = 512 KiB [PROPOSED] keeps only its text: such a message shows its text at once, is fetched
+  again online, and says that it is the simplified version when that fails. A row from before (unknown kind) is fetched
+  once more. Measured on 2026-12-25 (UTF-8 bytes of `tests/html-corpus/`, 13 synthetic messages): the 11 HTML messages inside the size
+  bound have 217 to 2,381 bytes, the over-limit one 2,703,360. The corpus therefore sets no lower bound for real
+  mail; 512 KiB leaves room for one embedded `data:` image of the largest allowed size (256 KiB) and has to be checked against real mailboxes.
 - **Implementation (P11.09):** `src/store/offlineScope.ts` (`OFFLINE_SCOPES`, `defaultOfflineScope(capabilities)` —
   `tray` = desktop → 90 days, else 30 —, `scopeCutoff`, `isNarrower`). The scope governs the **local copies** of a
   mailbox's messages — cached bodies, attachment bytes and the body words in the search index — of messages received
@@ -300,6 +311,9 @@ policy hooks; remote resources removed and counted, `cid:` resolved only to smal
 component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
 `noopener,noreferrer`; the app page never navigates). Remote images stay blocked until the user loads them (P11.04).
+
+**From the cache (P21.08):** cached HTML is as untrusted as fetched HTML. It is the output of the server pass, and every render
+runs the bounds, the client pass and the sandboxed frame again; the output of the client pass is never stored.
 
 **Server pass (P7.02):** `mime::sanitize_html` runs the same URL/CSS policy and bounds on the backend before the
 client sees the HTML; a remote image arrives as `<img data-towhom-remote="n">` (no `src`) indexing the remote URL list

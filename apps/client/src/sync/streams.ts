@@ -2,11 +2,12 @@
 // Production body and attachment sources (P8.15; docs/architecture/sync.md#attachments, I-03, I-06). Bytes come only
 // from the backend, never from a provider: each open asks the backend for a short-lived grant bound to this session's
 // user, the account, the message and the target (body or one attachment part), then follows it through the generated
-// client (bearer token attached; the grant alone opens nothing). Nothing here caches bytes: the reader caches body text
-// (store/mailbox.ts fetchBody), attachments are never cached.
+// client (bearer token attached; the grant alone opens nothing). Nothing here caches bytes: the reader caches the body
+// (store/mailbox.ts fetchBody), attachments and inline images are never cached.
 //   - createBodySource: the sanitized body (`kind` html | text); inline `cid:` images are fetched through their own
 //     grants and handed to the reader as data: URLs, only for PNG/JPEG/GIF/WebP served under that type, at most
 //     INLINE_MAX_PARTS parts of at most INLINE_MAX_BYTES each; a failed inline part just stays missing.
+//     Its `inline` fetches them again for a body that came from the cache (P21.08).
 //   - createAttachmentSource: one attachment's bytes and the type the backend served (after its own declared-vs-sniffed
 //     check; executables and mismatches arrive as application/octet-stream).
 //   - createAttachmentLister: the attachment descriptors of one message, no bytes (a forward before its preview).
@@ -15,6 +16,7 @@
 import { ApiError, type ApiClient } from '../generated/api';
 import { AttachmentOfflineError, AttachmentUnavailableError, type AttachmentSource } from '../features/mail/attachmentFiles';
 import type { AttachmentLister } from '../features/mail/replyContext';
+import type { InlinePart } from '../store/bodyCache';
 import { BodyUnavailableError, type BodySource, type MessageBody } from '../store/mailbox';
 import { attachmentsFromWire } from './envelopes';
 import { noAnswer } from './network';
@@ -53,9 +55,26 @@ async function attachmentBytes(
   return api.getAttachment({ accountId, messageId, partId, grant: grant.grant, ...opt });
 }
 
+/** The inline parts the reader shows: raster images, bounded in size and number. */
+const shownParts = (parts: readonly InlinePart[]): InlinePart[] =>
+  parts.filter((p) => INLINE_TYPES.has(p.type) && p.size <= INLINE_MAX_BYTES).slice(0, INLINE_MAX_PARTS);
+
 /** The production BodySource over the backend's stream endpoints. */
-export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySource {
-  return async (accountId, messageId, signal) => {
+export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySource & Required<Pick<BodySource, 'inline'>> {
+  const inlineImages = async (accountId: string, messageId: string, parts: readonly InlinePart[], signal?: AbortSignal) => {
+    const inline: Record<string, string> = {};
+    for (const p of shownParts(parts)) {
+      try {
+        const got = await attachmentBytes(api, o, accountId, messageId, p.partId, signal);
+        if (!INLINE_TYPES.has(got.contentType) || got.bytes.length > INLINE_MAX_BYTES) continue;
+        inline[p.contentId] = `data:${got.contentType};base64,${base64(got.bytes)}`;
+      } catch (e) {
+        if (signal?.aborted) throw e;
+      }
+    }
+    return inline;
+  };
+  const source = async (accountId: string, messageId: string, signal?: AbortSignal) => {
     const opt = common(o, signal);
     let body;
     try {
@@ -67,22 +86,14 @@ export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySou
     }
     const out: MessageBody = { kind: body.kind, content: body.content };
     if (body.kind !== 'html') return out;
-    const inline: Record<string, string> = {};
-    const parts = body.inline
-      .filter((p) => INLINE_TYPES.has(p.content_type) && p.size <= INLINE_MAX_BYTES)
-      .slice(0, INLINE_MAX_PARTS);
-    for (const p of parts) {
-      try {
-        const got = await attachmentBytes(api, o, accountId, messageId, p.part_id, signal);
-        if (!INLINE_TYPES.has(got.contentType) || got.bytes.length > INLINE_MAX_BYTES) continue;
-        inline[p.content_id] = `data:${got.contentType};base64,${base64(got.bytes)}`;
-      } catch (e) {
-        if (signal?.aborted) throw e;
-      }
-    }
+    const parts = shownParts(body.inline.map((p) => ({ contentId: p.content_id, partId: p.part_id, type: p.content_type, size: p.size })));
+    if (parts.length === 0) return out;
+    out.parts = parts;
+    const inline = await inlineImages(accountId, messageId, parts, signal);
     if (Object.keys(inline).length) out.inline = inline;
     return out;
   };
+  return Object.assign(source, { inline: inlineImages });
 }
 
 /** The production AttachmentLister: a forward whose original's preview is not stored yet. */

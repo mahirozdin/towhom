@@ -66,7 +66,7 @@ async function seededStore() {
   await store.setOfflineScopeDefault('full');
   for (const [id, d] of [['a1', 2], ['a2', 40], ['a3', 120]] as const) {
     await store.upsertMessages('acc-a', [message(id, days(d), ['a-in'])]);
-    await store.putBody(id, `gövde ${id}`, NOW.toISOString());
+    await store.putBody(id, { kind: 'text', text: `gövde ${id}` }, NOW.toISOString());
   }
   await store.upsertMessages('acc-b', [message('b1', days(3), ['b-in'])]);
   return store;

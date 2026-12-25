@@ -70,8 +70,8 @@ async function seed(): Promise<void> {
   for (const [id, sender, subject, snippet, hasAttachments, parts] of ENVELOPES) {
     await store.call('putEnvelope', id, { sender, subject, snippet, hasAttachments }, parts);
   }
-  await store.call('putBody', 't1', 'Çağrı merkezi İSTANBUL şubesi', '2026-11-03T10:00:00Z');
-  await store.call('putBody', 't3', 'istanbul deposundan', '2026-11-20T10:00:00Z');
+  await store.call('putBody', 't1', { kind: 'text', text: 'Çağrı merkezi İSTANBUL şubesi' }, '2026-11-03T10:00:00Z');
+  await store.call('putBody', 't3', { kind: 'text', text: 'istanbul deposundan' }, '2026-11-20T10:00:00Z');
   for (const a of ['acc-tr', 'acc-jp', 'acc-off']) await store.call('setCursor', a, 'c-1', '2026-12-09T00:00:00Z');
 }
 

@@ -36,6 +36,23 @@ export function visibleRange({ count, rowHeight, viewportHeight, scrollTop, over
   return { start, end, offset: start * h, total };
 }
 
+/**
+ * Where a list stands after its rows changed, so that the first visible row stays at its place (P21.08): the row itself,
+ * else the next one below that is still there, else the one above. A list at the very top stays there and shows new
+ * rows; with none of the old rows left it is another list, which starts at the top.
+ */
+export function anchoredScrollTop(before: readonly { messageId: string }[], after: readonly { messageId: string }[], scrollTop: number, rowHeight: number): number {
+  if (scrollTop <= 0 || before.length === 0) return 0;
+  const first = Math.min(Math.floor(scrollTop / rowHeight), before.length - 1);
+  const offset = scrollTop - first * rowHeight;
+  const at = new Map(after.map((m, i) => [m.messageId, i]));
+  for (const row of [...before.slice(first), ...before.slice(0, first).reverse()]) {
+    const i = at.get(row.messageId);
+    if (i !== undefined) return i * rowHeight + offset;
+  }
+  return 0;
+}
+
 /** Load the next page when the rendered window comes within `threshold` rows of the end of the loaded rows. */
 export function shouldLoadMore(range: VirtualRange, count: number, hasMore: boolean, loading: boolean, threshold = 10): boolean {
   return hasMore && !loading && range.end >= count - threshold;

@@ -12,6 +12,7 @@
 //     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
 //   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
 import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot } from '../generated/api';
+import { MAX_CACHED_HTML_BYTES, type BodyInput, type CachedBody, type InlinePart } from './bodyCache';
 import { seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
 import { createKeys, type KeyStore } from './keyStore';
 import { DATA_TABLES, migrate } from './migrations';
@@ -465,29 +466,45 @@ export class LocalStore {
   }
 
   /**
-   * Caches a message body (plain text for search and offline reading); re-indexes the message. A message outside its
-   * mailbox's offline scope (P11.09) is not kept: the body was shown, but this device does not hold it (returns false).
+   * Caches a message body: its text (search, reply quoting) and, up to MAX_CACHED_HTML_BYTES, the backend's HTML with its
+   * inline part descriptors (ADR-0034); re-indexes the message. A message outside its mailbox's offline scope (P11.09)
+   * is not kept: the body was shown, but this device does not hold it (returns false).
    */
-  putBody(messageId: string, text: string, fetchedAt: string): Promise<boolean> {
+  putBody(messageId: string, body: BodyInput, fetchedAt: string): Promise<boolean> {
     return this.serial(async () => {
       const id = this.requireRow(messageId);
       if (!this.inScope(id, new Date())) return false;
+      const { kind, text } = body;
+      const htmlBytes = kind === 'html' && body.html !== undefined ? te.encode(body.html).length : 0;
+      const html = kind === 'html' && htmlBytes <= MAX_CACHED_HTML_BYTES ? body.html : undefined;
       const blob = await seal(this.keys, `body_cache:${messageId}`, text);
+      const htmlBlob = html === undefined ? null : await seal(this.keys, `body_cache.html:${messageId}`, html);
+      const partsBlob = html === undefined || !body.parts?.length ? null : await sealJson(this.keys, `body_cache.parts:${messageId}`, body.parts);
       const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), text);
       transaction(this.db, () => {
-        run(this.db, `INSERT INTO body_cache (message, body, bytes, fetched_at) VALUES (?, ?, ?, ?)
-          ON CONFLICT (message) DO UPDATE SET body = excluded.body, bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
-        [id, blob, te.encode(text).length, fetchedAt]);
+        run(this.db, `INSERT INTO body_cache (message, body, kind, html, parts, bytes, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (message) DO UPDATE SET body = excluded.body, kind = excluded.kind, html = excluded.html, parts = excluded.parts,
+            bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
+        [id, blob, kind, htmlBlob, partsBlob, te.encode(text).length + (html === undefined ? 0 : htmlBytes), fetchedAt]);
         this.writeFts(id, fts);
       });
       return true;
     });
   }
 
-  getBody(messageId: string): Promise<string | null> {
+  getBody(messageId: string): Promise<CachedBody | null> {
     return this.serial(async () => {
       const id = this.rowId(messageId);
-      return id === null ? null : this.readBody(id, messageId);
+      const text = id === null ? null : await this.readBody(id, messageId);
+      if (id === null || text === null) return null;
+      const [kind, htmlBlob, partsBlob] = this.db.selectArrays('SELECT kind, html, parts FROM body_cache WHERE message = ?', [id])[0] ?? [];
+      const html = asBytes(htmlBlob);
+      const parts = asBytes(partsBlob);
+      return {
+        kind: kind === 'html' || kind === 'text' ? kind : null, text,
+        ...(html ? { html: await unseal(this.keys, `body_cache.html:${messageId}`, html) } : {}),
+        ...(parts ? { parts: await unsealJson<InlinePart[]>(this.keys, `body_cache.parts:${messageId}`, parts) } : {}),
+      };
     });
   }
 
@@ -1629,6 +1646,7 @@ export class LocalStore {
     return id;
   }
 
+  /** The text of a cached body (what is searched). */
   private async readBody(id: number, messageId: string): Promise<string | null> {
     const blob = asBytes(this.db.selectValue('SELECT body FROM body_cache WHERE message = ?', [id]));
     return blob ? unseal(this.keys, `body_cache:${messageId}`, blob) : null;

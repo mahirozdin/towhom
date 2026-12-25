@@ -304,7 +304,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const shown = rem.visible(optimistic.items);
   // a live snooze keeps its rows out (only then is a new list object made)
   const state = shown.length === optimistic.items.length ? optimistic : { ...optimistic, items: shown };
-  // The rows as last shown: while the list is read again it is empty for a moment, and what comes next is still asked.
+  // The rows as last shown: while a list is read for the first time it is empty, and what comes next is still asked.
   const rows = useRef<readonly StoredMessage[]>([]);
   useEffect(() => {
     if (state.items.length > 0 || !state.loading) rows.current = state.items;
@@ -929,7 +929,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
           {draftsOpen ? (
             <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...((accounts?.length ?? 0) > 1 ? { accountLabel } : {})} />
           ) : (
-          <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
+          <InboxList key={searching ? 'search' : 'list'} state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
             showImportance={!searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}

@@ -3,13 +3,14 @@
 // visible window is in the DOM; reaching the end of the loaded rows asks the pager for the next page.
 // P11.01: the Unified Inbox adds the mailbox of each row, its importance state and a per-row control beside the row
 // button ("Why important?"); the plain per-account list passes none of them.
+// P21.08: when rows arrive or leave above, the first visible row stays where it is (virtualList.ts).
 // P11.06: an optional selection checkbox per row and a "Starred" marker on flagged rows.
-import { type ReactNode, type UIEvent, memo, useEffect, useState } from 'react';
+import { type ReactNode, type UIEvent, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { PagerState } from '../../store/mailbox';
 import { InboxRowView, ROW_HEIGHT } from './InboxRow';
-import { shouldLoadMore, visibleRange } from './virtualList';
+import { anchoredScrollTop, shouldLoadMore, visibleRange } from './virtualList';
 
 export { ROW_HEIGHT };
 /** A row renders again only when its own props change: pass stable callbacks (an action then re-renders its rows only). */
@@ -44,6 +45,21 @@ export function InboxList({
   const t = useT();
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(viewportHeight);
+  const box = useRef<HTMLDivElement>(null);
+  /** The rows last shown and where the list stood then. */
+  const held = useRef({ items: state.items, top: 0 });
+  useLayoutEffect(() => {
+    const before = held.current;
+    if (before.items === state.items) return;
+    const el = box.current;
+    // A list that got shorter may already be cut to its new end: then the last known place counts.
+    const cut = el !== null && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    const stood = el === null ? 0 : cut ? Math.max(el.scrollTop, before.top) : el.scrollTop;
+    const top = anchoredScrollTop(before.items, state.items, stood, ROW_HEIGHT);
+    held.current = { items: state.items, top };
+    if (el !== null && el.scrollTop !== top) el.scrollTop = top;
+    setScrollTop(top);
+  }, [state.items]);
   const range = visibleRange({ count: state.items.length, rowHeight: ROW_HEIGHT, viewportHeight: height, scrollTop });
   const wantMore = shouldLoadMore(range, state.items.length, state.hasMore, state.loading || state.error);
   useEffect(() => {
@@ -55,6 +71,7 @@ export function InboxList({
     if (renderedIds !== '') onVisible?.(renderedIds.split('\n'));
   }, [renderedIds, onVisible]);
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
+    held.current.top = e.currentTarget.scrollTop;
     setScrollTop(e.currentTarget.scrollTop);
     setHeight(e.currentTarget.clientHeight || viewportHeight);
   };
@@ -62,8 +79,8 @@ export function InboxList({
     return <p className="inbox-empty" data-inbox="empty">{emptyText ?? t('mail.inbox.empty')}</p>;
   }
   return (
-    <div className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
-      style={{ overflowY: 'auto', height: '100%' }}>
+    <div ref={box} className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
+      style={{ overflowY: 'auto', height: '100%', overflowAnchor: 'none' }}>
       <ul aria-label={t('mail.inbox.label')} style={{ position: 'relative', height: range.total, margin: 0, padding: 0, listStyle: 'none' }}>
         {rendered.map((m, i) => (
           <Row key={m.messageId} message={m} index={range.start + i} setSize={state.hasMore ? -1 : state.items.length}

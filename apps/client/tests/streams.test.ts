@@ -79,6 +79,11 @@ describe('createBodySource', () => {
     expect(body.kind).toBe('html');
     expect(body.content).toContain('Merhaba Ayşe');
     expect(body.inline).toEqual({ 'logo@x': `data:image/png;base64,${btoa(String.fromCharCode(...PNG))}` });
+    // P21.08: what to ask with again, without bytes; the SVG is not among it
+    expect(body.parts).toEqual([
+      { contentId: 'logo@x', partId: '2', type: 'image/png', size: PNG.length }, { contentId: 'fake@x', partId: '4', type: 'image/png', size: 5 },
+    ]);
+    expect(await createBodySource(api, { organizationId: ORG }).inline(ACC, MSG, body.parts ?? [])).toEqual(body.inline);
 
     const paths = seen.map((s) => s.url.pathname + s.url.search);
     expect(paths[0]).toBe(`/v1/accounts/${ACC}/messages/${MSG}/stream-grant?target=body`);
@@ -130,7 +135,10 @@ describe('createBodySource', () => {
       }),
       '/attachments/2': () => error(503, 'provider_unavailable'),
     });
-    expect(await createBodySource(api)(ACC, MSG)).toEqual({ kind: 'html', content: '<p>x</p>' });
+    // the part is known (P21.08: it is asked for again when the body opens from the cache), its image is not there
+    const parts = [{ contentId: 'a@x', partId: '2', type: 'image/png', size: 12 }];
+    expect(await createBodySource(api)(ACC, MSG)).toEqual({ kind: 'html', content: '<p>x</p>', parts });
+    expect(await createBodySource(api).inline(ACC, MSG, parts)).toEqual({});
     const ctrl = new AbortController();
     ctrl.abort();
     await expect(createBodySource(api)(ACC, MSG, ctrl.signal)).rejects.toThrow();

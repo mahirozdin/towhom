@@ -123,6 +123,7 @@
   "mail.reader.frameTitle": "İleti içeriği",
   "mail.reader.unavailable": "Bu ileti bu cihazda kayıtlı değil ve sunucu şu anda sağlayamıyor.",
   "mail.reader.failed": "İleti yüklenemedi.",
+  "mail.reader.simplified": "Bu, iletinin sadeleştirilmiş sürümü. Özgün düzeni, sunucuya ulaşılabildiğinde gösterilir.",
   "mail.reader.retry": "Yeniden dene",
   "mail.reader.archive": "Arşivle",
   "mail.reader.nameMismatch": "Gönderen adında farklı bir adres görünüyor. Bu ileti {address} adresinden geldi.",

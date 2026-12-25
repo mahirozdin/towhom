@@ -58,7 +58,7 @@ function fixture(settings: Record<string, unknown> = {}) {
     setSetting: (...a: never[]) => {
       saved[a[0] as unknown as string] = a[1];
     },
-    getBody: () => 'gövde',
+    getBody: () => ({ kind: 'text', text: 'gövde' }),
     putBody: () => undefined,
     getParticipants: () => [],
     listFolders: () => [],

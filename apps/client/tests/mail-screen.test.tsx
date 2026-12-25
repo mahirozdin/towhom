@@ -168,12 +168,14 @@ describe('reader: cache first, else skeleton then backend fetch', () => {
   it('fetches an uncached body through the backend once, caches it sealed, then opens from cache', async () => {
     const { client, real } = await storeWithMessages(3);
     const msg = { accountId: ACC, messageId: 'm-00001' };
-    const source = vi.fn<BodySource>(async () => ({ kind: 'html', content: '<p>Toplantı <b>yarın</b> saat 10:00’da</p><script>x()</script>' }));
+    const HTML = '<p>Toplantı <b>yarın</b> saat 10:00’da</p><script>x()</script>';
+    const source = vi.fn<BodySource>(async () => ({ kind: 'html', content: HTML }));
     const first = await openBody(client, source, msg);
     expect(first.source).toBe('fetched');
     expect(source).toHaveBeenCalledWith(ACC, 'm-00001', undefined);
     const second = await openBody(client, source, msg);
-    expect(second).toEqual({ source: 'cache', body: { kind: 'text', content: 'Toplantı yarın saat 10:00’da' } });
+    expect(second).toEqual({ source: 'cache', body: { kind: 'html', content: HTML } });
+    expect((await client.call('getBody', 'm-00001'))?.text).toBe('Toplantı yarın saat 10:00’da');
     expect(source).toHaveBeenCalledTimes(1);
     expect(containsText(await fileBytes(real), 'Toplantı')).toBe(false);
   });
