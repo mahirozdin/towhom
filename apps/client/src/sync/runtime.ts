@@ -22,19 +22,20 @@
 // that changed something. User work (outbox, queued sends) asked for while a run reads the feed starts at once, and a
 // timer starts it when the undo delay of a queued send ends. `stop()` aborts the fill; `fillEnded()` tells when its last
 // store write is done.
-import { ApiError } from '../generated/api';
+import { type ApiClient, ApiError } from '../generated/api';
 import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
 import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type DraftApi, type DraftQueueCaller } from './drafts';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
 import type { MailboxAccount } from '../store/importance';
 import type { OpenDrafts } from '../composer/openDrafts';
+import { type DraftDeleteCaller, dispatchDraftDeletes } from './draftDeletes';
 import { type DraftSaveCaller, DraftSaver } from './draftSaves';
 import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
-export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & DraftSaveCaller & EnvelopeStoreCaller & {
+export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & DraftSaveCaller & DraftDeleteCaller & EnvelopeStoreCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
@@ -103,7 +104,7 @@ export interface ConnectivityEvents {
 
 export interface MailRuntimeOptions {
   /** Without `getMessageEnvelopes` no envelope is filled (test doubles); the app's API client always has it. */
-  api: SyncApi & OutboxApi & DraftApi & Partial<EnvelopeApi>;
+  api: SyncApi & OutboxApi & DraftApi & Partial<EnvelopeApi> & Partial<Pick<ApiClient, 'deleteDraft'>>;
   store: RuntimeStoreCaller;
   accountId: string;
   organizationId?: string;
@@ -267,12 +268,21 @@ export class MailRuntime {
     return run;
   }
 
-  /** The user's work: the outbox, then the queued sends that are due; then the timer for the next one held back. */
+  /**
+   * The user's work: the outbox, then the queued sends and the draft deletions that are due; then the timer for the next
+   * one held back.
+   */
   private async userWork(): Promise<UserWork> {
     const flushed = await this.outbox.flush();
     const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
     const since = Date.now();
     this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, { ...org, accountId: this.opts.accountId });
+    const deleteDraft = this.opts.api.deleteDraft?.bind(this.opts.api);
+    if (deleteDraft) {
+      await dispatchDraftDeletes(this.opts.store, { deleteDraft }, {
+        ...org, accountId: this.opts.accountId, ...(this.opts.openDrafts ? { open: this.opts.openDrafts } : {}),
+      });
+    }
     await this.armSendTimer(since).catch(() => undefined);
     return { ...flushed, dispatched: this.sends.filter((x) => x.outcome === 'sent').length };
   }
@@ -294,15 +304,15 @@ export class MailRuntime {
   }
 
   /**
-   * One timer for the earliest queued send that a dispatch begun at `since` had to leave for later. A send already due
+   * One timer for the earliest queued send or draft deletion (P21.05) that a dispatch begun at `since` had to leave for later. A send already due
    * then waits for the tick or a hint (it failed, or another run holds it), so this never spins.
    */
   private async armSendTimer(since: number): Promise<void> {
     const drafts = await this.opts.store.call('listDrafts', this.opts.accountId);
     clearTimeout(this.sendTimer);
     if (this.stopped) return;
-    const due = drafts.filter((d) => d.status === 'pending_send')
-      .map((d) => Date.parse(d.sendAfter ?? d.sendAt ?? '')).filter((t) => t > since);
+    const due = drafts.filter((d) => d.status !== 'draft')
+      .map((d) => Date.parse((d.status === 'deleted' ? d.deleteAfter : d.sendAfter ?? d.sendAt) ?? '')).filter((t) => t > since);
     if (due.length === 0) return;
     this.sendTimer = setTimeout(() => void this.kick(), Math.min(Math.max(Math.min(...due) - Date.now(), 0), MAX_TIMEOUT_MS));
   }

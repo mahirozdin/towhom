@@ -44,7 +44,7 @@ import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
 import type { OpenDrafts } from '../composer/openDrafts';
-import { providerSaveDue } from '../store/drafts';
+import { type LocalDraft, providerSaveDue } from '../store/drafts';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
@@ -58,7 +58,7 @@ export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOu
   call(method: 'applyAccountList', accounts: readonly AccountSummary[]): Promise<boolean>;
 };
 
-export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
+export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'> & Partial<Pick<ApiClient, 'deleteDraft'>>;
 
 export interface MailRuntimesOptions {
   api: MailRuntimeApi;
@@ -121,18 +121,18 @@ export interface UnsentWork {
   drafts: number;
   /** Mails the user sent that have not left the device. */
   sends: number;
-  /** Mail actions the backend has not accepted yet. */
+  /** Mail actions the backend has not accepted yet, the deletion of a draft too (P21.05). */
   actions: number;
 }
 
 /** Counts the unsent work of every account of the open store. */
 export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  const sends = drafts.filter((d) => d.status === 'pending_send').length;
+  const count = (status: LocalDraft['status']) => drafts.filter((d) => d.status === status).length;
   return {
-    drafts: drafts.length - sends,
-    sends,
-    actions: actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
+    drafts: count('draft'),
+    sends: count('pending_send'),
+    actions: count('deleted') + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
   };
 }
 

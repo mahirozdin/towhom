@@ -642,6 +642,14 @@ impl SendStore for LeaseLostAfter<'_> {
     ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
         self.inner.replace_draft_key(account, id, expected, key)
     }
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = std::result::Result<(), SendStoreError>> + Send {
+        self.inner.delete_draft(account, id, expected)
+    }
     fn insert_send(
         &self,
         account: &AccountRef,

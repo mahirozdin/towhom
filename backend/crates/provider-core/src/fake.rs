@@ -373,6 +373,16 @@ impl FakeProvider {
         })
     }
 
+    /// Messages currently in the account's Trash folder.
+    pub fn trash_count(&self, account: &AccountRef) -> usize {
+        self.with_setup(account, |s| {
+            s.messages
+                .values()
+                .filter(|m| m.meta.locations.contains(&s.config.trash))
+                .count()
+        })
+    }
+
     /// P12.21: the account offers these sender identities (a JMAP account's `Identity/get`).
     pub fn set_identities(&self, account: &AccountRef, identities: Vec<SenderIdentity>) {
         self.with_setup(account, |s| s.identities = Some(identities));

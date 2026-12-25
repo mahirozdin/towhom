@@ -260,6 +260,8 @@ fn automation_definition(account: &str) -> String {
 /// one whose send is cancelled by cancelOperation.
 const NEW_DRAFT: &str = "01900000-0000-7000-8000-0000000dd001";
 const EDIT_DRAFT: &str = "01900000-0000-7000-8000-0000000dd002";
+/// P21.05: deleted by the allowed deleteDraft call.
+const DELETE_DRAFT: &str = "01900000-0000-7000-8000-0000000dd0de";
 const SEND_DRAFT: &str = "01900000-0000-7000-8000-0000000dd003";
 const CANCEL_DRAFT: &str = "01900000-0000-7000-8000-0000000dd004";
 
@@ -425,6 +427,7 @@ fn request_for(
                 content: draft_content(),
             },
         ),
+        "deleteDraft" => wire::delete_draft_request(DELETE_DRAFT, key, None, org),
         // P12.19: after updateDraft (revision 2) in contract order.
         "addDraftAttachment" => wire::add_draft_attachment_request(
             EDIT_DRAFT,
@@ -1231,7 +1234,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .expect("automation")
         .id;
     // Drafts for the draft endpoints and a send to cancel (P8.16).
-    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
+    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT, DELETE_DRAFT] {
         let r = send(
             &app,
             wire::create_draft_request("seed", None, Some(ORG_A), &create_draft_body(ACCT_A, d)),
@@ -1823,6 +1826,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     }
                     // In its own organization an agent send without an approval is refused before any lookup (I-08).
                     Ok(()) if org.is_none() && spec.id == "sendDraft" => (403, "scope_required"),
+                    // P21.05: deleting a draft is a human action (I-08), refused to any agent before any lookup.
+                    Ok(()) if org.is_none() && spec.id == "deleteDraft" => (403, "scope_required"),
                     Ok(()) => (404, "not_found"),
                 };
             let r = send(

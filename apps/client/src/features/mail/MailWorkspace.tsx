@@ -43,6 +43,7 @@
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
 import { memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
@@ -60,7 +61,7 @@ import type { ReplyContext, ReplyMode } from '../../composer/reply';
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
-import { DraftList } from './DraftsView';
+import { type DeletedDraft, DraftList, DraftNoticeBar } from './DraftsView';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
@@ -87,8 +88,8 @@ import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
   bodySource: BodySource;
-  /** P20.05: runs the mail runtimes now (a queued or held Send); omitted = the send waits for their next run. */
-  kick?(): void;
+  /** P20.05: runs the mail runtimes now (a queued or held Send, a deleted draft), or that mailbox's; omitted = it waits for their next run. */
+  kick?(accountId?: string): void;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
   onVisible?(messageIds: readonly string[]): void;
   /** A new value reloads lists, counts and folders (the store changed underneath). */
@@ -481,6 +482,36 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       go('reader');
     }, () => undefined);
   };
+  // P21.05: deleted drafts that can still be brought back; each leaves the notice when its own time is over
+  const [deleted, setDeleted] = useState<readonly DeletedDraft[]>([]);
+  const [undoFailed, setUndoFailed] = useState(false);
+  useEffect(() => {
+    if (deleted.length === 0) return undefined;
+    const h = setTimeout(() => setDeleted((all) => all.filter((d) => d.until > Date.now())), Math.max(Math.min(...deleted.map((d) => d.until)) - Date.now(), 0));
+    return () => clearTimeout(h);
+  }, [deleted]);
+  const deleteDraft = async (d: LocalDraft) => {
+    paneTurn.current++;
+    // The composer goes first: its last save is what an Undo brings back.
+    if (d.draftId === composedId) flushSync(() => setComposing(false));
+    await openDrafts.closed();
+    const gone = await store.call('discardDraft', d.draftId).catch(() => null);
+    openDrafts.changed();
+    if (!gone) return;
+    setUndoFailed(false);
+    setNotice(null); // one notice at a time, the latest
+    setDeleted((all) => [...all, {
+      draftId: gone.draftId, accountId: gone.accountId, until: Date.parse(gone.deleteAfter ?? ''), conflict: gone.provider?.conflict === true,
+    }]);
+    kick?.(gone.accountId); // sets its timer for the end of Undo
+  };
+  const undoDelete = async () => {
+    const all = deleted;
+    setDeleted([]);
+    const back = await Promise.all(all.map((d) => store.call('restoreDraft', d.draftId).catch(() => false)));
+    if (back.includes(false)) setUndoFailed(true);
+    openDrafts.changed();
+  };
   const changeMarkRead = useCallback((v: MarkReadPreference) => {
     setMarkRead(v);
     void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
@@ -623,6 +654,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     if (!quiet) {
       startTransition(() => {
         setSelected(new Set());
+        setDeleted([]);
         setNotice({ phase: 'saving', request, total: new Set(ids).size });
       });
     }
@@ -846,7 +878,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
           ) : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           {draftsOpen ? (
-            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} {...((accounts?.length ?? 0) > 1 ? { accountLabel } : {})} />
+            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...((accounts?.length ?? 0) > 1 ? { accountLabel } : {})} />
           ) : (
           <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
@@ -906,6 +938,12 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       {actions && notice ? (
         <ActionNoticeBar notice={notice} folders={folders} onUndo={undo} onDismiss={() => setNotice(null)}
           {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
+      ) : null}
+      {deleted.length > 0 || undoFailed ? (
+        <DraftNoticeBar deleted={deleted} failed={undoFailed} onUndo={() => void undoDelete()} onDismiss={() => {
+          setDeleted([]);
+          setUndoFailed(false);
+        }} />
       ) : null}
       {cmd.overlay}
       {rem.picker}

@@ -470,6 +470,11 @@ pub const ROUTES: &[Declared] = &[
         id: "updateDraft",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P21.05: the provider copy goes to Trash; the service refuses an agent (I-08).
+    Declared {
+        id: "deleteDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P12.19: a file streamed into a draft (same grants as updateDraft).
     Declared {
         id: "addDraftAttachment",

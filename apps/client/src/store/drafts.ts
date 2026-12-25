@@ -4,7 +4,8 @@
 // send key (the idempotency key of the later send request), whether or not the device is online. Nothing here talks
 // to the network: the dispatch to `/v1/drafts` + send is `sync/drafts.ts` (P8.16; send state machine P8.09).
 
-export type DraftStatus = 'draft' | 'pending_send';
+/** `deleted` (P21.05): the user deleted it; it waits for the end of Undo and for the provider's copy to go. */
+export type DraftStatus = 'draft' | 'pending_send' | 'deleted';
 
 /**
  * One attachment of a local draft (P12.19, docs/architecture/sync.md "Draft attachments"). A file the user attached
@@ -110,7 +111,9 @@ export interface LocalDraft extends DraftInput {
   sendKey: string | null;
   queuedAt: string | null;
   updatedAt: string;
-  /** When a dispatcher claimed this queued send (`claimSend`); a live claim refuses a cancel. */
+  /** P21.05: a deleted draft's Undo ends then; no request goes out before. */
+  deleteAfter?: string | null;
+  /** When a dispatcher claimed this queued send (`claimSend`) or deletion (`claimDelete`); a live claim refuses a cancel. */
   claimedAt?: string | null;
   /**
    * The backend draft revision this send key was first submitted with (`pinSendRevision`, set before the send
@@ -131,6 +134,9 @@ export interface LocalDraft extends DraftInput {
 
 /** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */
 export const MAX_SEND_HOLD_MS = 30_000;
+
+/** How long the deletion of a draft can be undone (P21.05). */
+export const DELETE_UNDO_MS = 10_000;
 
 /** Whether the Undo Send hold of `d` is still running at `now`. */
 export function holdRunning(d: Pick<LocalDraft, 'sendAfter'>, now: string): boolean {

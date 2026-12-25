@@ -4,8 +4,8 @@
 // mailboxes (one disabled), the providers' folders (one Gmail folder literally called "Important"), message metadata,
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
-// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P17.07 adds
-// `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
+// (the Library entry Drafts over two drafts); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -16,6 +16,7 @@ import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generate
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
 import { unavailableBodySource } from '../../src/store/mailbox';
+import { newDraftId } from '../../src/composer/draftId';
 
 const store = startLocalStoreWorker();
 const T0 = Date.parse('2026-12-01T08:00:00Z');
@@ -70,7 +71,14 @@ async function seed(): Promise<void> {
   await store.call('applyClassifications', 'acc-b', [res('b1', 'important', ['reply_expected']), res('b2', 'not_important')]);
 }
 
-const seeded = seed();
+async function seedDrafts(): Promise<void> {
+  const draft = { cc: [], body: 'Yarın görüşelim.' };
+  await store.call('saveDraft', { ...draft, draftId: newDraftId(), accountId: 'acc-a', to: ['can@example.org'], subject: 'Teklif — çğış' });
+  await store.call('saveDraft', { ...draft, draftId: newDraftId(), accountId: 'acc-b', to: [], subject: '' });
+}
+
+const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
+const seeded = seed().then(() => (withDrafts ? seedDrafts() : undefined));
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
@@ -106,7 +114,8 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})} /> : null}
+        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})}
+          {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
       </I18nProvider>
     </main>
   );

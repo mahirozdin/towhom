@@ -58,7 +58,7 @@ class DraftServer {
       { method: 'DELETE', path: /^\/v1\/drafts\/[^/]+$/, answer: (s) => known(s, (c) => {
         if (c.held) return refused(409, 'conflict');
         this.copies.delete(id(s));
-        return { draft_id: id(s), deleted: true };
+        return { draft_id: id(s) };
       }) },
     );
   }
@@ -328,6 +328,133 @@ describe('the Drafts view (P21.05b)', () => {
     await app.shown('[data-autosave="conflict"]');
     expect(app.value('#composer-body')).toBe('Benim yeni metnim');
     expect(app.asked('PATCH')).toHaveLength(1);
+  }, TIMEOUT);
+});
+
+const UNDO = '.mail-notice [data-action="undo"]';
+
+describe('deleting a draft (P21.05c)', () => {
+  /** The Drafts view with these drafts, each already at the provider. */
+  const withDrafts = async (...bodies: string[]) => {
+    const app = await start();
+    for (const body of bodies) {
+      await app.compose({ subject: body, body });
+      await app.tap(row('m-a'));
+    }
+    await app.run();
+    await app.until(() => app.server.copies.size === bodies.length);
+    await app.tap(DRAFTS);
+    await app.until(() => listed(app).length === bodies.length);
+    return app;
+  };
+  const remove = async (app: Awaited<ReturnType<typeof withDrafts>>, subject: string) => {
+    const at = [...app.el.querySelectorAll<HTMLElement>('.draft-list > li')].find((li) => li.textContent?.includes(subject));
+    await act(async () => at?.querySelector<HTMLElement>('[data-action="delete-draft"]')?.click());
+  };
+
+  it('Undo brings it back and nothing was asked; without Undo one DELETE goes out after 10 s', async () => {
+    const app = await withDrafts('kalsın', 'gitsin');
+    await remove(app, 'kalsın');
+    await app.until(() => listed(app).length === 1);
+    expect(app.el.querySelector('.mail-notice [role="status"]')?.textContent).toBe('Draft deleted.');
+    await app.run();
+    await app.tap(UNDO);
+    await app.until(() => listed(app).length === 2);
+    expect(app.has('.mail-notice')).toBe(false);
+    expect((await app.drafts()).map((d) => [d.status, d.body]).sort()).toEqual([['draft', 'gitsin'], ['draft', 'kalsın']]);
+    expect(app.asked('DELETE')).toHaveLength(0);
+
+    await remove(app, 'gitsin');
+    await app.wait(8000);
+    await app.run();
+    expect(app.asked('DELETE')).toHaveLength(0);
+    expect(app.has(UNDO)).toBe(true);
+    await app.wait(2500);
+    await app.until(() => app.asked('DELETE').length > 0);
+    await app.settle();
+    await app.run();
+    expect(app.asked('DELETE')).toHaveLength(1);
+    expect(app.has(UNDO)).toBe(false);
+    expect((await app.drafts()).map((d) => d.body)).toEqual(['kalsın']);
+    expect([...app.server.copies.values()].map((c) => c.text)).toEqual(['kalsın']);
+  }, 60_000);
+
+  it('offline the request waits; a draft open in the composer closes with it and comes back whole', async () => {
+    const app = await withDrafts('açık');
+    await app.tap(DRAFT_ROW);
+    await app.shown('.composer');
+    await app.type('#composer-body', 'açık ve değişti');
+    await remove(app, 'açık');
+    await app.shown('.composer', false);
+    await app.until(() => listed(app).length === 0);
+    await app.tap(UNDO);
+    await app.until(() => listed(app).length === 1);
+    expect(await app.drafts()).toMatchObject([{ status: 'draft', body: 'açık ve değişti' }]);
+
+    app.net.online = false;
+    await remove(app, 'açık');
+    await app.wait(10_500);
+    await app.run();
+    expect(app.asked('DELETE')).toHaveLength(0);
+    expect(await app.drafts()).toMatchObject([{ status: 'deleted' }]);
+    // a reload does not bring it back, and the request still goes out
+    app.net.online = true;
+    const next = await again(app);
+    await next.until(() => next.asked('DELETE').length > 0);
+    await next.settle();
+    expect(next.asked('DELETE')).toHaveLength(1);
+    expect(await next.drafts()).toEqual([]);
+  }, 60_000);
+
+  it('by keyboard: every control has a name, and the focus stays in the workspace', async () => {
+    const app = await withDrafts('Çğış 東京');
+    const inside = () => app.el.querySelector('.workspace')?.contains(document.activeElement) === true && document.activeElement !== document.body;
+    const open = app.el.querySelector<HTMLElement>(DRAFT_ROW);
+    const del = app.el.querySelector<HTMLElement>('[data-action="delete-draft"]');
+    expect([open?.tagName, del?.tagName, del?.getAttribute('aria-label')]).toEqual(['BUTTON', 'BUTTON', 'Delete draft: Çğış 東京']);
+    del?.focus();
+    await act(async () => (document.activeElement as HTMLElement).click());
+    await app.until(() => listed(app).length === 0);
+    expect(inside()).toBe(true);
+    const undo = app.el.querySelector<HTMLElement>(UNDO);
+    expect([undo?.tagName, undo?.textContent]).toEqual(['BUTTON', 'Undo']);
+    undo?.focus();
+    await act(async () => (document.activeElement as HTMLElement).click());
+    await app.until(() => listed(app).length === 1);
+    expect(inside()).toBe(true);
+    app.el.querySelector<HTMLElement>(DRAFT_ROW)?.focus();
+    await act(async () => (document.activeElement as HTMLElement).click());
+    await app.shown('.composer');
+    expect(inside()).toBe(true);
+  }, TIMEOUT);
+
+  it('a draft changed elsewhere goes only from this device', async () => {
+    const app = await withDrafts('bende');
+    const copy = [...app.server.copies.values()][0] as Copy;
+    Object.assign(copy, { revision: 9, text: 'öteki cihaz' });
+    await app.tap(DRAFT_ROW);
+    await app.shown('.composer');
+    await app.type('#composer-body', 'bende yeni');
+    await app.shown('[data-autosave="conflict"]');
+    await remove(app, 'bende');
+    await app.until(() => app.has('.mail-notice'));
+    expect(app.el.querySelector('.mail-notice [role="status"]')?.textContent).toContain('changed on another device stays');
+    await app.wait(10_500);
+    await app.until(() => app.has('.mail-notice') === false);
+    await app.run();
+    expect(await app.drafts()).toEqual([]);
+    expect(app.asked('DELETE')).toHaveLength(0);
+    expect(copy.text).toBe('öteki cihaz');
+  }, 60_000);
+
+  it('signing out while the request waits asks first', async () => {
+    const app = await withDrafts('bekleyen');
+    await remove(app, 'bekleyen');
+    await app.until(() => listed(app).length === 0);
+    await app.click('Sign out');
+    await app.shown('[data-question="sign-out"]');
+    expect(app.has('[data-unsent="drafts"]')).toBe(false);
+    expect(app.el.querySelector('[data-unsent="actions"]')?.textContent).toBe('Mail actions not done yet: 1');
   }, TIMEOUT);
 });
 

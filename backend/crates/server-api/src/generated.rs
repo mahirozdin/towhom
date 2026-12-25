@@ -2377,6 +2377,13 @@ pub struct DraftAttachment {
     pub size: i64,
 }
 
+/// `DraftDeleted` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftDeleted {
+    /// `draft_id`
+    pub draft_id: String,
+}
+
 /// The backend's reference to a provider draft (no content).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
@@ -5400,6 +5407,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "deleteDraft",
+        method: "DELETE",
+        path: "/v1/drafts/{draft_id}",
+        scope: "mail:draft",
+        public: false,
+    },
+    OperationSpec {
         id: "sendDraft",
         method: "POST",
         path: "/v1/drafts/{draft_id}/send",
@@ -6816,6 +6830,36 @@ pub fn update_draft_request(
 
 /// Decodes the response of [`update_draft_request`].
 pub fn update_draft_decode(response: &Response<'_>) -> Result<Draft, ClientError> {
+    decode(response)
+}
+
+/// Delete a draft; its provider copy moves to Trash (human action). `DELETE /v1/drafts/{draft_id}` · scope `mail:draft`.
+pub fn delete_draft_request(
+    draft_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/drafts/{}", encode_component(draft_id)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`delete_draft_request`].
+pub fn delete_draft_decode(response: &Response<'_>) -> Result<DraftDeleted, ClientError> {
     decode(response)
 }
 

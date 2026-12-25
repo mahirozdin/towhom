@@ -1070,6 +1070,48 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteDraft
+      summary: Delete a draft; its provider copy moves to Trash (human action).
+      description: >-
+        P21.05. First-party only: a human action (I-08); an agent is 403 scope_required whatever it holds. Moves the
+        draft's current provider copy to the provider's Trash and drops the backend's reference with its ended sends
+        and approval requests. A draft held by a send is 409 conflict (cancel the send first), as is one another
+        save replaced meanwhile; nothing is dropped then. A copy that is already gone at the provider drops the
+        reference and answers not_found, so a repeat answers not_found. Same grants as createDraft.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      responses:
+        '200':
+          description: The draft is deleted; its provider copy is in Trash.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftDeleted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/drafts/{draft_id}/send:
     post:
       operationId: sendDraft
@@ -7614,6 +7656,13 @@ components:
           format: int64
           minimum: 0
           description: Decoded size in bytes.
+    DraftDeleted:
+      type: object
+      required: [draft_id]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
     Draft:
       type: object
       description: The backend's reference to a provider draft (no content).

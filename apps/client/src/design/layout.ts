@@ -132,7 +132,7 @@ const rules: [string, string[]][] = [
     'background: var(--color-surface-raised);', 'color: var(--color-text);', 'z-index: 10;',
   ]],
   ['.mail-notice-text', ['margin: 0;', 'font-size: var(--font-size-sm);']],
-  ['.mail-notice button', ['font: inherit;', 'color: inherit;', 'min-block-size: var(--density-control);', 'cursor: pointer;']],
+  ['.mail-notice button', ['font: inherit;', 'color: inherit;', 'background: transparent;', 'min-block-size: var(--density-control);', 'cursor: pointer;']],
   // P11.07 search: form and filters over the list, coverage line, server-added rows.
   ['.mail-search', [
     'display: grid;', 'row-gap: var(--space-2);', 'padding-block: var(--space-2);', 'padding-inline: var(--density-row-padding-x);',

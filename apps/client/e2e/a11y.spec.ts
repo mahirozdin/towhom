@@ -76,6 +76,33 @@ for (const [name, query, width] of SCREENS) {
   });
 }
 
+for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
+  test(`axe and keyboard: the Drafts view${query}, its composer and a deleted draft (P21.05)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    await page.locator('[data-library="drafts"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.draft-row')).toHaveCount(2);
+    expect(await serious(page)).toEqual([]);
+    const row = page.locator('.draft-row', { hasText: 'Teklif' });
+    await row.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-subject')).toHaveValue('Teklif — çğış');
+    expect(await serious(page)).toEqual([]);
+    await row.focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.draft-row')).toHaveCount(1);
+    await expect(page.locator('.composer')).toHaveCount(0);
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.mail-notice [data-action="undo"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.draft-row')).toHaveCount(2);
+    await expect(page.locator('body')).not.toBeFocused();
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
   test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
     const context = await browser.newContext({ locale: browserLocale });

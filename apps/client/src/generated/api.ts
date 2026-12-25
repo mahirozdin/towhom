@@ -981,6 +981,10 @@ export interface DraftAttachment {
   size: number;
 }
 
+export interface DraftDeleted {
+  draft_id: string;
+}
+
 /** The backend's reference to a provider draft (no content). */
 export interface Draft {
   draft_id: string;
@@ -2429,6 +2433,20 @@ export interface UpdateDraftOptions {
   signal?: AbortSignal;
 }
 
+/** Options of deleteDraft. */
+export interface DeleteDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of sendDraft. */
 export interface SendDraftOptions {
   /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
@@ -3760,6 +3778,8 @@ export interface ApiClient {
   getDraft(options: GetDraftOptions): Promise<Draft>;
   /** Replace a draft with an edit made from a known revision. `PATCH /v1/drafts/{draft_id}` · scope `mail:draft`. */
   updateDraft(options: UpdateDraftOptions): Promise<Draft>;
+  /** Delete a draft; its provider copy moves to Trash (human action). `DELETE /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  deleteDraft(options: DeleteDraftOptions): Promise<DraftDeleted>;
   /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
   sendDraft(options: SendDraftOptions): Promise<Operation>;
   /** Stream one file into a draft as a new attachment part (next revision). `POST /v1/drafts/{draft_id}/attachments` · scope `mail:draft`. */
@@ -4133,6 +4153,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Draft>(options, 'PATCH', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, opts.body);
+    },
+    deleteDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<DraftDeleted>(options, 'DELETE', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
     },
     sendDraft(opts) {
       const headers: Record<string, string> = {

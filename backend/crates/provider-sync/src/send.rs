@@ -55,7 +55,8 @@ use domain::error::{ProviderErrorKind, RecoveryPolicy};
 use domain::id::{DraftId, MembershipId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
-    AccountRef, DraftMessage, FetchFields, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
+    AccountRef, DraftMessage, FetchFields, ProviderAction, ProviderAdapter, ProviderCommand,
+    ProviderError, ProviderKey, ProviderRef,
 };
 
 /// The stored code of a send state (`operation_dedupe.send_state`).
@@ -270,6 +271,15 @@ pub trait SendStore {
         expected: i64,
         key: &ProviderKey,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send;
+
+    /// Drops the draft with its ended sends if its revision still is `expected` (`Conflict`) and no send holds it
+    /// (`Busy`), P21.05.
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = Result<(), SendStoreError>> + Send;
 
     /// Records a send of the draft's current copy, due at `due_at` — in `pending_undo`, or with `scheduled` in
     /// `scheduled` with `scheduled_for = due_at` — atomically with the dedupe rule: the same key and digest
@@ -498,6 +508,42 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
             .store
             .replace_draft_key(account, id, expected_revision, &key)
             .await?)
+    }
+
+    /// Deletes the draft (P21.05, a human's action): its provider copy moves to Trash, then the record goes. A draft held
+    /// by a send is refused before the provider is touched; a send requested in the short window after that check
+    /// finds its copy gone and fails visibly, as in [`Self::update_draft`]. A copy the provider no longer has (deleted
+    /// or edited in another client, or moved by an earlier try whose answer was lost) drops the record and answers
+    /// [`SendError::NotFound`].
+    pub async fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        operation: OperationId,
+    ) -> Result<(), SendError> {
+        let current = self
+            .store
+            .draft(account, id)
+            .await?
+            .ok_or(SendError::NotFound)?;
+        if self.store.draft_held(account, id).await? {
+            return Err(SendError::DraftBusy);
+        }
+        let copy = ProviderRef::new(*account, current.key.clone());
+        let command = ProviderCommand::new(operation, copy, ProviderAction::Trash);
+        let gone = match self.adapter.apply(&command).await {
+            Ok(_) => false,
+            Err(e) if e.kind() == ProviderErrorKind::NotFound => true,
+            Err(e) => return Err(SendError::Provider(e)),
+        };
+        self.store
+            .delete_draft(account, id, current.revision)
+            .await?;
+        if gone {
+            Err(SendError::NotFound)
+        } else {
+            Ok(())
+        }
     }
 
     /// Records a human's Send of the draft (`pending_undo` until the undo window ends). Idempotent per key.
@@ -1060,6 +1106,29 @@ impl SendStore for MemorySendStore {
                 }
             },
         )
+    }
+
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = Result<(), SendStoreError>> + Send {
+        let mut st = self.lock();
+        let busy = st
+            .sends
+            .values()
+            .any(|s| s.draft == id && holds_draft(s.state));
+        ready(match st.drafts.get(&id).filter(|d| d.account == *account) {
+            None => Err(SendStoreError::NotFound),
+            Some(d) if d.revision != expected => Err(SendStoreError::Conflict),
+            Some(_) if busy => Err(SendStoreError::Busy),
+            Some(_) => {
+                st.drafts.remove(&id);
+                st.sends.retain(|_, s| s.draft != id);
+                Ok(())
+            }
+        })
     }
 
     fn insert_send(

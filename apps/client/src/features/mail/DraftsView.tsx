@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Drafts view (P21.05, UX-04; docs/product/ux.md "Drafts in the shipped app"): the drafts of this device that are
 // still being written, of every mailbox, last changed first. A click goes on where the user stopped. A queued send is not
-// a draft any more and is not listed. A draft written in another mail program is in the provider's Drafts folder.
+// a draft any more and is not listed. Delete takes a draft from the list at once and can be undone for 10 s; then the
+// provider's copy goes to its Trash (sync/draftDeletes.ts). A draft written in another mail program is in the provider's Drafts folder.
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { LocalDraft } from '../../store/drafts';
 
@@ -13,6 +14,41 @@ export interface DraftListProps {
   /** Mailbox names; shown when there is more than one mailbox. */
   accountLabel?(accountId: string): string;
   onOpen(draftId: string): void;
+  onDelete(draft: LocalDraft): void;
+}
+
+/** A deleted draft whose Undo is still possible. */
+export interface DeletedDraft {
+  draftId: string;
+  accountId: string;
+  /** When its Undo ends (ms). */
+  until: number;
+  /** Another device's version stays at the provider. */
+  conflict: boolean;
+}
+
+export interface DraftNoticeProps {
+  deleted: readonly DeletedDraft[];
+  /** An Undo came too late. */
+  failed: boolean;
+  onUndo(): void;
+  onDismiss(): void;
+}
+
+/** "Draft deleted" with Undo, as after a mail action. */
+export function DraftNoticeBar({ deleted, failed, onUndo, onDismiss }: DraftNoticeProps) {
+  const t = useT();
+  const text = failed ? t('mail.actions.undoFailed') : [
+    deleted.length > 1 ? t('mail.drafts.deletedMany', { count: deleted.length }) : t('mail.drafts.deleted'),
+    ...(deleted.some((d) => d.conflict) ? [t('mail.drafts.deletedConflict')] : []),
+  ].join(' ');
+  return (
+    <div className="mail-notice" data-notice="draft">
+      <p role="status" className="mail-notice-text">{text}</p>
+      {failed ? null : <button type="button" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button>}
+      <button type="button" data-action="dismiss-notice" onClick={onDismiss}>{t('mail.actions.dismiss')}</button>
+    </div>
+  );
 }
 
 /** The recipients as the user typed or chose them. */
@@ -21,7 +57,7 @@ export function draftRecipients(d: LocalDraft): string {
   return fields.map((f) => f.split(/[,;\n]/).map((a) => a.trim()).filter(Boolean).join(', ')).filter(Boolean).join(', ');
 }
 
-export function DraftList({ drafts, currentId, accountLabel, onOpen }: DraftListProps) {
+export function DraftList({ drafts, currentId, accountLabel, onOpen, onDelete }: DraftListProps) {
   const t = useT();
   const locale = useLocale();
   if (drafts === null) return null;
@@ -36,6 +72,10 @@ export function DraftList({ drafts, currentId, accountLabel, onOpen }: DraftList
             <span className="inbox-sender" dir="auto">{draftRecipients(d) || t('mail.drafts.noRecipient')}</span>
             <span className="inbox-subject" dir="auto">{d.subject || t('mail.message.noSubject')}</span>
             <span className="inbox-snippet">{t('mail.drafts.changed', { time: time.format(Date.parse(d.updatedAt)) })}</span>
+          </button>
+          <button type="button" data-action="delete-draft" onClick={() => onDelete(d)}
+            aria-label={t('mail.drafts.deleteNamed', { subject: d.subject || t('mail.message.noSubject') })}>
+            {t('mail.drafts.delete')}
           </button>
         </li>
       ))}

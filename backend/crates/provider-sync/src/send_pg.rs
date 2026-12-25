@@ -482,6 +482,31 @@ impl PgSendStore {
         })
     }
 
+    /// The ended sends and the approval requests of the draft go with it (`ON DELETE CASCADE`).
+    async fn do_delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> Result<(), SendStoreError> {
+        let mut tx = self.scoped(account).await?;
+        let current = Self::load_draft(&mut tx, account, id, true)
+            .await?
+            .ok_or(SendStoreError::NotFound)?;
+        if current.revision != expected {
+            return Err(SendStoreError::Conflict);
+        }
+        if Self::held_in(&mut tx, id).await? {
+            return Err(SendStoreError::Busy);
+        }
+        sqlx::query("DELETE FROM provider_drafts WHERE id = $1::uuid")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+
     async fn do_insert_draft(&self, record: &DraftRecord) -> Result<DraftRecord, SendStoreError> {
         if record.key.account() != record.account.account() {
             return Err(SendStoreError::NotFound);
@@ -587,6 +612,15 @@ impl SendStore for PgSendStore {
         key: &ProviderKey,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send {
         self.do_replace_draft_key(account, id, expected, key)
+    }
+
+    fn delete_draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+    ) -> impl Future<Output = Result<(), SendStoreError>> + Send {
+        self.do_delete_draft(account, id, expected)
     }
 
     fn insert_send(

@@ -14,6 +14,9 @@
 //!   injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
 //!   (I-06); the backend keeps the provider key and a revision. An edit names its base revision: stale →
 //!   `conflict`, a draft held by a send → `conflict`, both before the provider is touched.
+//! * **Delete** ([`Service::delete_draft`], P21.05): a human's action (I-08) with a draft grant: the provider copy moves
+//!   to Trash, then the reference goes. A draft held by a send is `conflict`; a copy the provider no longer has drops the
+//!   reference and is `not_found`.
 //! * **Threading** (P12.18): a Reply / Reply all / Forward names its original by canonical message ID. The backend
 //!   keeps no RFC `Message-ID`, so it reads the original's header block from the provider when composing (after the
 //!   transaction, transient, never stored or logged; I-06) and writes `In-Reply-To` and `References`
@@ -749,6 +752,14 @@ pub trait DraftPort: Send + Sync {
         draft: &'a DraftMessage,
     ) -> DraftFuture<'a, DraftRecord>;
 
+    /// Moves the draft's provider copy to Trash and drops the draft (P21.05); `operation` names the provider command.
+    fn delete<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        operation: OperationId,
+    ) -> DraftFuture<'a, ()>;
+
     /// The draft and whether a send holds it.
     fn draft<'a>(
         &'a self,
@@ -846,6 +857,19 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
         Box::pin(async move {
             SendEngine::new(&*self.adapter, &self.store, self.config)
                 .update_draft(account, id, expected, draft)
+                .await
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        operation: OperationId,
+    ) -> DraftFuture<'a, ()> {
+        Box::pin(async move {
+            SendEngine::new(&*self.adapter, &self.store, self.config)
+                .delete_draft(account, id, operation)
                 .await
         })
     }
@@ -1609,6 +1633,34 @@ impl Service {
             .await
             .map_err(send_error)?;
         Ok(composed(&record, &parts))
+    }
+
+    /// `DELETE /v1/drafts/{draft}` (P21.05): the provider copy moves to Trash and the draft is gone. A human's action
+    /// only (I-08): deleting mail is never an agent's. `Idempotency-Key`: format only, a repeat is `not_found`.
+    pub async fn delete_draft(
+        &self,
+        caller: &Caller,
+        key: &str,
+        draft: DraftId,
+    ) -> Result<(), ServiceError> {
+        if crate::agents::current_agent().is_some() {
+            return Err(ServiceError::ScopeRequired);
+        }
+        validate_key(key)?;
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let account = Self::draft_account(&mut auth, draft)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
+        Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        drop(auth);
+        config
+            .port
+            .delete(&reference, draft, OperationId::from_uuid(new_id()?))
+            .await
+            .map_err(send_error)
     }
 
     /// `POST /v1/drafts/{draft}/attachments` (P12.19): the draft's current copy at `base_revision`, composed anew

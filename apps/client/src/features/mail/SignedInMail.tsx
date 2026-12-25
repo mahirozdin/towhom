@@ -35,8 +35,8 @@ export interface SignedInMailProps {
   remoteContent?: RemoteContentSources;
   /** Bumped by the mail runtimes whenever a run changed what the lists show. */
   refreshKey?: number;
-  /** P20.05: runs the mail runtimes now (a Send was queued). */
-  kick?(): void;
+  /** P20.05: runs the mail runtimes now (a Send was queued, a draft deleted), or that mailbox's. */
+  kick?(accountId?: string): void;
   /** P20.08: told which messages are on screen, the open one first. */
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: mail actions (archive, delete, move, star, read, undo); omitted = read-only views. */

@@ -263,7 +263,8 @@ before the page is left while something exists only there ([sync](../architectur
 **Drafts** in the Library group, with their count, lists what is unfinished on this device, last changed first: recipients or
 "No recipient", subject, mailbox (with more than one) and time. A click goes on where the user stopped, with the same text, recipients,
 format and files. A queued send is not listed, and a draft written in another mail program is in the provider's own Drafts
-folder. Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
+folder. **Delete** takes a draft from the list at once and offers Undo for 10 s; then its copy in the mailbox moves to Trash,
+offline as soon as there is a connection. Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
 `features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over

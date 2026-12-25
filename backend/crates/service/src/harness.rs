@@ -914,6 +914,11 @@ impl FakeMail {
         self.provider.draft_count(&Self::account(org, account))
     }
 
+    /// Messages in the Trash folder of `account` of `org` (P21.05).
+    pub fn trash_count(&self, org: &str, account: &str) -> usize {
+        self.provider.trash_count(&Self::account(org, account))
+    }
+
     /// P12.21: `account` of `org` offers these sender identities `(email, name)` (JMAP `Identity/get`).
     pub fn set_identities(&self, org: &str, account: &str, identities: &[(&str, &str)]) {
         self.provider.set_identities(
@@ -966,6 +971,24 @@ impl FakeMail {
             Op::SaveDraft,
             ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
         );
+    }
+
+    /// The next mail action of `account` fails with a transient provider error (P21.05).
+    pub fn fail_next_apply(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::Apply);
+    }
+
+    /// Another mail program moves the copy stored under `key` to Trash (P21.05).
+    pub async fn move_to_trash(&self, org: &str, account: &str, key: &str) {
+        use provider_core::{ProviderAction, ProviderAdapter as _, ProviderCommand, ProviderRef};
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key).expect("provider key");
+        let command = ProviderCommand::new(
+            domain::id::OperationId::from_uuid(crate::new_id().expect("id")),
+            ProviderRef::new(acct, key),
+            ProviderAction::Trash,
+        );
+        self.provider.apply(&command).await.expect("moved");
     }
 
     /// The raw provider copy of the message stored under `key` (`provider_drafts.provider_key` text).

@@ -34,7 +34,7 @@ import {
 import type { MailActionRequest } from '../generated/api';
 import { isDraftId, newDraftId } from '../composer/draftId';
 import {
-  checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
+  checkDraft, checkSendable, claimLive, DELETE_UNDO_MS, DraftError, holdRunning, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
   type LocalDraft,
 } from './drafts';
 import {
@@ -1075,7 +1075,7 @@ export class LocalStore {
       const clean = checkDraft(d);
       const prev = await this.readDraft(clean.draftId);
       if (prev && prev.accountId !== clean.accountId) throw new DraftError('unknown_draft', 'draft belongs to another account');
-      if (prev?.status === 'pending_send') throw new DraftError('not_editable');
+      if (prev && prev.status !== 'draft') throw new DraftError('not_editable');
       const edit = prev ? (prev.edit ?? 0) + (sameContent(prev, clean) ? 0 : 1) : 1;
       const draft: LocalDraft = {
         ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, edit, ...(prev?.provider ? { provider: prev.provider } : {}),
@@ -1116,6 +1116,7 @@ export class LocalStore {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send') return prev;
+      if (prev.status === 'deleted') throw new DraftError('unknown_draft');
       checkSendable(prev);
       if (sendAt !== null && !Number.isFinite(Date.parse(sendAt))) throw new DraftError('bad_send_time');
       const at = sendAt === null ? null : new Date(Date.parse(sendAt)).toISOString();
@@ -1139,7 +1140,7 @@ export class LocalStore {
   cancelSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
-      if (!prev) throw new DraftError('unknown_draft');
+      if (!prev || prev.status === 'deleted') throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send' && (claimLive(prev, now) || typeof prev.sendRevision === 'number')) {
         throw new DraftError('not_editable');
       }
@@ -1236,6 +1237,55 @@ export class LocalStore {
         : this.db.selectArrays('SELECT draft_id, content FROM local_drafts WHERE account_id = ? ORDER BY updated_at DESC, draft_id', [accountId]);
       return Promise.all(rows.map(([id, blob]) =>
         unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array())));
+    });
+  }
+
+  /**
+   * The user deletes a draft (P21.05): it leaves the drafts at once, and stays in the store until its Undo ended and the
+   * provider's copy is gone (`sync/draftDeletes.ts`), so the request survives a restart and being offline. A queued send
+   * is refused; it is cancelled first.
+   */
+  discardDraft(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) throw new DraftError('unknown_draft');
+      if (prev.status !== 'draft') throw new DraftError('not_editable');
+      const gone: LocalDraft = {
+        ...prev, status: 'deleted', claimedAt: null, deleteAfter: new Date(Date.parse(now) + DELETE_UNDO_MS).toISOString(),
+      };
+      await this.writeDraft(gone);
+      return gone;
+    });
+  }
+
+  /** Undo of `discardDraft`; false once the request may be on its way, or when the draft is gone. */
+  restoreDraft(draftId: string, now: string = new Date().toISOString()): Promise<boolean> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (prev?.status !== 'deleted' || claimLive(prev, now)) return false;
+      await this.writeDraft({ ...prev, status: 'draft', claimedAt: null, deleteAfter: null });
+      return true;
+    });
+  }
+
+  /** The dispatcher claims a deletion whose Undo ended; null = undone, not due yet, or claimed by another run. */
+  claimDelete(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (prev?.status !== 'deleted' || claimLive(prev, now) || holdRunning({ sendAfter: prev.deleteAfter ?? null }, now)) return null;
+      const claimed: LocalDraft = { ...prev, claimedAt: now };
+      await this.writeDraft(claimed);
+      return claimed;
+    });
+  }
+
+  /** Ends a claimed deletion: `done` removes the draft, `retry` keeps it for a later run, `refused` makes it a draft again. */
+  settleDelete(draftId: string, outcome: 'done' | 'retry' | 'refused'): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (prev?.status !== 'deleted') return;
+      if (outcome === 'done') run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+      else await this.writeDraft({ ...prev, claimedAt: null, ...(outcome === 'refused' ? { status: 'draft' as const, deleteAfter: null } : {}) });
     });
   }
 

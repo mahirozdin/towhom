@@ -27,6 +27,9 @@
 //!   alternative and the HTML, its `inline_parts` images with their Content-ID inside `multipart/related`; an
 //!   upload keeps that body whole; inline parts without HTML, of another type or not base64 are 400 before the
 //!   provider changes; neither HTML nor image bytes reach the database (I-06).
+//! * delete (P21.05): the provider copy moves to Trash and the draft is unknown from then on; a copy already gone at
+//!   the provider is 404 and leaves no reference; a draft held by a send is 409 and nothing moves; a foreign or
+//!   ungranted caller is 404, a read-only one and every agent 403; a provider failure is 503 and changes nothing;
 //! * body cap (P12.27): a draft at every content and inline-image limit at once fits the draft routes' body cap on
 //!   create and update; a body past the cap is still refused before the provider changes.
 //!
@@ -63,11 +66,15 @@ impl Reply {
 }
 
 async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
+    call_with(app, req, &token(user)).await
+}
+
+async fn call_with(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
+    b = b.header("authorization", format!("Bearer {bearer}"));
     let body = match (req.body, req.bytes) {
         (Some(json), _) => {
             b = b.header("content-type", "application/json");
@@ -2138,4 +2145,137 @@ async fn the_undo_window_comes_from_the_request() {
             r.show()
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_draft_goes_to_trash_and_only_its_owner_can_delete_it() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let save = async |draft: &str| {
+        let r = call(
+            app,
+            wire::create_draft_request(
+                &format!("c-{draft}"),
+                None,
+                org,
+                &create(draft, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY)),
+            ),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.show());
+    };
+    let delete = async |draft: &str, user: &str, org: Option<&str>| {
+        let r = call(
+            app,
+            wire::delete_draft_request(draft, "k-del", None, org),
+            user,
+        )
+        .await;
+        (r.status, r.code())
+    };
+    let is = |status: u16, code: &str| (status, code.to_owned());
+    let places = || {
+        (
+            e.mail.draft_count(ORG_A, ACCT_A),
+            e.mail.trash_count(ORG_A, ACCT_A),
+        )
+    };
+    for d in [D1, D2, D3] {
+        save(d).await;
+    }
+
+    // Nobody but a member with a draft grant: another tenant and an ungranted member see nothing, a reader may not.
+    for o in [Some(ORG_B), Some(ORG_A)] {
+        assert_eq!(delete(D1, U_OWNER_B, o).await, is(404, "not_found"));
+    }
+    assert_eq!(delete(D1, U_NOGRANT_A, org).await, is(404, "not_found"));
+    assert_eq!(delete(D1, U_READER_A, org).await, is(403, "scope_required"));
+    // An agent never deletes (I-08), also with the scope that lets it write drafts.
+    let grant = call(
+        app,
+        wire::create_agent_grant_request(
+            "g-del",
+            None,
+            org,
+            &wire::AgentGrantCreate {
+                principal_id: "Asistan".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["mail:draft".to_owned(), "mail:delete".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    let agent = grant.json()["token"].as_str().expect("token").to_owned();
+    let read = call_with(app, wire::get_draft_request(D1, None, None), &agent).await;
+    assert_eq!(read.status, 200, "the agent reads it: {}", read.show());
+    let r = call_with(
+        app,
+        wire::delete_draft_request(D1, "k-a", None, None),
+        &agent,
+    )
+    .await;
+    assert_eq!((r.status, r.code()), is(403, "scope_required"));
+    assert_eq!(places(), (3, 0), "nothing moved");
+
+    // The owner: the copy is in Trash and the draft is unknown.
+    let r = call(
+        app,
+        wire::delete_draft_request(D1, "k-1", None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["draft_id"].as_str()),
+        (200, Some(D1)),
+        "{}",
+        r.show()
+    );
+    assert_eq!(places(), (2, 1));
+    assert_eq!(delete(D1, U_OWNER_A, org).await, is(404, "not_found"));
+    let r = call(app, wire::get_draft_request(D1, None, org), U_OWNER_A).await;
+    assert_eq!((r.status, r.code()), is(404, "not_found"));
+    assert_eq!(places(), (2, 1), "a repeat moves nothing");
+
+    // Held by a send: refused, nothing moves. Once cancelled it can go, with the ended send.
+    let r = call(
+        app,
+        wire::send_draft_request(D2, "s-1", None, org, &send_body(1, None)),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.show());
+    let op = r.json()["operation_id"].as_str().expect("op").to_owned();
+    assert_eq!(delete(D2, U_OWNER_A, org).await, is(409, "conflict"));
+    assert_eq!(places(), (2, 1));
+    let r = call(
+        app,
+        wire::cancel_operation_request(&op, "c-1", None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(delete(D2, U_OWNER_A, org).await, is(200, ""));
+    assert_eq!(places(), (1, 2));
+
+    // The provider cannot be reached: 503, the draft stays and can be deleted later.
+    e.mail.fail_next_apply(ORG_A, ACCT_A);
+    assert_eq!(
+        delete(D3, U_OWNER_A, org).await,
+        is(503, "provider_unavailable")
+    );
+    let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+
+    // Gone at the provider meanwhile (deleted in another mail program): 404, and no reference is left.
+    e.mail
+        .move_to_trash(ORG_A, ACCT_A, &e.provider_key(D3).await)
+        .await;
+    assert_eq!(delete(D3, U_OWNER_A, org).await, is(404, "not_found"));
+    assert_eq!(e.f.count("SELECT count(*) FROM provider_drafts").await, 0);
+    assert_eq!(places(), (0, 3));
 }

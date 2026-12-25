@@ -30,7 +30,7 @@
 //!   attachment part; `GET …/body?grant=` answers the sanitized body as JSON and `GET …/attachments/{part}?grant=` the
 //!   decoded bytes with the download-only headers of `provider_sync::stream::AttachmentStream`. Both still need the
 //!   bearer token: the grant is checked against the authenticated caller. Bytes pass through memory only (I-06).
-//! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH /v1/drafts/{id}` (draft content up to
+//! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH`/`DELETE /v1/drafts/{id}` (draft content up to
 //!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/attachments` (P12.19: the
 //!   file as an `application/octet-stream` body, read into memory up to [`MAX_UPLOAD_BODY`] and never written
 //!   anywhere; name and type from `X-Attachment-Name` / `X-Attachment-Type`), `POST /v1/drafts/{id}/send` (optional RFC 3339
@@ -2251,6 +2251,25 @@ async fn update_draft(
             .await
     };
     run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/drafts/{draft_id}` (P21.05).
+async fn delete_draft(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::DraftDeleted>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: DraftId = path_id(&id)?;
+        state.service.delete_draft(&c, &key, id).await?;
+        Ok::<_, ServiceError>(wire::DraftDeleted {
+            draft_id: id.to_string(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 #[derive(Deserialize)]
@@ -5084,7 +5103,9 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route(
             "/v1/drafts/{draft_id}",
-            get(get_draft).merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
+            get(get_draft)
+                .delete(delete_draft)
+                .merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
         )
         .route(
             "/v1/drafts/{draft_id}/attachments",
