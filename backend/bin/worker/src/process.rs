@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use connection_manager::lease::{AccountLease, LeaseError, LeaseManager};
 use domain::id::MailboxAccountId;
@@ -114,6 +114,8 @@ pub struct Worker<C, B> {
     running: Arc<Mutex<BTreeSet<MailboxAccountId>>>,
     /// Provider failures in a row, per account; a success or a refused sign-in clears them.
     failures: Arc<Mutex<BTreeMap<MailboxAccountId, u32>>>,
+    /// Until when a throttled account is left on the long wait (P21.17), kept across its tasks.
+    calm: Arc<Mutex<BTreeMap<MailboxAccountId, Instant>>>,
     decisions: Option<crate::decide::Decisions>,
     push: service::reminders::PushGateways,
     metrics: crate::metrics::WorkerMetrics,
@@ -174,6 +176,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             clock,
             running: Arc::new(Mutex::new(BTreeSet::new())),
             failures: Arc::default(),
+            calm: Arc::default(),
             decisions: None,
             push: service::reminders::PushGateways::default(),
             metrics: crate::metrics::WorkerMetrics::unconfigured()?,
@@ -248,6 +251,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             clock: self.clock.clone(),
             running: self.running.clone(),
             failures: self.failures.clone(),
+            calm: self.calm.clone(),
             decisions: self.decisions.clone(),
             push: self.push.clone(),
             metrics: self.metrics.clone(),
@@ -397,6 +401,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
                 let w = w
                     .with_lease_renewal(self.leases.clone(), self.config.lease_ms)
                     .with_vitals(vitals.clone())
+                    .with_calm_until(self.calm(account.account()))
                     .with_push(self.push.clone());
                 match &self.decisions {
                     Some(d) => w.with_decisions(d.clone()),
@@ -448,6 +453,10 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             }
         }
         .await;
+        if let Some(until) = worker.adapter().throttled_until() {
+            let mut calm = self.calm.lock().unwrap_or_else(|e| e.into_inner());
+            calm.insert(account.account(), until);
+        }
         match outcome {
             Ok(e) => {
                 self.release(worker.lease()).await;
@@ -481,6 +490,13 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
 
     fn failures(&self) -> std::sync::MutexGuard<'_, BTreeMap<MailboxAccountId, u32>> {
         self.failures.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Until when the provider's last throttling answer to an earlier task still holds.
+    fn calm(&self, account: MailboxAccountId) -> Option<Instant> {
+        let mut calm = self.calm.lock().unwrap_or_else(|e| e.into_inner());
+        calm.retain(|_, until| *until > Instant::now());
+        calm.get(&account).copied()
     }
 
     /// Writes and announces the account's connection state behind the lease fence, if it is one of `from`.

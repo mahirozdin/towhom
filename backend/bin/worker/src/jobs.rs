@@ -187,6 +187,16 @@ pub(crate) async fn user_work_due(
     Ok(due)
 }
 
+/// Whether somebody has the app open on the account (P21.17, `storage::changes::watch`). A hint only: no fence.
+pub(crate) async fn watched(pool: &PgPool, lease: &AccountLease) -> Result<bool, WorkerError> {
+    let mut tx = tenant_tx(pool, lease.organization).await?;
+    let watched = storage::changes::watched(&mut tx, lease.account)
+        .await
+        .map_err(|_| WorkerError::Database)?;
+    tx.rollback().await?;
+    Ok(watched)
+}
+
 /// Hands a claimed job back unrun (an older job of its account was deferred first): it is due again as it was and
 /// the claim does not count as an attempt. `Ok(false)`: the job lease was lost.
 pub async fn return_job(pool: &PgPool, job: &LeasedJob) -> Result<bool, WorkerError> {

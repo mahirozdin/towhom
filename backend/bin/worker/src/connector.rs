@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use provider_core::{
     AccountRef, ErrorSource, Progress, ProviderAdapter, ProviderError, ProviderErrorKind,
@@ -46,6 +46,15 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
         &self,
         max: Duration,
     ) -> impl Future<Output = Result<bool, ProviderError>> + Send;
+
+    /// Whether somebody has the app open on this account (P21.17): [`Self::wait_for_change`] may then ask the provider
+    /// every few seconds. Heard by a running wait too. The default ignores it: JMAP pushes at once.
+    fn watch_closely(&self, _on: bool) {}
+
+    /// Until when the provider's last throttling answer keeps the account from being asked that often.
+    fn throttled_until(&self) -> Option<Instant> {
+        None
+    }
 
     /// Ticks whenever the provider answered one of this adapter's commands (P20.07a): the sign of life of a call that
     /// takes minutes, such as the first listing of a large mailbox. An adapter that cannot count gives a counter that

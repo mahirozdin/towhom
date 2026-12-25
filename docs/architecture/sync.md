@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-25 — P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-25 — P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -181,6 +181,15 @@ Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](
 - **Access:** an active membership (`tenancy::authz::authorize`) plus a live grant on the account (member or team, not revoked, not expired), re-checked before every `changed`. A revoked grant ends the subscription with `not_found`.
 - **Wake-up:** `events::live::listen` forwards the commit-time `NOTIFY` to the process hub, keyed by organization and account. Per subscription the session remembers the highest invalidated position, so duplicate, stale or burst notifications produce one `changed`. Waits are cancellation-safe.
 - **Transport (P5.13):** the axum WebSocket upgrade in [`server-api::http`](../../backend/crates/server-api/src/http.rs) implements `LiveTransport`; the bearer token and organization are checked before the upgrade ([REST implementation](../api/rest.md#implementation-p513)).
+
+### Watched accounts (P21.17)
+
+The API process knows who has the app open, the sync worker does not. They share `change_feed_heads.watched_until`: one time per account, no user, device or content (I-06).
+
+- **Writer:** `events::live::announce_watched` (one task per API process) marks each account with a live subscription at once, then every 15 s, each time for 45 s [TARGET]. A mark is never shortened, so processes do not end each other's.
+- **End:** nobody clears the mark; it runs out after the last subscriber left or the process died. A client not heard from for 90 s (three pings) no longer counts.
+- **Reader:** during the wait for a notice the worker looks every 5 s [TARGET] (`watched_every`) and tells the adapter (`MailboxAdapter::watch_closely`), which waits in [short rounds](providers.md#short-rounds-while-the-app-is-open-p2117). No answer from the database counts as nobody.
+- **Tests:** `events/tests/{live,change_feed}.rs`, `worker/tests/wiring.rs` (two API processes, the last subscriber leaves, a dead process, a throttled account), `api/tests/root.rs`.
 
 ### Live channel client (P21.09)
 

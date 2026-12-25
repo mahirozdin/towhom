@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-25 — P21.15, P20.20, P20.17, P21.12, P21.09, P21.08, P21.07, P21.06, P21.05, P20.15
+> Last updated: 2026-12-25 — P21.17, P21.15, P20.20, P20.17, P21.12, P21.09, P21.08, P21.07, P21.06, P21.05, P20.15
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -178,7 +178,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version; label_scores (calibrated, per label), matched (P10.04); valid only for the whole key |
 | sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok; scope `account` = the field-encrypted sync checkpoint of the PostgreSQL `SyncStore` (P8.07) |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
-| change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |
+| change_feed_heads | mailbox_account_id, last_seq, floor_seq, watched_until; one row per account, the `change_seq` allocator |
 | jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
 | connection_leases | mailbox_account_id (unique), lease_owner, lease_epoch, lease_expires_at; connection-manager account lease (P8.03) |
 | job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
@@ -300,6 +300,7 @@ Implemented by [`backend/migrations/20261209000006_change_feed.up.sql`](../../ba
 - **Content-free (I-06):** `kind` and payload keys are codes, payload values are IDs, counts, flags or static codes (`SafePayload`); free text is refused before SQL. A repeatable ID field (`SafePayload::with_ids`, e.g. a message's `folder_id` set, at most 256 IDs) is stored as a JSON array and handed to clients as one field per ID (P8.07).
 - **Reading and pruning:** `changes::changes_after` pages after a position up to the head read with the page; `prune_through` deletes up to a position and raises `floor_seq`. A position below the floor or beyond the head is `reset_required`.
 - **Wake-up:** each append runs `pg_notify('towhom_change_feed', '<organization>:<account>:<seq>')`, delivered on commit only.
+- **Watched (P21.17):** `watched_until` says until when somebody has the app open on the account; NULL = never. It holds a time only and is overwritten, never kept as history ([who writes and reads it](sync.md#watched-accounts-p2117)).
 - `towhom_app` holds `SELECT, INSERT, UPDATE` on `change_feed_heads` (no `DELETE`: the account cascade removes it). Not yet: the tombstone-retention job that calls `prune_through`.
 
 ### Sync store (P8.07)

@@ -5,7 +5,8 @@
 //! router ([`server_api::http::router`]) over the shared service layer ([`service::Service`]), on a PostgreSQL
 //! pool, a change-feed cursor keyring and request quotas read from the environment and secret files
 //! ([`RootConfig::from_env`]); the `LISTEN` task that feeds `WS /v1/live` ([`service::Service::run_live_listener`],
-//! restarted with backoff); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); the
+//! restarted with backoff); the task that tells the sync worker which accounts are open in an app
+//! ([`service::Service::run_live_watch`], P21.17); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); the
 //! webhook retention loop ([`crate::webhooks::prune_until`], always); the account erase loop
 //! ([`crate::privacy::erase_until`], always, P17.03); and a
 //! graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
@@ -772,6 +773,15 @@ pub async fn run(
         listen_pool.clone(),
         stop_rx.clone(),
     ));
+    let watch_task = tokio::spawn({
+        let (service, mut stop) = (service.clone(), stop_rx.clone());
+        async move {
+            tokio::select! {
+                _ = stop.wait_for(|s| *s) => {}
+                never = service.run_live_watch() => match never {},
+            }
+        }
+    });
     let webhook_task = (config.webhooks.is_some() && vault_pool.is_some()).then(|| {
         tokio::spawn(crate::webhooks::deliver_until(
             service.clone(),
@@ -825,6 +835,7 @@ pub async fn run(
     };
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listener_task).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, watch_task).await;
     if let Some(task) = webhook_task {
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, task).await;
     }

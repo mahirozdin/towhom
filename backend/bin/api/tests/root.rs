@@ -375,6 +375,23 @@ async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
     .await
     .expect("send");
     assert_eq!(recv(&mut ws).await["type"], "subscribed");
+    // P21.17: the process says in the database that somebody has the account open.
+    let mut watched = false;
+    for _ in 0..100 {
+        watched = sqlx::query_scalar(
+            "SELECT coalesce(bool_or(watched_until > now()), false) FROM change_feed_heads
+              WHERE mailbox_account_id = $1::uuid",
+        )
+        .bind(ACCT_A)
+        .fetch_one(f.admin_pool())
+        .await
+        .expect("mark");
+        if watched {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(watched, "the subscription is announced");
     // LISTEN is registered at start; retry the append until a frame arrives (bounded).
     let mut changed = None;
     for _ in 0..10 {

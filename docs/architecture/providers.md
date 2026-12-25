@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-25 — P20.20, P21.06, P20 review r1
+> Last updated: 2026-12-25 — P21.17, P20.20, P21.06, P20 review r1
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -407,7 +407,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 
 - **Worker adapter (P8.22):** [`ImapAdapter`](../../backend/crates/provider-imap/src/adapter.rs) is the canonical
   `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand
-  (opening it counts as a change notice, because nothing announces what changed before; the same for the JMAP EventSource);
+  (opening it counts as a change notice, because nothing announces what changed before; the same for the JMAP EventSource;
+  for the short rounds while the app is open see [below](#short-rounds-while-the-app-is-open-p2117));
   the credential is asked of a `LoginSource` for every new connection. While the enumeration fails, the stored special
   uses find Drafts, Sent and Trash (`use_stored_folders`, P20.06). Snapshot = every mapped folder listed
   (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.
@@ -447,6 +448,21 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   the worker calls `file_sent_copy` when the append failed: the copy is built again from the draft, byte for byte with the
   submitted `Message-ID`, and appended only when Sent holds no message with that id (P20.20). Tests: `stalwart_worker_adapter`,
   [`submit_sent_copy.rs`](../../backend/crates/provider-imap/tests/submit_sent_copy.rs).
+
+#### Short rounds while the app is open (P21.17)
+
+Some servers push a new message late but tell it when asked: in one measurement Gmail sent `EXISTS` after 28 s, while a
+`NOOP` saw the mail after 7.7 s. While [somebody has the app open](sync.md#watched-accounts-p2117), `wait_for_change`
+is cut into rounds of 5 s [TARGET] (`SHORT_ROUND`): `IDLE`, `DONE`, one `NOOP`, again, on the same IDLE connection.
+
+- **End:** a changed message count (or `EXPUNGE`/`FETCH`) ends the wait; the same count again is no news. The bound of the wait stays.
+  A watcher who comes or goes changes a running wait at once. Without a watcher it is one IDLE and no `NOOP`.
+- **Throttling:** `[THROTTLED]` (now a throttling code like `[LIMIT]`) or any other throttled answer, on either connection, ends the
+  rounds for 5 minutes [TARGET] (`CALM_AFTER_THROTTLE`). The connection stays, so the account does not sign in again.
+  The worker process remembers it for the account's next task; another process or a restart does not.
+- **INBOX first:** the delta after such a find serves an extra page (`more`) before the full one: INBOX alone; on Gmail also All Mail,
+  Drafts, Trash and Spam, which name the canonical key ([ADR-0031](../adr/0031-gmail-one-message-one-row.md)). The full page reads every folder again.
+- JMAP ignores the hint: its EventSource pushes at once. Tests: `tests/delta_idle.rs`, `tests/gmail_dedupe.rs`.
 
 <sub>Blueprint §7.5</sub>
 

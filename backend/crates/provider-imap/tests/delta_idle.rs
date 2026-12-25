@@ -10,6 +10,9 @@
 //! * Bounded IDLE: change notice, bound, keep-alives ignored, `BYE` and drop are transient errors.
 //! * IDLE drop: the watcher reconnects with backoff and its first delta finds the mail that arrived while
 //!   the connection was down. Polling without IDLE. Permanent failure stops the watcher.
+//! * P21.17: while the account is watched closely the wait asks with `NOOP` between short IDLEs, so mail the server never
+//!   pushes is found; without a watcher there is no `NOOP`; a throttling answer ends the short rounds; the delta after
+//!   such a find serves INBOX on a page of its own before the other folders.
 //! * P20.07b: no `UID FETCH` of a listing names more than 500 messages; a sparse folder costs few commands; mail
 //!   arriving during the listing is found; a slow server never times a command out. The same holds for changed flags of
 //!   known messages (everything marked read), and a few changes in a large folder cost few commands.
@@ -23,18 +26,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use domain::id::{FolderId, MailboxAccountId, OperationId};
+use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
 use domain::mail::{MessageFlags, Timestamp};
 use domain::provider::ImapKey;
-use provider_core::ProviderErrorKind;
+use provider_core::{AccountRef, ProviderAdapter, ProviderErrorKind, RemoteChange};
 use provider_imap::{
-    Backoff, Credentials, DeltaMode, DeltaOutcome, DeltaStrategy, FolderCursor, FolderSink,
-    FolderTarget, IdleEvent, ImapError, ImapServer, ImapSession, KnownMessage, KnownMessages,
-    Limits, MailboxName, PendingAction, RemapCandidate, Security, SessionFactory, TlsTrust,
-    WatchConfig, WatchError, plan_remap, watch_folder,
+    AdapterConfig, Backoff, Credentials, DeltaMode, DeltaOutcome, DeltaStrategy, FolderCursor,
+    FolderSink, FolderTarget, IdleEvent, ImapAdapter, ImapError, ImapServer, ImapSession,
+    KnownMessage, KnownMessages, Limits, Login, LoginSource, MailboxName, PendingAction,
+    RemapCandidate, Security, SessionFactory, TlsTrust, WatchConfig, WatchError, plan_remap,
+    watch_folder,
 };
 use support::{
-    IdleMode, Script, ScriptFolder, ServerTls, TestCert, loopback_guard, start, test_cert,
+    IdleMode, Loopback, Script, ScriptFolder, ServerTls, TestCert, loopback_guard, start, test_cert,
 };
 
 const HOST: &str = "imap.example.test";
@@ -1209,4 +1213,217 @@ async fn a_few_changes_in_a_large_folder_cost_few_commands() {
         assert_eq!(cmds.iter().filter(|c| c.contains("UID SEARCH")).count(), 1);
         assert!(cmds.iter().all(|c| named(c).is_none()), "{caps}");
     }
+}
+
+struct AdapterLogin;
+
+impl LoginSource for AdapterLogin {
+    async fn login(&self) -> Result<Login, provider_core::ProviderError> {
+        Ok(Login::Password(creds()))
+    }
+}
+
+fn account_ref() -> AccountRef {
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    AccountRef::new(org, account())
+}
+
+const ROUND: Duration = Duration::from_millis(100);
+
+/// A server that never pushes anything: INBOX holds the messages 1 and 2.
+fn quiet_script() -> Script {
+    let mut script =
+        Script::new(ServerTls::Implicit, "IMAP4rev1 IDLE").reply("NOOP", "", "OK NOOP");
+    script.folder = Some(ScriptFolder {
+        uids: vec![1, 2],
+        ..ScriptFolder::default()
+    });
+    script.reply(
+        "LIST",
+        "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren) \"/\" \"Archive\"\r\n",
+        "OK LIST completed",
+    )
+}
+
+/// An adapter with rounds of [`ROUND`] whose IDLE connection is open.
+async fn waiting_adapter(
+    srv: &support::Server,
+    cert: &TestCert,
+    calm: Duration,
+) -> ImapAdapter<Loopback, AdapterLogin> {
+    let mut config = AdapterConfig::new(server(srv.port), None);
+    config.trust = cert.trust();
+    config.short_round = ROUND;
+    config.calm = calm;
+    let adapter = ImapAdapter::new(
+        account_ref(),
+        Arc::new(loopback_guard()),
+        config,
+        AdapterLogin,
+    );
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(true), "opened");
+    adapter
+}
+
+fn count(srv: &support::Server, command: &str) -> usize {
+    commands(srv)
+        .iter()
+        .filter(|c| c.split_once(' ').map_or(c.as_str(), |(_, r)| r) == command)
+        .count()
+}
+
+async fn counted(srv: &support::Server, command: &str, n: usize) {
+    for _ in 0..2_000 {
+        if count(srv, command) >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{command} was not sent {n} times: {:?}", commands(srv));
+}
+
+const LONG: Duration = Duration::from_secs(20);
+
+#[tokio::test]
+async fn short_rounds_find_mail_the_server_never_pushes() {
+    let cert = test_cert(&[HOST]);
+    let script = quiet_script();
+    let once = script.once.clone();
+    let srv = start(script, &cert).await;
+    let adapter = waiting_adapter(&srv, &cert, LONG).await;
+
+    // Nobody has the app open: one IDLE for the whole wait and no NOOP.
+    assert_eq!(adapter.wait_for_change(ROUND * 5).await, Ok(false));
+    assert_eq!((count(&srv, "IDLE"), count(&srv, "NOOP")), (1, 0));
+
+    // The first question changes nothing (the same count again is no news), the second one tells the new mail.
+    for lines in ["* 2 EXISTS\r\n", "* 3 EXISTS\r\n"] {
+        let reply = ("NOOP".to_owned(), lines.to_owned(), "OK NOOP".to_owned());
+        once.lock().unwrap().push(reply);
+    }
+    adapter.watch_closely(true);
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(LONG).await, Ok(true));
+    assert!(started.elapsed() < LONG / 2, "{:?}", started.elapsed());
+    assert_eq!((count(&srv, "IDLE"), count(&srv, "NOOP")), (3, 2));
+    assert_eq!(count(&srv, "DONE"), 3, "no NOOP inside an IDLE");
+
+    // Still one connection; the wait has its bound in short rounds too.
+    assert_eq!(adapter.wait_for_change(ROUND * 3).await, Ok(false));
+    assert_eq!(srv.accepted(), 1);
+
+    // The last watcher left: long waits again.
+    adapter.watch_closely(false);
+    let asked = count(&srv, "NOOP");
+    assert_eq!(adapter.wait_for_change(ROUND * 4).await, Ok(false));
+    assert_eq!(count(&srv, "NOOP"), asked);
+}
+
+#[tokio::test]
+async fn a_watcher_who_comes_during_a_long_wait_gets_short_rounds_at_once() {
+    let cert = test_cert(&[HOST]);
+    let srv = start(quiet_script(), &cert).await;
+    let adapter = waiting_adapter(&srv, &cert, LONG).await;
+    let come_and_go = async {
+        counted(&srv, "IDLE", 1).await;
+        adapter.watch_closely(true);
+        counted(&srv, "NOOP", 2).await;
+        adapter.watch_closely(false);
+        // The round that was running ends, then nothing more is asked.
+        tokio::time::sleep(ROUND * 5).await;
+        let then = commands(&srv).len();
+        tokio::time::sleep(ROUND * 5).await;
+        assert_eq!(commands(&srv).len(), then, "{:?}", commands(&srv));
+    };
+    tokio::select! {
+        r = adapter.wait_for_change(LONG) => panic!("nothing changed: {r:?}"),
+        () = come_and_go => {}
+    }
+}
+
+#[tokio::test]
+async fn a_throttling_answer_ends_the_short_rounds_for_a_while() {
+    let cert = test_cert(&[HOST]);
+    let script = quiet_script();
+    let once = script.once.clone();
+    let srv = start(script, &cert).await;
+    let calm = Duration::from_millis(1_500);
+    let adapter = waiting_adapter(&srv, &cert, calm).await;
+    assert_eq!(adapter.throttled_until(), None);
+    once.lock().unwrap().push((
+        "NOOP".to_owned(),
+        String::new(),
+        "NO [THROTTLED] slow down".to_owned(),
+    ));
+    adapter.watch_closely(true);
+    assert_eq!(adapter.wait_for_change(ROUND * 6).await, Ok(false));
+    assert_eq!((count(&srv, "IDLE"), count(&srv, "NOOP")), (2, 1));
+    assert!(adapter.throttled_until().is_some());
+    // The connection is kept: signing in again would not be patient.
+    assert_eq!(srv.accepted(), 1);
+    // Once the server had its rest the rounds go on, also inside a running wait.
+    tokio::select! {
+        r = adapter.wait_for_change(LONG) => panic!("nothing changed: {r:?}"),
+        () = counted(&srv, "NOOP", 3) => {}
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_command_ends_the_short_rounds_too() {
+    let cert = test_cert(&[HOST]);
+    let script = quiet_script();
+    script.once.lock().unwrap().push((
+        "LIST".to_owned(),
+        String::new(),
+        "NO [THROTTLED] slow down".to_owned(),
+    ));
+    let srv = start(script, &cert).await;
+    let adapter = waiting_adapter(&srv, &cert, LONG).await;
+    adapter.watch_closely(true);
+    let refused = adapter.list_folders(&account_ref()).await.unwrap_err();
+    assert_eq!(refused.kind(), ProviderErrorKind::RateLimited);
+    assert_eq!(adapter.wait_for_change(ROUND * 4).await, Ok(false));
+    assert_eq!(count(&srv, "NOOP"), 0);
+}
+
+#[tokio::test]
+async fn the_delta_after_a_find_serves_inbox_before_the_other_folders() {
+    let cert = test_cert(&[HOST]);
+    let script = quiet_script();
+    let once = script.once.clone();
+    let live = script.folder.as_ref().unwrap().live.clone();
+    let srv = start(script, &cert).await;
+    let adapter = waiting_adapter(&srv, &cert, LONG).await;
+    let me = account_ref();
+    adapter.list_folders(&me).await.expect("list");
+    // INBOX has the higher folder id: its place must not depend on that.
+    let archive = "01900000-0000-7000-8000-0000000000e0".parse().unwrap();
+    adapter.use_folder_map([("Archive", archive), ("INBOX", folder())]);
+    let snapshot = adapter.bootstrap(&me, None).await.expect("snapshot");
+    let first = snapshot.delta_cursor.expect("one page");
+
+    live.lock().unwrap().arrived.push(3);
+    let news = ("NOOP".into(), "* 3 EXISTS\r\n".into(), "OK NOOP".into());
+    once.lock().unwrap().push(news);
+    adapter.watch_closely(true);
+    assert_eq!(adapter.wait_for_change(LONG).await, Ok(true));
+
+    let folders = |changes: &[RemoteChange]| -> Vec<FolderId> {
+        let at = changes.iter().map(|c| match c {
+            RemoteChange::Upsert(m) => m.locations[0],
+            RemoteChange::Vanished(k) => panic!("{k:?} is still there"),
+        });
+        at.collect()
+    };
+    let page = adapter.changes(&me, first.clone()).await.expect("INBOX");
+    assert_eq!(folders(&page.changes), [folder()]);
+    assert!(page.more, "the other folders were not read yet");
+    let rest = adapter.changes(&me, page.cursor).await.expect("the rest");
+    assert_eq!(folders(&rest.changes), [archive]);
+    assert!(!rest.more);
+    // A later delta is one page again, and an old cursor is refused as ever.
+    let last = adapter.changes(&me, rest.cursor).await.expect("nothing");
+    assert!(last.changes.is_empty() && !last.more);
+    let stale = adapter.changes(&me, first).await.unwrap_err();
+    assert_eq!(stale.kind(), ProviderErrorKind::CursorInvalid);
 }

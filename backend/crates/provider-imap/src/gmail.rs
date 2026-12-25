@@ -78,6 +78,9 @@ pub(crate) fn holds_alone(special: Option<SpecialUse>) -> bool {
     matches!(special, Some(SpecialUse::Trash | SpecialUse::Junk))
 }
 
+/// The [`rank`] of INBOX.
+pub(crate) const INBOX_RANK: u8 = 3;
+
 /// The order in which a folder's copy is the canonical one: Drafts (the send engine tracks a draft by that key), All
 /// Mail, Trash or Spam, INBOX, Sent, other labels. Equal ranks are ordered by folder id.
 pub(crate) fn rank(folder: &Folder) -> u8 {
@@ -85,7 +88,7 @@ pub(crate) fn rank(folder: &Folder) -> u8 {
         Some(SpecialUse::Drafts) => 0,
         Some(SpecialUse::All) => 1,
         s if holds_alone(s) => 2,
-        _ if folder.name.is_inbox() => 3,
+        _ if folder.name.is_inbox() => INBOX_RANK,
         Some(SpecialUse::Sent) => 4,
         _ => 5,
     }

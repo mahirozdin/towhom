@@ -53,6 +53,7 @@ base64 = "0.22.1"
 events = { path = "../../crates/events" }
 service = { path = "../../crates/service", features = ["harness"] }
 storage = { path = "../../crates/storage", features = ["harness"] }
+tenancy = { path = "../../crates/tenancy" }
 # P17.13: the change → classified bench (`tests/load/classified.rs`) provisions a throwaway Stalwart with a
 # certificate generated per run and prints its record as JSON; the admin calls use plain tokio sockets.
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }

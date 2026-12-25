@@ -9,7 +9,7 @@
 //! copy, message bound).
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::id::{FolderId, OperationId};
 use egress::Resolve;
@@ -87,6 +87,14 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
 
     async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         ImapAdapter::wait_for_change(self, max).await
+    }
+
+    fn watch_closely(&self, on: bool) {
+        ImapAdapter::watch_closely(self, on);
+    }
+
+    fn throttled_until(&self) -> Option<Instant> {
+        ImapAdapter::throttled_until(self)
     }
 
     fn progress(&self) -> Progress {
@@ -312,6 +320,20 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapt
 
     async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         delegate!(self, a => MailboxAdapter::wait_for_change(a.as_ref(), max))
+    }
+
+    fn watch_closely(&self, on: bool) {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::watch_closely(a.as_ref(), on),
+            Protocol::Jmap(a) => MailboxAdapter::watch_closely(a.as_ref(), on),
+        }
+    }
+
+    fn throttled_until(&self) -> Option<Instant> {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::throttled_until(a.as_ref()),
+            Protocol::Jmap(a) => MailboxAdapter::throttled_until(a.as_ref()),
+        }
     }
 }
 

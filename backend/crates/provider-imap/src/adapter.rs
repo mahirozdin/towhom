@@ -42,8 +42,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::capability::SentCopy;
 use domain::id::{FolderId, OperationId};
@@ -64,9 +65,10 @@ use crate::delta::{
 use crate::error::ImapError;
 use crate::fetch::RawSection;
 use crate::gmail::{
-    GmailCopy, Known, KnownCopies, copies, draft_out_of_sight, holds_alone, label, outdated, rank,
-    read_turn,
+    GmailCopy, INBOX_RANK, Known, KnownCopies, copies, draft_out_of_sight, holds_alone, label,
+    outdated, rank, read_turn,
 };
+use crate::idle::IdleEvent;
 use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
 use crate::mutate::{ArchiveTarget, DeleteOutcome, MoveOutcome, SystemFlag, archive_target};
 use crate::search::SearchQuery;
@@ -113,7 +115,17 @@ pub struct AdapterConfig {
     pub archive: Option<MailboxName>,
     /// Messages per snapshot page.
     pub page_size: usize,
+    /// Length of one round of [`ImapAdapter::wait_for_change`] while the account is watched closely.
+    pub short_round: Duration,
+    /// How long the account goes without short rounds after the server throttled it.
+    pub calm: Duration,
 }
+
+/// One round of the wait for new mail while the app is open (P21.17): some servers push a new message late but tell it
+/// at once when asked. [TARGET]
+pub const SHORT_ROUND: Duration = Duration::from_secs(5);
+/// No short rounds for this long after a throttling answer. [TARGET]
+pub const CALM_AFTER_THROTTLE: Duration = Duration::from_secs(300);
 
 impl AdapterConfig {
     /// Settings for `imap` (and `smtp`) with the engineering defaults: 50 MiB responses, 500 messages per page.
@@ -130,6 +142,8 @@ impl AdapterConfig {
             sent_copy: SentCopy::default(),
             archive: None,
             page_size: 500,
+            short_round: SHORT_ROUND,
+            calm: CALM_AFTER_THROTTLE,
         }
     }
 }
@@ -300,6 +314,12 @@ pub struct ImapAdapter<R, L> {
     scans: MessageIdScans,
     /// The server refused the sign-in: no connection of this adapter presents the credential again (P20.13).
     refused: Mutex<bool>,
+    /// Somebody has the app open: [`Self::wait_for_change`] waits in short rounds.
+    closely: tokio::sync::watch::Sender<bool>,
+    /// The server throttled this account: no short rounds before this time.
+    calm_until: StdMutex<Option<Instant>>,
+    /// A short round found a change: the next delta serves INBOX on a page of its own first.
+    inbox_first: AtomicBool,
 }
 
 impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
@@ -577,12 +597,27 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             progress: Progress::default(),
             scans: MessageIdScans::default(),
             refused: Mutex::new(false),
+            closely: tokio::sync::watch::Sender::new(false),
+            calm_until: StdMutex::new(None),
+            inbox_first: AtomicBool::new(false),
         }
     }
 
     /// Ticks once per IMAP command the server answered, on every connection of this adapter.
     pub fn progress(&self) -> Progress {
         self.progress.clone()
+    }
+
+    /// Whether somebody has the app open (P21.17): [`Self::wait_for_change`] then asks the server every
+    /// [`AdapterConfig::short_round`] instead of only listening. A running wait follows at once.
+    pub fn watch_closely(&self, on: bool) {
+        self.closely
+            .send_if_modified(|held| std::mem::replace(held, on) != on);
+    }
+
+    /// Until when the server's last throttling answer keeps this account from short rounds.
+    pub fn throttled_until(&self) -> Option<Instant> {
+        *self.calm_until.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -627,6 +662,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             Login::Password(c) => s.login(&c).await,
             Login::XOAuth2(b) => s.login_xoauth2(&b).await,
         };
+        if let Err(e) = &signed_in {
+            self.note_throttled(e);
+        }
         *refused = signed_in
             .as_ref()
             .is_err_and(|e| e.kind() == ProviderErrorKind::Unauthorized);
@@ -653,6 +691,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 if broken(&e) {
                     *guard = None;
                 }
+                self.note_throttled(&e);
                 Err(e.into())
             }
         }
@@ -781,11 +820,16 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         st.folders = folders;
     }
 
-    /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). Opening that connection is a notice
+    /// Waits at most `max` for a change notice on INBOX (a second connection). Opening that connection is a notice
     /// itself: the server does not repeat what changed between the last delta and the open. `false` on timeout, on a
     /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped). `Err`
     /// only for a refused sign-in, at once: waiting does not heal it.
+    ///
+    /// Usually one IDLE. While the account is watched ([`Self::watch_closely`], P21.17) the wait is cut into rounds of
+    /// [`AdapterConfig::short_round`], an IDLE and then one `NOOP`, because a server may push new mail much later than
+    /// it tells it. A throttling answer keeps the connection and ends the rounds for [`AdapterConfig::calm`].
     pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
+        let deadline = tokio::time::Instant::now() + max;
         let mut guard = self.idle.lock().await;
         if guard.is_none() {
             let opened = async {
@@ -805,7 +849,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Err(e) if e.sign_in_refused() => return Err(e),
                 Err(_) => {
                     drop(guard);
-                    tokio::time::sleep(max).await;
+                    tokio::time::sleep_until(deadline).await;
                     return Ok(false);
                 }
             }
@@ -815,18 +859,83 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         };
         if !s.supports_idle() {
             drop(guard);
-            tokio::time::sleep(max).await;
+            tokio::time::sleep_until(deadline).await;
             return Ok(false);
         }
-        match s.idle(max).await {
-            Ok(crate::idle::IdleEvent::Changed) => Ok(true),
-            Ok(crate::idle::IdleEvent::Timeout) => Ok(false),
-            Err(_) => {
-                *guard = None;
-                drop(guard);
-                tokio::time::sleep(max).await;
-                Ok(false)
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let short = self.short_rounds();
+            let waited = if short {
+                self.short_round(s, left).await
+            } else {
+                s.idle_until(left, self.short_rounds_begin()).await
+            };
+            match waited {
+                Ok(IdleEvent::Changed) => {
+                    if short {
+                        self.inbox_first.store(true, Ordering::SeqCst);
+                    }
+                    return Ok(true);
+                }
+                Ok(IdleEvent::Timeout) => {
+                    // A long IDLE that the server ended by itself is over; one cut for a watcher goes on in rounds.
+                    let on = short || self.short_rounds();
+                    if !on || tokio::time::Instant::now() >= deadline {
+                        return Ok(false);
+                    }
+                }
+                Err(e) => {
+                    self.note_throttled(&e);
+                    if e != ImapError::Throttled {
+                        *guard = None;
+                    } else if short {
+                        continue;
+                    }
+                    drop(guard);
+                    tokio::time::sleep_until(deadline).await;
+                    return Ok(false);
+                }
             }
+        }
+    }
+
+    /// One round of a closely watched wait, at most `left` long. The last one needs no `NOOP`: the caller polls next.
+    async fn short_round(
+        &self,
+        s: &mut ImapSession,
+        left: Duration,
+    ) -> Result<IdleEvent, ImapError> {
+        let round = self.config.short_round.min(left);
+        let end = tokio::time::Instant::now() + round;
+        if s.idle(round).await? == IdleEvent::Changed {
+            return Ok(IdleEvent::Changed);
+        }
+        // Also when the server ended the IDLE early: never more than one question per round.
+        tokio::time::sleep_until(end).await;
+        if round == left {
+            return Ok(IdleEvent::Timeout);
+        }
+        s.noop().await
+    }
+
+    fn short_rounds(&self) -> bool {
+        *self.closely.borrow() && self.throttled_until().is_none_or(|t| t <= Instant::now())
+    }
+
+    /// Resolves when short rounds are due: the account is watched and the server has had its rest.
+    async fn short_rounds_begin(&self) {
+        if let Some(until) = self.throttled_until() {
+            tokio::time::sleep_until(until.into()).await;
+        }
+        // The sender lives in `self`, so this only ends with a watcher.
+        let _ = self.closely.subscribe().wait_for(|on| *on).await;
+    }
+
+    /// The server asked for patience: no short rounds for [`AdapterConfig::calm`].
+    fn note_throttled(&self, e: &ImapError) {
+        if *e == ImapError::Throttled {
+            *self.calm_until.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Instant::now() + self.config.calm);
         }
     }
 
@@ -1222,6 +1331,10 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
     }
 
+    /// One delta page over every mapped folder. After a short round found something (P21.17) an extra page comes first
+    /// (`more`): INBOX alone, so new mail is stored before the other folders are read. On Gmail it also reads the folders
+    /// that can name a message's canonical key (All Mail, Drafts, Trash, Spam), and the full page that follows reads all
+    /// again, so no page gives a message the key of a mere label.
     async fn do_changes(&self, cursor: OpaqueCursor) -> Result<ChangePage, ProviderError> {
         let (instance, generation) = parse_cursor(&cursor).ok_or_else(invalid)?;
         let current =
@@ -1239,7 +1352,17 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let mut updated: BTreeMap<FolderId, Folder> = BTreeMap::new();
         let mut refused = Refused::default();
         self.record_writes();
-        for (id, folder) in self.folders_to_read(gmail) {
+        let folders = self.folders_to_read(gmail);
+        let quick = self.inbox_first.load(Ordering::SeqCst)
+            && folders.iter().any(|(_, f)| f.name.is_inbox());
+        for (id, folder) in folders {
+            if quick && !folder.name.is_inbox() && !(gmail && rank(&folder) < INBOX_RANK) {
+                // Left for the next page: its cursor and what is known of it stay.
+                before.insert(id, 0);
+                updated.insert(id, folder.clone());
+                old.insert(id, folder);
+                continue;
+            }
             let writes = self.writes_so_far();
             let target = FolderTarget {
                 account,
@@ -1436,10 +1559,13 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             }
         }
         st.generation += 1;
+        if quick {
+            self.inbox_first.store(false, Ordering::SeqCst);
+        }
         Ok(ChangePage {
             changes,
             cursor: cursor_text(self.instance, st.generation),
-            more: false,
+            more: quick,
             unreadable: refused.folders.into_iter().collect(),
         })
     }

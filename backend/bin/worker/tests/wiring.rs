@@ -29,6 +29,8 @@
 //!   a sync, through the real IMAP adapter against a scripted Gmail account;
 //! * a folder that refuses to open once, or is missing from one list, loses nothing: the archive is tried again and only
 //!   a folder missing from two lists in a row is deleted (P20.12);
+//! * the wait asks the provider often only while somebody has the app open (P21.17): from the first subscriber to the last
+//!   one, whatever process serves them, and never longer than the mark's lifetime; not while the provider throttles;
 //! * the process loop claims, syncs, and releases the lease on shutdown.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -262,6 +264,9 @@ struct Calls {
     fetches: Arc<AtomicU64>,
     answered: Progress,
     waits: Arc<AtomicU64>,
+    /// Every change of `watch_closely` (P21.17), and what `throttled_until` answers.
+    closely: Arc<Mutex<Vec<bool>>>,
+    throttled: Arc<Mutex<Option<std::time::Instant>>>,
     log: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -545,6 +550,17 @@ impl MailboxAdapter for TestAdapter {
             .is_ok())
     }
 
+    fn watch_closely(&self, on: bool) {
+        let mut said = self.calls.closely.lock().unwrap();
+        if said.last().copied().unwrap_or(false) != on {
+            said.push(on);
+        }
+    }
+
+    fn throttled_until(&self) -> Option<std::time::Instant> {
+        *self.calls.throttled.lock().unwrap()
+    }
+
     fn progress(&self) -> Progress {
         self.calls.answered.clone()
     }
@@ -759,6 +775,7 @@ fn config() -> AccountConfig {
 fn quick() -> AccountConfig {
     AccountConfig {
         user_work_every: Duration::from_millis(5),
+        watched_every: Duration::from_millis(5),
         ..config()
     }
 }
@@ -4856,7 +4873,7 @@ struct GmailEnv {
     once: Arc<Mutex<Vec<(String, String, String)>>>,
     now: Arc<AtomicI64>,
     w: AccountWorker<
-        provider_imap::ImapAdapter<imap_support::Loopback, GmailLogin>,
+        worker::adapters::AnyAdapter<imap_support::Loopback, GmailLogin>,
         CountingBodies,
     >,
     _srv: imap_support::Server,
@@ -4886,8 +4903,13 @@ async fn gmail_env(server: &TestServer) -> GmailEnv {
         None,
     );
     config.trust = cert.trust();
+    config.short_round = Duration::from_millis(20);
     let guard = Arc::new(imap_support::loopback_guard());
-    let adapter = provider_imap::ImapAdapter::new(account(), guard, config, GmailLogin);
+    let imap = provider_imap::ImapAdapter::new(account(), guard, config, GmailLogin);
+    let adapter = worker::adapters::AnyAdapter {
+        inner: worker::adapters::Protocol::Imap(Box::new(imap)),
+        preset: None,
+    };
     let r = roots();
     let mut w = AccountWorker::new(
         pool.clone(),
@@ -5208,4 +5230,185 @@ async fn the_api_provider_port_asks_again_after_a_short_list_and_deletes_nothing
     let e = port.capabilities(&account()).await.unwrap_err();
     assert_eq!(e.kind(), ProviderErrorKind::Transient);
     assert_eq!(folder_count(&db).await, 4);
+}
+
+// ---------------------------------------------------------------- P21.17: somebody has the app open
+
+/// The access of a member with a grant on the account, whose feed is empty.
+struct Granted;
+
+impl events::live::FeedAccess for Granted {
+    async fn head(
+        &self,
+        _: MailboxAccountId,
+    ) -> Result<storage::changes::FeedHead, events::live::AccessError> {
+        Ok(storage::changes::FeedHead {
+            last_seq: 0,
+            floor_seq: 0,
+        })
+    }
+}
+
+/// Marks the account as watched for `lifetime`, as an API process does.
+async fn mark_watched(pool: &PgPool, lifetime: Duration) {
+    let mut tx = tenancy::scoped(pool, org(), None).await.unwrap();
+    storage::changes::watch(&mut tx, org(), acct(), lifetime)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// The API side is the real one (live sessions, the announcer, the database), the provider side records what it is told.
+#[tokio::test]
+async fn the_wait_is_short_from_the_first_subscriber_to_the_last() {
+    use events::cursor::{CursorKey, CursorKeyring};
+    use events::live::{LiveHub, LiveSession, ServerFrame, announce_watched};
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let w = synced_with(&pool, &env, &now, 1, quick()).await;
+
+    let keys = Arc::new(CursorKeyring::new(CursorKey::new(1, [7; 32])));
+    // Two API processes: the marks of one never end those of the other.
+    let hubs = [LiveHub::new(), LiveHub::new()];
+    let lifetime = Duration::from_millis(600);
+    let announcers = hubs.clone().map(|hub| {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            announce_watched(&pool, hub, Duration::from_millis(60), lifetime).await
+        })
+    });
+    let open = |hub: &Arc<LiveHub>| LiveSession::new(org(), keys.clone(), hub.clone(), Granted);
+    let frame = |kind: &str| {
+        let cursor = keys.issue(org(), acct(), 0);
+        match kind {
+            "subscribe" => {
+                format!(r#"{{"type":"subscribe","account_id":"{ACCT_A}","cursor":"{cursor}"}}"#)
+            }
+            _ => format!(r#"{{"type":"unsubscribe","account_id":"{ACCT_A}"}}"#),
+        }
+    };
+    let subscribed = ServerFrame::Subscribed {
+        account_id: ACCT_A.into(),
+    };
+    let said = || env.calls.closely.lock().unwrap().clone();
+
+    let story = async {
+        let mut first = open(&hubs[0]);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            said().is_empty(),
+            "nobody is there, a session alone is nobody"
+        );
+        assert_eq!(first.handle(&frame("subscribe")).await, subscribed);
+        eventually("the running wait hears of it", || async {
+            said() == [true]
+        })
+        .await;
+        let mut second = open(&hubs[1]);
+        assert_eq!(second.handle(&frame("subscribe")).await, subscribed);
+        // One of two leaves, much longer than the lifetime ago: still short.
+        drop(first);
+        tokio::time::sleep(lifetime * 3).await;
+        assert_eq!(said(), [true]);
+        // The last one leaves the account but keeps its connection.
+        second.handle(&frame("unsubscribe")).await;
+        eventually("long waits again", || async { said() == [true, false] }).await;
+        // A process that dies with a subscriber says nothing more: the lifetime ends the short waits.
+        assert_eq!(second.handle(&frame("subscribe")).await, subscribed);
+        eventually("short again", || async { said() == [true, false, true] }).await;
+        for a in &announcers {
+            a.abort();
+        }
+        eventually("the mark ran out", || async { said().len() == 4 }).await;
+        assert_eq!(
+            env.calls.waits.load(Ordering::SeqCst),
+            1,
+            "one running wait heard all of it"
+        );
+    };
+    let mut report = CycleReport::default();
+    tokio::select! {
+        r = w.wait(Duration::from_secs(60), std::future::pending(), &mut report) => panic!("{r:?}"),
+        () = story => {}
+    }
+}
+
+/// The throttling answer came to a connection that is gone: the next task of the account remembers it.
+#[tokio::test]
+async fn a_throttled_account_stays_on_the_long_wait_after_a_restart_of_its_task() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    mark_watched(&pool, Duration::from_secs(600)).await;
+    let process = process(&pool, "worker-a", &env, &now, CountingBodies::default());
+    let calm = Duration::from_millis(1_500);
+    let until = std::time::Instant::now() + calm;
+    *env.calls.throttled.lock().unwrap() = Some(until);
+    env.list_down.store(true, Ordering::SeqCst);
+    assert!(matches!(drive_once(&process).await, Ended::Failed(_)));
+
+    // A new adapter that knows of no throttling.
+    *env.calls.throttled.lock().unwrap() = None;
+    env.list_down.store(false, Ordering::SeqCst);
+    let lease = process.claim().await.unwrap().pop().expect("claimed again");
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn({
+        let process = process.clone();
+        async move { process.drive(lease, stopped).await }
+    });
+    let closely = &env.calls.closely;
+    eventually("the provider is asked often again", || async {
+        !closely.lock().unwrap().is_empty()
+    })
+    .await;
+    assert!(
+        std::time::Instant::now() >= until,
+        "not before the calm ended"
+    );
+    assert!(
+        env.calls.waits.load(Ordering::SeqCst) > 1,
+        "it waited meanwhile"
+    );
+    stop.send(true).unwrap();
+    assert_eq!(task.await.unwrap(), Ended::Shutdown);
+}
+
+/// The production adapter end to end: Gmail pushes nothing, the question after a short IDLE finds the mail, and it is one
+/// row in all of its folders.
+#[tokio::test]
+async fn mail_that_gmail_does_not_push_is_stored_while_the_app_is_open() {
+    use imap_support::gmail::{INBOX, LABEL};
+    let server = TestServer::start().await.expect("test database");
+    let mut e = gmail_env(&server).await;
+    let mut report = CycleReport::default();
+    let mut wait = async |e: &GmailEnv, max| {
+        e.w.wait(max, std::future::pending(), &mut report)
+            .await
+            .expect("wait")
+    };
+    assert!(wait(&e, Duration::from_secs(20)).await, "opened");
+    e.w.cycle().await.unwrap();
+    e.gmail.lock().unwrap().add(3, "yeni", &[INBOX, LABEL]);
+    let news = ("NOOP".into(), "* 3 EXISTS\r\n".into(), "OK Success".into());
+    e.once.lock().unwrap().push(news);
+    // Nobody has the app open, so nobody asks.
+    let quiet = e.w.adapter().wait_for_change(Duration::from_millis(200));
+    assert_eq!(quiet.await, Ok(false));
+    mark_watched(&e.pool, Duration::from_secs(60)).await;
+    assert!(wait(&e, Duration::from_secs(20)).await);
+    let delta = e.w.cycle().await.unwrap().delta.expect("a delta");
+    let a = delta.applied;
+    assert_eq!((delta.pages, a.created, a.removed), (2, 1, 0));
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE deleted_at IS NULL")
+        .fetch_one(&e.db)
+        .await
+        .unwrap();
+    assert_eq!(live, 3);
 }
