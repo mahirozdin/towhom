@@ -17,7 +17,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { sendTimeSuggestions } from '../src/composer/schedule';
 import { Composer, type ComposerProps } from '../src/features/mail/Composer';
-import { RemindersPanel, type RemindersPanelProps } from '../src/features/reminders/Reminders';
+import { ReminderList, type ReminderListProps, reminderCounts } from '../src/features/reminders/ReminderLists';
 import { createApiClient } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
@@ -277,17 +277,17 @@ describe('Send later in the composer', () => {
 });
 
 describe('the Scheduled view lists a send still on this device as waiting for sync', () => {
-  const base: Omit<RemindersPanelProps, 'store'> = {
-    load: 'ready', reminders: [], sends: [], hours: null, pushAvailable: false, failed: false, now: new Date('2026-12-17T20:00:00Z'),
-    onCancel: () => undefined, onCancelSend: () => undefined, onSaveHours: async () => undefined,
+  const base: ReminderListProps = {
+    name: 'scheduled', load: 'ready', reminders: [], sends: [], pushAvailable: false, now: new Date('2026-12-17T20:00:00Z'), currentId: null,
+    waiting: [{ draftId: D1, accountId: ACC, sendAt: '2026-12-18T06:00:00.000Z' }],
+    store: { call: async () => null } as unknown as MailStoreCaller,
+    onOpen: () => undefined, onCancel: () => undefined, onCancelSend: () => undefined, onCancelWaiting: () => undefined,
   };
 
   it('shows it with Cancel, which takes it back on this device', async () => {
     const cancelled: string[] = [];
-    const ui = await mount(<RemindersPanel {...base} store={{} as MailStoreCaller}
-      waiting={[{ draftId: D1, sendAt: '2026-12-18T06:00:00.000Z' }]} onCancelWaiting={(id) => cancelled.push(id)} />);
-    await ui.click('[data-tab="scheduled"]');
-    expect(ui.text('[data-tab="scheduled"]')).toContain('1');
+    const ui = await mount(<ReminderList {...base} onCancelWaiting={(id) => cancelled.push(id)} />);
+    expect(reminderCounts(base)).toEqual({ snoozed: 0, scheduled: 1, followups: 0 });
     const item = ui.el.querySelector(`[data-draft-id="${D1}"]`);
     expect(item?.getAttribute('data-status')).toBe('waiting_for_sync');
     expect(item?.textContent).toContain('Waiting for sync');
@@ -297,9 +297,7 @@ describe('the Scheduled view lists a send still on this device as waiting for sy
   });
 
   it('Turkish', async () => {
-    const ui = await mount(<RemindersPanel {...base} store={{} as MailStoreCaller}
-      waiting={[{ draftId: D1, sendAt: '2026-12-18T06:00:00.000Z' }]} />, 'tr');
-    await ui.click('[data-tab="scheduled"]');
+    const ui = await mount(<ReminderList {...base} />, 'tr');
     expect(ui.text(`[data-draft-id="${D1}"]`)).toContain('Eşitleme bekleniyor');
     await ui.unmount();
   });

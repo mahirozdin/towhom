@@ -45,8 +45,9 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     expect(text).toContain('Awaiting Reply');
     expect(text).toContain('Possibly missed');
 
-    // P12.10: the reminders panel is mounted with the production source in the store's organization; this server
-    // offers no Web Push, so the Snoozed tab says items only reappear in the list.
+    // P12.10: the reminders come from the production source in the store's organization; this server offers no Web Push, so
+    // the list Snoozed (P22.03) says that items only reappear in the list.
+    await b.press('[data-library="snoozed"]');
     await b.until(() => b.el.querySelector('section.reminders[data-reminders="ready"]') !== null);
     expect(b.el.querySelector('section.reminders')?.getAttribute('data-reminders')).toBe('ready');
     for (const p of ['/v1/reminders', '/v1/sends/scheduled', '/v1/me/working-hours']) {

@@ -218,8 +218,10 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     expect(app.el.querySelector('.tree-mailbox-name')?.textContent).toBe('me@example.org');
   } },
   reminders: { async probe(app) {
+    await tap(app, '[data-library="snoozed"]');
     await need(app, 'section.reminders[data-reminders="ready"]');
     for (const path of [/^\/v1\/reminders$/, /^\/v1\/sends\/scheduled$/, /^\/v1\/me\/working-hours$/]) await sent(app, 'GET', path);
+    await tap(app, '[data-view="all"]');
     await tap(app, row(TASK));
     await tap(app, '[data-action="snooze"]');
     await tap(app, '[data-reminder-picker="snooze"] [data-preset]');
@@ -336,6 +338,7 @@ const SETTINGS: Record<SettingsCapability, Probe> = {
   reading: { async probe(app) {
     await need(app, '#mark-read-preference');
     await need(app, '#screener-enabled');
+    await need(app, '#working-hours-enabled');
   } },
   push: { async probe(app) {
     await tap(app, '[data-push-device] button');

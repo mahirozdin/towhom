@@ -29,6 +29,17 @@ export const listCss = `
 .inbox-row { display: grid; flex: 1 1 0; min-inline-size: 0; grid-template-columns: 2.25rem minmax(0, 1fr) auto; grid-template-rows: ${line(1.25)} ${line(1.1875)} minmax(${line(1.125)}, auto); align-content: center; column-gap: 0.75rem; padding: 0 0.75rem; border-radius: var(--radius-md); }
 .entry-list .inbox-row { padding-block: 0.375rem; }
 .inbox-row > * { min-inline-size: 0; }
+.inbox-item[data-below] { flex-wrap: wrap; align-content: center; }
+.inbox-item[data-below] > .inbox-row { flex-basis: 100%; }
+.inbox-item[data-below] > .inbox-aside { flex: 1 1 100%; max-inline-size: none; justify-content: flex-start; padding-block-end: 0.5rem; padding-inline-start: 3.75rem; }
+.inbox-aside > .btn { min-block-size: 2rem; font-size: var(--font-size-sm); }
+.inbox-row[data-short] > .inbox-snippet { grid-row: 2 / 4; }
+.entry-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.entry-ask > p { flex: 1 1 100%; font-size: var(--font-size-sm); }
+.reminders { display: flex; flex-direction: column; flex: 1 1 auto; min-block-size: 0; }
+.reminder-hint { padding: 0 1.25rem 0.5rem; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.reminder-error { font-size: var(--font-size-sm); color: var(--color-danger); }
+.reminders > .reminder-error { padding: 0 1.25rem 0.5rem; }
 .inbox-row:focus-visible { outline-offset: -2px; }
 .inbox-avatar { grid-area: 1 / 1 / 4 / 2; align-self: center; }
 .inbox-sender { grid-area: 1 / 2; font-size: var(--font-size-base); line-height: ${line(1.25)}; }

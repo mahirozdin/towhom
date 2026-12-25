@@ -11,14 +11,14 @@
 // Library (Custom boxes, when the host wires it) and System (each mailbox's provider folders). Focus and Smart counts
 // come from one store read (`boxCounts`).
 // P22.03 (docs/development/live-mvp/p22-design.md): the boxes over all mailboxes come first and without a visible heading,
-// Drafts among them; the views of a decision model follow as "Focus". A mailbox is a button that opens its folders, which
+// the lists that are not made of received mail among them; the views of a decision model follow as "Focus". A mailbox is a button that opens its folders, which
 // stay in the page while they are closed. Counts of mail are unread messages, counts of other lists their entries. What the
 // eye gets from place and icon (hints, kinds, the meaning of a number) is there as text for screen readers.
 import { type ReactNode, useId } from 'react';
 import { AccountDot } from '../../design/controls/Avatar';
 import { Icon, type IconShape } from '../../design/Icon';
-import { chevronRight, triangleAlert } from '../../design/icons/entry';
-import { chevronDown, filePen, folder, inbox, mailX, shieldAlert } from '../../design/icons/mail';
+import { chevronRight, circleAlert, triangleAlert } from '../../design/icons/entry';
+import { alarmClock, calendarClock, chevronDown, clock, filePen, folder, inbox, mailX, send, shieldAlert, star } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ConnectionState } from '../../generated/api';
@@ -46,9 +46,11 @@ export interface TreeMailbox {
   folders: MailboxFolder[];
 }
 
-/** Library entries (P10.11): places beside the mail lists, opened by the host; `drafts` (P21.05) by the workspace. */
+/** Library entries (P10.11) the host wires: `drafts` is a list of the workspace (P21.05), `boxes` a screen of the host. */
 export const LIBRARY_ENTRIES = ['drafts', 'boxes'] as const;
 export type LibraryEntry = (typeof LIBRARY_ENTRIES)[number];
+/** Lists of the list pane that are not made of received mail (P22.03). */
+export type ListEntry = 'unsent' | 'snoozed' | 'drafts' | 'scheduled' | 'followups';
 
 export interface MailboxTreeModel {
   /** The boxes over all mailboxes. */
@@ -81,6 +83,9 @@ export function buildMailboxTree(
   return {
     views: [
       { view: 'all', count: inboxUnread },
+      // P22.03: over every mailbox; they have no count
+      { view: 'starred', count: 0 },
+      { view: 'sent', count: 0 },
       // P10.06: the Screener views exist while the Screener is on (the store then counts the waiting mail)
       ...(counts.screener === undefined ? [] : [
         { view: 'screener' as const, count: counts.screener },
@@ -109,7 +114,7 @@ export function buildMailboxTree(
 }
 
 /** The views that depend on the user or the provider; a decision model fills every other one (ADR-0030). */
-const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'screener', 'screened_out']);
+const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'starred', 'sent', 'screener', 'screened_out']);
 export const needsModel = (view: InboxView): boolean => !WITHOUT_MODEL.has(view);
 
 export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
@@ -125,6 +130,8 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   important: 'mail.unified.important',
   review: 'mail.unified.review',
   all: 'mail.tree.all',
+  starred: 'mail.tree.starred',
+  sent: 'mail.tree.sent',
   screener: 'mail.screener.title',
   screened_out: 'mail.screener.outTitle',
   action_required: 'mail.action.required',
@@ -132,29 +139,35 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   possibly_missed: 'mail.action.missed',
 };
 
-const VIEW_ICON: Partial<Record<InboxView, IconShape>> = { screener: shieldAlert, screened_out: mailX };
+const VIEW_ICON: Partial<Record<InboxView, IconShape>> = { starred: star, sent: send, screener: shieldAlert, screened_out: mailX };
 
 export interface MailboxTreeProps {
   tree: MailboxTreeModel;
   /** Null while a Library entry is open. */
   selected: MailboxSelection | null;
-  /** P21.05: the Library entry shown in the list pane. */
-  openEntry?: LibraryEntry | null;
-  /** P21.05: unfinished drafts on this device. */
-  draftCount?: number;
+  /** The list shown in the list pane. */
+  openEntry?: ListEntry | null;
+  /** P22.03: the lists there are, with the number of their entries. "Not sent" and Follow-ups show only while there is one. */
+  entries?: Partial<Record<ListEntry, number>>;
   /** P22.03: the mailboxes whose folders show; omitted = the first one. */
   openAccounts?: ReadonlySet<string>;
   onToggleAccount?(accountId: string): void;
   onSelect(selection: MailboxSelection): void;
-  /** Opens a Library entry (P10.11). */
-  onLibrary?(entry: LibraryEntry): void;
+  /** Opens a list or a Library entry (P10.11). */
+  onEntry?(entry: ListEntry | LibraryEntry): void;
 }
 
-const LIBRARY_TITLE: Record<LibraryEntry, MessageKey> = { drafts: 'mail.drafts.title', boxes: 'mail.tree.library.boxes' };
-const LIBRARY_ICON: Record<LibraryEntry, IconShape> = { drafts: filePen, boxes: folder };
+export const ENTRY_TITLE: Record<ListEntry | LibraryEntry, MessageKey> = {
+  unsent: 'mail.tree.unsent', snoozed: 'mail.tree.snoozed', drafts: 'mail.drafts.title', scheduled: 'mail.tree.scheduled', followups: 'mail.tree.followups',
+  boxes: 'mail.tree.library.boxes',
+};
+const ENTRY_ICON: Record<ListEntry | LibraryEntry, IconShape> = {
+  unsent: circleAlert, snoozed: alarmClock, drafts: filePen, scheduled: calendarClock, followups: clock, boxes: folder,
+};
+const NO_ENTRIES: Partial<Record<ListEntry, number>> = {};
 const NONE: ReadonlySet<string> = new Set();
 
-export function MailboxTree({ tree, selected, openEntry = null, draftCount = 0, openAccounts, onToggleAccount, onSelect, onLibrary }: MailboxTreeProps) {
+export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENTRIES, openAccounts, onToggleAccount, onSelect, onEntry }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
   const opened = openAccounts ?? (tree.mailboxes[0] ? new Set([tree.mailboxes[0].accountId]) : NONE);
@@ -179,12 +192,12 @@ export function MailboxTree({ tree, selected, openEntry = null, draftCount = 0, 
       </li>
     );
   };
-  const entry = (e: LibraryEntry, n = 0) => (
+  const entry = (e: ListEntry | LibraryEntry, n = 0) => (
     <li key={e}>
-      <button type="button" className="tree-item" data-kind="library" data-library={e}
-        {...(openEntry === e ? { 'aria-current': 'page' as const } : {})} onClick={() => onLibrary?.(e)}>
-        <Icon of={LIBRARY_ICON[e]} />
-        <span className="tree-name">{t(LIBRARY_TITLE[e])}</span>
+      <button type="button" className="tree-item" data-kind="library" data-library={e} {...(e === 'unsent' ? { 'data-tone': 'danger' } : {})}
+        {...(openEntry === e ? { 'aria-current': 'page' as const } : {})} onClick={() => onEntry?.(e)}>
+        <Icon of={ENTRY_ICON[e]} />
+        <span className="tree-name">{t(ENTRY_TITLE[e])}</span>
         {count(n, e, 'mail.tree.entries')}
       </button>
     </li>
@@ -196,20 +209,31 @@ export function MailboxTree({ tree, selected, openEntry = null, draftCount = 0, 
       <ul className="tree-items">{items}</ul>
     </section>
   );
-  const library = onLibrary ? tree.library : [];
-  const [all, ...rest] = tree.views;
+  /** A list the workspace has; one that comes and goes shows while it holds something or is open. */
+  const list = (e: ListEntry, passing = false) => {
+    const n = entries[e];
+    return onEntry === undefined || n === undefined || (passing && n === 0 && openEntry !== e) ? null : entry(e, n);
+  };
+  const named = (name: InboxView) => tree.views.filter((v) => v.view === name).map((v) => view(v, `${id}-views-hint`));
   return (
     <nav className="mailbox-tree" aria-label={t('mail.tree.label')}>
       {section('views', 'mail.unified.viewsLabel', true, 'mail.tree.viewsHint', (
         <>
-          {all ? view(all, `${id}-views-hint`) : null}
-          {library.includes('drafts') ? entry('drafts', draftCount) : null}
-          {rest.map((v) => view(v, `${id}-views-hint`))}
+          {list('unsent', true)}
+          {named('all')}
+          {named('starred')}
+          {list('snoozed')}
+          {list('drafts')}
+          {named('sent')}
+          {list('scheduled')}
+          {list('followups', true)}
+          {named('screener')}
+          {named('screened_out')}
         </>
       ))}
       {tree.focus.length > 0 ? section('focus', 'mail.tree.views', false, 'mail.tree.viewsHint', tree.focus.map((v) => view(v, `${id}-focus-hint`))) : null}
       {tree.smart.length > 0 ? section('smart', 'mail.tree.smart', false, 'mail.tree.smartHint', tree.smart.map((v) => view(v, `${id}-smart-hint`, 'smart'))) : null}
-      {library.includes('boxes') ? section('library', 'mail.tree.library.title', false, null, entry('boxes')) : null}
+      {onEntry && tree.library.includes('boxes') ? section('library', 'mail.tree.library.title', false, null, entry('boxes')) : null}
       <h2 className="tree-heading">{t('mail.tree.accounts')}</h2>
       <p className="tree-hint visually-hidden">{t('mail.tree.mailboxesHint')}</p>
       {tree.mailboxes.map((m, i) => {

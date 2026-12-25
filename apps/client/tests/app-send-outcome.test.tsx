@@ -145,7 +145,13 @@ function hands(app: MountedApp, server: SendServer) {
     for (let i = 0; i < 4 && sends().length === before; i++) await app.until(() => sends().length > before);
     await app.settle();
   };
-  return Object.assign(app, { server, has, shown, tap, text, value, sends, drafts, run, wait, attach, write, pressSend: press, send });
+  /** From the line in the outgoing card to the list "Not sent". */
+  const notSent = async (selector: string) => {
+    await tap('.outgoing [data-action="show-unsent"]');
+    await shown('.workspace[data-selection="library:unsent"]');
+    await shown(selector);
+  };
+  return Object.assign(app, { server, has, shown, notSent, tap, text, value, sends, drafts, run, wait, attach, write, pressSend: press, send });
 }
 
 async function start(more: Partial<Net> = {}) {
@@ -171,8 +177,9 @@ async function again(app: Started & { store: MailRuntimeStore }): Promise<Starte
   return hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.server);
 }
 
-const FAILED = '.outgoing [data-send="failed"]';
-const UNKNOWN = '.outgoing [data-send="unknown"]';
+/** In the list "Not sent"; the outgoing card has one line that leads there (P22.03). */
+const FAILED = '.entry-list [data-send="failed"]';
+const UNKNOWN = '.entry-list [data-send="unknown"]';
 
 beforeEach(() => {
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
@@ -226,8 +233,8 @@ describe('after Send (P21.06)', () => {
     for (let i = 0; i < 4 && app.sends().length === 0; i++) await app.until(() => app.sends().length > 0);
     app.server.becomes('permanent', 'permission_denied');
     await app.run();
-    await app.shown(FAILED);
-    expect(app.text(`${FAILED} [role="alert"]`)).toBe('Not sent. You may not send from this mailbox.');
+    await app.notSent(FAILED);
+    expect(app.text(`${FAILED} .outgoing-state`)).toBe('Not sent. You may not send from this mailbox.');
     const [old] = await app.drafts();
     await app.tap(`${FAILED} [data-action="edit-send"]`);
     await app.shown('.composer');
@@ -249,8 +256,8 @@ describe('after Send (P21.06)', () => {
     await app.send('Belki gitti');
     app.server.becomes('unknown_outcome', 'ambiguous_submission');
     await app.run();
-    await app.shown(UNKNOWN);
-    expect(app.text(`${UNKNOWN} [role="alert"]`)).toBe('This message may have been sent. Check Sent before sending it again.');
+    await app.notSent(UNKNOWN);
+    expect(app.text(`${UNKNOWN} .outgoing-state`)).toBe('This message may have been sent. Check Sent before sending it again.');
     for (let i = 0; i < 3; i++) await app.run();
     expect(app.sends()).toHaveLength(1);
     app.server.becomes('sent_reconciled');
@@ -263,11 +270,11 @@ describe('after Send (P21.06)', () => {
     const app = await start();
     app.server.refuse = () => refused(400, 'bad_request');
     await app.send('Reddedilecek');
-    await app.shown(FAILED);
+    await app.notSent(FAILED);
     await app.run();
     await app.run();
     expect(app.sends()).toHaveLength(1);
-    expect(app.text(`${FAILED} [role="alert"]`)).toBe('Not sent. The server or your provider refused the message.');
+    expect(app.text(`${FAILED} .outgoing-state`)).toBe('Not sent. The server or your provider refused the message.');
   }, TIMEOUT);
 
   it('a refusal after a lost answer does not claim that nothing was sent', async () => {
@@ -277,7 +284,7 @@ describe('after Send (P21.06)', () => {
     await app.shown('.outgoing [data-send="waiting"]');
     app.server.refuse = () => refused(403, 'scope_required');
     await app.run();
-    await app.shown(UNKNOWN);
+    await app.notSent(UNKNOWN);
     const asked = app.sends().length;
     await app.run();
     await app.run();
@@ -304,12 +311,12 @@ describe('after Send (P21.06)', () => {
     const app = await start();
     app.server.refuse = () => refused(400, 'bad_request');
     await app.send('Kaybolmasın');
-    await app.shown(FAILED);
+    await app.notSent(FAILED);
     const next = await again(app);
-    await next.shown(FAILED);
+    await next.notSent(FAILED);
     expect(await next.drafts()).toMatchObject([{ status: 'failed', body: 'Kaybolmasın' }]);
     await next.tap(`${FAILED} [data-action="dismiss-send"]`);
-    await next.shown('.outgoing [role="alertdialog"]');
+    await next.shown('.entry-list [role="alertdialog"]');
     expect((document.activeElement as HTMLElement).dataset.action).toBe('dismiss-send-cancel');
     await next.press('[data-action="dismiss-send-cancel"]');
     expect(await next.drafts()).toHaveLength(1);
@@ -331,7 +338,7 @@ describe('after Send (P21.06)', () => {
     const app = await start();
     app.server.refuse = () => refused(400, 'bad_request');
     await app.send('Çıkmadan önce');
-    await app.shown(FAILED);
+    await app.notSent(FAILED);
     await app.signOut();
     await app.shown('[data-question="sign-out"] [data-unsent="sends"]');
     await app.press('[data-action="sign-out-cancel"]');
@@ -371,16 +378,15 @@ describe('a send scheduled for later (P21.06)', () => {
     await app.pressSend();
     for (let i = 0; i < 4 && app.sends().length === 0; i++) await app.until(() => app.sends().length > 0);
     await app.settle();
-    await app.tap('[data-tab="scheduled"]');
+    await app.tap('[data-library="scheduled"]');
     await app.shown('.reminder-item[data-operation-id="op-1"]');
     return app;
   };
 
-  it('is only in the Scheduled tab; cancelled there it is an editable draft', async () => {
+  it('is only in the list Scheduled; cancelled there it is an editable draft', async () => {
     const app = await schedule('Yarın gitsin');
     expect(app.has('.outgoing')).toBe(false);
     expect(app.seen.some((s) => s.path === '/v1/operations/op-1')).toBe(false);
-    await app.tap(row('m-b'));
     await app.tap('.reminder-item[data-operation-id="op-1"] [data-action="cancel-send"]');
     await app.tap('[data-section="views"] [data-library="drafts"]');
     await app.shown('.draft-row');
@@ -396,8 +402,8 @@ describe('a send scheduled for later (P21.06)', () => {
     // the list is read again whenever the mail area is shown
     await app.openSettings();
     await app.backToMail();
-    await app.shown(FAILED);
-    expect(app.text(`${FAILED} [role="alert"]`)).toContain('refused the sign-in');
+    await app.notSent(FAILED);
+    expect(app.text(`${FAILED} .outgoing-state`)).toContain('refused the sign-in');
   }, TIMEOUT);
 });
 
@@ -452,8 +458,8 @@ describe('the message limit of the mailbox (P21.06c)', () => {
     const app = await start();
     app.server.refuse = () => refused(413, 'too_large');
     await app.send('Sınır bilinmiyordu');
-    await app.shown(FAILED);
-    expect(app.text(`${FAILED} [role="alert"]`)).toBe('Not sent. The message is too large for this mailbox.');
+    await app.notSent(FAILED);
+    expect(app.text(`${FAILED} .outgoing-state`)).toBe('Not sent. The message is too large for this mailbox.');
     await app.run();
     expect(app.sends()).toHaveLength(1);
   }, TIMEOUT);

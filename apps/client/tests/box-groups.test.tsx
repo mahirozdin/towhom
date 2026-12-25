@@ -163,7 +163,7 @@ const COUNTS: BoxCounts = {
 describe('box groups — the tree (P10.11)', () => {
   it('Focus counts come from the same read (All Inbox included); Smart has the eleven taxonomy boxes in order', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, COUNTS, new Map(), true, true, ['boxes']);
-    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5]]);
+    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5], ['starred', 0], ['sent', 0]]);
     expect(tree.focus.map((v) => [v.view, v.count])).toEqual([
       ['important', 2], ['review', 2], ['action_required', 1], ['awaiting_reply', 1], ['possibly_missed', 1],
     ]);
@@ -181,7 +181,7 @@ describe('box groups — the tree (P10.11)', () => {
   const render = (locale: Locale, selected: MailboxSelection, counts: BoxCounts = COUNTS) => renderToStaticMarkup(
     <I18nProvider locale={locale}>
       <MailboxTree tree={buildMailboxTree(ACCOUNTS, FOLDERS, counts, new Map([[ACC, 'iş']]), true, false, ['boxes'])}
-        selected={selected} onSelect={() => undefined} onLibrary={() => undefined} />
+        selected={selected} onSelect={() => undefined} onEntry={() => undefined} />
     </I18nProvider>,
   );
   const sections = (html: string) => [...html.matchAll(/<h2[^>]*class="tree-heading[^"]*"[^>]*>([^<]*)<\/h2>/g)].map((m) => m[1]);

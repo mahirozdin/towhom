@@ -11,6 +11,7 @@ export const narrowCss = `
   .mailbox-tree { padding-inline: 0.5rem; }
   .pane-header { padding-inline-start: 1rem; }
   .inbox-account { max-inline-size: 6.5rem; }
+  .reminder-hint, .reminders > .reminder-error { padding-inline: 1rem; }
   .unified-filter-text { display: none; }
   .unified-filter { padding-inline: 0.5rem; }
 }

@@ -5,6 +5,7 @@
 // (perf-electron.spec.ts), all four in verify:smoke (playwright.perf.config.ts). Each metric is the p95 of its samples
 // (nearest rank) after two warm-up runs:
 //   list        click a mailbox view or folder → the frame in which its newest rows are in the DOM          ≤ 50 ms
+//   starred     as list, for the view Starred with 100 starred messages among 100,000 (P22.03): recorded, without a verdict
 //   openCached  click a row whose body is cached → its body frame loaded, next frame                         ≤ 100 ms
 //   openHtml    click a row the device has no body for → realistic HTML (golden-corpus newsletter) fetched
 //               from an instant source, cached, sanitized, laid out in the sandboxed frame, next frame       ≤ 100 ms
@@ -91,7 +92,7 @@ export const BENCH: BenchConfig = { listRuns: 20, openRuns: 24, searchRuns: 20, 
  * Runs every scenario inside the page (no protocol round trip in a measurement) and returns the raw samples.
  * Self-contained: Playwright serializes it into the page.
  */
-export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: number[]; calibration: number[] }> {
+export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number[]; searchHits: number[]; calibration: number[] }> {
   const WARMUP = 2;
   const $ = <T extends Element = HTMLElement>(sel: string) => {
     const el = document.querySelector<T>(sel);
@@ -152,7 +153,7 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
 
   return (async () => {
     const out = { list: [] as number[], openCached: [] as number[], openHtml: [] as number[], searchSimple: [] as number[],
-      searchComplex: [] as number[], frame: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
+      searchComplex: [] as number[], frame: [] as number[], starred: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
     calibrate(out.calibration);
 
     // list: archive folder (newest p9) ↔ All Inbox / Important / provider inbox (newest p0), so every switch changes rows
@@ -164,6 +165,14 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
       const ms = await timeUntil(() => btn.click(), () => btn.getAttribute('aria-current') !== null && btn.getAttribute('aria-current') !== 'false'
         && firstRow() === newest && listReady(), `list ${sel}`);
       keep(out.list, i, ms);
+      await settle();
+    }
+
+    for (let i = 0; i < cfg.listRuns + WARMUP; i++) {
+      $<HTMLButtonElement>('[data-view="all"]').click();
+      for (let n = 0; n < 600 && !(firstRow() === 'p0' && listReady()); n++) await nextFrame();
+      await settle();
+      keep(out.starred, i, await timeUntil(() => $<HTMLButtonElement>('[data-view="starred"]').click(), () => firstRow() === 'p500' && listReady(), 'list starred'));
       await settle();
     }
 
@@ -323,14 +332,14 @@ export async function runBench(page: Page, surface: string, runtime: string, url
   const record = {
     surface, date: new Date().toISOString(), rows: ROWS, seedMs: Math.round(seedMs), env: environment(runtime),
     searchRowsShown: { min: Math.min(...raw.searchHits), max: Math.max(...raw.searchHits) },
-    calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
+    starred: stats(raw.starred), calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
     secondRun: second ? { calibration: second.calibration, loadFactor: second.factor, metrics: second.metrics, verdicts: second.verdicts } : null,
   };
   const json = JSON.stringify(record, null, 2);
   writeFileSync(info.outputPath(`perf-${surface}.json`), json);
   await info.attach(`perf-${surface}.json`, { body: json, contentType: 'application/json' });
   const rerun = second ? `; second run for the metrics over the limit: calibration ${second.calibration.median} ms, load factor ${second.factor}` : '';
-  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): ${verdicts.map((v) =>
+  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms; ${verdicts.map((v) =>
     `${v.metric} median ${v.median} / p95 ${v.p95} ms (budget ${v.budget}${v.overBudget ? ' OVER' : ''}, limit ${v.regressionLimit ?? '-'})`).join(' · ')}`);
   if (recordBaseline) {
     const next = readBaselines();

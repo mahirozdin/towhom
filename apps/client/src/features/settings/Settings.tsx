@@ -28,7 +28,7 @@
 // gave earlier is here: an AI consent to withdraw, a key to remove.
 // P22.02: the signed-in devices with the app lock, and the approval queue, are here and nowhere else; the menu leads back to
 // the mail and signs out, and the mailboxes offer "Add account".
-// P22.03: what the mail does on this device (mark as read, the Screener) left the sidebar and is a section here; P22.07 gives it
+// P22.03: what the mail does on this device (mark as read, the Screener) and the working hours left the sidebar and is a section here; P22.07 gives it
 // its page.
 // Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
 import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
@@ -50,6 +50,8 @@ import { MarkReadSetting } from '../mail/MailActions';
 import { MARK_READ_SETTING, type MarkReadPreference, markReadPreference } from '../mail/mailActions';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { ScreenerSetting } from '../mail/Screener';
+import { WorkingHoursEditor } from '../reminders/Reminders';
+import type { RemindersSource, WorkingHoursView } from '../../sync/reminders';
 import { PlanPanel } from '../plan/PlanPanel';
 import { Icon } from '../../design/Icon';
 import { arrowLeft } from '../../design/icons/entry';
@@ -68,6 +70,13 @@ import type { PushEnableOutcome, PushRegistrar } from '../../sync/push';
 import {
   type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, type TelemetryConsentSource, disconnectOutcome,
 } from './settings';
+
+export interface ReadingOptions {
+  markRead: boolean;
+  screener: boolean;
+  /** Working hours (P12.04); omitted = no such setting. */
+  hours?: Pick<RemindersSource, 'workingHours' | 'setWorkingHours'>;
+}
 
 export interface SettingsProps {
   store: MailStoreCaller;
@@ -118,7 +127,7 @@ export interface SettingsProps {
   /** The signed-in devices and the app lock (P12.07); omitted = no such section. */
   security?: DeviceSecurityProps | undefined;
   /** P22.03: how mail is read here: the choice when a message counts as read, and the Screener switch; omitted = no such section. */
-  reading?: { markRead: boolean; screener: boolean } | undefined;
+  reading?: ReadingOptions | undefined;
   /** Agent send requests that wait for the member (P14.03, I-08); omitted = no such section. */
   approvals?: ApprovalQueueProps | undefined;
   /** Back to the mail (P22.02). */
@@ -259,7 +268,7 @@ export function Settings(props: SettingsProps) {
 }
 
 /** Both are read from this device; the lists follow the Screener as soon as they are read again. */
-function ReadingSettings({ store, markRead, screener, onChanged }: { store: MailStoreCaller; markRead: boolean; screener: boolean; onChanged: (() => void) | undefined }) {
+function ReadingSettings({ store, markRead, screener, hours, onChanged }: ReadingOptions & { store: MailStoreCaller; onChanged: (() => void) | undefined }) {
   const [choice, setChoice] = useState<MarkReadPreference | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
@@ -270,6 +279,16 @@ function ReadingSettings({ store, markRead, screener, onChanged }: { store: Mail
       live = false;
     };
   }, [store]);
+  // the form waits until they were read for them, so that it never saves over what is stored
+  const [working, setWorking] = useState<WorkingHoursView | null>(null);
+  useEffect(() => {
+    if (!hours) return undefined;
+    let live = true;
+    hours.workingHours().then((h) => live && setWorking(h), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [hours]);
   const choose = (v: MarkReadPreference) => {
     setChoice(v);
     void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
@@ -285,6 +304,7 @@ function ReadingSettings({ store, markRead, screener, onChanged }: { store: Mail
     <>
       {markRead && choice !== null ? <MarkReadSetting value={choice} onChange={choose} /> : null}
       {screener && on !== null ? <ScreenerSetting on={on} onChange={turn} /> : null}
+      {hours && working ? <WorkingHoursEditor value={working} onSave={(input) => hours.setWorkingHours(input).then(() => undefined)} /> : null}
     </>
   );
 }

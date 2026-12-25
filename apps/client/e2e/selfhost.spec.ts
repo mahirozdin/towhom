@@ -303,10 +303,11 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await page.locator('[data-action="schedule-send"]').click();
     const confirm = page.locator('[data-action="confirm-send"]');
     if (await confirm.count()) await confirm.click();
-    await page.locator('.reminder-tabs [data-tab="scheduled"]').click();
+    await page.locator('[data-library="scheduled"]').click();
     const scheduled = page.locator('.reminder-item[data-operation-id][data-status="scheduled"]');
     await expect(scheduled).toHaveCount(1, { timeout: 120_000 });
     const operationId = await scheduled.getAttribute('data-operation-id');
+    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
 
     // the password changes at the provider
     expect(serverLogins('auth.success').length, 'the mail server logs sign-ins').toBeGreaterThan(0);
@@ -334,7 +335,9 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
     await expect(mailbox).toHaveCount(1);
     await expect(mailbox).toHaveAttribute('data-account', accountId as string);
+    await page.locator('[data-library="scheduled"]').click();
     await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
+    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
     const later = `Yeni parola ${TOKEN}`;
     provision('seed', 993, MAIL_CA, later, `sonra-${TOKEN}`);
     await expect(rows).toHaveCount(before + 1, { timeout: 180_000 });

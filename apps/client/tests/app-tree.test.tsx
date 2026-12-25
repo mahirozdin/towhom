@@ -110,7 +110,51 @@ describe('sections and counts of the tree (P22.03b)', () => {
     expect(app.q('[data-section="views"] [data-library="drafts"] .tree-count')).toBeNull();
     expect(app.q('[data-folder-id="f-user"] .tree-count')).toBeNull();
     // the settings left the sidebar
-    expect(app.q('.workspace-sidebar #mark-read-preference, .workspace-sidebar #screener-enabled')).toBeNull();
+    expect(app.q('.workspace-sidebar input, .workspace-sidebar select')).toBeNull();
+    const entries = [...app.el.querySelectorAll<HTMLElement>('[data-section="views"] .tree-item')];
+    expect(entries.map((x) => x.dataset['view'] ?? x.dataset['library'])).toEqual(['all', 'starred', 'snoozed', 'drafts', 'sent', 'scheduled']);
+    for (const quiet of ['starred', 'sent']) expect(app.q(`[data-view="${quiet}"] .tree-count`)).toBeNull();
+  }, TIMEOUT);
+
+  it('snoozing raises Snoozed by one', async () => {
+    const reminders: object[] = [];
+    const net = world();
+    net.routes?.push(
+      { method: 'GET', path: '/v1/reminders', answer: () => ({ reminders }) },
+      { method: 'POST', path: '/v1/reminders', answer: (s) => {
+        const made = { ...(s.body as object), reminder_id: 'r-1', state: 'pending', notified: false };
+        reminders.push(made);
+        return made;
+      } },
+    );
+    const app = await start(net);
+    expect(app.q('[data-library="snoozed"] .tree-count')).toBeNull();
+    await app.press('.inbox-row[data-message-id="n-a"]');
+    await app.shown('.workspace-reader [data-action="snooze"]');
+    await app.press('.workspace-reader [data-action="snooze"]');
+    await app.press('[data-reminder-picker="snooze"] [data-preset]');
+    await app.shown('[data-library="snoozed"] .tree-count');
+    expect(app.q('[data-library="snoozed"]')?.textContent).toContain('1 messages');
+  }, TIMEOUT);
+
+  it('"Not sent" comes with a failed send, stands first, and goes with it', async () => {
+    const app = await start();
+    const call = (app.store as unknown as { call(m: string, ...a: unknown[]): Promise<{ sendKey?: string }> }).call.bind(app.store);
+    expect(app.q('[data-library="unsent"]')).toBeNull();
+    const draftId = '00000000-0000-4000-8000-0000000000d1';
+    await call('saveDraft', { draftId, accountId: ACC, to: ['can@example.org'], cc: [], subject: 'Teklif', body: 'Merhaba' });
+    const { sendKey } = await call('queueSend', draftId);
+    await call('failSend', draftId, sendKey, 'permission_denied', false);
+    app.net.feeds?.get(ACC)?.createMessage(Date.parse('2026-12-21T09:00:00Z'), ['f-inbox']); // the next run reads the lists again
+    await act(async () => app.c.online());
+    await app.shown('[data-library="unsent"]');
+    expect(app.q('[data-section="views"] .tree-item')?.getAttribute('data-library')).toBe('unsent');
+    expect(app.q('[data-library="unsent"]')?.textContent).toContain('1 messages');
+    await app.press('[data-library="unsent"]');
+    await app.press('[data-action="dismiss-send"]');
+    await app.press('[data-action="dismiss-send-confirm"]');
+    await app.shown('[data-library="unsent"]', false);
+    expect(app.q('.workspace')?.getAttribute('data-selection')).toBe('view:all');
   }, TIMEOUT);
 
   it('with a decision model its views stand under Focus', async () => {

@@ -27,6 +27,7 @@ async function start(px: number, two = true) {
   if (two) mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: [mail('n-a', 20, ['g-inbox'])] });
   const app = await openApp(net);
   await app.until(() => app.el.querySelectorAll('.inbox-row').length === (two ? 2 : 1));
+  await app.settle(); // the head knows the mailboxes after its own read
   const has = (selector: string) => app.el.querySelector(selector) !== null;
   const rows = () => [...app.el.querySelectorAll('.inbox-row')].map((x) => x.getAttribute('data-message-id'));
   return Object.assign(app, { has, rows });

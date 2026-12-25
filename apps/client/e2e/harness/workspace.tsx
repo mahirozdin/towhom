@@ -5,7 +5,8 @@
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
 // `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
-// (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P21.08 adds `long=1` (200 more messages in Projeler/2026;
+// (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P22.03 adds `reminders=1` (a snoozed and a
+// followed message, two scheduled sends); P21.08 adds `long=1` (200 more messages in Projeler/2026;
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -18,6 +19,8 @@ import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generate
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
 import { unavailableBodySource } from '../../src/store/mailbox';
+import type { WorkspaceReminders } from '../../src/features/reminders/Reminders';
+import type { ReminderKind, ReminderView, ScheduledSendView, WorkingHoursView } from '../../src/sync/reminders';
 import { newDraftId } from '../../src/composer/draftId';
 
 const store = startLocalStoreWorker();
@@ -112,6 +115,31 @@ const SENDERS = {
     sender(`${accountId}@example.org`, 'account', accountId === 'acc-b' ? 'Ayşe Yılmaz' : undefined), ...(accountId === 'acc-b' ? [sender('satis@example.org', 'declared')] : []),
   ] }),
 };
+const withReminders = new URLSearchParams(globalThis.location.search).get('reminders') === '1';
+const reminder = (id: string, kind: ReminderKind, messageId: string): ReminderView => ({
+  id, kind, accountId: 'acc-a', messageId, threadId: null, dueAt: '2030-01-07T09:00:00Z', state: 'pending', reply: kind === 'followup' ? 'none' : null, notified: false,
+});
+let reminderList: ReminderView[] = [reminder('r-1', 'snooze', 'a4'), reminder('r-2', 'followup', 'a2')];
+const scheduledSend = (n: number, over: Partial<ScheduledSendView> = {}): ScheduledSendView =>
+  ({ operationId: `op-${n}`, accountId: 'acc-a', draftId: `d-${n}`, sendAt: '2030-01-07T09:00:00Z', state: 'scheduled', resultCode: null, canCancel: true, ...over });
+const noHours: WorkingHoursView = { enabled: false, timeZone: null, days: [], startMinute: null, endMinute: null, insideNow: true };
+const REMINDERS: WorkspaceReminders = { pushAvailable: false, source: {
+  list: async () => reminderList,
+  create: async (kind, accountId, target, at) => {
+    const made = { ...reminder(`r-${reminderList.length + 1}`, kind, 'messageId' in target ? target.messageId : ''), accountId, dueAt: at.toISOString() };
+    reminderList = [...reminderList, made];
+    return made;
+  },
+  cancel: async (id) => {
+    const gone = { ...(reminderList.find((r) => r.id === id) as ReminderView), state: 'cancelled' as const };
+    reminderList = reminderList.filter((r) => r.id !== id);
+    return gone;
+  },
+  scheduledSends: async () => [scheduledSend(1), scheduledSend(2, { state: 'provider_draft', resultCode: 'draft_changed' })],
+  cancelSend: async () => undefined,
+  workingHours: async () => noHours,
+  setWorkingHours: async () => noHours,
+} };
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
 const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : undefined));
 Object.assign(globalThis, {
@@ -142,6 +170,7 @@ document.documentElement.lang = locale;
 function Harness() {
   const [ready, setReady] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     let live = true;
@@ -154,10 +183,14 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <div className="signed-in"><div className="signed-in-mail" data-mail-section="mail"><MailWorkspace classification reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
+        {ready ? <div className="signed-in"><div className="signed-in-mail" data-mail-section="mail"><MailWorkspace classification reopen={{ draftId, unsent, done: () => {
+          setDraftId(null);
+          setUnsent(false);
+        } }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
+          {...(withReminders ? { reminders: REMINDERS } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
-          {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} />
-          {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} /></div> : null}</div></div> : null}
+          {...(withDrafts || withSends ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} />
+          {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} onUnsent={() => setUnsent(true)} /></div> : null}</div></div> : null}
       </I18nProvider>
     </main>
   );

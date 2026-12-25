@@ -27,8 +27,6 @@ export const sidebarCss = `
 .mailbox-reconnect form { display: grid; justify-items: start; gap: 0.5rem; inline-size: 100%; }
 .mailbox-reconnect [role="alert"] { color: var(--color-danger); }
 
-.reminder-tabs button { min-block-size: 1.5rem; }
-
 .sync-foot { display: flex; align-items: center; min-inline-size: 0; gap: 0.5rem; min-block-size: 2rem; margin-inline-start: -0.5rem; padding: 0 0.5rem; border-radius: 0.5rem; }
 .sync-foot:hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
 .sync-foot > span:last-child { overflow-wrap: anywhere; }

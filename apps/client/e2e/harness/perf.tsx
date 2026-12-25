@@ -3,7 +3,7 @@
 // MailWorkspace (search on, actions off) over the real store Worker (an in-memory "public computer" profile, so every
 // run starts from the same state) and seeds it through the Worker protocol with a synthetic corpus: `rows` messages
 // (default 100,000) in one live mailbox, every one with a sealed envelope indexed for search (English + Turkish words,
-// never real mail), half of them Important, a cached body on every other one of the newest 400. The body source answers at once
+// never real mail), half of them Important, one in a thousand starred (P22.03: the view Starred reads far to fill its first page), a cached body on every other one of the newest 400. The body source answers at once
 // with the newsletter of the reader golden corpus (tests/html-corpus/corpus.ts): opening an uncached message measures
 // sanitizing + rendering realistic HTML, not the network. Seeding is the test scaffolding; the measurements are taken
 // by e2e/perf-support.ts. Query parameter: `rows`.
@@ -67,7 +67,7 @@ function seedRows(from: number, to: number, r: () => number): { metas: MessageMe
     const archived = i % 10 === 9;
     metas.push({
       message_id: id, thread_id: `t-${Math.floor(i / 3)}`, received_at: receivedAt(i), size: 4096, revision: 1,
-      folder_ids: [archived ? 'ar' : 'in'], flags: { seen: r() < 0.7, flagged: r() < 0.05, answered: false, draft: false },
+      folder_ids: [archived ? 'ar' : 'in'], flags: { seen: r() < 0.7, flagged: r() >= 0 && i % 1000 === 500, answered: false, draft: false },
     });
     const sender = PEOPLE[Math.floor(r() * PEOPLE.length)] ?? '';
     envs.push([id, sender, `${words(3)} #${i}`, words(12), r() < 0.2]);

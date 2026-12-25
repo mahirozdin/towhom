@@ -13,7 +13,8 @@ import { rowDate, useToday } from './rowDate';
 export interface EntryRowProps {
   /** Who: the recipients or the sender. */
   name: string;
-  subject: string;
+  /** Omitted = the device does not know it. */
+  subject?: string | undefined;
   /** The third line. */
   line?: ReactNode;
   /** The third line says what state the entry is in: it also shows in compact rows, and whole. */
@@ -25,13 +26,16 @@ export interface EntryRowProps {
   /** Omitted = the row cannot be opened. */
   onOpen?: (() => void) | undefined;
   className?: string;
+  itemClassName?: string;
+  /** The buttons stand under the row: they are too wide to stand beside it. */
+  below?: boolean;
   /** Hooks and state, on the list item. */
   data?: Readonly<Record<`data-${string}`, string>>;
   /** Buttons after the row. */
   children?: ReactNode;
 }
 
-export function EntryRow({ name, subject, line, state = false, date, account, current = false, onOpen, className, data, children }: EntryRowProps) {
+export function EntryRow({ name, subject, line, state = false, date, account, current = false, onOpen, className, itemClassName, below = false, data, children }: EntryRowProps) {
   const t = useT();
   const locale = useLocale();
   const today = useToday();
@@ -42,15 +46,16 @@ export function EntryRow({ name, subject, line, state = false, date, account, cu
     <>
       {compact ? null : <span className="inbox-avatar"><Avatar name={name} /></span>}
       <span className="inbox-sender" dir="auto" title={name}>{name}</span>
-      <span className="inbox-subject" dir="auto" title={subject}>{subject}</span>
+      {subject === undefined ? null : <span className="inbox-subject" dir="auto" title={subject}>{subject}</span>}
       {line && (state || !compact) ? <span className={state ? 'inbox-snippet inbox-state' : 'inbox-snippet'}>{line}</span> : null}
       {at ? <span className="inbox-meta"><time className="inbox-date" dateTime={date} title={at.full}>{at.short}</time></span> : null}
       {account ? <RowAccountName account={account} /> : null}
     </>
   );
+  const short = subject === undefined ? { 'data-short': true } : {};
   return (
-    <li className="inbox-item" style={{ minHeight: rowHeight() }} {...data}>
-      {onOpen ? <button type="button" className={classes} aria-current={current} onClick={onOpen}>{cells}</button> : <div className={classes}>{cells}</div>}
+    <li className={itemClassName ? `inbox-item ${itemClassName}` : 'inbox-item'} {...(below ? { 'data-below': true } : {})} style={{ minHeight: rowHeight() }} {...data}>
+      {onOpen ? <button type="button" className={classes} {...short} aria-current={current} onClick={onOpen}>{cells}</button> : <div className={classes} {...short}>{cells}</div>}
       {children ? <span className="inbox-aside">{children}</span> : null}
     </li>
   );

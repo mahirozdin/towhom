@@ -35,11 +35,11 @@
 // on from it after U closed the message. The composer opens with the focus in it, so what is typed next is text.
 // P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
-// Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
+// Follow-ups lists (P22.03: entries of the tree, shown in the list pane; features/reminders). View state only (I-07).
 // P21.07: a new message starts from the mailbox of the folder, of the filter, of the open message, or the one that sent
 // last (kept on this device); the composer can move its draft to another mailbox.
 // P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
-// shows in the Scheduled tab, first as waiting for sync while it is still on this device.
+// shows in the list Scheduled, first as waiting for sync while it is still on this device.
 // P10.07 (`actionViews`, UX-08): Action Required, Awaiting Reply and Possibly missed in the tree, with a date filter;
 // each action row has its one-action correction ("Doesn't need action" / "No reply needed"): the backend override
 // first (`task_correction`), then the store records the backend's answer and the row leaves only that view
@@ -78,18 +78,20 @@ import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
 import { DraftList } from './DraftsView';
+import { UnsentList } from './UnsentList';
+import { isNotSent } from './unsent';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
 import { ActionBar, BulkBar } from './MailActions';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
-  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
+  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, leavesList, leavesView, markReadDelay,
   markReadPreference, moveTargets, nextOpen, optimisticFlags, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
-import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
+import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
@@ -145,8 +147,11 @@ export interface MailWorkspaceProps {
   actionViews?: WorkspaceActionViews;
   /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
   drafts?: ComposerProps['autosave'];
-  /** P21.06: a draft to open in the composer now (Undo or Edit in the outgoing bar); `done` once it was taken. */
-  reopen?: { draftId: string | null; done(): void };
+  /**
+   * P21.06: a draft to open in the composer now (Undo in the outgoing bar), or `unsent` (P22.03): the list "Not sent"; `done`
+   * once it was taken.
+   */
+  reopen?: { draftId: string | null; unsent?: boolean; done(): void };
   /** P21.09: new mail notifications: what a click opens, and which inbox needs none; omitted = no notifications. */
   arrivals?: WorkspaceArrivals;
   /** P12.21: the composer's From choices; omitted = From is the account's own address. */
@@ -389,8 +394,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   // `current` is the selection state or a constant (`start`): its identity changes only on a new selection.
   [store, current, active, since]);
   const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
-  const [draftsOpen, setDraftsOpen] = useState(false);
-  const searching = search !== undefined && query !== null && !draftsOpen;
+  /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
+  const [entry, setEntry] = useState<ListEntry | null>(null);
+  const searching = search !== undefined && query !== null && entry === null;
   const listState = useMemo<PagerState>(() => (searching
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: !searchFailed && (found === null || (found.serverPhase === 'searching' && found.local.length + found.server.length === 0)), error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
@@ -604,7 +610,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const select = useCallback((s: MailboxSelection) => {
     paneTurn.current++;
     if (isSearch) endSearch();
-    setDraftsOpen(false);
+    setEntry(null);
     setSelection(s);
     if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
@@ -621,24 +627,35 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [draftTurn, setDraftTurn] = useState(0);
   useEffect(() => openDrafts.subscribe(() => setDraftTurn((n) => n + 1)), [openDrafts]);
   const listsDrafts = library?.entries.includes('drafts') === true;
-  const [draftList, setDraftList] = useState<readonly LocalDraft[] | null>(null);
+  /** Null while they are read for the first time, or again for "Not sent". */
+  const [localDrafts, setLocalDrafts] = useState<readonly LocalDraft[] | null>(null);
+  const draftList = useMemo(() => localDrafts?.filter((d) => d.status === 'draft') ?? null, [localDrafts]);
+  const unsent = useMemo(() => localDrafts?.filter(isNotSent) ?? null, [localDrafts]);
   useEffect(() => {
     if (!listsDrafts) return undefined;
     let live = true;
-    store.call('listDrafts').then((all) => live && setDraftList(all.filter((d) => d.status === 'draft')), () => undefined);
+    store.call('listDrafts').then((all) => live && setLocalDrafts(all), () => undefined);
     return () => {
       live = false;
     };
   }, [store, listsDrafts, draftTurn, refreshKey, metaKey]);
+  if (entry === 'unsent' && unsent?.length === 0) setEntry(null); // the last one was edited or dismissed
+  const { snoozed: snoozedCount, scheduled: scheduledCount, followups: followupCount } = rem.counts ?? {};
+  const entries = useMemo<Partial<Record<ListEntry, number>>>(() => ({
+    ...(listsDrafts ? { unsent: unsent?.length ?? 0, drafts: draftList?.length ?? 0 } : {}),
+    ...(snoozedCount === undefined ? {} : { snoozed: snoozedCount }),
+    ...(scheduledCount === undefined ? {} : { scheduled: scheduledCount }),
+    ...(followupCount === undefined ? {} : { followups: followupCount }),
+  }), [listsDrafts, unsent, draftList, snoozedCount, scheduledCount, followupCount]);
   const hostLibrary = library?.open;
   const leaveNow = useRef<(openScreen: () => void) => void>(() => undefined);
-  const openLibrary = useCallback((entry: LibraryEntry) => {
-    if (entry !== 'drafts') {
-      if (hostLibrary) leaveNow.current(() => hostLibrary(entry));
+  const openEntry = useCallback((to: ListEntry | LibraryEntry) => {
+    if (to === 'boxes') {
+      if (hostLibrary) leaveNow.current(() => hostLibrary(to));
       return;
     }
     select(start);
-    setDraftsOpen(true);
+    setEntry(to);
   }, [hostLibrary, select, start]);
   const composeFrom = compose.accountId ?? sendFrom;
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
@@ -683,7 +700,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       // an open drawer takes the focus itself
       if (focus?.isConnected && !focus.closest('[inert]')) focus.focus();
       else if (!drawer) (listHeading.current ?? readerHeading.current)?.focus();
-      if (!left || (reopen?.draftId ?? null) !== null || (arrivals?.wanted ?? null) !== null) return;
+      if (!left || (reopen?.draftId ?? null) !== null || reopen?.unsent || (arrivals?.wanted ?? null) !== null) return;
       const { compose: was, changed, field } = left;
       const turn = ++paneTurn.current;
       void openDrafts.closed().then(() => store.call('getDraft', was.draftId)).then((draft) => {
@@ -707,18 +724,32 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     away.current = null;
     if (from) back.current(from);
   }, []);
-  // P21.06: Undo or Edit in the outgoing bar: its draft opens, and the focus goes with it.
+  // P21.06: Undo in the outgoing bar: its draft opens, and the focus goes with it. P22.03: or "Not sent" is asked for.
   const wanted = reopen?.draftId ?? null;
+  const wantsUnsent = reopen?.unsent === true;
+  const focusHeading = useRef(false);
   const takeWanted = useRef<() => void>(() => undefined);
   useEffect(() => {
     takeWanted.current = () => {
+      if (wantsUnsent) {
+        setLocalDrafts(null); // what was read before another screen showed may be old
+        setDraftTurn((n) => n + 1);
+        openEntry('unsent');
+        focusHeading.current = true;
+        reopen?.done();
+      }
       if (wanted === null) return;
       focusComposer.current = wanted; // also when this draft is open already
       openDraft(wanted);
       reopen?.done();
     };
   });
-  useEffect(() => takeWanted.current(), [wanted]);
+  useEffect(() => takeWanted.current(), [wanted, wantsUnsent]);
+  useEffect(() => {
+    if (!focusHeading.current || entry !== 'unsent') return;
+    focusHeading.current = false;
+    listHeading.current?.focus();
+  });
   useEffect(() => {
     if (composedId === null || focusComposer.current !== composedId) return;
     focusComposer.current = null;
@@ -806,7 +837,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     go('reader');
   }, [go]);
   // P21.09: whose inbox the user sees now, and what a clicked notification opens (the focus goes with it).
-  const inboxShown = !panes.list || isSearch || draftsOpen ? null
+  const inboxShown = !panes.list || isSearch || entry !== null ? null
     : current.kind === 'view' ? (current.view === 'all' ? active ?? 'all' : null)
       : folders.some((f) => f.accountId === current.accountId && f.folderId === current.folderId && f.role === 'inbox') ? current.accountId : null;
   const showing = arrivals?.showing;
@@ -872,7 +903,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const leave = (ids: ReadonlySet<string>) => {
     if (!open || !ids.has(open.messageId)) return;
     const hidden = new Set([...ids, ...[...layer].filter(([, o]) => o.hide).map(([id]) => id)]);
-    const next = layout === 'one' || !panes.reader || composing ? null : nextOpen(rows.current, open.messageId, hidden);
+    const next = layout === 'one' || !panes.reader || composing || entry !== null ? null : nextOpen(rows.current, open.messageId, hidden);
     paneTurn.current++;
     setWhy(null);
     setOpen(next);
@@ -895,13 +926,16 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening.turn;
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
-    const hide = leavesList(request, current.kind === 'folder' ? current : null, folders);
+    // Starred and Sent decide by the message: the mailboxes differ (P22.03)
+    const view = current.kind === 'view' && (current.view === 'starred' || current.view === 'sent') && !searching ? current.view : null;
+    const everywhere = view === null && leavesList(request, current.kind === 'folder' ? current : null, folders);
+    const leaving = new Set(targets.filter((m) => everywhere || (view !== null && leavesView(request, view, m, folders))).map((m) => m.messageId));
     setLayer((prev) => {
       const next = new Map(prev);
       for (const id of ids) {
         const was = next.get(id);
         next.set(id, {
-          ...was, token, hide: hide || (was?.hide ?? false),
+          ...was, token, hide: leaving.has(id) || (was?.hide ?? false),
           ...(request.kind === 'set_read' ? { seen: request.value === true } : {}),
           ...(request.kind === 'set_flagged' ? { flagged: request.value === true } : {}),
         });
@@ -909,9 +943,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       return next;
     });
     if (open && ids.includes(open.messageId)) {
-      if (hide) {
+      if (leaving.has(open.messageId)) {
         // the row leaves in this event; the reader (a new frame) may follow a frame later
-        startTransition(() => leave(new Set(ids)));
+        startTransition(() => leave(leaving));
       } else {
         setOpen(optimisticFlags(open, request));
       }
@@ -999,7 +1033,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     (row ?? (want.orList ? listHeading.current : null))?.focus();
   });
   /** The ticked rows of the list on screen: the bulk bar acts on them. */
-  const bulk = actions && !draftsOpen ? state.items.filter((m) => selected.has(m.messageId)) : [];
+  const bulk = actions && entry === null ? state.items.filter((m) => selected.has(m.messageId)) : [];
   const clearSelection = () => setSelected(new Set());
   const selecting = bulk.length > 0;
   useEffect(() => {
@@ -1036,7 +1070,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     openMessage(next);
   };
   const openSearch = () => {
-    setDraftsOpen(false);
+    setEntry(null);
     setDrawer(false);
     go('list');
     setSearchFocus((n) => n + 1);
@@ -1059,7 +1093,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       return null;
     }
     return () => {
-      setDraftsOpen(false);
+      setEntry(null);
       setDrawer(false);
       go('list');
       setSearched((s) => ({ turn: s.turn + 1, fields }));
@@ -1096,7 +1130,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       'compose.send': () => workspaceRoot.current?.querySelector<HTMLFormElement>('form.composer')?.requestSubmit(),
     } : {}),
     ...(readerUsed ? { 'nav.back': closeReader } : {}),
-    ...(panes.list && !draftsOpen && state.items.length > 0 ? {
+    ...(panes.list && entry === null && state.items.length > 0 ? {
       'nav.open': () => {
         const m = currentRow();
         if (m) openMessage(m);
@@ -1108,13 +1142,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     } : {}),
     ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
-    ...(state.items.length > 0 && !draftsOpen ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
+    ...(state.items.length > 0 && entry === null ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
     ...(classification ? {
       'nav.important': () => select(IMPORTANT),
       'nav.review': () => select({ kind: 'view', view: 'review' }),
     } : {}),
     'nav.all': () => select(ALL_INBOX),
-    ...(listsDrafts ? { 'nav.drafts': () => openLibrary('drafts') } : {}),
+    ...(listsDrafts ? { 'nav.drafts': () => openEntry('drafts') } : {}),
     ...(onSettings ? { 'settings.open': () => leaveTo(onSettings) } : {}),
     ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
   };
@@ -1140,11 +1174,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }
 
   const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
-  const title = draftsOpen ? t('mail.drafts.title') : searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
+  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
   const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
+        : current.view === 'starred' ? t('mail.empty.starred')
+        : current.view === 'sent' ? t('mail.empty.sent')
         : current.view === 'screener' ? t('mail.screener.empty')
           : current.view === 'screened_out' ? t('mail.screener.outEmpty')
             : current.view === 'action_required' ? t('mail.action.requiredEmpty')
@@ -1159,12 +1195,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     <IconButton icon={menu} data-action="toggle-sidebar" label={panes.sidebar ? t('mail.workspace.hideSidebar') : t('mail.workspace.showSidebar')}
       aria-expanded={panes.sidebar} onClick={() => (layout === 'three' ? setCollapsed((c) => !c) : setDrawer((d) => !d))} />
   );
+  /** Lists over every mailbox name the mailbox of a row when there are several. */
+  const listAccount = (accounts?.length ?? 0) > 1 ? { account } : {};
   const behind = drawerOpen ? { inert: true } : {};
 
   const workspace = (
     <div ref={workspaceRoot} className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'} {...(drawerOpen ? { 'data-drawer': 'open' } : {})}
-      data-selection={draftsOpen ? 'library:drafts' : current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
+      data-selection={entry !== null ? `library:${entry}` : current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
       data-search={searching ? 'active' : 'off'}>
       {drawerOpen ? <div className="drawer-scrim" onClick={() => setDrawer(false)} /> : null}
       {panes.sidebar ? (
@@ -1186,9 +1224,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             </div>
           ) : null}
           <div className="sidebar-scroll">
-            <Tree tree={tree} selected={draftsOpen ? null : current} openEntry={draftsOpen ? 'drafts' : null} draftCount={draftList?.length ?? 0} onSelect={select}
-              openAccounts={openAccounts} onToggleAccount={toggleAccount} {...(library ? { onLibrary: openLibrary } : {})} />
-            {rem.panel}
+            <Tree tree={tree} selected={entry !== null ? null : current} openEntry={entry} entries={entries} onSelect={select}
+              openAccounts={openAccounts} onToggleAccount={toggleAccount} onEntry={openEntry} />
           </div>
           {onSettings || health ? (
             <div className="sidebar-foot">
@@ -1215,13 +1252,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <IconButton icon={arrowLeft} data-action="back" label={t('mail.workspace.back')} onClick={() => go('nav')} />
             ) : layout === 'two' || collapsed ? toggleSidebar : null}
             <h1 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto" title={title}>{title}</h1>
-            {searching || draftsOpen ? null : (
+            {searching || entry !== null ? null : (
               <span className="pane-kind visually-hidden" data-kind={current.kind}>
                 {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
               </span>
             )}
             <span className="spacer" />
-            {!searching && !draftsOpen && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
+            {!searching && entry === null && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
               <label className="btn btn-quiet unified-filter">
                 <Icon of={listFilter} />
                 <span className="visually-hidden">{t('mail.unified.accountFilter')}</span>
@@ -1235,7 +1272,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 </select>
               </label>
             ) : null}
-            {!searching && !draftsOpen && windowed ? <ActionWindowFilter view={windowed} days={dateWindow.days} onChange={chooseWindow} /> : null}
+            {!searching && entry === null && windowed ? <ActionWindowFilter view={windowed} days={dateWindow.days} onChange={chooseWindow} /> : null}
             {sendFrom && !panes.sidebar ? (
               <IconButton icon={squarePen} data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} />
             ) : null}
@@ -1243,7 +1280,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           )}
           {health ? <SyncProblem /> : null}
           <ReconnectNotices accounts={accounts ?? []} labels={labels} />
-          {search && !draftsOpen ? (
+          {search && entry === null ? (
             <SearchForm key={searched.turn} accounts={accounts ?? []} labels={labels} folders={folders} active={searching} initial={searched.fields}
               onSearch={(q, fields) => {
                 setSearched((s) => ({ ...s, fields }));
@@ -1269,8 +1306,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : null}
           {taskNotice ? <TaskCorrectionNoticeBar notice={taskNotice} onDismiss={() => setTaskNotice(null)} /> : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
-          {draftsOpen ? (
-            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...((accounts?.length ?? 0) > 1 ? { account } : {})} />
+          {rem.problem}
+          {entry === 'unsent' ? (
+            <UnsentList store={store} sends={unsent ?? []} onEdit={openDraft} {...listAccount} />
+          ) : entry !== null && entry !== 'drafts' ? rem.list(entry, { ...listAccount, currentId: openId ?? null, onOpen: openMessage }) : entry === 'drafts' ? (
+            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
           ) : (
           <InboxList key={searching ? 'search' : 'list'} state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}

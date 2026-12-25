@@ -102,8 +102,13 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
     show('mail');
   }, [show]);
   const [draftId, setDraftId] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState(false);
   const openInMail = useCallback((id: string) => {
     setDraftId(id);
+    showMail();
+  }, [showMail]);
+  const showUnsent = useCallback(() => {
+    setUnsent(true);
     showMail();
   }, [showMail]);
   // Without a decision model only boxes from before are here, to be deleted; the section stays until the user leaves it.
@@ -121,7 +126,10 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   // P21.12: a mailbox has the same name in every section
   const { accounts, addresses } = useMailboxAddresses(store, senders, refreshKey);
   const labels = useMemo(() => mailboxLabels(accounts, t, addresses), [accounts, t, addresses]);
-  const reopen = useMemo(() => ({ draftId, done: () => setDraftId(null) }), [draftId]);
+  const reopen = useMemo(() => ({ draftId, unsent, done: () => {
+    setDraftId(null);
+    setUnsent(false);
+  } }), [draftId, unsent]);
   const openDrafts = useContext(OpenDraftsContext);
   const notices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
   const openBoxes = useCallback(() => setBoxesOpen(true), []);
@@ -169,7 +177,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
       {section === 'settings' && settings ? (
         <div className="settings-screen">
           <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
-            reading={{ markRead: actions !== undefined, screener: screener !== undefined }}
+            reading={{ markRead: actions !== undefined, screener: screener !== undefined, ...(reminders ? { hours: reminders.source } : {}) }}
             onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
         </div>
       ) : null}
@@ -182,7 +190,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
         </div>
       ) : null}
       <Notices notices={notices} closeAfterMs={actions?.noticeMs}
-        outgoing={(onShown) => <OutgoingBar store={store} onOpen={openInMail} onShown={onShown} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />}
+        outgoing={(onShown) => <OutgoingBar store={store} onOpen={openInMail} onUnsent={showUnsent} onShown={onShown} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />}
         prompt={notifyQuestion ? <NotifyPrompt store={store} question={notifyQuestion} /> : null} />
     </div>
   );

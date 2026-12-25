@@ -205,6 +205,37 @@ for (const query of ['', '?locale=tr']) {
   });
 }
 
+for (const query of ['?reminders=1&drafts=1', '?reminders=1&drafts=1&locale=tr&theme=dark', '?reminders=1&drafts=1&density=compact']) {
+  test(`axe and keyboard: Starred, Sent, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    const open = async (selector: string) => {
+      await page.locator(selector).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator(selector)).toHaveAttribute('aria-current', 'page');
+    };
+    await open('[data-view="sent"]');
+    await expect(page.locator('.inbox-row[data-message-id="a8"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await open('[data-view="starred"]');
+    await expect(page.locator('.inbox-empty')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    for (const [name, rows] of [['scheduled', 2], ['followups', 1], ['snoozed', 1]] as const) {
+      await open(`[data-library="${name}"]`);
+      await expect(page.locator('.reminder-item')).toHaveCount(rows);
+      expect(await serious(page)).toEqual([]);
+    }
+    // from the row to its button, and the row goes: the focus stays in the workspace
+    await page.locator('.reminder-item button.inbox-row').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('[data-action="cancel-reminder"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.reminder-item')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeFocused();
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const query of ['?senders=1', '?senders=1&locale=tr&theme=dark']) {
   test(`axe and keyboard: From${query}, another mailbox (P21.07)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -228,7 +259,13 @@ for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
   test(`axe and keyboard: outgoing messages${query}, Dismiss, Edit and Undo (P21.06)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
-    await expect(page.locator('.outgoing [data-send]')).toHaveCount(3);
+    await expect(page.locator('.outgoing [data-send]')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
+    // what was not sent is one line that leads to its list (P22.03)
+    await page.locator('.outgoing [data-action="show-unsent"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+    await expect(page.locator('.entry-list [data-send]')).toHaveCount(2);
     expect(await serious(page)).toEqual([]);
     await page.locator('[data-send="unknown"] [data-action="dismiss-send"]').focus();
     await page.keyboard.press('Enter');

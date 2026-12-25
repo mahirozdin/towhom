@@ -219,6 +219,20 @@ export function leavesList(r: ActionRequest, folder: { accountId: string; folder
   return r.targetFolderId !== folderId;
 }
 
+/**
+ * Whether the action takes this message out of Starred or Sent (P22.03). It depends on the message: its folders after the
+ * action are those of its own mailbox, where they may be labels. The rules are those of the views (store/importance.ts).
+ */
+export function leavesView(r: ActionRequest, view: 'starred' | 'sent', m: StoredMessage, folders: readonly MailboxFolder[]): boolean {
+  const own = folders.filter((f) => f.accountId === m.accountId);
+  // a folder of another mailbox: the message does not move (runBatch)
+  if (r.kind === 'move' && !own.some((f) => f.folderId === r.targetFolderId)) return false;
+  const roles = rolesIn(own);
+  const then = applyIntent({ seen: m.flags.seen, flagged: m.flags.flagged, folders: [...m.folderIds] }, intentOf(r), roles);
+  if (view === 'sent') return !own.some((f) => f.role === 'sent' && then.folders.includes(f.folderId));
+  return !then.flagged || then.folders.length === 0 || then.folders.some((id) => roles.alone.has(id));
+}
+
 const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targetFolderId ?? null });
 
 /** The folders a move of `targets` can go to: those of their one mailbox where it would change something. */

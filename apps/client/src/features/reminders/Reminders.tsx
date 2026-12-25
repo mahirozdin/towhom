@@ -3,12 +3,9 @@
 //   - `useReminders`: the workspace's reminder state over a `RemindersSource` (sync/reminders.ts): the caller's
 //     reminders, scheduled sends and working hours; which list rows a live snooze hides (the row returns by itself at
 //     its time, also offline); the picker for Snooze / Follow up on the open message or the selection.
-//   - `RemindersPanel`: three tabs, each item with its state and a Cancel button where cancelling is possible. The
-//     Scheduled tab says what this server can do: sends are held by the server and go out with all devices off once the
-//     draft reached the provider; a send whose draft changed is paused, never sent; a read-only mailbox lists without
-//     Cancel. Snoozed says whether the server can notify this device (push) or the item only reappears in the list.
+//   - `list`: the three lists of the list pane (ReminderLists.tsx, P22.03), `counts` for their entries in the mailbox tree.
 //   - P12.10: a send scheduled in the composer waits on this device until the backend takes it (offline, or the
-//     backend answered `waiting_for_sync`): the Scheduled tab lists it first as waiting for sync, cancellable here
+//     backend answered `waiting_for_sync`): Scheduled lists it first as waiting for sync, cancellable here
 //     (the local queue) until the dispatcher pinned it; the workspace's composer gets the working hours (`hours`).
 //   - P21.06: a scheduled send the backend took stays in the store as `sending`. Until its time this list owns it: what the
 //     list says about it (the user cancelled it, the server did) is taken over, so its text is a draft again or a failed send.
@@ -17,7 +14,7 @@
 //     mail while a follow-up waits. Any other `refreshKey` asks at most once per five minutes; it always reads the sends
 //     that wait on this device, which costs no request.
 //   - `WorkingHoursEditor`: days and a daily window in a time zone (UX-12 setting; the backend pushes due reminders
-//     only inside them, and the presets start at the next working start).
+//     only inside them, and the presets start at the next working start); in Settings since P22.03.
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
 import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { trapTab } from '../../design/focusTrap';
@@ -31,10 +28,8 @@ import type {
 } from '../../sync/reminders';
 import type { MailHints } from '../../sync/hints';
 import { ReminderLoads } from './reminderLoads';
-import {
-  type SnoozePreset, clockToMinutes, customTime, deviceTimeZone, followupStatus, hiddenBySnooze, isTimeZone,
-  minutesToClock, nextSnoozeEnd, presetTime, reasonKey, scheduledStatus,
-} from './reminderTime';
+import { ReminderList, type ReminderListName, type ReminderListProps, type ReminderListsData, type ReminderLoad, type WaitingSend, reminderCounts } from './ReminderLists';
+import { type SnoozePreset, clockToMinutes, customTime, deviceTimeZone, hiddenBySnooze, isTimeZone, minutesToClock, nextSnoozeEnd, presetTime } from './reminderTime';
 
 export interface WorkspaceReminders {
   source: RemindersSource;
@@ -45,9 +40,6 @@ export interface WorkspaceReminders {
   /** Clock (tests); default `new Date()`. */
   now?: () => Date;
 }
-
-type Tab = 'snoozed' | 'scheduled' | 'followups';
-type Load = 'loading' | 'ready' | 'failed';
 
 interface Picking {
   kind: ReminderKind;
@@ -73,7 +65,12 @@ export interface RemindersState {
   visible(items: readonly StoredMessage[]): StoredMessage[];
   /** Opens the picker for `messages`. */
   start(kind: ReminderKind, messages: readonly StoredMessage[]): void;
-  panel: ReactNode;
+  /** One of the lists, for the list pane. */
+  list(name: ReminderListName, props: Pick<ReminderListProps, 'account' | 'currentId' | 'onOpen'>): ReactNode;
+  /** The entries of each list; null without reminders. */
+  counts: Record<ReminderListName, number> | null;
+  /** A change that did not go through, whatever list shows. */
+  problem: ReactNode;
   picker: ReactNode;
   /** Snooze / Follow up buttons for the open message. */
   buttons(message: StoredMessage): ReactNode;
@@ -83,16 +80,10 @@ export interface RemindersState {
   refresh(): void;
 }
 
-/** A scheduled send still on this device (not yet taken by the backend). */
-export interface WaitingSend {
-  draftId: string;
-  sendAt: string;
-}
-
 async function localScheduled(store: MailStoreCaller): Promise<WaitingSend[]> {
   try {
     const drafts: LocalDraft[] = await store.call('listDrafts');
-    return drafts.filter((d) => d.status === 'pending_send' && d.sendAt).map((d) => ({ draftId: d.draftId, sendAt: d.sendAt as string }));
+    return drafts.filter((d) => d.status === 'pending_send' && d.sendAt).map((d) => ({ draftId: d.draftId, accountId: d.accountId, sendAt: d.sendAt as string }));
   } catch {
     return [];
   }
@@ -105,7 +96,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   const [sends, setSends] = useState<ScheduledSendView[]>([]);
   const [waiting, setWaiting] = useState<WaitingSend[]>([]);
   const [hours, setHours] = useState<WorkingHoursView | null>(null);
-  const [load, setLoad] = useState<Load>('loading');
+  const [load, setLoad] = useState<ReminderLoad>('loading');
   const [picking, setPicking] = useState<Picking | null>(null);
   const [tick, setTick] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -191,10 +182,10 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
     setFailed(false);
     void cancelLocalSend(store, draftId).then(() => reload(), () => setFailed(true));
   }, [store, reload]);
-  const saveHours = useCallback((input: WorkingHoursInput) => {
-    if (!config) return Promise.reject(new Error('no reminders'));
-    return config.source.setWorkingHours(input).then((h) => setHours(h));
-  }, [config]);
+  const lists: ReminderListsData | null = config ? {
+    load, reminders, sends, waiting: waiting.filter((w) => !sends.some((s) => s.draftId === w.draftId)), pushAvailable: config.pushAvailable, store, now: now(),
+    onCancel: cancel, onCancelSend: cancelSend, onCancelWaiting: cancelWaiting,
+  } : null;
 
   return {
     visible,
@@ -203,11 +194,9 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
     start: (kind, messages) => {
       if (config && messages.length > 0) setPicking({ kind, messages });
     },
-    panel: config ? (
-      <RemindersPanel load={load} reminders={reminders} sends={sends} waiting={waiting.filter((w) => !sends.some((s) => s.draftId === w.draftId))} hours={hours} pushAvailable={config.pushAvailable}
-        failed={failed} store={store} now={now()} onCancel={cancel} onCancelSend={cancelSend} onCancelWaiting={cancelWaiting}
-        onSaveHours={saveHours} />
-    ) : null,
+    list: (name, props) => (lists ? <ReminderList name={name} {...lists} {...props} /> : null),
+    counts: lists && reminderCounts(lists),
+    problem: failed ? <ReminderProblem /> : null,
     picker: config && picking ? (
       <ReminderPicker kind={picking.kind} count={picking.messages.length} hours={hours} now={now()} onPick={pick}
         onClose={() => setPicking(null)} />
@@ -219,6 +208,10 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
       </span>
     ) : null),
   };
+}
+
+function ReminderProblem() {
+  return <p role="alert" className="reminder-error list-notice">{useT()('reminders.actionFailed')}</p>;
 }
 
 function ButtonLabel({ kind }: { kind: ReminderKind }) {
@@ -272,140 +265,6 @@ export function ReminderPicker({ kind, count, hours, now, onPick, onClose }: Rem
         <button type="button" data-action="reminder-close" onClick={onClose}>{t('reminders.picker.close')}</button>
       </div>
     </div>
-  );
-}
-
-export interface RemindersPanelProps {
-  load: Load;
-  reminders: readonly ReminderView[];
-  sends: readonly ScheduledSendView[];
-  /** P12.10: scheduled sends still on this device (waiting for sync); omitted = none. */
-  waiting?: readonly WaitingSend[];
-  hours: WorkingHoursView | null;
-  pushAvailable: boolean;
-  failed: boolean;
-  store: MailStoreCaller;
-  now: Date;
-  onCancel(reminderId: string): void;
-  onCancelSend(operationId: string): void;
-  /** P12.10: takes a waiting scheduled send back to an editable draft on this device. */
-  onCancelWaiting?(draftId: string): void;
-  onSaveHours(input: WorkingHoursInput): Promise<void>;
-}
-
-export function RemindersPanel(p: RemindersPanelProps) {
-  const t = useT();
-  const [tab, setTab] = useState<Tab>('snoozed');
-  const snoozes = p.reminders.filter((r) => r.kind === 'snooze');
-  const follows = p.reminders.filter((r) => r.kind === 'followup');
-  const waiting = p.waiting ?? [];
-  const counts: Record<Tab, number> = {
-    snoozed: snoozes.length,
-    scheduled: waiting.length + p.sends.filter((s) => scheduledStatus(s) !== 'cancelled').length,
-    followups: follows.length,
-  };
-  return (
-    <section className="reminders" aria-labelledby="reminders-title" data-reminders={p.load}>
-      <h3 id="reminders-title">{t('reminders.title')}</h3>
-      <div className="reminder-tabs" role="group" aria-label={t('reminders.title')}>
-        {(['snoozed', 'scheduled', 'followups'] as const).map((k) => (
-          <button key={k} type="button" data-tab={k} aria-pressed={tab === k} onClick={() => setTab(k)}>
-            {t(`reminders.tab.${k}`, { count: counts[k] })}
-          </button>
-        ))}
-      </div>
-      {p.load === 'failed' ? <p role="alert" className="reminder-error">{t('reminders.loadFailed')}</p> : null}
-      {p.failed ? <p role="alert" className="reminder-error">{t('reminders.actionFailed')}</p> : null}
-      {tab === 'snoozed' ? (
-        <>
-          <p className="reminder-hint" data-capability="push">{p.pushAvailable ? t('reminders.snoozed.push') : t('reminders.snoozed.noPush')}</p>
-          <ReminderList items={snoozes} empty={t('reminders.snoozed.empty')} store={p.store} now={p.now} onCancel={p.onCancel} />
-        </>
-      ) : tab === 'followups' ? (
-        <ReminderList items={follows} empty={t('reminders.followups.empty')} store={p.store} now={p.now} onCancel={p.onCancel} />
-      ) : (
-        <>
-          <p className="reminder-hint" data-capability="scheduled">{t('reminders.scheduled.capability')}</p>
-          <ScheduledList sends={p.sends} waiting={waiting} onCancel={p.onCancelSend} {...(p.onCancelWaiting ? { onCancelWaiting: p.onCancelWaiting } : {})} />
-        </>
-      )}
-      {/* a new stored value remounts the editor with it */}
-      <WorkingHoursEditor key={p.hours ? `${p.hours.enabled}|${p.hours.timeZone}|${p.hours.days.join()}|${p.hours.startMinute}|${p.hours.endMinute}` : 'none'}
-        value={p.hours} onSave={p.onSaveHours} />
-    </section>
-  );
-}
-
-function useSubject(store: MailStoreCaller, messageId: string | null): string | null {
-  const [subject, setSubject] = useState<string | null>(null);
-  useEffect(() => {
-    if (!messageId) return undefined;
-    let live = true;
-    store.call('getMessage', messageId).then((m) => live && setSubject(m?.envelope?.subject ?? ''), () => undefined);
-    return () => {
-      live = false;
-    };
-  }, [store, messageId]);
-  return subject;
-}
-
-function ReminderItem({ r, store, now, onCancel }: { r: ReminderView; store: MailStoreCaller; now: Date; onCancel(id: string): void }) {
-  const t = useT();
-  const time = useTime();
-  const subject = useSubject(store, r.messageId);
-  const label = r.threadId ? t('reminders.item.thread') : subject ? subject : t('reminders.item.noSubject');
-  const status = r.kind === 'followup' ? followupStatus(r, now) : r.state === 'due' ? 'back' : 'until';
-  return (
-    <li className="reminder-item" data-reminder-id={r.id} data-state={r.state} data-status={status}>
-      <span className="reminder-subject" dir="auto">{label}</span>
-      <span className="reminder-state">{t(`reminders.status.${status}`, { time: time(r.dueAt) })}</span>
-      {r.state === 'pending' || r.state === 'due' ? (
-        <button type="button" data-action="cancel-reminder" aria-label={t('reminders.item.cancelLabel', { item: label })}
-          onClick={() => onCancel(r.id)}>{r.kind === 'snooze' ? t('reminders.item.unsnooze') : t('reminders.item.stop')}</button>
-      ) : null}
-    </li>
-  );
-}
-
-function ReminderList({ items, empty, store, now, onCancel }: {
-  items: readonly ReminderView[]; empty: string; store: MailStoreCaller; now: Date; onCancel(id: string): void;
-}) {
-  if (items.length === 0) return <p className="reminder-empty">{empty}</p>;
-  return <ul className="reminder-list">{items.map((r) => <ReminderItem key={r.id} r={r} store={store} now={now} onCancel={onCancel} />)}</ul>;
-}
-
-function ScheduledList({ sends, waiting, onCancel, onCancelWaiting }: {
-  sends: readonly ScheduledSendView[]; waiting: readonly WaitingSend[]; onCancel(operationId: string): void; onCancelWaiting?(draftId: string): void;
-}) {
-  const t = useT();
-  const time = useTime();
-  if (sends.length === 0 && waiting.length === 0) return <p className="reminder-empty">{t('reminders.scheduled.empty')}</p>;
-  return (
-    <ul className="reminder-list">
-      {waiting.map((w) => (
-        <li key={`local-${w.draftId}`} className="reminder-item" data-draft-id={w.draftId} data-status="waiting_for_sync">
-          <span className="reminder-state">{t('reminders.scheduled.waiting', { time: time(w.sendAt) })}</span>
-          {onCancelWaiting ? (
-            <button type="button" data-action="cancel-waiting-send" aria-label={t('reminders.scheduled.cancelLabel', { time: time(w.sendAt) })}
-              onClick={() => onCancelWaiting(w.draftId)}>{t('reminders.scheduled.cancel')}</button>
-          ) : null}
-        </li>
-      ))}
-      {sends.map((s) => {
-        const status = scheduledStatus(s);
-        const reason = reasonKey(s.resultCode);
-        return (
-          <li key={s.operationId} className="reminder-item" data-operation-id={s.operationId} data-status={status}>
-            <span className="reminder-state">{t(`reminders.scheduled.${status}`, { time: time(s.sendAt) })}</span>
-            {reason ? <span className="reminder-reason">{t(`reminders.reason.${reason}`)}</span> : null}
-            {s.canCancel ? (
-              <button type="button" data-action="cancel-send" aria-label={t('reminders.scheduled.cancelLabel', { time: time(s.sendAt) })}
-                onClick={() => onCancel(s.operationId)}>{t('reminders.scheduled.cancel')}</button>
-            ) : status === 'cancelled' ? null : <span className="reminder-hint">{t('reminders.scheduled.readOnly')}</span>}
-          </li>
-        );
-      })}
-    </ul>
   );
 }
 
