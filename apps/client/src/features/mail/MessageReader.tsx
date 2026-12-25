@@ -322,7 +322,7 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
   const list = thread && thread.length > 1 ? thread : null;
   return (
     <article className="reader" aria-labelledby="reader-subject" data-reader={card.state.step}>
-      <h2 id="reader-subject">{subject}</h2>
+      <h2 id="reader-subject" tabIndex={-1}>{subject}</h2>
       {onArchive ? (
         <div className="reader-actions">
           <button type="button" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>

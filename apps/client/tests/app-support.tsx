@@ -17,6 +17,7 @@ import { ServerAddressStore, parseServerAddress } from '../src/session/serverAdd
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
+import type { WebSocketCtor } from '../src/sync/network';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { account, memDb, message, wrapDb } from './store-support';
 import { FakeBackend } from './sync-support';
@@ -252,6 +253,36 @@ export function surface(path: string, over: Partial<PlatformAdapter> = {}) {
   return { adapter: { ...createWebAdapter(scope), ...over }, assigned };
 }
 
+/** A notification a page showed. */
+export interface Shown { title: string; body?: string; tag?: string; onclick: (() => void) | null }
+
+/** The parts of a surface that shows notifications: the web adapter over a fake `Notification`. */
+export function notifications(permission: string, answer = 'granted') {
+  const shown: Shown[] = [];
+  const state = { permission, asked: 0, focus: 0 };
+  class FakeNotification implements Shown {
+    static get permission() { return state.permission; }
+    static async requestPermission() {
+      state.asked++;
+      state.permission = answer;
+      return answer;
+    }
+    body?: string;
+    tag?: string;
+    onclick: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    constructor(readonly title: string, o: { body?: string; tag?: string } = {}) {
+      Object.assign(this, o);
+      shown.push(this);
+    }
+    close() {
+      this.onclose?.();
+    }
+  }
+  const web = createWebAdapter({ Notification: FakeNotification, focus: () => void state.focus++ } as unknown as WebScope);
+  return { shown, state, adapter: { capabilities: { ...surface('/').adapter.capabilities, notifications: true }, notify: web.notify } };
+}
+
 export const settle = async () => {
   for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
 };
@@ -316,6 +347,8 @@ export interface SignInOptions {
   publicComputer?: boolean;
   /** Replaced parts of the surface. */
   adapter?: Partial<PlatformAdapter>;
+  /** The live channel (P21.09); without one the app polls. */
+  webSocket?: WebSocketCtor;
   /** Wraps the device's store (a fault, a late answer). */
   store?(store: MailRuntimeStore): MailRuntimeStore;
 }
@@ -323,8 +356,9 @@ export interface SignInOptions {
 /** Signs in through the browser round trip and returns the app mounted on the callback. */
 export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, c: ReturnType<typeof connectivity>, o: SignInOptions = {}) {
   const Shown = o.app ?? App;
+  const live = o.webSocket ? { webSocket: o.webSocket } : {};
   const start = surface('/', o.adapter);
-  const a = await mount(<Shown adapter={start.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} />);
+  const a = await mount(<Shown adapter={start.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
   await a.click('Connect');
   await a.settle();
   if (o.publicComputer) await a.press('input[data-signin="public-computer"]');
@@ -333,7 +367,7 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
   await unmount();
   const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`, o.adapter);
-  return mount(<Shown adapter={back.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} />);
+  return mount(<Shown adapter={back.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
 }
 
 /** Signs in on a fresh device and waits for the mail area. */

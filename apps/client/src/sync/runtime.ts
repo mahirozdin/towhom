@@ -118,6 +118,8 @@ export interface MailRuntimeOptions {
   outbox?: Pick<OutboxOptions, 'now' | 'random' | 'baseDelayMs' | 'maxDelayMs' | 'maxAttempts'>;
   /** Called after a run or a local action changed what the user sees. */
   onChange?(): void;
+  /** New mail one run brought into the inbox (P21.09); called when the run ended, also when it stopped early. */
+  onArrived?(messageIds: readonly string[]): void;
   /** P21.05: the page's open composers; with it a run also saves the drafts nobody has open to the provider's Drafts. */
   openDrafts?: OpenDrafts;
   /** Connectivity hints: an `online` event starts a run at once. */
@@ -143,6 +145,9 @@ export class MailRuntime {
   private readonly drafts: DraftSaver | null;
   private running: Promise<RunReport> | null = null;
   private again = false;
+  private arrived: string[] = [];
+  /** The next run starts with a fresh snapshot (P21.09). */
+  private resetWanted = false;
   /** The run in progress reads the feed: user work asked for now does not wait for it. */
   private syncing = false;
   private total: RunReport | null = null;
@@ -168,7 +173,7 @@ export class MailRuntime {
 
   constructor(private readonly opts: MailRuntimeOptions) {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
-    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org });
+    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org, onArrived: (ids) => this.arrived.push(...ids) });
     this.outbox = new OutboxDispatcher({ ...opts.outbox, api: opts.api, store: storeClientOutboxStore(opts.store), ...org });
     this.drafts = opts.openDrafts
       ? new DraftSaver({ api: opts.api, store: opts.store, open: opts.openDrafts, accountId: opts.accountId, ...org, now: () => this.now() })
@@ -240,6 +245,12 @@ export class MailRuntime {
     await this.opts.store.call('enqueueAction', { accountId: this.opts.accountId, kind: 'archive', messageIds });
     this.opts.onChange?.();
     void this.kick();
+  }
+
+  /** The live channel said the cursor is of no use any more (P21.09): the next run, at once, takes a fresh snapshot. */
+  reset(): Promise<RunReport> {
+    this.resetWanted = true;
+    return this.kick();
   }
 
   /**
@@ -384,7 +395,9 @@ export class MailRuntime {
     try {
       Object.assign(r, await this.userWork());
       this.syncing = true;
-      const s = await this.engine.sync(this.opts.accountId);
+      const reset = this.resetWanted;
+      this.resetWanted = false;
+      const s = await (reset ? this.engine.reset(this.opts.accountId) : this.engine.sync(this.opts.accountId));
       r.applied = s.applied;
       r.snapshotPages = s.snapshotPages;
       r.settled += await this.outbox.poll();
@@ -396,6 +409,7 @@ export class MailRuntime {
     } finally {
       this.syncing = false;
     }
+    if (this.arrived.length > 0 && !this.stopped) this.opts.onArrived?.(this.arrived.splice(0));
     const at = this.now().toISOString();
     if (r.online) {
       this.problem = null;

@@ -12,6 +12,7 @@ const apiProxy = {
   '/api': {
     target: process.env.TOWHOM_API_URL ?? 'http://127.0.0.1:8080',
     changeOrigin: true,
+    ws: true, // the live channel (P21.09)
     rewrite: (path: string) => path.replace(/^\/api/, ''),
   },
 };

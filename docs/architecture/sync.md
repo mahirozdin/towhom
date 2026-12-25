@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-25 — P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-25 — P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -182,6 +182,17 @@ Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](
 - **Wake-up:** `events::live::listen` forwards the commit-time `NOTIFY` to the process hub, keyed by organization and account. Per subscription the session remembers the highest invalidated position, so duplicate, stale or burst notifications produce one `changed`. Waits are cancellation-safe.
 - **Transport (P5.13):** the axum WebSocket upgrade in [`server-api::http`](../../backend/crates/server-api/src/http.rs) implements `LiveTransport`; the bearer token and organization are checked before the upgrade ([REST implementation](../api/rest.md#implementation-p513)).
 
+### Live channel client (P21.09)
+
+[`apps/client/src/sync/live.ts`](../../apps/client/src/sync/live.ts) (`LiveChannel`), started by `startMailRuntimes` for the organization whose profile is open; its tests are `apps/client/tests/{live.test.ts,app-live.test.tsx}`.
+
+- **One socket per session**, only while there is a mailbox. URL `/v1/live?organization_id=…`; the access token is read for each connection and goes only into the subprotocol `towhom.bearer.<token>`. Sign-out, a server switch, another active tab and unmount close it.
+- **Subscribe** with the stored cursor of the last applied page. A mailbox whose snapshot is not finished is subscribed after its next successful run.
+- **Frames are hints.** `changed` runs that mailbox's runtime at once; frames during a run give one follow-up run. A frame that does not parse, has an unknown type or names another mailbox is ignored. `not_found` and `too_many_subscriptions` end that mailbox's subscription until the next connection.
+- **Reset:** `reset_required` or `cursor_expired` takes one fresh snapshot, then subscribes again. If the server refuses the fresh cursor too, that mailbox is left to the periodic runs: never a snapshot in a loop.
+- **Reconnect** after 1 s, doubling to 60 s, each pause cut by up to half at random; at once on `online` or when the page becomes visible again. The pause starts over only after a ping was answered. `ping` every 30 s; a connection that does not open, or a ping without an answer, is given up after 15 s. All four numbers are [PROPOSED].
+- **Fallback:** the 30 s run is unchanged. Without a socket (a proxy, an older server) mail arrives with it and no error is shown.
+
 ### Snapshot and actions (P5.13)
 
 - `GET /v1/accounts/{id}/snapshot` reads the change-feed head before the first page; every page returns that cursor, so the client continues with `/changes` from the watermark and misses nothing committed while it paged.
@@ -196,7 +207,7 @@ Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](
 - **Dedupe:** a change at or below the applied `seq`, or with an event ID among the last 1,024 applied, is skipped; a change applies only when its entity revision is newer than the stored row.
 - **Resync:** `cursor_expired` (410), a live `reset_required` (`SyncEngine.reset`) or a change the client cannot apply alone (an unseen message without full metadata, an unknown folder: names never travel in a change) mark the account `resync` in the same transaction; the snapshot keeps `pending_actions`. Unknown kinds are ignored (codes are additive).
 - **Change fields the client reads:** `thread_id` (id), `received_at_ms` (count), `size` (count), `seen`/`flagged`/`answered`/`draft` (flag), `folder_id` (id, repeatable) with `folder_count` (count) for the complete location set, `connection_state` (code). The sync worker that emits message changes (P7/P8) must use these keys.
-- **Hints:** one run per account at a time; hints during a run coalesce into one follow-up run. The live-channel frame client is not built yet: `SyncEngine.sync` (a `changed` hint) and `SyncEngine.reset` (`reset_required`) are its entry points.
+- **Hints:** one run per account at a time; hints during a run coalesce into one follow-up run. The live channel client (P21.09) starts them: `MailRuntime.kick` for `changed`, `MailRuntime.reset` for `reset_required`.
 - **Tests:** `apps/client/tests/sync-engine.test.ts`, with property runs over random histories, page sizes, duplicated and re-delivered events, pruning, crash injection and incoming races.
 
 ### Classification in sync (P10.10)

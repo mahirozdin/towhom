@@ -35,6 +35,8 @@
 // P20.03 (ADR-0029): a restored session names its organization itself (`organizationId`): its store opens and the stored
 // accounts run without waiting for the network; `GET /v1/me` confirms it in the background, and when the server names
 // another organization that profile is closed (kept) and the other one opened.
+// P21.09: with `live` one socket per session (src/sync/live.ts) says which mailbox changed: its runtime runs at once. The
+// periodic runs stay as the fallback. With `newMail` what a run brought into an inbox is announced (src/app/newMail.ts).
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
@@ -48,17 +50,20 @@ import { isUnsent, type LocalDraft, providerSaveDue } from '../store/drafts';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
+import { LiveChannel, type LiveOptions } from '../sync/live';
 import type { OutboxApi } from '../sync/outbox';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
+import { type NewMailHost, NewMailNotifier, type NewMailStore } from './newMail';
+import { NEW_MAIL_SETTING } from '../features/settings/notificationMode';
 import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type RuntimeStoreCaller } from '../sync/runtime';
 
 /** The store the app's runtimes use (the store Worker client, or a test double). */
-export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & {
+export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & NewMailStore & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
   call(method: 'applyAccountList', accounts: readonly AccountSummary[]): Promise<boolean>;
 };
 
-export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'> & Partial<Pick<ApiClient, 'deleteDraft'>>;
+export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'> & Partial<Pick<ApiClient, 'deleteDraft' | 'getNotificationPreviews'>>;
 
 export interface MailRuntimesOptions {
   api: MailRuntimeApi;
@@ -69,6 +74,10 @@ export interface MailRuntimesOptions {
   openDrafts?: OpenDrafts;
   /** Connectivity hints (`window` in the app). */
   connectivity?: ConnectivityEvents;
+  /** The live channel's connection (P21.09); omitted = the periodic runs alone. */
+  live?: Pick<LiveOptions, 'endpoint' | 'token' | 'webSocket' | 'page'>;
+  /** Announces new mail while the app is open (P21.09); omitted = nothing is announced. */
+  newMail?: NewMailHost;
   /** Push wake-ups of this device (the platform adapter, P10.13). */
   wakeUps?: WakeUpSource;
   /** Run period of each runtime and of the bootstrap retry (default 30 s). */
@@ -201,6 +210,12 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   /** Ends the runtimes' access to the profile that is about to close: a run on the wire never writes into the next one. */
   let detach: () => void = () => undefined;
   let profileStore = o.store;
+  let live: LiveChannel | null = null;
+  let notifier: NewMailNotifier | null = null;
+  const onChange = (): void => {
+    notifier?.changed();
+    o.onChange?.();
+  };
   let pass: Promise<boolean> | null = null;
   let again = false;
   let settle: (r: readonly MailRuntime[]) => void = () => undefined;
@@ -235,6 +250,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const setRuntimes = (now: readonly MailRuntime[]): void => {
     if (now.length === runtimes.length && now.every((rt, i) => rt === runtimes[i])) return;
     runtimes = now;
+    live?.watch(now.map((rt) => rt.health.accountId));
     if (!stopped) o.onRuntimes?.(runtimes);
   };
 
@@ -246,11 +262,39 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     setRuntimes(runtimes.filter((rt) => !gone.includes(rt)));
   };
 
+  const byAccount = (accountId: string): MailRuntime | undefined => runtimes.find((rt) => rt.health.accountId === accountId);
+
+  /** The live channel of the organization whose profile is open. */
+  const openChannel = (organization: string): void => {
+    if (live || !o.live) return;
+    const store = profileStore;
+    live = new LiveChannel({
+      ...o.live,
+      organizationId: organization,
+      cursor: async (accountId) => {
+        const state = await store.call('getSyncState', accountId);
+        return state?.phase === 'live' ? state.cursor : null;
+      },
+      changed: (accountId) => void byAccount(accountId)?.kick(),
+      reset: async (accountId) => byAccount(accountId)?.reset(),
+      ...(o.connectivity ? { connectivity: o.connectivity } : {}),
+    });
+  };
+
+  const endOrganization = (): void => {
+    live?.stop();
+    notifier?.stop();
+    live = null;
+    notifier = null;
+  };
+
   /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
   const scan = async (org: string): Promise<void> => {
     const accounts = await o.store.call('listAccounts');
     if (stopped) return;
     stopRuntimes(runtimes.filter((rt) => !accounts.some((a) => a.accountId === rt.health.accountId)));
+    openChannel(org);
+    if (o.newMail) notifier ??= new NewMailNotifier({ host: o.newMail, store: profileStore, api: o.api, organizationId: org, setting: NEW_MAIL_SETTING });
     const added: MailRuntime[] = [];
     for (const { accountId } of accounts) {
       if (runtimes.some((rt) => rt.health.accountId === accountId)) continue;
@@ -263,7 +307,11 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         ...(o.openDrafts ? { openDrafts: o.openDrafts } : {}),
         ...(o.connectivity ? { connectivity: o.connectivity } : {}),
         ...(o.timers ? { timers: o.timers } : {}),
-        ...(o.onChange ? { onChange: o.onChange } : {}),
+        onChange,
+        onArrived: (messageIds) => void notifier?.arrived(accountId, messageIds),
+      });
+      rt.subscribe(() => {
+        if (rt.health.status === 'online') live?.ready(accountId);
       });
       added.push(rt);
     }
@@ -290,6 +338,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       const me = await o.api.getMe();
       if (stopped) return true;
       if (organizationId !== null && organizationId !== me.organization_id) {
+        endOrganization();
         stopRuntimes([...runtimes]);
         announced = null;
         o.onProfile?.(null);
@@ -309,7 +358,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (stopped) return true;
     // Revision-guarded: a summary older than what the change feed already stored changes nothing. A failed list says
     // nothing about the stored accounts.
-    if (listed && await o.store.call('applyAccountList', listed.accounts)) o.onChange?.();
+    if (listed && await o.store.call('applyAccountList', listed.accounts)) onChange();
     if (stopped) return true;
     await scan(org);
     return true;
@@ -342,7 +391,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   o.connectivity?.addEventListener('online', onHint);
   const kick = async (accountId?: string): Promise<void> => {
     if (stopped) return;
-    const one = accountId === undefined ? undefined : runtimes.find((rt) => rt.health.accountId === accountId);
+    const one = accountId === undefined ? undefined : byAccount(accountId);
     if (one) {
       void one.kick();
       return;
@@ -376,6 +425,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       timers.clearInterval(timer as never);
       o.connectivity?.removeEventListener('online', onHint);
       stopWakeUps?.();
+      endOrganization();
       for (const rt of runtimes) rt.stop();
       settle(runtimes);
       const end = async (): Promise<void> => {

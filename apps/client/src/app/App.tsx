@@ -56,11 +56,14 @@
 // P20.13 (ADR-0033): `reconnector` replaces a refused mailbox password from the mail tree, Settings and onboarding. When
 // the backend asks for a recent sign-in, "Sign in again" saves the open composers and starts the normal sign-in without
 // ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
+// P21.09: the runtimes get the session's live channel (new mail without a 30 s wait); `webSocket` is its test seam.
+// New mail is announced while the app is open when the server does not sort mail (`NewMailHost`, src/app/newMail.ts).
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
+import { NEW_MAIL_SETTING, announcesNewMail } from '../features/settings/notificationMode';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
@@ -83,7 +86,7 @@ import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { knownProfiles } from '../store/knownProfiles';
-import { createBackendClient } from '../sync/network';
+import { type WebSocketCtor, createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
 import type { MailAreaSettings } from './mailArea';
@@ -145,6 +148,8 @@ export interface AppProps {
   adapter?: PlatformAdapter;
   /** Fetch for the backend calls (tests); default the global one. */
   fetch?: typeof fetch;
+  /** The live channel's socket (tests); default the global one, none when `fetch` is replaced. */
+  webSocket?: WebSocketCtor;
   /**
    * The local store the mail runtimes use (tests); default the store Worker, started once per app when the surface
    * has Workers. Without a store no runtime starts.
@@ -210,6 +215,12 @@ class RuntimeKick {
 
   /** P20.08: the messages on screen now. */
   readonly showing = (messageIds: readonly string[]): void => this.current?.showing(messageIds);
+
+  /** P21.09: whose inbox is on screen: a mailbox, 'all', or null. */
+  inbox: string | null = null;
+  readonly showingInbox = (inbox: string | null): void => {
+    this.inbox = inbox;
+  };
 }
 
 const NO_WORK: UnsentWork = { drafts: 0, sends: 0, actions: 0 };
@@ -217,7 +228,7 @@ const NO_WORK: UnsentWork = { drafts: 0, sends: 0, actions: 0 };
 const COUNT_TIMEOUT_MS = 3000;
 
 export function App({
-  adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
+  adapter, fetch: fetchFn, webSocket, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
 }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
@@ -611,6 +622,13 @@ export function App({
   const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
   const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus() }), [mailRuntimes, surface]);
   const runner = useMemo(() => new RuntimeKick(), []);
+  // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
+  const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
+  const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingInbox }), [arrival, runner]);
+  // "Turn on notifications" in onboarding, until the store has it: that may still be opening then.
+  const [newMailWanted, setNewMailWanted] = useState(false);
+  /** The server does not sort mail, as its latest handshake said. */
+  const announces = useRef(false);
   const kickMail = useCallback((accountId?: string) => {
     runner.kick(accountId);
     openDrafts.changed(); // work was queued: on a public computer it exists only here until it left
@@ -642,6 +660,18 @@ export function App({
           profiles: knownProfiles(webStorage('localStorage')),
           after,
           wakeUps: surface,
+          newMail: {
+            active: () => announces.current,
+            watching: (id) => globalThis.document.hasFocus() && (runner.inbox === 'all' || runner.inbox === id),
+            notify: (n) => surface.notify({ ...n, background: true }),
+            text: (key, params) => translate(locale, key, params),
+            open: (messageId) => {
+              if (!ended) setArrival({ messageId });
+            },
+          },
+          ...(webSocket || !fetchFn ? { live: {
+            endpoint: signedIn.server.endpoint, token: () => signedIn.tokens.accessToken(), webSocket, page: globalThis.document,
+          } } : {}),
           openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
@@ -665,13 +695,15 @@ export function App({
       ended = true;
       runner.use(null);
       setMailStore(null);
+      setArrival(null);
+      setNewMailWanted(false);
       setMailRuntimes([]);
       hints?.removeEventListener('online', attempt);
       const end = sessionEnd.current;
       if (running) running.stop(end && wipesStore(end) ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
       else void after.then(markClosed);
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, fetchFn, webSocket, locale]);
   // P20.02: mail data an ended session left on this device (known once the last session's store was closed or wiped).
   const [leftBehind, setLeftBehind] = useState(false);
   useEffect(() => {
@@ -813,6 +845,13 @@ export function App({
   // P12.13: the session's part of Settings.
   const server = !signedIn ? null
     : checkedServer?.instanceId === signedIn.server.instanceId && signedIn.restored ? checkedServer : signedIn.server;
+  useEffect(() => {
+    announces.current = server !== null && announcesNewMail(server);
+  }, [server]);
+  useEffect(() => {
+    if (!newMailWanted || !mailStore) return;
+    void mailStore.store.call('setSetting', NEW_MAIL_SETTING, true).catch(() => undefined).then(() => setNewMailWanted(false));
+  }, [newMailWanted, mailStore]);
   const settings = useMemo<MailAreaSettings | undefined>(() => {
     if (!server) return undefined;
     return {
@@ -864,7 +903,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>
@@ -879,6 +918,7 @@ export function App({
       onConnected: () => kickMail(),
       defaultScope: defaultOfflineScope(surface.capabilities),
       notificationsAvailable: surface.capabilities.notifications,
+      announcesNewMail: announcesNewMail(server),
       enableNotifications: async () => {
         // Background push when this server and surface offer it (registered in the session's organization); else a
         // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
@@ -892,8 +932,13 @@ export function App({
           organizationId: async () => (await api.getMe()).organization_id,
           prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
         });
-        if (push.available) return (await push.enable()) === 'enabled';
-        return surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') });
+        const pushed = push.available && (await push.enable()) === 'enabled';
+        const local = announcesNewMail(server);
+        // Without `classification` push brings only due reminders; new mail is announced here (P21.09).
+        const on = pushed || ((local || !push.available)
+          && await surface.notify({ title: translate(locale, 'onboarding.first.notifyShown'), background: push.available }));
+        if (on && local) setNewMailWanted(true);
+        return on;
       },
     };
   }, [server, api, surface, pending, locale, publicComputer, kickMail]);

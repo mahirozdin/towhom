@@ -103,6 +103,7 @@ describe('local store migrations (P6.01)', () => {
     await before.putBody('m1', { kind: 'text', text: 'Fatura ₺120' }, '2026-12-01T11:00:00Z');
     // back to the schema of v14
     for (const c of ['kind', 'html', 'parts']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
+    db.exec('ALTER TABLE sync_cursors DROP COLUMN notify_since');
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -112,6 +113,21 @@ describe('local store migrations (P6.01)', () => {
     const html = '<table><tr><td>Fatura</td></tr></table>';
     await fetchBody(caller, async () => ({ kind: 'html', content: html }), { accountId: 'a1', messageId: 'm1' });
     expect(await cachedBody(caller, 'm1')).toEqual({ body: { kind: 'html', content: html }, textOnly: null });
+  });
+
+  it('v16: a mailbox that was complete starts to announce new mail now, one in its first snapshot not yet (P21.09)', async () => {
+    const db = await memDb();
+    migrate(db, MIGRATIONS.slice(0, 15));
+    db.exec(`INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES
+      ('live', 'personal', 'imap', 'generic', 'connected', 1), ('first', 'personal', 'imap', 'generic', 'connected', 1),
+      ('again', 'personal', 'imap', 'generic', 'connected', 1)`);
+    db.exec(`INSERT INTO sync_cursors (account_id, cursor, updated_at, phase, snapshot_gen) VALUES
+      ('live', 'c', '2026-12-01T10:00:00Z', 'live', 1), ('first', 'c', '2026-12-01T10:00:00Z', 'snapshot', 1),
+      ('again', 'c', '2026-12-01T10:00:00Z', 'snapshot', 2)`);
+    migrate(db);
+    const since = Object.fromEntries(db.selectArrays('SELECT account_id, notify_since FROM sync_cursors'));
+    expect(since['first']).toBeNull();
+    for (const id of ['live', 'again']) expect(Math.abs(Date.parse(String(since[id])) - Date.now())).toBeLessThan(60_000);
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

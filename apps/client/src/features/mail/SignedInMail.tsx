@@ -22,7 +22,7 @@ import type { AttachmentServices } from './attachmentFiles';
 import type { RemoteContentSources } from './MessageReader';
 import type { AttachmentLister } from './replyContext';
 import { OutgoingBar } from './OutgoingBar';
-import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener, type WorkspaceSearch } from './MailWorkspace';
+import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceArrivals, type WorkspaceHealth, type WorkspaceScreener, type WorkspaceSearch } from './MailWorkspace';
 
 export interface SignedInMailProps {
   /** The session's open local store. */
@@ -59,6 +59,8 @@ export interface SignedInMailProps {
   senders?: SenderChoices;
   /** P21.05: the composer saves by itself, also to the provider's Drafts; omitted = only "Save draft". */
   drafts?: NonNullable<MailWorkspaceProps['drafts']>;
+  /** P21.09: new mail notifications: a click shows the Mail section and opens the message. */
+  arrivals?: WorkspaceArrivals;
   /** P12.13: the Settings screen's sources and callbacks (everything but the store); omitted = no Settings entry. */
   settings?: Omit<SettingsProps, 'store'>;
 }
@@ -68,7 +70,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group: Drafts (P21.05, shown by the workspace) and the Custom boxes section. */
 const LIBRARY = ['drafts', 'boxes'] as const;
 
-export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -76,6 +78,12 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
     setDraftId(id);
     setSection('mail');
   }, []);
+  const wanted = arrivals?.wanted ?? null;
+  const [asked, setAsked] = useState(wanted);
+  if (wanted !== asked) {
+    setAsked(wanted);
+    if (wanted) setSection('mail');
+  }
   const reopen = useMemo(() => ({ draftId, done: () => setDraftId(null) }), [draftId]);
   return (
     <div className="signed-in-mail" data-mail-section={section}>
@@ -101,6 +109,7 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
           {...(senders ? { senders } : {})}
           {...(drafts ? { drafts } : {})}
           reopen={reopen}
+          {...(arrivals ? { arrivals } : {})}
           {...(refreshKey === undefined ? {} : { refreshKey })}
           {...(kick ? { kick } : {})}
           {...(onVisible ? { onVisible } : {})}

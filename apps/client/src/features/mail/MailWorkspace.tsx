@@ -127,6 +127,8 @@ export interface MailWorkspaceProps {
   drafts?: ComposerProps['autosave'];
   /** P21.06: a draft to open in the composer now (Undo or Edit in the outgoing bar); `done` once it was taken. */
   reopen?: { draftId: string | null; done(): void };
+  /** P21.09: new mail notifications: what a click opens, and which inbox needs none; omitted = no notifications. */
+  arrivals?: WorkspaceArrivals;
   /** P12.21: the composer's From choices; omitted = From is the account's own address. */
   senders?: ComposerProps['senders'];
   /** P10.11: the Library group's entries: `drafts` is shown here (P21.05), the host opens the others; omitted = no group. */
@@ -134,6 +136,14 @@ export interface MailWorkspaceProps {
 }
 
 export type WorkspaceHealth = Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
+
+export interface WorkspaceArrivals {
+  /** What a clicked notification asks for: that message, or (`messageId: null`) all inboxes; `done` once it was taken. */
+  wanted: { messageId: string | null } | null;
+  done(): void;
+  /** Told whose inbox is on screen: one mailbox, 'all' of them, or null (another view, a search). */
+  showing(inbox: string | null): void;
+}
 
 export interface WorkspaceLibrary {
   entries: readonly LibraryEntry[];
@@ -227,7 +237,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, reopen, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews, drafts, reopen, arrivals, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -680,6 +690,42 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     setComposing(false);
     go('reader');
   }, [go]);
+  // P21.09: whose inbox the user sees now, and what a clicked notification opens (the focus goes with it).
+  const inboxShown = !panes.list || isSearch || draftsOpen ? null
+    : current.kind === 'view' ? (current.view === 'all' ? active ?? 'all' : null)
+      : folders.some((f) => f.accountId === current.accountId && f.folderId === current.folderId && f.role === 'inbox') ? current.accountId : null;
+  const showing = arrivals?.showing;
+  useEffect(() => {
+    showing?.(inboxShown);
+    return () => showing?.(null);
+  }, [showing, inboxShown]);
+  const arrival = arrivals?.wanted ?? null;
+  const arrivalFocus = useRef(false);
+  const takeArrival = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    takeArrival.current = () => {
+      if (arrival === null) return;
+      arrivals?.done();
+      if (arrival.messageId === null) {
+        setFilter(null);
+        select({ kind: 'view', view: 'all' });
+        arrivalFocus.current = true;
+        return;
+      }
+      const turn = ++paneTurn.current;
+      void store.call('getMessage', arrival.messageId).then((m) => {
+        if (paneTurn.current !== turn || !m) return;
+        openMessage(m);
+        arrivalFocus.current = true;
+      }, () => undefined);
+    };
+  });
+  useEffect(() => takeArrival.current(), [arrival]);
+  useEffect(() => {
+    if (!arrivalFocus.current) return;
+    arrivalFocus.current = false;
+    (document.getElementById('reader-subject') ?? listHeading.current)?.focus();
+  });
   const accountLabel = useCallback((id: string) => labels.get(id) ?? '', [labels]);
   const fromServer = useCallback((m: StoredMessage) => (found?.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null), [found, t]);
   const toggleSelected = useCallback((m: StoredMessage) => setSelected((prev) => {

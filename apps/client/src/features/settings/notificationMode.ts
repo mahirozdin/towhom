@@ -26,6 +26,21 @@ export function notificationMode(
   return 'openOnly';
 }
 
+/** This device's switch for new mail while the app is open (P21.09); in the profile, so it goes with a sign-out. */
+export const NEW_MAIL_SETTING = 'notify.new_mail';
+
+/** Whether every new message is announced while the app is open: only where the server does not sort mail (ADR-0030). */
+export function announcesNewMail(server: Pick<ServerIdentity, 'features'>): boolean {
+  return !server.features.includes('classification');
+}
+
+/** The switch as Settings uses it. */
+export interface NewMailSwitch {
+  get(): Promise<boolean>;
+  /** From the user's click: on asks for the permission. Returns whether it is on now. */
+  set(on: boolean): Promise<boolean>;
+}
+
 /** Whether the mode is a degraded one (shown with the explanation, never hidden). */
 export function isDegraded(mode: NotificationMode): boolean {
   return mode !== 'push';

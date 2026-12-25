@@ -11,7 +11,7 @@
 //     SenderAliasSource);
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
 //   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
-//     P16.05, notificationMode.ts), a switch for background push on this device (P10.13: the permission prompt comes
+//     P16.05, notificationMode.ts), new mail while the app is open (P21.09), a switch for background push on this device (P10.13: the permission prompt comes
 //     from that click), and sender and subject on the lock screen only with the member's opt-in (default off);
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
 //     or with the member's own key (BYOK); with a ByokSource the member's own keys (P12.11, AccountData.tsx: added
@@ -45,7 +45,7 @@ import { PlanPanel } from '../plan/PlanPanel';
 import type { PlanSource } from '../plan/planPanel';
 import { errorMessage } from '../signin/SignInScreen';
 import type { PlatformCapabilities } from '../../platform/adapter';
-import { notificationMode } from './notificationMode';
+import { type NewMailSwitch, notificationMode } from './notificationMode';
 import { AccountData, ByokKeys } from './AccountData';
 import { SenderAliases } from './SenderAliases';
 import type { SenderAliasSource } from './senderAliases';
@@ -77,6 +77,8 @@ export interface SettingsProps {
   notifications?: NotificationPreviewSource;
   /** Background push on this device (`createPushRegistrar`, P10.13); omitted or unavailable = no switch. */
   push?: Pick<PushRegistrar, 'available' | 'enable' | 'disable'>;
+  /** P21.09: new mail while the app is open; omitted = this surface shows none, or the server sorts mail. */
+  newMail?: NewMailSwitch;
   /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
   ai?: Pick<AiSource, 'consent' | 'setConsent' | 'listModels'>;
   /** Agent access (`createDeveloperSource`, UX-15); omitted = no agent access section. */
@@ -183,6 +185,7 @@ export function Settings(props: SettingsProps) {
       <Section id="notifications" title={t('settings.notifications.title')}>
         {props.surface ? <NotificationModeNote server={props.server} surface={props.surface} /> : null}
         {props.push?.available ? <PushOnThisDevice push={props.push} /> : null}
+        {props.newMail ? <NewMailSetting source={props.newMail} /> : null}
         <NotificationSettings source={props.notifications} />
       </Section>
       <Section id="ai" title={t('settings.ai.title')}>
@@ -443,6 +446,40 @@ function PushOnThisDevice({ push }: { push: NonNullable<SettingsProps['push']> }
       {state === 'failed' || state === 'unavailable' || state === 'offFailed'
         ? <p role="alert">{t('settings.notifications.push.failed')}</p> : null}
     </div>
+  );
+}
+
+/** P21.09: the click asks for the permission, as with background push. */
+function NewMailSetting({ source }: { source: NewMailSwitch }) {
+  const t = useT();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [problem, setProblem] = useState<'refused' | 'failed' | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let live = true;
+    source.get().then((v) => live && setOn(v), () => live && setProblem('failed'));
+    return () => {
+      live = false;
+    };
+  }, [source]);
+  const choose = (wanted: boolean) => {
+    setSaving(true);
+    setProblem(null);
+    source.set(wanted).then((v) => {
+      setOn(v);
+      if (wanted && !v) setProblem('refused');
+    }, () => setProblem('failed')).finally(() => setSaving(false));
+  };
+  return (
+    <>
+      <label>
+        <input type="checkbox" name="notify-new-mail" checked={on === true} disabled={on === null || saving}
+          aria-describedby="settings-new-mail-hint" onChange={(e) => choose(e.currentTarget.checked)} />
+        {t('settings.notifications.newMail')}
+      </label>
+      <p id="settings-new-mail-hint">{t('settings.notifications.newMailHint')}</p>
+      {problem ? <p role="alert">{t(`settings.notifications.push.${problem}`)}</p> : null}
+    </>
   );
 }
 

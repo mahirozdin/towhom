@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P21.03, P21.08, P21.07, P21.06
+> Last updated: 2026-12-25 — P21.09, P21.03, P21.08, P21.07, P21.06
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -69,7 +69,8 @@ outside the address domain or guessed must be confirmed before the password fiel
 found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
 state (mail that arrives before the first sync ended reads as arriving, not as signing in; a refused password is
 replaced here, P20.13) and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
-the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
+the backfill plan; notifications asked in context (only where the surface can show them; on a server that does not sort mail the text
+promises every new message, only while the app is open, and the button turns on the same switch as in Settings, P21.09); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
 (entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
 `apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
@@ -180,7 +181,10 @@ step-up, missing permission and other errors keep it and say why. A mailbox whos
 only with the member's `notification_previews` opt-in (default off), read and written only through a
 `NotificationPreviewSource` (production: `createNotificationPreviewSource` over `/v1/me/notification-previews`,
 P10.13; without one the section says the server does not offer it); where background push is available a switch turns
-it on or off on this device, the permission prompt coming from that click (P10.13).
+it on or off on this device, the permission prompt coming from that click (P10.13). On a server that does not sort mail,
+"Notify me about new mail while ToWhom is open" announces every new inbox message on this device; its click asks for the
+permission, and the text says that nothing is announced while the app is closed (P21.09,
+[notifications](../architecture/client.md#notifications)).
 **AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
 note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by

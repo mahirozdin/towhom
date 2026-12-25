@@ -17,8 +17,9 @@ import type { MailWorkspaceProps } from '../src/features/mail/MailWorkspace';
 import type { MessageReaderProps } from '../src/features/mail/MessageReader';
 import type { SignedInMailProps } from '../src/features/mail/SignedInMail';
 import type { SettingsProps } from '../src/features/settings/Settings';
+import type { MailStoreCaller } from '../src/store/mailbox';
 import {
-  ACC, ORG, mailbox, openApp, surface, cleanUpApps, type Mail, type MountedApp, type Net, type Route, type Seen, type SignInOptions,
+  ACC, ORG, mailbox, notifications, openApp, cleanUpApps, type Mail, type MountedApp, type Net, type Route, type Seen, type SignInOptions,
 } from './app-support';
 import { folder } from './store-support';
 
@@ -35,7 +36,7 @@ type SettingsCapability = Exclude<
 >;
 
 type World = MountedApp & { box: ReturnType<typeof mailbox> };
-interface Probe { probe(app: World): Promise<void> }
+interface Probe { probe(app: World): Promise<void>; options?: SignInOptions }
 type Entry = Probe | { notWired: string; until: `P${number}.${string}` };
 
 // ------------------------------------------------------------------------------------------------ the fake mailbox
@@ -105,6 +106,8 @@ async function sent(app: MountedApp, method: string, path: RegExp, from = 0): Pr
 const override = new RegExp(`^/v1/classifications/${TASK}/override$`);
 
 // ------------------------------------------------------------------------------------------------- the registries
+
+const announced = notifications('granted');
 
 const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = {
   bodySource: { async probe(app) {
@@ -260,6 +263,16 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await need(app, '.composer[data-composer="editing"]');
     expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Geri gelsin');
   } },
+  // the click of a new-mail notification opens its message (P21.09)
+  arrivals: { options: { adapter: announced.adapter }, async probe(app) {
+    await (app.store as unknown as MailStoreCaller).call('setSetting', 'notify.new_mail', true);
+    app.box.deliver(mail('m-new', new Date(Date.now() + 60_000).toISOString(), [INBOX]));
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    await act(async () => app.c.online());
+    await app.until(() => announced.shown.length > 0);
+    await act(async () => announced.shown[0]?.onclick?.());
+    await need(app, '.reader-message[data-message-id="m-new"]');
+  } },
   commands: { notWired: 'no shortcut and no command palette', until: 'P21.10' },
   ai: { notWired: 'no server offers AI until a BYOK provider adapter exists', until: 'P13.14' },
 };
@@ -283,6 +296,10 @@ const SETTINGS: Record<SettingsCapability, Probe> = {
   accountData: { async probe(app) {
     await tap(app, '[data-action="data-export"]');
     await sent(app, 'POST', /^\/v1\/privacy\/export$/);
+  } },
+  newMail: { async probe(app) {
+    await tap(app, 'input[name="notify-new-mail"]:not(:disabled)');
+    await need(app, 'input[name="notify-new-mail"]:checked');
   } },
   disconnect: { async probe(app) {
     await tap(app, '[data-action="mailbox-disconnect"]');
@@ -318,17 +335,20 @@ function brokenPromises(registry: Record<string, Entry>, boxes: ReadonlyMap<stri
 // ------------------------------------------------------------------------------------------------------ tests
 
 const TIMEOUT = 30_000;
-const probes = Object.entries(REGISTRY).flatMap(([name, e]) => ('probe' in e ? [[name, e.probe] as const] : []));
+const probes = Object.entries(REGISTRY).flatMap(([name, e]) => ('probe' in e ? [[name, e] as const] : []));
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('every capability is wired in the real app (P21.01)', () => {
-  it.each(probes)('%s', async (_name, probe) => {
-    await probe(await world());
+  it.each(probes)('%s', async (_name, { probe, options }) => {
+    await probe(await world(options));
   }, TIMEOUT);
 
   it('settings: every source', async () => {
     const app = await world({
       adapter: {
-        capabilities: { ...surface('/').adapter.capabilities, webPush: true },
+        ...announced.adapter,
+        capabilities: { ...announced.adapter.capabilities, webPush: true },
         registerServiceWorker: async () => 'registered',
         subscribePush: async () => ({ endpoint: 'https://push.example.net/1', keys: { p256dh: 'p', auth: 'a' } }),
       },

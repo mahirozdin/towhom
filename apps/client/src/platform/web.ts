@@ -26,10 +26,16 @@ interface PushManagerLike {
 }
 interface RegistrationLike {
   pushManager?: PushManagerLike;
+  showNotification?(title: string, options?: { body?: string; tag?: string }): Promise<void>;
 }
 interface WritableLike {
   write(data: Blob): Promise<void>;
   close(): Promise<void>;
+}
+interface ShownNotification {
+  onclick?: (() => void) | null;
+  onclose?: (() => void) | null;
+  close?(): void;
 }
 interface PickerTypes {
   types?: { accept: Record<string, string[]> }[];
@@ -55,7 +61,7 @@ export interface WebScope {
   Notification?: {
     permission: string;
     requestPermission(): Promise<string>;
-    new (title: string, options?: { body?: string; tag?: string }): unknown;
+    new (title: string, options?: { body?: string; tag?: string }): ShownNotification;
   } | undefined;
   crypto?: Pick<Crypto, 'subtle'> | undefined;
   indexedDB?: IDBFactory | undefined;
@@ -66,6 +72,7 @@ export interface WebScope {
   location?: { origin: string; assign(url: string): void; pathname?: string; href?: string } | undefined;
   history?: { replaceState(data: unknown, unused: string, url?: string): void } | undefined;
   open?(url: string, target: string, features: string): unknown;
+  focus?(): void;
   BroadcastChannel?: (new (name: string) => ChannelLike) | undefined;
 }
 
@@ -122,6 +129,9 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
   const { locks } = nav;
   const Channel = scope.BroadcastChannel;
 
+  /** Notifications whose click is still waited for: a browser may collect one that nothing holds, and its handler. */
+  const clickable = new Set<ShownNotification>();
+
   const pushManager = async (): Promise<PushManagerLike | null> => {
     if (!capabilities.webPush) return null;
     const reg = await nav.serviceWorker?.getRegistration();
@@ -161,12 +171,32 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       return sub ? sub.unsubscribe() : false;
     },
 
-    async notify({ title, body, tag }) {
+    async notify({ title, body, tag, background, onClick }) {
       const N = scope.Notification;
       if (!capabilities.notifications || !N) return false;
-      if (N.permission === 'default') await N.requestPermission();
+      if (N.permission === 'default' && !background) await N.requestPermission();
       if (N.permission !== 'granted') return false;
-      new N(title, { ...(body !== undefined && { body }), ...(tag !== undefined && { tag }) });
+      const options = { ...(body !== undefined && { body }), ...(tag !== undefined && { tag }) };
+      let shown: ShownNotification;
+      try {
+        shown = new N(title, options);
+      } catch {
+        // Chrome on Android shows them only through a service worker; its click brings the app forward (sw.ts).
+        const reg = await nav.serviceWorker?.getRegistration();
+        if (!reg?.showNotification) return false;
+        await reg.showNotification(title, options);
+        return true;
+      }
+      if (onClick) {
+        clickable.add(shown);
+        shown.onclose = () => clickable.delete(shown);
+        shown.onclick = () => {
+          clickable.delete(shown);
+          shown.close?.();
+          scope.focus?.();
+          onClick();
+        };
+      }
       return true;
     },
 

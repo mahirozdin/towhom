@@ -28,13 +28,15 @@ export interface FirstInboxProps {
   onOfflineScope?(accountId: string, scope: OfflineScope): void;
   /** Whether this surface can show notifications (PlatformAdapter capability). */
   notificationsAvailable: boolean;
+  /** P21.09: the server does not sort mail: every new message is announced, and only while the app is open. */
+  announcesNewMail?: boolean;
   /** Asks the OS permission (PlatformAdapter.notify asks first); true when granted. */
   enableNotifications(): Promise<boolean>;
   pollMs?: number;
   onContinue(): void;
 }
 
-export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notificationsAvailable, enableNotifications, pollMs = 3000, onContinue }: FirstInboxProps) {
+export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notificationsAvailable, announcesNewMail = false, enableNotifications, pollMs = 3000, onContinue }: FirstInboxProps) {
   const t = useT();
   const [state, setState] = useState<ConnectionState | 'arriving' | null>(null);
   const [renewals, setRenewals] = useState(0);
@@ -112,7 +114,7 @@ export function FirstInbox({ api, mailbox, defaultScope, onOfflineScope, notific
           <p>{t('onboarding.first.notifyUnavailable')}</p>
         ) : notify === 'ask' ? (
           <>
-            <p>{t('onboarding.first.notifyBody')}</p>
+            <p>{t(announcesNewMail ? 'onboarding.first.notifyBodyOpen' : 'onboarding.first.notifyBody')}</p>
             <button type="button" onClick={() => void enableNotifications().then((ok) => setNotify(ok ? 'on' : 'refused'), () => setNotify('refused'))}>
               {t('onboarding.first.notifyAllow')}
             </button>

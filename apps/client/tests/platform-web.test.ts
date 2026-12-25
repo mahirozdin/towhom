@@ -137,6 +137,31 @@ describe('web PlatformAdapter services (P6.02)', () => {
     await expect(createWebAdapter({ navigator: {} }).notify({ title: 'x' })).resolves.toBe(false);
   });
 
+  it('never asks for the permission from the background (P21.09)', async () => {
+    const f = fullScope();
+    const web = createWebAdapter(f.scope);
+    await expect(web.notify({ title: 'New mail', background: true })).resolves.toBe(false);
+    expect(f.FakeNotification.requestPermission).not.toHaveBeenCalled();
+    f.FakeNotification.permission = 'granted';
+    await expect(web.notify({ title: 'New mail', background: true })).resolves.toBe(true);
+    expect(f.shown).toHaveLength(1);
+  });
+
+  it('shows it through the service worker where a page may not (Chrome on Android), or says it was not shown (P21.09)', async () => {
+    const f = fullScope();
+    const Refused = Object.assign(function Refused() {
+      throw new TypeError('Illegal constructor');
+    }, { permission: 'granted', requestPermission: async () => 'granted' });
+    const showNotification = vi.fn(async () => undefined);
+    const withWorker = (registration: object | undefined) => createWebAdapter({
+      ...f.scope, Notification: Refused as unknown as WebScope['Notification'],
+      navigator: { serviceWorker: { register: f.register, getRegistration: async () => registration } },
+    } as WebScope);
+    await expect(withWorker({ showNotification }).notify({ title: 'New mail', tag: 'm-1' })).resolves.toBe(true);
+    expect(showNotification).toHaveBeenCalledWith('New mail', { tag: 'm-1' });
+    await expect(withWorker(undefined).notify({ title: 'New mail' })).resolves.toBe(false);
+  });
+
   it('keeps profile keys as non-extractable WebCrypto keys in IndexedDB, memory-only without them', () => {
     expect(createWebAdapter(fullScope().scope).keyStore()).toBeInstanceOf(IndexedDbKeyStore);
     expect(createWebAdapter({ navigator: {} }).keyStore()).toBeInstanceOf(MemoryKeyStore);

@@ -17,12 +17,15 @@
 // (src/sync/accountIdentity.ts); a change made in Settings is seen by the next composer.
 // P21.03: `search`: the server search and the headers of a result this device does not hold.
 // P21.05: `drafts`: the composer saves by itself, on this device and through the backend's draft endpoints.
+// P21.09: `arrivals`: a clicked new-mail notification opens its message; Settings gets this device's switch for them.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
-import type { WorkspaceActions, WorkspaceHealth } from '../features/mail/MailWorkspace';
+import { useT } from '../i18n/I18nProvider';
+import type { WorkspaceActions, WorkspaceArrivals, WorkspaceHealth } from '../features/mail/MailWorkspace';
 import { SignedInMail } from '../features/mail/SignedInMail';
 import { createDeveloperSource } from '../features/developer/developerSettings';
 import { createPlanSource } from '../features/plan/planPanel';
+import { NEW_MAIL_SETTING, type NewMailSwitch, announcesNewMail } from '../features/settings/notificationMode';
 import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
 import { createSenderAliasSource } from '../features/settings/senderAliases';
@@ -57,8 +60,10 @@ export interface MailAreaProps {
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: the mail runtimes and the storage status of this surface, for the sync health line. */
   health: WorkspaceHealth;
-  /** This surface: capability flags, push for Settings, and the save dialog of an attachment (P21.04). */
-  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'saveFile'>;
+  /** P21.09: what a clicked notification opens, and which inbox is on screen. */
+  arrivals?: WorkspaceArrivals;
+  /** This surface: capability flags, notifications, push for Settings, and the save dialog of an attachment (P21.04). */
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'saveFile' | 'notify'>;
   /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
   publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
@@ -84,7 +89,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
   const sources = useMemo(() => {
@@ -108,6 +113,15 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
     };
   }, [api, organizationId, canPush, surface, publicComputer, identities]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
+  const t = useT();
+  const newMail = useMemo<NewMailSwitch>(() => ({
+    get: async () => (await store.call('getSetting', NEW_MAIL_SETTING)) === true,
+    async set(on) {
+      const now = on && await surface.notify({ title: t('onboarding.first.notifyShown') });
+      await store.call('setSetting', NEW_MAIL_SETTING, now);
+      return now;
+    },
+  }), [store, surface, t]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
@@ -123,6 +137,7 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
         api, adapter: surface, server: settings.server, deviceId, publicComputer: shared, organizationId,
         ...(preparePush ? { prepare: preparePush } : {}),
       }),
+      ...(surface.capabilities.notifications && announcesNewMail(settings.server) ? { newMail } : {}),
       ai: createAiSource(api, o),
       byok: createByokSource(api, o),
       senders: identities.settings,
@@ -131,6 +146,6 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       telemetry: createTelemetryConsentSource(api, o),
       plan: createPlanSource(api, organizationId),
     };
-  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities]);
-  return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail]);
+  return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

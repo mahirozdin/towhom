@@ -187,6 +187,7 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
         <Settings store={caller} server={server} checkServer={vi.fn(async () => server)} onSwitchServer={vi.fn()}
           disconnect={vi.fn()} surface={{ webPush: true, nativePush: false, tray: false }}
           notifications={{ get: vi.fn(async () => false), set: vi.fn(async (v: boolean) => v) }}
+          newMail={{ get: vi.fn(async () => true), set: vi.fn(async (v: boolean) => v) }}
           ai={{ consent: vi.fn(async () => ({ granted: false, version: 'v1' })), setConsent: vi.fn(), listModels: vi.fn(async () => ({ revision: 1, models: [] })) }}
           byok={{ list: vi.fn(async () => []), add: vi.fn(), remove: vi.fn() }}
           developer={developer}

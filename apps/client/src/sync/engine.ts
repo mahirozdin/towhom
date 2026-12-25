@@ -35,6 +35,8 @@ export interface SyncEngineOptions {
   changesLimit?: number;
   /** Upper bound of snapshots in one run, so a backend that keeps answering reset cannot loop forever. */
   maxSnapshotsPerRun?: number;
+  /** New mail of a page that was just applied (P21.09); a run that stops later has told it already. */
+  onArrived?(messageIds: readonly string[]): void;
 }
 
 export interface SyncReport {
@@ -129,6 +131,7 @@ export class SyncEngine {
         }
         const res = await store.applyChangePage(accountId, page);
         report.changePages++;
+        if (res.arrived) this.opts.onArrived?.(res.arrived);
         report.applied += res.applied;
         report.skipped += res.skipped;
         cursor = page.next_cursor;

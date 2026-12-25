@@ -49,6 +49,10 @@ export interface NotifyOptions {
   title: string;
   body?: string;
   tag?: string;
+  /** P21.09: not from a user action, so the permission is never asked for; without one nothing is shown. */
+  background?: boolean;
+  /** P21.09: called when the user clicks it, with the window brought to the front. */
+  onClick?(): void;
 }
 
 export type SaveOutcome = 'saved' | 'downloaded' | 'cancelled' | 'unsupported';
@@ -71,7 +75,7 @@ export interface PlatformAdapter {
   /** Subscribes to push; null when the surface cannot (no support, no worker, permission refused). */
   subscribePush(applicationServerKey: Uint8Array): Promise<PushSubscriptionInfo | null>;
   unsubscribePush(): Promise<boolean>;
-  /** Shows a local notification, asking permission first; false when not shown. */
+  /** Shows a local notification, asking permission first (unless `background`); false when not shown. */
   notify(options: NotifyOptions): Promise<boolean>;
   /** Where LocalStore keeps profile key pairs on this surface (ADR-0002). */
   keyStore(): KeyStore;

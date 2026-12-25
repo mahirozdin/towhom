@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-25 — P21.03, P21.08, P21.05, P21.04
+> Last updated: 2026-12-25 — P21.09, P21.03, P21.08, P21.05, P21.04
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -359,6 +359,28 @@ P14.31) is not `{"allowed": true}`, the sender
 sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
 {"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push (P16.05
 sender, built by the worker from the instance's VAPID identity, P10.13); APNs/FCM wait for M07/M08.
+
+**New mail while the app is open (P21.09, [ADR-0030](../adr/0030-start-view-without-decision-model.md),
+`src/app/newMail.ts`).** On a server without the `classification` feature every new message is announced by a local
+notification; with the feature this path is off and only `important` mail is announced, by push.
+
+- **Which messages:** `applyChangePageTx` returns the messages a change inserted that are unread, no draft and in a folder
+  with the inbox role, and were received after the mailbox's first complete snapshot on this device
+  (`sync_cursors.notify_since`, device clock). So the first snapshot, history backfill, a resync and a repeated change
+  announce nothing; a reset keeps the point. Mail that arrived while the app was closed is announced when it is read from
+  the change feed after the start.
+- **How many:** one per message (tag = message ID); more than three from one run become one "{count} new messages"
+  [PROPOSED]. None while the window has the focus and shows that inbox (All Inbox, or the mailbox's inbox folder).
+- **Text:** "New mail". Sender and subject (control characters removed, cut to 100 / 200) only when
+  `GET /v1/me/notification-previews` says both `granted` and `allowed_by_policy`; the headers are then waited for at most
+  5 s [PROPOSED], else the text stays opaque.
+- **Switch and permission:** the profile setting `notify.new_mail`, off until the user turns it on in Settings or
+  onboarding; it goes with a sign-out. Only that click asks for the permission: a new message uses
+  `PlatformAdapter.notify({ background: true })`, which never asks.
+- **Click:** brings the window forward and opens the message; a summary opens All Inbox. Where the browser shows
+  notifications only through a service worker (Chrome on Android) the click brings the app forward without opening the
+  message. The Capacitor shell has no local notifications, so it offers no switch.
+- **Tests:** `apps/client/tests/{app-notify,platform-web}.test.ts(x)`.
 
 **Push wake-up on the client (P10.13, `src/sync/push.ts`, `src/sw.ts`).** Turning notifications on is a user action
 in context — the onboarding "Turn on notifications" button or the Settings switch — and only then does the browser

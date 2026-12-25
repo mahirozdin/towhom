@@ -360,6 +360,15 @@ ALTER TABLE body_cache ADD COLUMN kind TEXT CHECK (kind IN ('text', 'html'));
 ALTER TABLE body_cache ADD COLUMN html BLOB;
 ALTER TABLE body_cache ADD COLUMN parts BLOB;`,
   },
+  {
+    version: 16,
+    name: 'new mail is announced from a point in time (P21.09)',
+    // ADR-0030: only a message received after the mailbox was first complete on this device is new. NULL = its first
+    // snapshot is not finished. A mailbox that was complete before this version starts now.
+    sql: `
+ALTER TABLE sync_cursors ADD COLUMN notify_since TEXT;
+UPDATE sync_cursors SET notify_since = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE phase = 'live' OR snapshot_gen > 1;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
