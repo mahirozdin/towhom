@@ -67,6 +67,14 @@ const SCREENS: [string, string, number][] = [
   ['box-groups', '', 1280],
   ['explorer', '', 1280],
   ['explorer', '?locale=tr', 1280],
+  // P22.01: every control in every state
+  ['controls', '', 1280],
+  ['controls', '?theme=dark&locale=tr', 1280],
+  ['controls', '?contrast=more', 1280],
+  ['controls', '?theme=dark&contrast=more', 1280],
+  ['controls', '?textScale=2', 1280],
+  ['controls', '?dir=rtl', 1280],
+  ['controls', '?density=compact&locale=tr', 390],
 ];
 
 for (const [name, query, width] of SCREENS) {
@@ -78,6 +86,69 @@ for (const [name, query, width] of SCREENS) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const query of ['', '?locale=tr&theme=dark', '?dir=rtl&textScale=2']) {
+  test(`axe and keyboard: open menu, search menu, dialog and tooltip${query} (P22.01)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'controls', query);
+    const open = async (id: string, layer: string) => {
+      await page.locator(id).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator(layer)).toBeInViewport({ ratio: 1 });
+      expect(await serious(page)).toEqual([]);
+    };
+    await open('#open-menu', '[role="menu"]');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('[data-menu-item="folder"]')).toBeFocused();
+    // Tab goes on from the button of the menu
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#open-search')).toBeFocused();
+    await open('#open-search', '.menu-search');
+    await page.keyboard.type('ISTAN');
+    await expect(page.locator('[role="option"]')).toHaveText(['İstanbul']);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#open-search')).toBeFocused();
+    await open('#open-dialog', '[role="dialog"]');
+    for (let i = 0; i < 6; i++) await page.keyboard.press(i < 3 ? 'Tab' : 'Shift+Tab');
+    expect(await page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#open-dialog')).toBeFocused();
+    // a press on plain page closes a menu and does not drop the focus
+    await page.locator('#open-menu').click();
+    await page.locator('h2').first().click();
+    await expect(page.locator('[role="menu"]')).toHaveCount(0);
+    await expect(page.locator('#open-menu')).toBeFocused();
+    // the tooltip stays while the pointer goes over to it
+    const button = page.locator('#with-tooltip');
+    await button.hover();
+    const tooltip = page.locator('[role="tooltip"]');
+    await expect(tooltip).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await tooltip.hover();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('the switch thumb stays inside its track in both directions, and reduced motion stops the spinner (P22.01, K1, K4)', async ({ page }) => {
+  for (const query of ['?motion=full', '?dir=rtl&motion=reduced']) {
+    await harness(page, 'controls', query);
+    const seen = await page.evaluate(() => {
+      const on = [...document.querySelectorAll<HTMLInputElement>('.switch')].find((s) => s.checked);
+      const spinner = document.querySelector('.spin');
+      if (!on || !spinner) throw new Error('no switch or spinner');
+      const thumb = getComputedStyle(on, '::before');
+      const shift = new DOMMatrix(thumb.transform).e;
+      const left = Number.parseFloat(thumb.left) + shift;
+      return { left, right: left + Number.parseFloat(thumb.width), track: on.clientWidth, spins: getComputedStyle(spinner).animationName };
+    });
+    expect(seen.left).toBeGreaterThanOrEqual(0);
+    expect(seen.right).toBeLessThanOrEqual(seen.track);
+    expect(seen.spins).toBe(query.includes('reduced') ? 'none' : 'spin');
+  }
+});
 
 for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
   test(`axe and keyboard: the Drafts view${query}, its composer and a deleted draft (P21.05)`, async ({ page }) => {

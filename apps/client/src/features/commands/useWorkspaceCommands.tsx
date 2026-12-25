@@ -59,9 +59,9 @@ export interface GestureHandlers {
   onClickCapture?(e: MouseEvent<HTMLElement>): void;
 }
 
-/** A modal dialog is open somewhere on the page: it owns the keyboard, the workspace gets no shortcut. */
+/** A modal dialog or a menu is open somewhere on the page: it owns the keyboard, the workspace gets no shortcut. */
 function modalOpen(): boolean {
-  return document.querySelector('[aria-modal="true"]') !== null;
+  return document.querySelector('[aria-modal="true"], [data-menu-open]') !== null;
 }
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };

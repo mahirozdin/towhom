@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.25 (faz review) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.02 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -738,14 +738,14 @@ P22 dresses behaviour that already works.
 ## P22 — Design: direction B
 
 - **ID:** P22
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P21
 - **Amaç:** Every screen follows the owner-chosen direction B ("airy and warm"), light and dark, desktop and phone.
 - **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [UX](docs/product/ux.md)
 
 ### Alt işler
 Full specification per task: [p22-design.md](docs/development/live-mvp/p22-design.md).
-- [ ] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
+- [x] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
 - [ ] ⛓P22.01 **P22.02 — App shell, one screen at a time.** Mail, Settings and onboarding each fill the screen alone; finished onboarding never returns. [Spec](docs/development/live-mvp/p22-design.md#p2202--app-shell-one-screen-at-a-time).
 - [ ] ⛓P22.02 **P22.03 — List and sidebar.** Date, attachment mark and account dot; airy rows by default, dense as an option. [Spec](docs/development/live-mvp/p22-design.md#p2203--list-and-sidebar).
 - [ ] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A menu under (or over) its button. The caller holds `open` and puts button and menu into one `.menu-layer`.
+import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef } from 'react';
+import { foldText } from '../../i18n/match';
+import { Icon, type IconShape } from '../Icon';
+import { check } from '../icons/entry';
+import { useFocusReturn, usePressOutside } from './layer';
+
+export interface MenuItem {
+  key: string;
+  label: string;
+  /** A second, smaller line. */
+  hint?: string;
+  icon?: IconShape;
+  /** The shortcut that does the same, as text. */
+  keys?: string;
+  /** Present = one choice of a group; true = the chosen one. */
+  checked?: boolean;
+  disabled?: boolean;
+  onSelect(): void;
+}
+export type MenuEntry = MenuItem | 'separator';
+
+/** Where the menu stands: from the start or the end of its button, below or above it. */
+export type MenuPlacement = 'start' | 'end' | 'up' | 'up-end';
+export const placementClass = (p: MenuPlacement): string => ({ start: '', end: ' menu-end', up: ' menu-up', 'up-end': ' menu-up menu-end' })[p];
+
+export interface MenuProps {
+  open: boolean;
+  /** Escape, Tab, a press outside, or a choice (then before its `onSelect`). */
+  onClose(): void;
+  /** The button that opened it: it gets the focus back. */
+  opener: RefObject<HTMLElement | null>;
+  label: string;
+  entries: readonly MenuEntry[];
+  placement?: MenuPlacement;
+}
+
+export function Menu({ open, ...panel }: MenuProps) {
+  return open ? <MenuPanel {...panel} /> : null;
+}
+
+function MenuPanel({ onClose, opener, label, entries, placement = 'start' }: Omit<MenuProps, 'open'>) {
+  const panel = useRef<HTMLDivElement>(null);
+  const items = () => [...(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
+  useFocusReturn(panel, opener);
+  usePressOutside(panel, opener, onClose);
+  useLayoutEffect(() => {
+    const first = panel.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
+    (first ?? panel.current)?.focus();
+  }, []);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const all = items();
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const go = (to: number) => {
+      e.preventDefault();
+      all[(to + all.length) % all.length]?.focus();
+    };
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === 'Tab') {
+      // the browser goes on from the button
+      opener.current?.focus();
+      onClose();
+    } else if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp') go(at < 0 ? -1 : at - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(-1);
+    else if ([...e.key].length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const letter = foldText(e.key);
+      const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((x) => foldText(x.dataset['label'] ?? '').startsWith(letter));
+      if (letter !== '') next?.focus();
+    }
+  };
+
+  return (
+    <div ref={panel} className={`menu${placementClass(placement)}`} role="menu" aria-label={label} tabIndex={-1} data-menu-open="" onKeyDown={onKeyDown}>
+      {entries.map((entry, i) => (entry === 'separator' ? <div key={`separator-${i}`} role="separator" className="menu-separator" /> : (
+        <button key={entry.key} type="button" tabIndex={-1} className="menu-item" data-menu-item={entry.key} data-label={entry.label} disabled={entry.disabled}
+          {...(entry.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemradio', 'aria-checked': entry.checked })}
+          onClick={() => {
+            onClose();
+            entry.onSelect();
+          }}>
+          {entry.icon ? <Icon of={entry.icon} /> : null}
+          <span className="menu-text">{entry.label}{entry.hint ? <small>{entry.hint}</small> : null}</span>
+          {entry.keys || entry.checked ? <span className="spacer" /> : null}
+          {entry.keys ? <kbd>{entry.keys}</kbd> : null}
+          {entry.checked ? <Icon of={check} /> : null}
+        </button>
+      )))}
+    </div>
+  );
+}

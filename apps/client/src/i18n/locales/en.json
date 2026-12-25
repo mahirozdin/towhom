@@ -1460,5 +1460,7 @@
   "mcpConsent.problem.mailbox": "A chosen mailbox is no longer available to you. Choose your mailboxes again.",
   "mcpConsent.problem.invalid": "The server refused this choice. Check the permissions and mailboxes.",
   "mcpConsent.problem.forbidden": "You may not grant agent access here.",
-  "mcpConsent.problem.failed": "That did not work. Check your connection and try again."
+  "mcpConsent.problem.failed": "That did not work. Check your connection and try again.",
+  "time.date": "Date",
+  "time.clock": "Time"
 }

@@ -4,6 +4,7 @@
 // the user types: every word of the query must occur in the label or a keyword, compared without case and accents and
 // with Turkish dotted/dotless i folded together ("arsiv" finds "Arşivle", "İMPORTANT" finds "Important"). A label that
 // starts with the query ranks first, then a word that starts with it, then any other match; ties keep the list order.
+import { filterByText, foldText } from '../../i18n/match';
 import type { CommandId } from './shortcuts';
 
 export interface PaletteCommand {
@@ -17,27 +18,4 @@ export interface PaletteCommand {
   run(): void;
 }
 
-/** Lowercase, accents removed, ı/İ folded to i: the form both the query and the labels are compared in. */
-export function foldText(s: string): string {
-  return s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[ıİI]/g, 'i').toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-function rank(label: string, words: readonly string[], query: string): number {
-  if (label.startsWith(query)) return 0;
-  if (words.some((w) => w.startsWith(query))) return 1;
-  return 2;
-}
-
-export function filterCommands<T extends PaletteCommand>(commands: readonly T[], query: string): T[] {
-  const q = foldText(query);
-  if (q === '') return [...commands];
-  const terms = q.split(' ');
-  const hits: { c: T; r: number; i: number }[] = [];
-  commands.forEach((c, i) => {
-    const label = foldText(c.label);
-    const hay = [label, ...(c.keywords ?? []).map(foldText)].join(' ');
-    if (!terms.every((t) => hay.includes(t))) return;
-    hits.push({ c, r: rank(label, hay.split(' '), q), i });
-  });
-  return hits.sort((a, b) => a.r - b.r || a.i - b.i).map((h) => h.c);
-}
+export { filterByText as filterCommands, foldText };

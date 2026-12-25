@@ -37,6 +37,7 @@ kbd { display: inline-block; min-inline-size: 1.375rem; padding: 0 0.3125rem; bo
 .btn-danger { background: var(--color-surface-raised); border-color: var(--color-danger); color: var(--color-danger); }
 :is(.btn-secondary, .btn-quiet, .btn-icon, .btn-danger):is(:hover, .hover) { background: var(--color-current); }
 .btn:disabled { background: var(--color-current); border-color: transparent; color: var(--color-text-muted); cursor: default; }
+.btn-link:disabled { background: none; }
 .btn-block { inline-size: 100%; }
 .btn-icon { display: inline-grid; place-items: center; inline-size: var(--density-control); block-size: var(--density-control); flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
 .btn-icon:is(:hover, .hover, [aria-pressed="true"]) { color: var(--color-text); }
@@ -114,12 +115,16 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-caption { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.625rem; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .menu-empty { padding: 0.75rem 0.625rem; color: var(--color-text-muted); }
 .tooltip-anchor { position: relative; display: inline-flex; }
-.tooltip { position: absolute; z-index: 45; inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.625rem; border-radius: 0.5rem; background: var(--color-toast); color: var(--color-on-toast); font-size: var(--font-size-xs); white-space: nowrap; pointer-events: none; }
+.tooltip { position: absolute; z-index: 45; inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.625rem; border-radius: 0.5rem; background: var(--color-toast); color: var(--color-on-toast); font-size: var(--font-size-xs); white-space: nowrap; }
+.tooltip-end { inset-inline: auto 0; }
+.tooltip::before { content: ""; position: absolute; inset-inline: 0; inset-block-end: 100%; block-size: 0.25rem; }
 .tooltip kbd { background: transparent; border-color: currentColor; color: inherit; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: var(--space-3); background: var(--color-scrim); }
 .dialog { display: grid; gap: var(--space-3); inline-size: min(28rem, 100%); max-block-size: 100%; overflow: auto; padding: var(--space-4); border-radius: 1.25rem; background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
 .dialog-wide { inline-size: min(36rem, 100%); }
 .dialog h2 { font-size: var(--font-size-lg); line-height: 1.4; font-weight: var(--font-weight-semibold); }
+.dialog h2:focus-visible { outline: none; }
+.dialog-body { display: grid; gap: var(--space-3); min-inline-size: 0; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-block-start: var(--space-2); }
 .date-time { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9rem); gap: 0.75rem; }
 .skeleton-line { display: block; block-size: 0.75rem; border-radius: var(--radius-sm); background: var(--color-current); }

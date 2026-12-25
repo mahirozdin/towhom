@@ -75,8 +75,10 @@ function CorpusCase({ id }: { id: string }) {
     setReady(true);
   }, [id]);
   if (!body) return <p id="corpus-error">unknown case {id}</p>;
+  // The frame stands on a text line of the page, so the app's own type size would change the height of the screenshot.
+  // It is fixed here: these images judge the message in the frame, not the app around it (P22.01).
   return (
-    <div id="corpus-case" data-case={id} data-ready={ready} style={{ width: 640, maxHeight: 960, overflow: 'hidden' }}>
+    <div id="corpus-case" data-case={id} data-ready={ready} style={{ width: 640, maxHeight: 960, overflow: 'hidden', fontSize: '0.9375rem', lineHeight: 1.5 }}>
       <ReaderFrame body={body} title={`corpus ${id}`} onSanitized={onSanitized} />
     </div>
   );

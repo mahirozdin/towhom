@@ -1460,5 +1460,7 @@
   "mcpConsent.problem.mailbox": "Seçilen posta kutularından biri artık kullanımınızda değil. Posta kutularını yeniden seçin.",
   "mcpConsent.problem.invalid": "Sunucu bu seçimi reddetti. İzinleri ve posta kutularını kontrol edin.",
   "mcpConsent.problem.forbidden": "Burada ajan erişimi veremezsiniz.",
-  "mcpConsent.problem.failed": "Olmadı. Bağlantınızı kontrol edip tekrar deneyin."
+  "mcpConsent.problem.failed": "Olmadı. Bağlantınızı kontrol edip tekrar deneyin.",
+  "time.date": "Tarih",
+  "time.clock": "Saat"
 }

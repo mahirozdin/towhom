@@ -500,7 +500,8 @@ controls, icons and menu behaviour, and a theme choice needs a place to live bef
 - **a.** Appearance store in `C/design/appearance.ts`: `readAppearance(storage)`, `saveAppearance(storage, prefs)`,
   `currentAppearance()`, `subscribeAppearance()`, `rowHeight()`. One `localStorage` record `towhom.appearance`: `{ v: 1,
   theme, density, textScale, locale }`. An unknown field, a wrong type or a value outside its range is ignored on its
-  own; the rest applies. It holds no personal data and stays after a sign-out. In a "public computer" session a choice
+  own; the rest applies. As built: a text size outside 0.85–2 goes to the nearest end, and a record of another version is
+  not read at all, because its fields may mean something else. It holds no personal data and stays after a sign-out. In a "public computer" session a choice
   is applied but not written.
 - **a.** `applyAppearance` also records the resolved values, so the 11 harnesses that call it before they render get the
   right row height without a new prop. Without a call the values are comfortable, 1, 16 px.

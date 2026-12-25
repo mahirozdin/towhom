@@ -30,6 +30,13 @@ stylesheet are locked by `apps/client/tests/design-tokens.test.ts` (with snapsho
 **Appearance choices (P22.01):** theme, density, text size and language are kept on the device and apply before the first
 paint, also offline ([client architecture](../architecture/client.md#appearance)). Settings shows them from P22.07 on.
 
+**Icons and controls (P22.01):** `src/design/Icon.tsx` draws the Lucide icons, kept as path data in `src/design/icons/`.
+`src/design/controls/` holds what needs behaviour: icon button with tooltip, menu, menu with a search field, dialog, field,
+date and time, switch, notice, badge, avatar, account dot and skeleton. Plain buttons, inputs and checkboxes are native
+elements with the classes of `src/design/css/base.ts`. While a menu or dialog is open no workspace shortcut runs. Every
+control in every state is on the page `apps/client/e2e/harness/controls.html` (axe in `a11y.spec.ts`, look in
+`controls-visual.spec.ts`). The screens use them as P22 redraws them.
+
 **Accessibility and Turkish in code (P12.08):** `<html lang>` and `dir` follow the UI language (`src/i18n/document.ts`,
 set by `App`; RTL scripts mirror the logical-property layout). `apps/client/e2e/a11y.spec.ts` runs axe-core
 (WCAG 2.0–2.2 A/AA, no serious or critical violation allowed) on the start page and the workspace, reader, inbox,
