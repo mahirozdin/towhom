@@ -92,9 +92,10 @@ export function unsubscribeOffer(headers: readonly HeaderField[] | undefined, ri
  */
 export type UnsubscribeSource = (accountId: string, messageId: string, signal?: AbortSignal) => Promise<void>;
 
+/** The server checked the message and refused: no verified one-click unsubscribe. */
 export class UnsubscribeUnavailableError extends Error {
   constructor() {
-    super('unsubscribe: the server does not offer this yet');
+    super('unsubscribe: not offered for this message');
     this.name = 'UnsubscribeUnavailableError';
   }
 }

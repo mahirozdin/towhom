@@ -354,7 +354,7 @@ describe('reader card (interactive)', () => {
     const off = await mount({ remoteContent: { images: vi.fn(), unsubscribe: () => Promise.reject(new UnsubscribeUnavailableError()) } });
     await off.click('[data-action="unsubscribe"]');
     await off.click('[data-action="unsubscribe-confirm"]');
-    expect(off.el.querySelector('[data-unsubscribe] [role="alert"]')?.textContent).toBe('This server cannot send unsubscribe requests yet.');
+    expect(off.el.querySelector('[data-unsubscribe] [role="alert"]')?.textContent).toBe('This sender offers no verified one-click unsubscribe.');
     await off.unmount();
     off.el.remove();
     const fail = vi.fn(() => Promise.reject(new Error('500')));

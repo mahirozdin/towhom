@@ -164,7 +164,7 @@
   "mail.reader.unsubscribeSending": "Sending the unsubscribe request…",
   "mail.reader.unsubscribeDone": "Unsubscribe request sent. Mail already on its way may still arrive.",
   "mail.reader.unsubscribeFailed": "The unsubscribe request failed.",
-  "mail.reader.unsubscribeUnavailable": "This server cannot send unsubscribe requests yet.",
+  "mail.reader.unsubscribeUnavailable": "This sender offers no verified one-click unsubscribe.",
   "mail.reader.unsubscribeWithheld": "Unsubscribe is not offered because this message looks like spam or phishing.",
   "mail.compose.new": "New message",
   "mail.compose.title": "New message",

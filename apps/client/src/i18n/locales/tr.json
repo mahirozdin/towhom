@@ -164,7 +164,7 @@
   "mail.reader.unsubscribeSending": "Abonelikten çıkma isteği gönderiliyor…",
   "mail.reader.unsubscribeDone": "Abonelikten çıkma isteği gönderildi. Yolda olan iletiler yine de gelebilir.",
   "mail.reader.unsubscribeFailed": "Abonelikten çıkma isteği başarısız oldu.",
-  "mail.reader.unsubscribeUnavailable": "Bu sunucu henüz abonelikten çıkma isteği gönderemiyor.",
+  "mail.reader.unsubscribeUnavailable": "Bu gönderenin doğrulanmış tek tıkla abonelikten çıkma seçeneği yok.",
   "mail.reader.unsubscribeWithheld": "Bu ileti istenmeyen ya da oltalama iletisine benzediği için abonelikten çıkma sunulmuyor.",
   "mail.compose.new": "Yeni ileti",
   "mail.compose.title": "Yeni ileti",

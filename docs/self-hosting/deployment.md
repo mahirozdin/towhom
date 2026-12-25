@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-24 — P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-25 — P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -253,7 +253,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
 | `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW`, `TOWHOM_MAIL_CA_FILE` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy, private-network allow list and mail-server CA file (also trusted by the JMAP autodiscovery probe) |
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
-| `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
+| `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed: every unsubscribe is refused with `409`). The value is the first word of the topmost `Authentication-Results` field of a received message, which the reader shows under Details; name only the server that receives your mail. For Gmail it is expected to be `mx.google.com` [PROPOSED]: not confirmed on a real message yet, so check it there first (P21.12) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
 | `TOWHOM_WEBHOOK_ROOT_KEY_FILE` | `--real-providers` (endpoint URLs are field-encrypted): secret file holding the 32-byte webhook root key as 64 hex characters; every endpoint secret is derived from it, so replacing it changes all secrets. Set → `/v1/webhooks` is served and every API process runs the delivery loop (claims lease each delivery to one process) (P14.13, [webhooks](../api/webhooks.md#implementation-p1405-p1413)); unset → registering answers `503` and the other `TOWHOM_WEBHOOK_*` must be unset |
 | `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | Self-hosted only (refused with `TOWHOM_BILLING=official_cloud`): CIDRs of private networks endpoints may sit on (spaces or commas; metadata addresses stay refused) and `true` to accept plain `http` endpoints (default `false`) |
