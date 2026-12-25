@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// How a provider folder is named on screen (P21.12, docs/product/ux.md UX-02): a folder with a role by its localized
+// name, any other by the provider's name without Gmail's "[Gmail]/". Names of one mailbox stay different from each other:
+// two folders with the same role, or a folder that is already called like that, keep the provider's names. Display only:
+// the stored name and the provider's folder do not change (I-07).
+import type { Translate } from '../../i18n/I18nProvider';
+import type { MessageKey } from '../../i18n';
+import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
+import { foldText } from '../commands/palette';
+
+const plain = (name: string) => name.replace(/^\[(?:Gmail|Google Mail)\]\/(?=.)/, '');
+
+/** The folders with their names on screen, in `sortFolders` order inside each mailbox. */
+export function displayFolders(folders: readonly MailboxFolder[], t: Translate): MailboxFolder[] {
+  const count = (key: (f: MailboxFolder) => string | null) => {
+    const n = new Map<string, number>();
+    for (const f of folders) {
+      const k = key(f);
+      if (k !== null) n.set(`${f.accountId} ${k}`, (n.get(`${f.accountId} ${k}`) ?? 0) + 1);
+    }
+    return (f: MailboxFolder, k: string) => n.get(`${f.accountId} ${k}`) ?? 0;
+  };
+  const roles = count((f) => f.role);
+  const names = count((f) => foldText(plain(f.name)));
+  const named = folders.map((f) => {
+    const own = plain(f.name);
+    if (f.role !== null && roles(f, f.role) === 1) {
+      const localized = t(`mail.folder.role.${f.role}` as MessageKey);
+      const taken = names(f, foldText(localized)) - (foldText(own) === foldText(localized) ? 1 : 0);
+      if (taken === 0) return { ...f, name: localized };
+    }
+    return { ...f, name: names(f, foldText(own)) === 1 ? own : f.name };
+  });
+  return [...new Set(named.map((f) => f.accountId))].flatMap((id) => sortFolders(named.filter((f) => f.accountId === id)));
+}

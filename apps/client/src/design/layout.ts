@@ -31,7 +31,10 @@ const rules: [string, string[]][] = [
   ['.pane-kind', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
   ['.pane-kind[data-kind="view"]', ['color: var(--color-accent-text);']],
   ['.pane-spacer', ['flex: 1 1 auto;']],
-  ['.unified-filter', ['display: inline-flex;', 'align-items: center;', 'gap: var(--space-1);']],
+  ['.unified-filter', ['display: inline-flex;', 'align-items: center;', 'gap: var(--space-1);', 'max-inline-size: 100%;']],
+  // P21.12: mailboxes are named by address, which can be long.
+  ['.unified-filter select, .mail-search-filters select', ['min-inline-size: 0;', 'max-inline-size: 100%;']],
+  ['.tree-mailbox-name', ['min-inline-size: 0;', 'overflow-wrap: anywhere;']],
   ['.mailbox-tree', ['padding-block: var(--space-2);']],
   ['.tree-heading', [
     'margin: 0;', 'padding-block: var(--space-2) 0;', 'padding-inline: var(--density-row-padding-x);',
@@ -84,7 +87,7 @@ const rules: [string, string[]][] = [
   ['.outgoing-list', ['list-style: none;', 'margin: 0;', 'padding: 0;', 'display: grid;', 'row-gap: var(--space-2);']],
   ['.outgoing-hint', ['margin: 0;']],
   ['.outgoing-about', ['overflow-wrap: anywhere;']],
-  ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;']],
+  ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;', 'max-inline-size: 9rem;', 'overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
   ['.inbox-sender', ['grid-column: 2;', 'grid-row: 1;']],
   ['.inbox-importance, .inbox-pending', ['grid-column: 3;', 'grid-row: 1;']],
   ['.inbox-subject', ['grid-column: 1 / -1;', 'grid-row: 2;']],

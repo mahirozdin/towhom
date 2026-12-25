@@ -4,8 +4,8 @@
 //   - Views: computed by ToWhom from the local store (Important, Needs review, All Inbox; Action Required, Awaiting
 //     Reply and Possibly missed with P10.07), shown in their own labelled
 //     section, each marked "View";
-//   - Mailboxes: one section per active mailbox under its identity, listing the provider's folders with the provider's
-//     own names, each marked "Provider folder" — a provider folder called "Important" stays a provider folder.
+//   - Mailboxes: one section per active mailbox under its identity, listing the provider's folders under their names on
+//     screen (folderNames.ts), each marked "Provider folder" — a provider folder called "Important" stays one.
 // Selecting an entry only changes what the list shows; nothing here writes provider state.
 // P10.11 (blueprint §4.1, docs/product/smart-boxes.md "Box groups"): the views come in groups — Focus (the views
 // above), Smart (one box per taxonomy category, shown once categories are decided: owner decision KR41, ADR-0025),

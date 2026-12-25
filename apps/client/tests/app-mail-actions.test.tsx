@@ -139,8 +139,8 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.press(`${IN_LIST} [data-action="archive"]`);
     expect(await app.requests(1)).toEqual([{ action: 'archive', message_ids: ['m-a', 'm-b'] }]);
     await app.says('Archived: 2 messages');
-    // the other mailbox is left alone
-    expect(app.seen.slice(before).filter((s) => s.path.startsWith(`/v1/accounts/${ACC2}/`))).toEqual([]);
+    // the other mailbox is left alone (its address is asked for by itself, P21.12)
+    expect(app.seen.slice(before).filter((s) => s.path.startsWith(`/v1/accounts/${ACC2}/`) && !s.path.endsWith('/sender-addresses'))).toEqual([]);
 
     await app.shown('[data-select="n-a"]');
     await app.press('[data-select="m-c"]');
@@ -204,7 +204,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.press(`${IN_READER} [data-action="trash"]`);
     await app.shown('[data-action="undo"]');
     await app.press('[data-action="undo"]');
-    await app.says('Could not be undone. 1 message is in Çöp.');
+    await app.says('Could not be undone. 1 message is in Trash.');
     expect(app.has(row('m-b'))).toBe(false);
   }, TIMEOUT);
 

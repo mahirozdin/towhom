@@ -18,9 +18,11 @@ import type { SmartBoxSource } from '../../sync/smartBoxes';
 import { RemainingBoxes, useRemainingBoxes } from '../boxes/RemainingBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
+import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
 import { Settings, type SettingsProps } from '../settings/Settings';
 import type { SenderChoices } from '../settings/senderAliases';
 import type { AttachmentServices } from './attachmentFiles';
+import { mailboxLabels } from './ImportantInbox';
 import type { RemoteContentSources } from './MessageReader';
 import type { AttachmentLister } from './replyContext';
 import { OutgoingBar } from './OutgoingBar';
@@ -68,7 +70,7 @@ export interface SignedInMailProps {
   /** P21.09: new mail notifications: a click shows the Mail section and opens the message. */
   arrivals?: WorkspaceArrivals;
   /** P12.13: the Settings screen's sources and callbacks (everything but the store); omitted = no Settings entry. */
-  settings?: Omit<SettingsProps, 'store'>;
+  settings?: Omit<SettingsProps, 'store' | 'labels'>;
 }
 
 type Section = 'mail' | 'boxes' | 'settings';
@@ -94,6 +96,9 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
     setAsked(wanted);
     if (wanted) setSection('mail');
   }
+  // P21.12: a mailbox has the same name in every section
+  const { accounts, addresses } = useMailboxAddresses(store, senders, refreshKey);
+  const labels = useMemo(() => mailboxLabels(accounts, t, addresses), [accounts, t, addresses]);
   const reopen = useMemo(() => ({ draftId, done: () => setDraftId(null) }), [draftId]);
   return (
     <div className="signed-in-mail" data-mail-section={section}>
@@ -120,6 +125,7 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
           library={{ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: () => setSection('boxes') }}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
+          addresses={addresses}
           {...(drafts ? { drafts } : {})}
           reopen={reopen}
           {...(arrivals ? { arrivals } : {})}
@@ -132,7 +138,7 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
           {...(search ? { search } : {})}
         />
       ) : section === 'settings' && settings ? (
-        <Settings store={store} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />
+        <Settings store={store} labels={labels} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />
       ) : !classification ? (
         <RemainingBoxes {...remaining} />
       ) : (

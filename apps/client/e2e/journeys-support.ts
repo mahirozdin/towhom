@@ -120,6 +120,9 @@ export class ProductBackend {
     }
     if (method === 'GET' && path === '/v1/ai/consent') return reply(200, { granted: false, version: '1' });
     if (method === 'GET' && path === '/v1/entitlements') return reply(200, { managed_ai_credits: false, ai_trial_days: 0 });
+    if (method === 'GET' && /^\/v1\/accounts\/[^/]+\/sender-addresses$/.test(path)) {
+      return reply(200, { declarable: true, addresses: [{ address: 'ayse@icloud.com', source: 'account', status: 'verified', usable: true }] });
+    }
     if (method === 'GET' && path === '/v1/smart-boxes') return reply(200, { boxes: this.boxes });
     // the signed-in shell polls the approval queue (UX-16, P14.03); a fresh account has none
     if (method === 'GET' && path === '/v1/approvals') return reply(200, { approvals: [] });

@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P21.12a — mailboxes by address, system folders by localized names, in the shipped app
+// (docs/development/live-mvp/p21-wiring.md, docs/product/ux.md UX-02). The real <App/> with two Gmail mailboxes against a
+// fake server; expected values from the spec:
+//   * tree, filter, rows, search and Settings name a mailbox by its own address, also offline after one load; while the
+//     address is not known, by its provider preset, numbered;
+//   * a folder with a role has a localized name everywhere; two folders of one mailbox with the same role keep the
+//     provider's names; "[Gmail]/" is shown nowhere; the stored name does not change.
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { FolderMeta } from '../src/generated/api';
+import { displayFolders } from '../src/features/mail/folderNames';
+import type { MailboxFolder } from '../src/store/mailboxes';
+import { translate } from '../src/i18n';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, unmount, type Mail, type MountedApp, type Net } from './app-support';
+import { account, folder } from './store-support';
+
+cleanUpApps();
+afterEach(() => vi.restoreAllMocks());
+
+const TIMEOUT = 30_000;
+const OWN: Record<string, string> = { [ACC]: 'birinci@gmail.com', [ACC2]: 'ikinci@gmail.com' };
+const mail = (id: string, minute: number, box: string): Mail => ({
+  id, receivedAt: `2026-12-20T09:${minute}:00Z`, folders: [box], from: { name: 'Ayşe', address: 'ayse@example.com' }, subject: `Konu ${id}`,
+});
+const GMAIL: FolderMeta[] = [
+  folder('in', 'INBOX', 'inbox'), folder('sent', '[Gmail]/Gönderilmiş Postalar', 'sent'), folder('all', '[Gmail]/Tüm Postalar', 'all'),
+  folder('star', '[Gmail]/Yıldızlı', 'flagged'), folder('own', 'Faturalar'), folder('odd', '[Gmail]/Notlar'),
+];
+
+function world() {
+  const net: Net = { online: true, accounts: [ACC, ACC2] };
+  const senders = { down: false };
+  const boxes: ReturnType<typeof mailbox>[] = [];
+  const gmail = (id: string) => ({ ...account(id), provider_preset: 'gmail' });
+  for (const [id, folders, mails] of [
+    [ACC, GMAIL, [mail('m-1', 30, 'in')]],
+    [ACC2, [folder('in2', 'INBOX', 'inbox'), folder('s1', '[Gmail]/Sent Mail', 'sent'), folder('s2', 'Sent Items', 'sent')], [mail('m-2', 20, 'in2')]],
+  ] as const) {
+    const box = mailbox(net, id, { folders: [...folders], mails: [...mails] });
+    box.feed.account = gmail(id);
+    boxes.push(box);
+  }
+  net.routes?.push(
+    { method: 'GET', path: '/v1/accounts', answer: () => ({ accounts: [gmail(ACC), gmail(ACC2)] }) },
+    { method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: (s) => (senders.down ? new Response('{}', { status: 503 }) : {
+      declarable: true, addresses: [{ address: OWN[s.path.split('/')[3] ?? ''] ?? '', source: 'account', status: 'verified', usable: true }],
+    }) },
+  );
+  return { net, senders, boxes };
+}
+
+const texts = (app: Pick<MountedApp, 'el'>, selector: string) => [...app.el.querySelectorAll(selector)].map((x) => x.textContent);
+const names = (app: Pick<MountedApp, 'el'>) => texts(app, '.tree-mailbox-name');
+const folderNames = (app: Pick<MountedApp, 'el'>, acc: string) => texts(app, `[data-account="${acc}"] .tree-name`);
+const both = [OWN[ACC], OWN[ACC2]];
+const ready = async (app: Pick<MountedApp, 'el' | 'until' | 'settle'>) => {
+  await app.until(() => app.el.querySelectorAll('.inbox-row').length === 2 && app.el.querySelectorAll('[data-section="mailbox"] .tree-item').length === 9);
+  await app.settle();
+};
+
+describe('mailboxes are named by address (P21.12a)', () => {
+  it('in the tree, the filter, the rows, the search and Settings', async () => {
+    const app = await openApp(world().net);
+    await ready(app);
+    expect(names(app)).toEqual(both);
+    expect(texts(app, '#workspace-account-filter option')).toEqual(['All mailboxes', ...both]);
+    expect(app.el.querySelector('.inbox-row[data-message-id="m-1"]')?.textContent).toContain(OWN[ACC]);
+    await app.press('[data-action="search-filters"]');
+    expect(texts(app, 'select[name="accountId"] option')).toEqual(['All mailboxes', ...both]);
+    await app.click('Settings');
+    await app.until(() => app.el.querySelector('#settings-mailboxes li') !== null);
+    await app.settle();
+    const mailboxes = app.el.querySelector('#settings-mailboxes')?.textContent;
+    for (const address of both) expect(mailboxes).toContain(address);
+    expect(mailboxes).not.toMatch(/gmail 1/);
+  }, TIMEOUT);
+
+  it('from this device after one load, when the addresses cannot be asked for', async () => {
+    const w = world();
+    const app = await openApp(w.net);
+    await ready(app);
+    // with the connection gone the names stay
+    w.net.online = false;
+    await act(async () => app.c.online());
+    await app.settle();
+    expect(names(app)).toEqual(both);
+    await unmount();
+    w.net.online = true;
+    w.senders.down = true;
+    const again = await openApp(w.net, { store: () => app.store });
+    await ready(again);
+    expect(names(again)).toEqual(both);
+  }, TIMEOUT);
+
+  it('by the provider while the address is not known, and by address once it is', async () => {
+    const w = world();
+    w.senders.down = true;
+    const app = await openApp(w.net);
+    await ready(app);
+    expect(names(app)).toEqual(['gmail 1', 'gmail 2']);
+    w.senders.down = false;
+    w.boxes[0]?.deliver(mail('m-3', 40, 'in'));
+    await act(async () => app.c.online());
+    await app.until(() => names(app)[0] === OWN[ACC]);
+    expect(names(app)).toEqual(both);
+  }, TIMEOUT);
+});
+
+describe('system folders are named in the language of the user (P21.12a)', () => {
+  it.each([
+    ['en', ['Inbox', 'Starred', 'Sent', 'All Mail', 'Faturalar', 'Notlar']],
+    ['tr', ['Gelen Kutusu', 'Yıldızlı', 'Gönderilmiş', 'Tüm Postalar', 'Faturalar', 'Notlar']],
+  ])('%s', async (language, expected) => {
+    const app = await openApp(world().net, { language });
+    await ready(app);
+    expect(folderNames(app, ACC)).toEqual(expected);
+    // two folders with the role "sent": which one is meant only the provider's names say
+    expect(folderNames(app, ACC2).slice(1).sort()).toEqual(['Sent Items', 'Sent Mail']);
+    // list title, search filter and Move menu
+    await app.press('[data-account] [data-folder-id="sent"]');
+    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe(expected[2]);
+    await app.press('[data-folder-id="in"]');
+    await app.until(() => app.el.querySelector('[data-select="m-1"]') !== null);
+    await app.press('[data-select="m-1"]');
+    expect(texts(app, 'select[data-action="move"] option')).toEqual(expect.arrayContaining(['Faturalar', 'Notlar']));
+    await app.press('[data-action="search-filters"]');
+    await act(async () => {
+      const s = app.el.querySelector<HTMLSelectElement>('select[name="accountId"]');
+      if (!s) throw new Error('no mailbox filter');
+      s.value = ACC;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(texts(app, 'select[name="folderId"] option').slice(1)).toEqual(expected);
+    expect(app.el.textContent).not.toContain('[Gmail]');
+    // the stored names are the provider's
+    const stored = await (app.store as unknown as { call(m: string): Promise<MailboxFolder[]> }).call('listMailboxFolders');
+    expect(stored.map((f) => f.name)).toContain('[Gmail]/Gönderilmiş Postalar');
+  }, TIMEOUT);
+});
+
+describe('folder names that would say the same twice', () => {
+  const t = (key: Parameters<typeof translate>[1]) => translate('en', key);
+  const row = (name: string, role: MailboxFolder['role'] = null, accountId = 'a'): MailboxFolder => ({ accountId, folderId: name, name, role, unread: 0, total: 0 });
+  const shown = (...f: MailboxFolder[]) => displayFolders(f, t).map((x) => x.name).sort();
+
+  it.each([
+    ['a folder called like the localized name', [row('Sent Items', 'sent'), row('SENT')], ['Sent Items', 'SENT']],
+    ['the same name with and without the prefix', [row('[Gmail]/Notes'), row('Notes')], ['[Gmail]/Notes', 'Notes']],
+    ['the older Gmail prefix', [row('[Google Mail]/Sent Mail', 'sent'), row('[Google Mail]/Notes')], ['Sent', 'Notes']],
+    ['the prefix alone, and inside a name', [row('[Gmail]'), row('Old [Gmail]/x')], ['[Gmail]', 'Old [Gmail]/x']],
+    ['the same role in two mailboxes', [row('A', 'sent', 'a'), row('B', 'sent', 'b')], ['Sent', 'Sent']],
+  ])('%s', (_name, folders, expected) => {
+    expect(shown(...folders)).toEqual([...expected].sort());
+  });
+});

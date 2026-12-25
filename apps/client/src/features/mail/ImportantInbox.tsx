@@ -18,16 +18,19 @@ import { Composer } from './Composer';
 import { InboxList } from './InboxList';
 import { MessageReader } from './MessageReader';
 
-/** Mailbox labels for the filter and the rows: the provider preset, numbered when two mailboxes share one. */
-export function mailboxLabels(accounts: readonly MailboxAccount[], t: Translate): Map<string, string> {
+const NO_ADDRESSES: ReadonlyMap<string, string> = new Map();
+
+/** Mailbox labels: the mailbox's own address (P21.12), its provider preset while that is not known; numbered when two are the same. */
+export function mailboxLabels(accounts: readonly MailboxAccount[], t: Translate, addresses = NO_ADDRESSES): Map<string, string> {
+  const named = accounts.map((a) => ({ id: a.accountId, name: addresses.get(a.accountId) ?? a.providerPreset }));
   const per = new Map<string, number>();
-  for (const a of accounts) per.set(a.providerPreset, (per.get(a.providerPreset) ?? 0) + 1);
+  for (const { name } of named) per.set(name, (per.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();
   const out = new Map<string, string>();
-  for (const a of accounts) {
-    const n = (seen.get(a.providerPreset) ?? 0) + 1;
-    seen.set(a.providerPreset, n);
-    out.set(a.accountId, (per.get(a.providerPreset) ?? 0) > 1 ? t('mail.unified.account', { preset: a.providerPreset, n }) : a.providerPreset);
+  for (const { id, name } of named) {
+    const n = (seen.get(name) ?? 0) + 1;
+    seen.set(name, n);
+    out.set(id, (per.get(name) ?? 0) > 1 ? t('mail.unified.account', { preset: name, n }) : name);
   }
   return out;
 }

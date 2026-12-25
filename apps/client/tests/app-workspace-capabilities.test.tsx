@@ -192,6 +192,11 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await need(app, '#composer-from');
     expect(app.el.querySelector('#composer-from')?.textContent).toContain('satis@example.org');
   } },
+  addresses: { async probe(app) {
+    await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/sender-addresses$`));
+    await app.until(() => app.el.querySelector('.tree-mailbox-name')?.textContent === 'me@example.org');
+    expect(app.el.querySelector('.tree-mailbox-name')?.textContent).toBe('me@example.org');
+  } },
   reminders: { async probe(app) {
     await need(app, 'section.reminders[data-reminders="ready"]');
     for (const path of [/^\/v1\/reminders$/, /^\/v1\/sends\/scheduled$/, /^\/v1\/me\/working-hours$/]) await sent(app, 'GET', path);

@@ -100,7 +100,7 @@ export async function signIn(page: Page, fake: SessionBackend, complete: Complet
 /** The signed-in app with the three cached messages of the inbox folder, and never the sign-in form. */
 export async function expectMail(page: Page): Promise<void> {
   await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('button', { name: /^Gelen Kutusu/ }).click({ timeout: 20_000 });
+  await page.getByRole('button', { name: /^Inbox Provider folder/ }).click({ timeout: 20_000 });
   await expect(page.locator('.inbox-row')).toHaveCount(3, { timeout: 20_000 });
   await expect(page.locator('section.signin')).toHaveCount(0);
 }

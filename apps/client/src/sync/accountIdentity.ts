@@ -56,6 +56,7 @@ export function createAccountIdentities(store: MailStoreCaller, source: SenderAl
         if (!own) throw e;
         return own;
       }),
+      known: async (accountId) => (await known(accountId))?.addresses[0]?.address ?? null,
     },
     settings: {
       list: async (accountId, signal) => {

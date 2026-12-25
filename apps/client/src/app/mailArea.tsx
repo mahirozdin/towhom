@@ -131,7 +131,7 @@ export function MailArea({ api, organizationId, store, features, refreshKey, kic
       return now;
     },
   }), [store, surface, t]);
-  const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
+  const settingsProps = useMemo<Omit<SettingsProps, 'store' | 'labels'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
     const { deviceId, publicComputer: shared, preparePush, ...session } = settings;

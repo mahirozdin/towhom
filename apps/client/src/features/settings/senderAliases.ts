@@ -33,7 +33,10 @@ export interface SenderAliasSource {
 }
 
 /** What the composer needs: the From choices of one account. */
-export type SenderChoices = Pick<SenderAliasSource, 'list'>;
+export interface SenderChoices extends Pick<SenderAliasSource, 'list'> {
+  /** P21.12: the account's own address as this device knows it, without a request; null = not known. */
+  known?(accountId: string): Promise<string | null>;
+}
 
 const withOrg = (o: SettingsApiOptions) => (o.organizationId === undefined ? {} : { organizationId: o.organizationId });
 

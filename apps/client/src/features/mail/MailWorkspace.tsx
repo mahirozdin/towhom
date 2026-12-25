@@ -75,6 +75,7 @@ import {
   type ActionRequest, type BatchResult, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
   markReadPreference, nextOpen, optimisticFlags, runBatch, undoBatch,
 } from './mailActions';
+import { displayFolders } from './folderNames';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
 import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
@@ -138,6 +139,8 @@ export interface MailWorkspaceProps {
   arrivals?: WorkspaceArrivals;
   /** P12.21: the composer's From choices; omitted = From is the account's own address. */
   senders?: ComposerProps['senders'];
+  /** P21.12: the mailboxes' own addresses by account ID, their names here; omitted = the provider presets. */
+  addresses?: ReadonlyMap<string, string>;
   /** P10.11: the Library group's entries: `drafts` is shown here (P21.05), the host opens the others; omitted = no group. */
   library?: WorkspaceLibrary;
 }
@@ -247,7 +250,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library }: MailWorkspaceProps) {
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
@@ -255,7 +258,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [selection, setSelection] = useState<MailboxSelection>(start);
   const [filter, setFilter] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
-  const [folders, setFolders] = useState<MailboxFolder[]>([]);
+  const [providerFolders, setFolders] = useState<MailboxFolder[]>([]);
+  /** P21.12: under the names shown on screen. */
+  const folders = useMemo(() => displayFolders(providerFolders, t), [providerFolders, t]);
   const [counts, setCounts] = useState<InboxCounts | BoxCounts>(NO_COUNTS);
   const [open, setOpen] = useState<StoredMessage | null>(null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
@@ -493,7 +498,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setStage(next);
   }, []);
 
-  const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
+  const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
   const libraryEntries = library?.entries;
   const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? []),
     [accounts, folders, counts, labels, classification, actionViews, libraryEntries]);

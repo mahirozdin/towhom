@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -371,7 +371,7 @@ organization. Before the store opens and after sign-out the area is not shown.
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
 All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart
 from **Mailboxes**: one section per active mailbox under its label and connection state, listing the provider's folders
-with the provider's own names (system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
+(system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
 trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
@@ -382,6 +382,15 @@ extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and 
 Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
+
+**Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
+search and Settings. The address is read once per mailbox and kept on the device, so it is there offline; while it is not
+known the provider preset stands in, numbered when two are the same (`features/mailboxes/mailboxAddresses.ts`). A folder with a
+role has a localized name: Inbox, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred, Important. Any other folder has the
+provider's name without a leading `[Gmail]/` or `[Google Mail]/`. When two folders of one mailbox would read the same (two with
+the role "sent", or a label called "Sent"), they keep the provider's names. This is display only, in every place that names a
+folder (`features/mail/folderNames.ts`); the stored name and the provider do not change (I-07). The agent consent page still
+names mailboxes by preset. Locked by `apps/client/tests/app-account-labels.test.tsx`.
 
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others

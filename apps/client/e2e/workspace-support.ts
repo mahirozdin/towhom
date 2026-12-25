@@ -61,7 +61,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('[data-section="mailbox"] .tree-mailbox-name')).toHaveText(['gmail', 'fastmail']);
       await expect(page.locator('[data-section="mailbox"][data-account="acc-b"] .tree-state')).toHaveText('Needs sign-in');
       await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-name')).toHaveText([
-        'Gelen Kutusu', 'Important', 'Gönderilmiş', 'Arşiv', 'Spam', 'Çöp Kutusu', 'Projeler/2026',
+        'Inbox', 'Important', 'Sent', 'Archive', 'Spam', 'Trash', 'Projeler/2026',
       ]);
       await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-item').first()).toHaveAttribute('data-kind', 'folder');
       await expect(page.locator('[data-section="mailbox"][data-account="acc-c"]')).toHaveCount(0);

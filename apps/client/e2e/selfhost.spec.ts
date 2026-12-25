@@ -93,7 +93,7 @@ async function openMessageWith(page: Page, text: string): Promise<void> {
  */
 async function readAndSend(page: Page, surface: 'web' | 'electron', before: number): Promise<void> {
   // the provider's own INBOX (the computed views sort by the decision model; the folder lists everything)
-  const inbox = page.getByRole('button', { name: /^INBOX Provider folder/ });
+  const inbox = page.getByRole('button', { name: /^Inbox Provider folder/ });
   await expect(inbox).toBeVisible({ timeout: 120_000 });
   await inbox.click();
   const rows = page.locator('.inbox-row');
@@ -287,7 +287,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await expect(mailbox).toHaveCount(1, { timeout: 120_000 });
     await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
     const accountId = await mailbox.getAttribute('data-account');
-    await page.getByRole('button', { name: /^INBOX Provider folder/ }).click();
+    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
     const rows = page.locator('.inbox-row');
     const seeded = rows.filter({ hasText: SEED_SUBJECT });
     await expect(seeded).toHaveCount(1, { timeout: 120_000 });
