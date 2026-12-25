@@ -792,3 +792,11 @@ P16 ships these when self-hosted.
 - [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** With `FORCE_COLOR=1` the ANSI prefix hides the failure header from `infra/smoke/run.sh:105`. Kaynak: P17 faz review.
 - [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); cause: Chromium drops the OPFS directory of an in-memory profile after about ten minutes, and the bench waited longer for its turn. Kaynak: P17 faz review.
 - [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** With `..` through a removed directory in `ELECTRON_OVERRIDE_DIST_PATH` the `-x` check of `infra/smoke/run.sh:100` fails and an offline smoke stops in `install-electron`. Kaynak: P17 faz review.
+
+## Closed task details of the open phase P20
+
+Moved from [TODO.md](../../TODO.md) for its size budget.
+
+- P20.21: Undo of a group with one failed move still moves the others back (`apps/client/src/features/mail/mailActions.ts:159`).
+- P20.22: A tab closed during the takeover save must not leave the mail closed (`apps/client/src/platform/activeTab.ts:276`).
+- P20.23: An IMAP account with `\All` but no Gmail extensions gets no All membership (`apps/client/src/store/outboxApply.ts:121`).
