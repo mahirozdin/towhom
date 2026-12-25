@@ -1090,7 +1090,7 @@
   "onboarding.note.body": "This password gives full access to your mailbox. ToWhom sends it over an encrypted connection to the server you signed in to and keeps it there, encrypted, in its credential vault.",
   "onboarding.note.device": "It is never stored on this device.",
   "onboarding.note.logs": "It is never written to logs.",
-  "onboarding.note.decrypt": "Only the server's mail connection decrypts it. The server keeps message details it needs for sorting, not the message text.",
+  "onboarding.note.decrypt": "Only the server's mail connection decrypts it. The server keeps message details such as sender and subject, not the message text.",
   "onboarding.note.revokeGoogle": "You can revoke it at any time on Google's “App passwords” page.",
   "onboarding.note.revoke": "You can revoke an app password at any time in your provider's account settings.",
   "onboarding.note.disconnect": "Disconnecting the mailbox in ToWhom deletes it at once.",

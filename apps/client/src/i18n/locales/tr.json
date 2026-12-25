@@ -1090,7 +1090,7 @@
   "onboarding.note.body": "Bu şifre posta kutunuza tam erişim verir. ToWhom onu şifreli bir bağlantıyla oturum açtığınız sunucuya gönderir ve orada, kimlik kasasında şifrelenmiş olarak saklar.",
   "onboarding.note.device": "Bu cihazda asla saklanmaz.",
   "onboarding.note.logs": "Asla günlüklere yazılmaz.",
-  "onboarding.note.decrypt": "Onu yalnız sunucudaki posta bağlantısı çözer. Sunucu sıralama için gereken ileti bilgilerini tutar, ileti metnini tutmaz.",
+  "onboarding.note.decrypt": "Onu yalnız sunucudaki posta bağlantısı çözer. Sunucu gönderen ve konu gibi ileti bilgilerini tutar, ileti metnini tutmaz.",
   "onboarding.note.revokeGoogle": "Google'ın “Uygulama şifreleri” sayfasından istediğiniz an iptal edebilirsiniz.",
   "onboarding.note.revoke": "Uygulama şifresini sağlayıcınızın hesap ayarlarından istediğiniz an iptal edebilirsiniz.",
   "onboarding.note.disconnect": "Posta kutusunun ToWhom'daki bağlantısını kestiğinizde hemen silinir.",

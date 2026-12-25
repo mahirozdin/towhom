@@ -38,7 +38,12 @@ async function open(over: Partial<Net> = {}, folders = [folder(INBOX, 'INBOX', '
 const text = (app: MountedApp) => app.el.textContent ?? '';
 const title = (app: MountedApp) => app.el.querySelector('#workspace-list-title')?.textContent;
 const views = (app: MountedApp) => [...app.el.querySelectorAll('.tree-item[data-kind="view"]')].map((x) => x.getAttribute('data-view'));
-const promised = (app: MountedApp, words = PROMISES) => words.filter((w) => text(app).includes(w));
+/** Any word about sorting is a promise too, except in the sentence that says sorting is off. */
+const SORTING_OFF = /Automatic sorting is off on this server|Bu sunucuda otomatik ayırma kapalı/g;
+const SORTING = /[^.]*(?:\bsort(?:s|ed|ing)?\b|sırala|ayırma)[^.]*/gi;
+const promised = (app: MountedApp, words = PROMISES) => [
+  ...words.filter((w) => text(app).includes(w)), ...(text(app).replace(SORTING_OFF, '').match(SORTING) ?? []),
+];
 const aiRequests = (app: MountedApp) => app.seen.filter((s) => /^\/v1\/(ai\/|models)/.test(s.path));
 
 async function openSettings(app: MountedApp) {
@@ -198,6 +203,18 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     await app.click('Finish');
     expect(app.el.querySelector('[data-onboarding="done"]')).not.toBeNull();
     expect(aiRequests(app)).toEqual([]);
+  }, TIMEOUT);
+
+  it.each([['en', PROMISES], ['tr', PROMISES_TR]] as const)('the password note says what the server keeps, not that it sorts (%s)', async (language, words) => {
+    const net: Net = { online: true, routes: [] };
+    mailbox(net, ACC, { folders: [folder(INBOX, 'INBOX', 'inbox')], mails: [mail('m-1')] });
+    const app = await openApp(net, { language });
+    await app.until(() => app.el.querySelector('.inbox-row') !== null);
+    await app.click('iCloud Mail');
+    expect(app.el.querySelector('[data-note="credential"]')?.textContent).toContain(
+      language === 'en' ? 'message details such as sender and subject, not the message text' : 'gönderen ve konu gibi ileti bilgilerini tutar, ileti metnini tutmaz',
+    );
+    expect(promised(app, [...words])).toEqual([]);
   }, TIMEOUT);
 
   it('says the same in Turkish', async () => {
