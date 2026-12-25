@@ -293,7 +293,7 @@ export class ActiveTab {
     });
   }
 
-  /** The page goes away: gives up the lock (or the wait for it) and the channel. */
+  /** The app unmounts in a living page (a closed tab never gets here, UNCLAIMED_MS covers it): gives up the lock (or the wait for it) and the channel. */
   stop(): void {
     this.stopped = true;
     clearTimeout(this.unclaimed);

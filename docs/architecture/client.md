@@ -276,8 +276,9 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   goes on, and the asking tab says so instead of taking the lock; the same when saving takes longer than 10 s (the asking
   tab withdraws, and the holder goes on; when the save ended just before that message arrived, the holder has closed for
   nobody and opens the mail again, with the text in its draft, unless another tab holds the lock by then, P20.16). An asking
-  tab that is closed withdraws too; when it went without a word (crash, closed page), the holder that let go hears no `held`
-  for 1 s [PROPOSED], asks for the lock again and opens the mail (P20.22). A session without a record (public computer, no secure key storage)
+  tab that is closed, reloaded or crashes says nothing (no `pagehide` listener): the holder saves, closes and lets go, hears
+  no `held` for 1 s [PROPOSED], asks for the lock again and opens the mail (P20.22). Only an asking app that unmounts in a
+  living page (`ActiveTab.stop`) withdraws; a holder that is still saving then just goes on. A session without a record (public computer, no secure key storage)
   exists only in the holder's page: it stays there unseen, a public computer's in-memory store open, until a tab that got
   the lock says `held`; only then is it dropped. Once everything is saved the holder says `closing`. Without any answer in 3 s,
   or 10 s after `closing`, the lock is taken (`steal`) [PROPOSED times]. A mailbox-connect redirect never takes over: it hands its
