@@ -22,7 +22,7 @@ correctness across providers is a High risk ([risks](../reference/risks.md)).
 - **Canonical adapter contract:** one `ProviderAdapter` trait (`capabilities`, `bootstrap`, `changes`, `fetch_message`,
   `search`, `apply`, `submit`) with a capability model; the UI and automation never pretend an unsupported capability exists.
   Error taxonomy: `unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`,
-  `transient`, `unsupported`, `ambiguous_submission`, `permanent`.
+  `transient`, `unsupported`, `ambiguous_submission`, `message_too_large` (P21.06), `permanent`.
 - **Canonical IDs:** provider IDs are opaque; an email address is never a primary key. IMAP key
   `(account, mailbox, uidvalidity, uid)`, Gmail additionally keyed by `X-GM-MSGID`; sequence numbers are never persistent IDs.
   A UIDVALIDITY change triggers a scoped re-map of that folder and a review of pending optimistic actions. RFC Message-ID is

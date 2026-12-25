@@ -33,12 +33,14 @@ pub enum ProviderErrorKind {
     Unsupported,
     /// A submission may or may not have been delivered (no final reply after SMTP `DATA`).
     AmbiguousSubmission,
+    /// The message is over the provider's size limit (P21.06): permanent, with a code of its own.
+    MessageTooLarge,
     /// The provider rejected the request for good.
     Permanent,
 }
 
 /// All provider error kinds, for exhaustive tests.
-pub const PROVIDER_ERROR_KINDS: [ProviderErrorKind; 10] = [
+pub const PROVIDER_ERROR_KINDS: [ProviderErrorKind; 11] = [
     ProviderErrorKind::Unauthorized,
     ProviderErrorKind::PermissionDenied,
     ProviderErrorKind::RateLimited,
@@ -48,6 +50,7 @@ pub const PROVIDER_ERROR_KINDS: [ProviderErrorKind; 10] = [
     ProviderErrorKind::Transient,
     ProviderErrorKind::Unsupported,
     ProviderErrorKind::AmbiguousSubmission,
+    ProviderErrorKind::MessageTooLarge,
     ProviderErrorKind::Permanent,
 ];
 
@@ -90,6 +93,7 @@ impl ProviderErrorKind {
             Self::Transient => "transient",
             Self::Unsupported => "unsupported",
             Self::AmbiguousSubmission => "ambiguous_submission",
+            Self::MessageTooLarge => "message_too_large",
             Self::Permanent => "permanent",
         }
     }
@@ -110,9 +114,11 @@ impl ProviderErrorKind {
             Self::Conflict => RecoveryPolicy::Reread,
             Self::Transient => RecoveryPolicy::Backoff,
             Self::AmbiguousSubmission => RecoveryPolicy::Reconcile,
-            Self::PermissionDenied | Self::NotFound | Self::Unsupported | Self::Permanent => {
-                RecoveryPolicy::Fail
-            }
+            Self::PermissionDenied
+            | Self::NotFound
+            | Self::Unsupported
+            | Self::MessageTooLarge
+            | Self::Permanent => RecoveryPolicy::Fail,
         }
     }
 
@@ -124,6 +130,7 @@ impl ProviderErrorKind {
             Self::RateLimited => ApiErrorCode::RateLimited,
             Self::NotFound => ApiErrorCode::NotFound,
             Self::Conflict => ApiErrorCode::Conflict,
+            Self::MessageTooLarge => ApiErrorCode::TooLarge,
             Self::Unsupported | Self::Permanent => ApiErrorCode::BadRequest,
             Self::Unauthorized
             | Self::PermissionDenied

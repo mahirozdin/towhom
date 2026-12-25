@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-25 — P20 review r1
+> Last updated: 2026-12-25 — P21.06, P20 review r1
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -75,7 +75,7 @@ Provider IDs are opaque; an email address is never a primary key.
 
 ### Error taxonomy
 
-`unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`, `transient`, `unsupported`, `ambiguous_submission`, `permanent`.
+`unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`, `transient`, `unsupported`, `ambiguous_submission`, `message_too_large`, `permanent`.
 
 Code (P5.01): [`backend/crates/domain/src/error.rs`](../../backend/crates/domain/src/error.rs) gives each kind exactly one
 recovery policy and one API mapping (codes from `contracts/openapi.yaml`):
@@ -84,11 +84,19 @@ recovery policy and one API mapping (codes from `contracts/openapi.yaml`):
 |---|---|---|
 | `unauthorized` | stop the account's jobs, ask the user to re-authenticate | `provider_unavailable` (false) — never the caller's `401` |
 | `permission_denied`, `not_found`, `unsupported`, `permanent` | fail visibly, no automatic retry | `provider_unavailable` / `not_found` / `bad_request` / `bad_request` (false) |
+| `message_too_large` | fail visibly, no automatic retry | `too_large` (false) |
 | `rate_limited` | retry after `Retry-After` | `rate_limited` (true) |
 | `cursor_invalid` | drop the cursor, controlled snapshot of the scope | `provider_unavailable` (true) |
 | `conflict` | re-read provider state, re-apply the desired state | `conflict` (false) |
 | `transient` | jittered backoff | `provider_unavailable` (true) |
 | `ambiguous_submission` | reconcile against Sent by Message-ID, never resend | `provider_unavailable` (false) |
+
+`message_too_large` (P21.06) is a refusal for the size alone: over the announced SMTP `SIZE`, `552` or any refusal with `5.3.4` /
+`5.2.3` (a `552` with another enhanced code, such as a full mailbox or a blocked file, is `permanent`), IMAP `[TOOBIG]` or over `APPENDLIMIT`,
+JMAP `tooLarge` or over `maxSizeUpload`. **The limit before Send:** once per lease, after the first delta run, the worker asks
+`ProviderAdapter::message_limit` (SMTP `SIZE` read without a sign-in, `APPENDLIMIT`, `maxSizeUpload`) and keeps it in
+`mailbox_accounts.capabilities.message_bytes`; the account summary carries the smaller of it and the preset's documented limit
+(25 MB for Gmail) as `message_limit_bytes`.
 
 A `NO` to opening an IMAP mailbox is `not_found` only with `[NONEXISTENT]`. Any other one is `transient`
 (`imap_mailbox_unavailable`), except the codes about the account, `[LIMIT]` and `[NOPERM]`, which keep their kind (P20.12).

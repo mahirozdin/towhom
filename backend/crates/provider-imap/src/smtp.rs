@@ -122,7 +122,7 @@ pub enum SmtpError {
     SmtpUtf8Unsupported,
     /// An 8-bit body, but the server lacks `8BITMIME`.
     EightBitUnsupported,
-    /// The message is larger than the server's `SIZE` limit.
+    /// The message is larger than the server's `SIZE` limit, or the server refused it for its size (P21.06).
     TooLarge,
     /// A reply code refused the request at `stage`. Nothing was accepted.
     Rejected {
@@ -188,8 +188,8 @@ impl SmtpError {
             | Self::InvalidAddress
             | Self::InvalidEnvelope
             | Self::InvalidMessage
-            | Self::MissingMessageId
-            | Self::TooLarge => ProviderErrorKind::Permanent,
+            | Self::MissingMessageId => ProviderErrorKind::Permanent,
+            Self::TooLarge => ProviderErrorKind::MessageTooLarge,
             Self::ConnectionClosed
             | Self::Io
             | Self::Timeout
@@ -711,6 +711,24 @@ struct Reply {
     lines: Vec<Vec<u8>>,
 }
 
+impl Reply {
+    /// Whether the server refuses the message for its size: `552` (RFC 1870), unless an enhanced code names another
+    /// reason (`5.2.2` a full mailbox, `5.7.0` a blocked attachment), or any refusal with `5.3.4` / `5.2.3`.
+    fn refuses_size(&self) -> bool {
+        let enhanced = self
+            .lines
+            .last()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .and_then(|l| l.split_whitespace().next().map(str::to_owned))
+            .filter(|c| c.starts_with("5.") && c.split('.').count() == 3);
+        match enhanced.as_deref() {
+            Some("5.3.4" | "5.2.3") => self.code >= 500,
+            Some(_) => false,
+            None => self.code == 552,
+        }
+    }
+}
+
 /// Parses one reply line: `(code, last line?, text)`.
 fn parse_reply_line(line: &[u8]) -> SmtpResult<(u16, bool, &[u8])> {
     if line.len() < 3 || !line[..3].iter().all(u8::is_ascii_digit) {
@@ -1111,6 +1129,9 @@ impl SmtpSession {
         let r = self.exchange(mail.as_bytes()).await?;
         if r.code != 250 {
             self.reset().await;
+            if r.refuses_size() {
+                return Err(SmtpError::TooLarge);
+            }
             return Err(SmtpError::Rejected {
                 stage: SmtpStage::MailFrom,
                 code: r.code,
@@ -1146,12 +1167,13 @@ impl SmtpSession {
         // is resolved conservatively below.
         .unwrap_or(Err(DataFailure::Unknown));
         match result {
-            Ok(200..=299) => Ok(Submitted {
+            Ok(r) if (200..=299).contains(&r.code) => Ok(Submitted {
                 message_id: message.message_id.clone(),
             }),
-            Ok(code) => Err(SmtpError::Rejected {
+            Ok(r) if r.refuses_size() => Err(SmtpError::TooLarge),
+            Ok(r) => Err(SmtpError::Rejected {
                 stage: SmtpStage::EndOfData,
-                code,
+                code: r.code,
             }),
             Err(DataFailure::BeforeMarker(e)) => {
                 self.broken = true;
@@ -1181,22 +1203,21 @@ enum DataFailure {
     Unknown,
 }
 
-/// Writes the dot-stuffed payload, then the marker, then reads the final reply code. The marker is written
+/// Writes the dot-stuffed payload, then the marker, then reads the final reply. The marker is written
 /// separately so a failure before it is distinguishable from one after it.
 async fn send_data<S: AsyncRead + AsyncWrite + Unpin>(
     wire: &mut SmtpWire<S>,
     stuffed: &[u8],
-) -> Result<u16, DataFailure> {
+) -> Result<Reply, DataFailure> {
     wire.write_all(stuffed)
         .await
         .map_err(DataFailure::BeforeMarker)?;
     wire.write_all(b".\r\n")
         .await
         .map_err(|_| DataFailure::AfterMarker)?;
-    match wire.read_reply().await {
-        Ok(r) => Ok(r.code),
-        Err(_) => Err(DataFailure::AfterMarker),
-    }
+    wire.read_reply()
+        .await
+        .map_err(|_| DataFailure::AfterMarker)
 }
 
 #[cfg(test)]
@@ -1493,10 +1514,30 @@ mod tests {
             DataFailure::AfterMarker
         );
         let mut w = wire("250 2.0.0 queued\r\n", usize::MAX);
-        assert_eq!(send_data(&mut w, payload).await.unwrap(), 250);
+        assert_eq!(send_data(&mut w, payload).await.unwrap().code, 250);
         assert!(w.stream.written.ends_with(b"body\r\n.\r\n"));
         let mut w = wire("554 5.7.1 no\r\n", usize::MAX);
-        assert_eq!(send_data(&mut w, payload).await.unwrap(), 554);
+        assert_eq!(send_data(&mut w, payload).await.unwrap().code, 554);
+    }
+
+    #[test]
+    fn a_size_refusal_is_told_from_the_other_552s() {
+        let refuses = |code: u16, text: &str| {
+            Reply {
+                code,
+                lines: vec![text.as_bytes().to_vec()],
+            }
+            .refuses_size()
+        };
+        assert!(refuses(552, "5.3.4 Your message exceeded the limits"));
+        assert!(refuses(552, "Message size exceeds fixed limit"));
+        assert!(refuses(554, "5.2.3 message length exceeds limit"));
+        assert!(refuses(552, ""));
+        assert!(!refuses(552, "5.7.0 This message was blocked"));
+        assert!(!refuses(552, "5.2.2 Mailbox full"));
+        assert!(!refuses(554, "5.7.1 no"));
+        assert!(!refuses(452, "4.3.1 Insufficient system storage"));
+        assert_eq!(SmtpError::TooLarge.kind().as_str(), "message_too_large");
     }
 
     #[tokio::test]

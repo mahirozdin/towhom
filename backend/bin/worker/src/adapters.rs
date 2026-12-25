@@ -225,6 +225,10 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         delegate!(self, a => a.submit(draft, key))
     }
 
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        delegate!(self, a => a.message_limit(account))
+    }
+
     async fn outgoing_message_id(
         &self,
         account: &AccountRef,

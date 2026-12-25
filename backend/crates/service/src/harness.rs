@@ -973,6 +973,16 @@ impl FakeMail {
         );
     }
 
+    /// The provider refuses the next draft save of `account` for its size (P21.06).
+    pub fn refuse_next_save_for_its_size(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::SaveDraft,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::MessageTooLarge),
+        );
+    }
+
     /// The next mail action of `account` fails with a transient provider error (P21.05).
     pub fn fail_next_apply(&self, org: &str, account: &str) {
         self.fail_next(org, account, provider_core::fake::Op::Apply);

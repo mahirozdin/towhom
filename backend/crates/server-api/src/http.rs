@@ -2727,6 +2727,7 @@ fn account_summary(a: service::sync::AccountSummary) -> Result<wire::AccountSumm
         provider_preset: a.provider_preset,
         connection_state: wire_enum(&a.connection_state)?,
         revision: a.revision,
+        message_limit_bytes: a.message_limit_bytes,
     })
 }
 

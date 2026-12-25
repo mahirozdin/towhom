@@ -707,6 +707,7 @@ fn provider_error_taxonomy_is_the_blueprint_set() {
             "transient",
             "unsupported",
             "ambiguous_submission",
+            "message_too_large",
             "permanent"
         ]
     );
@@ -717,6 +718,10 @@ fn provider_error_taxonomy_is_the_blueprint_set() {
         assert_eq!(DomainError::from(k).api_error(), api);
     }
     assert_eq!(ProviderErrorKind::parse("timeout"), None);
+    // P21.06: sending the same message again cannot help.
+    let size = ProviderErrorKind::MessageTooLarge;
+    assert_eq!(size.recovery(), RecoveryPolicy::Fail);
+    assert_eq!(size.api_error().code, ApiErrorCode::TooLarge);
     let ambiguous = ProviderErrorKind::AmbiguousSubmission;
     assert_eq!(ambiguous.recovery(), RecoveryPolicy::Reconcile);
     assert!(

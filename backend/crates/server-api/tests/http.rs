@@ -2391,6 +2391,42 @@ async fn list_accounts_lists_only_granted_accounts() {
     assert_eq!(owner[0].provider_preset, "fastmail");
     assert_eq!(owner[0].connection_state, wire::ConnectionState::Connected);
     assert!(owner[0].revision >= 1);
+    // P21.06: the message limit is the provider's documented one or what its server announced, whichever is smaller.
+    assert_eq!(owner[0].message_limit_bytes, None, "nothing is known");
+    for (preset, protocol, announced, limit) in [
+        ("fastmail", "jmap", Some(50_000_000), Some(50_000_000)),
+        ("gmail", "imap", None, Some(25_000_000)),
+        ("gmail", "imap", Some(35_882_577), Some(25_000_000)),
+        ("gmail", "imap", Some(10_000_000), Some(10_000_000)),
+    ] {
+        let capabilities = announced.map_or_else(
+            || "{}".to_owned(),
+            |n: i64| format!("{{\"message_bytes\": {n}}}"),
+        );
+        f.exec(&format!(
+            "UPDATE mailbox_accounts SET provider_preset = '{preset}', protocol = '{protocol}',
+                    capabilities = '{capabilities}' WHERE id = '{ACCT_A2}'"
+        ))
+        .await;
+        let listed = list(U_OWNER_A, Some(ORG_A)).await;
+        assert_eq!(
+            listed[1].message_limit_bytes, limit,
+            "{preset} {announced:?}"
+        );
+        let r = send(
+            &app,
+            wire::get_account_snapshot_request(ACCT_A2, None, None, None, Some(ORG_A)),
+            Some(&token(U_OWNER_A)),
+        )
+        .await;
+        let page = r
+            .decode_as(wire::get_account_snapshot_decode)
+            .expect("snapshot");
+        assert_eq!(
+            page.account.message_limit_bytes, limit,
+            "snapshot of {preset}"
+        );
+    }
     // A read grant, a team grant: only that account; no grant: nothing (A2's existence is not revealed).
     assert_eq!(
         ids(&list(U_READER_A, Some(ORG_A)).await),

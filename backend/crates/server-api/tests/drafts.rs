@@ -894,6 +894,24 @@ async fn input_checks_provider_failure_and_configuration() {
     let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
     assert_eq!(r.status, 404);
 
+    // P21.06: a refusal for the size alone is final and has its own code; nothing recorded.
+    e.mail.refuse_next_save_for_its_size(ORG_A, ACCT_A);
+    let r = call(
+        app,
+        wire::create_draft_request("k", None, org, &create(D3, ACCT_A, content(&[], "s", "b"))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (413, "too_large"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(r.json()["error"]["retryable"], false);
+    let r = call(app, wire::get_draft_request(D3, None, org), U_OWNER_A).await;
+    assert_eq!(r.status, 404);
+
     // Without the draft configuration every call is 503.
     let bare = router(e.f.service.clone(), InstanceConfig::default());
     let r = call(&bare, wire::get_draft_request(D1, None, org), U_OWNER_A).await;

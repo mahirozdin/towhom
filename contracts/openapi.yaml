@@ -983,6 +983,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -1029,8 +1031,8 @@ paths:
       description: >-
         Saves the edit as a new provider copy and removes exactly the old one. `base_revision` names the revision
         the edit was made from: a stale revision is 409 conflict before the provider is touched, so a draft is
-        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). Same
-        grants as createDraft.
+        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). One the
+        provider refuses for its size is 413 too_large (P21.06). Same grants as createDraft.
       tags: [drafts]
       x-scope: mail:draft
       parameters:
@@ -1064,6 +1066,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -1177,7 +1181,8 @@ paths:
         revision and drops every byte (I-06: no attachment, part or name is written to a database, queue, log or
         cache). A stale `base_revision` or a draft held by a send is 409 conflict before the provider is touched.
         A file or a composed draft over the size limit (engineering default: 25 MiB per file, 48 MiB per composed
-        draft; the provider's own limit can be lower and its refusal is 503) is too_large; an empty file is 400.
+        draft; the provider's own limit can be lower) is too_large, as is one the provider refuses for its size
+        (P21.06); an empty file is 400.
         The answer lists the parts of the new copy, this file last. P12.34: the Idempotency-Key names the upload;
         the retry of an upload whose answer was lost (same caller, key, draft, `base_revision`, name, type and file)
         that finds the draft still at the revision that upload saved is answered with that copy's parts, writing
@@ -5955,6 +5960,13 @@ components:
           type: integer
           format: int64
           minimum: 1
+        message_limit_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The largest message this mailbox sends, in octets of the encoded message (base64 adds about a third to a file),
+            when it is known: the provider's documented limit or the one its server announces, whichever is smaller.
     AccountList:
       type: object
       required: [accounts]

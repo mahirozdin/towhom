@@ -222,6 +222,7 @@ pub(crate) fn refusal(status: Status, code: &Option<Code>, default: ImapError) -
             "CONTACTADMIN" | "NOPERM" | "PRIVACYREQUIRED" => return ImapError::PermissionDenied,
             "LIMIT" | "INUSE" | "UNAVAILABLE" => return ImapError::Throttled,
             "NONEXISTENT" => return ImapError::NoSuchMailbox,
+            "TOOBIG" => return ImapError::MessageTooLarge,
             _ => {}
         }
     }
@@ -898,7 +899,7 @@ impl ImapSession {
             .append_limit()
             .is_some_and(|l| message.len() as u64 > l)
         {
-            return Err(ImapError::Unsupported);
+            return Err(ImapError::MessageTooLarge);
         }
         let flags = format!("({})", flags.join(" "));
         let tag = self.tag();

@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-24 — P21.05, P20.15
+> Last updated: 2026-12-24 — P21.06, P21.05, P20.15
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -44,7 +44,7 @@ Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send
 | `422` | `invalid_policy` |
 | `403` | `scope_required` |
 | `503` | `provider_unavailable` |
-| `413` | `too_large` (stream size limit, P8.15) |
+| `413` | `too_large` (stream size limit, P8.15; a draft over our limit or refused by the provider for its size, P21.06) |
 | `409` | `waiting_for_sync` (scheduled send of a draft not at the provider yet, P8.16) |
 | `403` | `ai_unavailable`, `consent_required` (AI requests, P13.05) |
 | `402` | `insufficient_credits` (AI requests, P13.05) |

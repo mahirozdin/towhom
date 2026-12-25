@@ -1068,6 +1068,10 @@ pub(crate) fn send_error(e: SendError) -> ServiceError {
         SendError::NotFound => ServiceError::NotFound,
         SendError::TooLate => ServiceError::TooLate,
         SendError::WaitingForSync => ServiceError::WaitingForSync,
+        // P21.06: sending the same draft again cannot help.
+        SendError::Provider(e) if e.kind() == domain::error::ProviderErrorKind::MessageTooLarge => {
+            ServiceError::TooLarge
+        }
         SendError::Provider(_) => ServiceError::Unavailable,
         SendError::Unavailable => ServiceError::Internal("send_store"),
         // The service's store has no lease fence; a fenced store is the worker's.

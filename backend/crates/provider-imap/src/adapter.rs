@@ -2262,6 +2262,21 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     /// (envelope sender = its `From`, recipients = its `To`/`Cc`). Nothing is appended to Sent or kept. A refusal of
     /// the sender — `MAIL FROM` or the final reply after the data with a 5xx — is `permission_denied`; every other
     /// failure keeps its taxonomy kind (a lost final reply is `ambiguous_submission`).
+    /// P21.06: what the servers announce, without a sign-in at the submission server.
+    async fn do_message_limit(&self) -> Result<Option<u64>, ProviderError> {
+        let append = self
+            .with_session(async |s| Ok(s.capabilities().append_limit()))
+            .await?;
+        let Some(smtp) = self.config.smtp.clone() else {
+            return Ok(append);
+        };
+        let config = self.config.smtp_config.clone();
+        let session = SmtpSession::connect(&self.guard, &smtp, &self.config.trust, config).await?;
+        let size = session.extensions().size_limit();
+        session.quit().await;
+        Ok([append, size].into_iter().flatten().min())
+    }
+
     async fn do_submit_sender_check(&self, message: &DraftMessage) -> Result<(), ProviderError> {
         let smtp = self
             .config
@@ -2406,6 +2421,11 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         key: OperationId,
     ) -> provider_core::Result<SubmissionOutcome> {
         self.do_submit(draft, key).await
+    }
+
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        self.check(account)?;
+        self.do_message_limit().await
     }
 
     async fn outgoing_message_id(

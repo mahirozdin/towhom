@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use connection_manager::lease::{AccountLease, LeaseError, LeaseManager};
 use domain::id::MailboxAccountId;
-use provider_core::AccountRef;
+use provider_core::{AccountRef, ProviderAdapter};
 use provider_sync::BodySink;
 use provider_sync::pg::{PgSendStore, SyncLease};
 use sqlx::postgres::PgPool;
@@ -43,6 +43,8 @@ use crate::vitals::Vitals;
 
 /// Failed attempts in a row after which the account is `degraded` [PROPOSED].
 pub const DEGRADED_AFTER: u32 = 3;
+/// Longest wait for what the account's server says about the size of a message (P21.06).
+const LIMIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Process settings.
 #[derive(Clone, Copy, Debug)]
@@ -407,6 +409,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             worker.start().await?;
             vitals.tick();
             worker.hint();
+            let mut limit_asked = false;
             loop {
                 let report = worker.cycle().await?;
                 self.metrics.record_cycle(preset, &report);
@@ -414,6 +417,11 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
                     self.failures().remove(&account.account());
                     self.set_state(worker.lease(), &["pending", "degraded"], "connected")
                         .await?;
+                    if !limit_asked {
+                        limit_asked = true;
+                        self.learn_message_limit(worker.lease(), worker.adapter())
+                            .await;
+                    }
                 }
                 let mut lease = worker.lease().clone();
                 self.leases
@@ -495,6 +503,31 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
         .map_err(|_| WorkerError::Database)?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// P21.06: records the largest message the account's server says it takes, once per lease and after the first delta run:
+    /// the composer then knows it before Send. Best effort: without an answer in time the stored value stays.
+    async fn learn_message_limit(&self, lease: &AccountLease, adapter: &C::Adapter) {
+        let account = AccountRef::new(lease.organization, lease.account);
+        let asked = tokio::time::timeout(LIMIT_TIMEOUT, adapter.message_limit(&account)).await;
+        let Ok(Ok(limit)) = asked else {
+            return;
+        };
+        let written = async {
+            let mut tx = tenant_tx(&self.pool, lease.organization).await?;
+            fence(&mut tx, self.leases.owner(), lease, (self.clock)()).await?;
+            service::accounts::set_announced_message_limit(
+                &mut tx,
+                lease.organization,
+                lease.account,
+                limit.and_then(|n| i64::try_from(n).ok()),
+            )
+            .await
+            .map_err(|_| WorkerError::Database)?;
+            tx.commit().await?;
+            Ok::<(), WorkerError>(())
+        };
+        let _ = written.await;
     }
 
     /// Counts a failed attempt; the [`DEGRADED_AFTER`]th provider failure in a row makes the account `degraded`.

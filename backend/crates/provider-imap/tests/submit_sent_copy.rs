@@ -22,12 +22,13 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use domain::capability::SentCopy;
+use domain::error::ProviderErrorKind;
 use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
 use provider_core::{AccountRef, ProviderAdapter, ProviderRef, SubmissionOutcome};
 use provider_imap::{
     AdapterConfig, Credentials, ImapAdapter, ImapServer, Login, LoginSource, Security, SmtpServer,
 };
-use support::smtp::{SmtpScript, start as start_smtp};
+use support::smtp::{AfterData, SmtpScript, start as start_smtp};
 use support::{LiveFolder, Script, ScriptFolder, ServerTls, loopback_guard, start, test_cert};
 
 const HOST: &str = "mail.example.test";
@@ -184,6 +185,77 @@ impl Setup {
 
 fn smtp_script() -> SmtpScript {
     SmtpScript::new(ServerTls::Implicit, &["AUTH PLAIN LOGIN", "8BITMIME"])
+}
+
+/// P21.06: the limit the servers announce is known without a sign-in at the submission server and without a mail.
+#[tokio::test]
+async fn the_message_limit_is_the_smaller_announced_one() {
+    let announcing = |ehlo: &[&str], imap: &str| {
+        let mut script = imap_script(true);
+        script.caps_post_auth = format!("{} {imap}", script.caps_post_auth);
+        (script, SmtpScript::new(ServerTls::Implicit, ehlo))
+    };
+    for (size, append, limit) in [
+        ("SIZE 35882577", "", Some(35_882_577)),
+        ("SIZE 35882577", "APPENDLIMIT=20000000", Some(20_000_000)),
+        ("SIZE", "", None),
+        ("SIZE 0", "", None),
+    ] {
+        let (imap, smtp) = announcing(&["AUTH PLAIN LOGIN", size], append);
+        let t = Setup::new(imap, smtp, SentCopy::ProviderSaves).await;
+        assert_eq!(
+            t.adapter.message_limit(&account()).await.expect("limit"),
+            limit,
+            "{size} {append}"
+        );
+        assert!(t.smtp.payloads().is_empty());
+    }
+}
+
+/// P21.06: a refusal for the size, before or after `DATA`, is final and has its own code; another `552` has not.
+#[tokio::test]
+async fn a_size_refusal_at_submission_has_its_own_code() {
+    let blocked = "552 5.7.0 This message was blocked";
+    let too_big = "552 5.3.4 Your message exceeded the size limits";
+    for (smtp, kind) in [
+        (
+            smtp_script().reply("MAIL", too_big),
+            ProviderErrorKind::MessageTooLarge,
+        ),
+        (
+            smtp_script().reply("MAIL", blocked),
+            ProviderErrorKind::Permanent,
+        ),
+        (ends_with(too_big), ProviderErrorKind::MessageTooLarge),
+        (ends_with(blocked), ProviderErrorKind::Permanent),
+    ] {
+        let t = Setup::new(imap_script(true), smtp, SentCopy::ProviderSaves).await;
+        assert_eq!(t.submit().await.unwrap_err().kind(), kind);
+        assert!(!draft_removed(&t.commands()));
+    }
+}
+
+fn ends_with(reply: &str) -> SmtpScript {
+    let mut script = smtp_script();
+    script.after_data = AfterData::Reply(reply.into());
+    script
+}
+
+/// P21.06: a mailbox that takes no message of this size (`[TOOBIG]`, or over its `APPENDLIMIT`).
+#[tokio::test]
+async fn a_draft_the_mailbox_refuses_for_its_size_has_its_own_code() {
+    let toobig = imap_script(true).once("APPEND", "", "NO [TOOBIG] Message too large");
+    let mut limited = imap_script(true);
+    limited.caps_post_auth += " APPENDLIMIT=10";
+    for script in [toobig, limited] {
+        let t = Setup::new(script, smtp_script(), SentCopy::ProviderSaves).await;
+        let draft = provider_core::DraftMessage::new(draft_raw().into_bytes());
+        let refused = t.adapter.save_draft(&account(), &draft, None).await;
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            ProviderErrorKind::MessageTooLarge
+        );
+    }
 }
 
 /// Runs one submission of the draft (`Drafts`, UIDVALIDITY 7, UID 5) and returns every IMAP command line.

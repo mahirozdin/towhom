@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-24 — P21.05, P20.15
+> Last updated: 2026-12-24 — P21.06, P21.05, P20.15
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -157,7 +157,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | policies | organization_id, scope (organization/team/user + team_id or membership_id), kind (ai_models/byok/agent_access/auto_send/external_sharing/retention/notification_previews), document (JSON object), revision (= policy version), enabled; `PUT /v1/policies` keeps one live row per target and kind (P14.25, serialized by locking the organization row) |
 | devices | organization_id, user_id (a member: FK to memberships), device_id, platform, push_channel (`web_push`/`apns`/`fcm`), push_token_enc (field envelope of the Web Push endpoint + keys or the APNs/FCM token, bound to the row; both or neither), last_seen_at, revoked_at; unique (org, user, device_id) |
 | push_events | organization_id, user_id (FK to memberships), mailbox_account_id, message_id, kind (`mail`), event_id (16 random bytes, unique), attempted, accepted; unique (user, message, kind): one wake-up per user and message (P10.08); IDs and counts only |
-| mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, servers_enc (per-server presets, P8.25), capabilities, connection_state, secret_ref, disabled_at; unique provider identity per org |
+| mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, servers_enc (per-server presets, P8.25), capabilities (`message_bytes`: the message size its server announced, P21.06), connection_state, secret_ref, disabled_at; unique provider identity per org |
 | mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
 | provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
 | byok_secrets | id, organization_id, user_id, provider, base_url?, ciphertext, nonce, key_version, consent_version, consented_at; one per (org, user, provider); vault role only; goes with the membership (P13.04, `20261213000004_byok_secrets`) |

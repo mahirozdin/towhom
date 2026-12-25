@@ -620,6 +620,16 @@ pub trait ProviderAdapter {
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send;
 
+    /// The largest message, in octets, the provider says it takes from this account (P21.06): the announced SMTP `SIZE`
+    /// and IMAP `APPENDLIMIT`, or the JMAP upload limit. `None`: it announces none. May open a connection.
+    fn message_limit(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        let _ = account;
+        std::future::ready(Ok(None))
+    }
+
     /// The `Message-ID` the submission of a draft under `operation` puts on the wire (P20.04, ADR-0031), before
     /// anything is sent: `draft_headers` is the draft's header block, `draft_id` its own `Message-ID` without angle
     /// brackets. The same draft and operation always give the same id, so the pre-submission Sent check and every

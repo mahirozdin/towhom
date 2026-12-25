@@ -56,6 +56,8 @@ pub struct AccountSummary {
     pub connection_state: String,
     /// Row revision.
     pub revision: i64,
+    /// The largest message the mailbox sends, in octets, when known (P21.06, [`crate::accounts::message_limit`]).
+    pub message_limit_bytes: Option<i64>,
 }
 
 /// A live folder.
@@ -528,7 +530,8 @@ impl Service {
             }
         };
         let row = sqlx::query(
-            "SELECT kind, protocol, provider_preset, connection_state, revision
+            "SELECT kind, protocol, provider_preset, connection_state, revision,
+                    (capabilities->>'message_bytes')::int8
                FROM mailbox_accounts WHERE id = $1::uuid",
         )
         .bind(account.to_string())
@@ -536,6 +539,7 @@ impl Service {
         .await?
         .ok_or(ServiceError::NotFound)?;
         let summary = AccountSummary {
+            message_limit_bytes: crate::accounts::message_limit(row.get(2), row.get(5)),
             account,
             kind: row.get(0),
             protocol: row.get(1),

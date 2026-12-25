@@ -165,6 +165,8 @@ export interface AccountSummary {
   provider_preset: string;
   connection_state: ConnectionState;
   revision: number;
+  /** The largest message this mailbox sends, in octets of the encoded message (base64 adds about a third to a file), when it is known: the provider's documented limit or the one its server announces, whichever is smaller. */
+  message_limit_bytes?: number;
 }
 
 export interface AccountList {

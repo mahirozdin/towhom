@@ -444,6 +444,12 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         self.settle(account, &used, r)
     }
 
+    async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
+        let used = self.adapter(account).await?;
+        let r = used.message_limit(account).await;
+        self.settle(account, &used, r)
+    }
+
     async fn sender_identities(
         &self,
         account: &AccountRef,

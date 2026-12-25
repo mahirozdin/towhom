@@ -524,11 +524,13 @@ async fn failures_retry_before_data_and_never_after_an_ambiguous_submission() {
     p.script(
         &a,
         Op::Submit,
-        ScriptedFailure::new(ProviderErrorKind::Permanent),
+        // P21.06: for its size, which the user is told.
+        ScriptedFailure::new(ProviderErrorKind::MessageTooLarge),
     );
+    let r = e.submit_one(&a, op(4), Timestamp(due)).await.unwrap();
     assert_eq!(
-        e.submit_one(&a, op(4), Timestamp(due)).await.unwrap().state,
-        SendState::Permanent
+        (r.state, r.result_code.as_deref()),
+        (SendState::Permanent, Some("message_too_large"))
     );
     // 3: delivered but the final reply was lost → unknown_outcome, terminal, never resubmitted.
     p.script(

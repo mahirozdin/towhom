@@ -689,7 +689,11 @@ impl<R: Resolve> JmapAdapter<R> {
                 bytes::Bytes::copy_from_slice(draft.raw()),
                 replaces,
             )
-            .await?;
+            .await
+            .map_err(|e| match e {
+                JmapError::RequestTooLarge => err(ProviderErrorKind::MessageTooLarge),
+                e => e.into(),
+            })?;
         self.key(&saved.email_id)
             .ok_or(err(ProviderErrorKind::Permanent))
     }
@@ -809,8 +813,10 @@ impl<R: Resolve> JmapAdapter<R> {
             "forbiddenFrom" | "forbiddenToSend" | "forbidden" => {
                 ProviderErrorKind::PermissionDenied
             }
-            "tooManyRecipients" | "noRecipients" | "invalidRecipients" | "tooLarge"
-            | "invalidEmail" => ProviderErrorKind::Permanent,
+            "tooLarge" => ProviderErrorKind::MessageTooLarge,
+            "tooManyRecipients" | "noRecipients" | "invalidRecipients" | "invalidEmail" => {
+                ProviderErrorKind::Permanent
+            }
             // No definite answer about the submission.
             _ => ProviderErrorKind::AmbiguousSubmission,
         }))

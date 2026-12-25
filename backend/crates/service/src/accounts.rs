@@ -86,6 +86,41 @@ const RENEW_PREFIX: &str = "account.credential";
 /// Change kind of a changed account (its connection state); the payload is the code alone.
 pub const ACCOUNT_UPDATED: &str = "account.updated";
 
+/// The largest message, in octets, a mailbox of `preset` sends (P21.06): the provider's documented limit or what its server
+/// announced, whichever is smaller. It counts the encoded message, not the files in it.
+pub fn message_limit(preset: &str, announced: Option<i64>) -> Option<i64> {
+    let documented = PresetId::from_key(preset)
+        .and_then(|p| p.preset().limits.message_bytes)
+        .and_then(|l| i64::try_from(l.value).ok());
+    [documented, announced.filter(|n| *n > 0)]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
+/// Records the message limit the account's server announced (P21.06, `capabilities.message_bytes`), in the caller's tenant
+/// transaction. Clients see it with the next account list; an unchanged value writes nothing.
+pub async fn set_announced_message_limit(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    bytes: Option<i64>,
+) -> Result<(), ServiceError> {
+    sqlx::query(
+        "UPDATE mailbox_accounts
+            SET capabilities = CASE WHEN $3::int8 IS NULL THEN capabilities - 'message_bytes'
+                ELSE capabilities || jsonb_build_object('message_bytes', $3::int8) END
+          WHERE id = $1::uuid AND organization_id = $2::uuid AND disabled_at IS NULL
+            AND (capabilities->>'message_bytes')::int8 IS DISTINCT FROM $3::int8",
+    )
+    .bind(account.to_string())
+    .bind(organization.to_string())
+    .bind(bytes)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// Moves `account` from one of the states `from` to `to` in the caller's tenant transaction and announces it (P20.13,
 /// ADR-0033): one `account.updated` change and one `account.sync_state_changed` webhook event, both with the code only.
 /// `false`, and nothing written, when the account is in another state, already in `to`, disabled or gone. Every change of
@@ -591,7 +626,8 @@ impl Service {
         let scopes: Vec<String> = READ_SCOPES.iter().map(|s| (*s).to_owned()).collect();
         use sqlx::Row as _;
         let rows = sqlx::query(concat!(
-            "SELECT a.id::text, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision
+            "SELECT a.id::text, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision,
+                    (a.capabilities->>'message_bytes')::int8
                FROM mailbox_accounts a
               WHERE a.organization_id = $1::uuid
                 AND EXISTS (
@@ -614,6 +650,7 @@ impl Service {
         .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
+            let preset: String = r.get(3);
             out.push(AccountSummary {
                 account: r
                     .get::<&str, _>(0)
@@ -621,9 +658,10 @@ impl Service {
                     .map_err(|_| ServiceError::Internal("unreadable_id"))?,
                 kind: r.get(1),
                 protocol: r.get(2),
-                provider_preset: r.get(3),
                 connection_state: r.get(4),
                 revision: r.get(5),
+                message_limit_bytes: message_limit(&preset, r.get(6)),
+                provider_preset: preset,
             });
         }
         Ok(out)
@@ -801,6 +839,7 @@ impl Service {
                 provider_preset: plan.preset.key().to_owned(),
                 connection_state: state.to_owned(),
                 revision,
+                message_limit_bytes: message_limit(plan.preset.key(), None),
             },
             next: plan.next(),
         })
@@ -1095,14 +1134,16 @@ async fn summary(
     auth: &mut Authorized,
     account: MailboxAccountId,
 ) -> Result<AccountSummary, ServiceError> {
-    let (kind, protocol, provider_preset, connection_state, revision): (
+    let (kind, protocol, provider_preset, connection_state, revision, announced): (
         String,
         String,
         String,
         String,
         i64,
+        Option<i64>,
     ) = sqlx::query_as(
-        "SELECT kind, protocol, provider_preset, connection_state, revision
+        "SELECT kind, protocol, provider_preset, connection_state, revision,
+                (capabilities->>'message_bytes')::int8
            FROM mailbox_accounts WHERE id = $1::uuid",
     )
     .bind(account.to_string())
@@ -1113,6 +1154,7 @@ async fn summary(
         account,
         kind,
         protocol,
+        message_limit_bytes: message_limit(&provider_preset, announced),
         provider_preset,
         connection_state,
         revision,

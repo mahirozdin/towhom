@@ -556,6 +556,9 @@ pub struct AccountSummary {
     pub connection_state: ConnectionState,
     /// `revision`
     pub revision: i64,
+    /// The largest message this mailbox sends, in octets of the encoded message (base64 adds about a third to a file), when it is known: the provider's documented limit or the one its server announces, whichever is smaller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_limit_bytes: Option<i64>,
 }
 
 /// `AccountList` object.

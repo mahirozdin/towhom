@@ -831,6 +831,15 @@ impl ProviderAdapter for FakeProvider {
         ready(self.call(account, Op::Capabilities, |s, _| Ok(s.config.capabilities)))
     }
 
+    fn message_limit(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        ready(self.call(account, Op::Capabilities, |s, _| {
+            Ok(s.config.capabilities.attachment_size_limit)
+        }))
+    }
+
     fn bootstrap(
         &self,
         account: &AccountRef,

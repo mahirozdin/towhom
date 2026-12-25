@@ -297,6 +297,13 @@ impl ProviderAdapter for TestAdapter {
     ) -> impl Future<Output = provider_core::Result<Capabilities>> + Send {
         self.fake.capabilities(a)
     }
+    fn message_limit(
+        &self,
+        _: &AccountRef,
+    ) -> impl Future<Output = provider_core::Result<Option<u64>>> + Send {
+        self.calls.note("message_limit");
+        std::future::ready(Ok(Some(35_000_000)))
+    }
     fn bootstrap(
         &self,
         a: &AccountRef,
@@ -3845,6 +3852,18 @@ async fn a_successful_sync_says_connected_once_and_user_work_alone_says_nothing(
     .await;
     assert_eq!(announced(&db).await, ["connected"]);
     assert_eq!(webhooks(&db).await, ["{\"state\": \"connected\"}"]);
+    // P21.06: after that first sync the worker also learned how large a message the server takes.
+    eventually("the announced message limit is stored", || async {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT (capabilities->>'message_bytes')::int8 FROM mailbox_accounts WHERE id = $1::uuid",
+        )
+        .bind(ACCT_A)
+        .fetch_one(&db)
+        .await
+        .unwrap()
+            == Some(35_000_000)
+    })
+    .await;
 
     // Only user work: a send that falls due during the wait proves nothing about the sync.
     set_state(&db, "pending").await;
