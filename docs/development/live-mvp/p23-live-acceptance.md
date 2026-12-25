@@ -350,7 +350,7 @@ the local server. Times are recorded, and are pass criteria only where a value i
 |---|---|---|---|---|
 | 26 | W, D | Go offline, archive A, send one tagged mail to the peer, reload or restart while offline, go online. At the end move A back to the inbox, so the next surface has something to archive | Signed in and readable offline; waiting work is shown; afterwards archived once and sent once; at the end the provider shows A in the inbox again | A moves and returns; one mail to the peer |
 | 27 | W | Stop the ToWhom `api` for 2 minutes with a draft open, start it again | Still signed in; draft and mail are there; the state returns to connected without help | None |
-| 28 | W, D | Scroll down; the peer sends one tagged mail | The mail appears without a reload within 60 s of sending [PROPOSED] (server to screen ≤ 5 s [TARGET], recorded); the scroll position stays; one notification, a click opens the mail | One incoming tagged mail |
+| 28 | W, D | Scroll down; the peer sends one tagged mail | The mail appears without a reload within 60 s of sending [PROPOSED] (server to screen ≤ 5 s [TARGET], recorded); the scroll position stays; one notification, a click opens the mail. On W the peer then sends five more, at least 20 s apart: each is on the screen within 15 s of sending [TARGET], every time recorded (open acceptance of P21.17) | One incoming tagged mail per surface, five more on W |
 
 **Part 7 — live account: settings and leaving**
 

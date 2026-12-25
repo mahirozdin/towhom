@@ -458,7 +458,8 @@ is cut into rounds of 5 s [TARGET] (`SHORT_ROUND`): `IDLE`, `DONE`, one `NOOP`, 
 - **End:** a changed message count (or `EXPUNGE`/`FETCH`) ends the wait; the same count again is no news. The bound of the wait stays.
   A watcher who comes or goes changes a running wait at once. Without a watcher it is one IDLE and no `NOOP`.
 - **Throttling:** `[THROTTLED]` (now a throttling code like `[LIMIT]`) or any other throttled answer, on either connection, ends the
-  rounds for 5 minutes [TARGET] (`CALM_AFTER_THROTTLE`). The connection stays, so the account does not sign in again.
+  rounds for 5 minutes [TARGET] (`CALM_AFTER_THROTTLE`). The connection stays, so the account does not sign in again;
+  only a throttled `EXAMINE` while the IDLE connection opens drops it, and the next wait opens a new one.
   The worker process remembers it for the account's next task; another process or a restart does not.
 - **INBOX first:** the delta after such a find serves an extra page (`more`) before the full one: INBOX alone; on Gmail also All Mail,
   Drafts, Trash and Spam, which name the canonical key ([ADR-0031](../adr/0031-gmail-one-message-one-row.md)). The full page reads every folder again.

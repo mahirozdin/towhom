@@ -880,7 +880,7 @@ UX-04, "Unsubscribe"; [deployment.md](../../self-hosting/deployment.md) API proc
   short mode.
 - `backend/bin/worker/tests/wiring.rs`: subscriber → short rounds; the subscriber leaves or its lifetime ends → long wait; two subscribers, one leaves → still short.
 
-**Acceptance.** Live: five tagged mails, sent at least 20 s apart, are on the screen within 15 s each [TARGET]. One IDLE connection per account, as today. No body or subject in the signal (I-06).
+**Acceptance.** Live: five tagged mails, sent at least 20 s apart, are on the screen within 15 s each [TARGET]; not run yet, carried forward to [P23.02](p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop) step 28. One IDLE connection per account, as today. No body or subject in the signal (I-06).
 **Out of scope.** Folders other than INBOX; mobile push. **Depends on.** P21.09, P20.06. **Critical path rules.** sync-send. **Docs to update.** `docs/architecture/sync.md`, `docs/architecture/providers.md`.
 
 ### P21.18 — The open app asks only for what changed

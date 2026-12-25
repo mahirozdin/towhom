@@ -834,7 +834,9 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if guard.is_none() {
             let opened = async {
                 let mut s = self.open().await?;
-                s.examine(&MailboxName::new(b"INBOX".to_vec())).await?;
+                s.examine(&MailboxName::new(b"INBOX".to_vec()))
+                    .await
+                    .inspect_err(|e| self.note_throttled(e))?;
                 Ok::<_, ProviderError>(s)
             }
             .await;

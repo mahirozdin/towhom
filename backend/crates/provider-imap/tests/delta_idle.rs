@@ -1245,8 +1245,8 @@ fn quiet_script() -> Script {
     )
 }
 
-/// An adapter with rounds of [`ROUND`] whose IDLE connection is open.
-async fn waiting_adapter(
+/// An adapter with rounds of [`ROUND`] that has not connected yet.
+fn idle_adapter(
     srv: &support::Server,
     cert: &TestCert,
     calm: Duration,
@@ -1255,12 +1255,21 @@ async fn waiting_adapter(
     config.trust = cert.trust();
     config.short_round = ROUND;
     config.calm = calm;
-    let adapter = ImapAdapter::new(
+    ImapAdapter::new(
         account_ref(),
         Arc::new(loopback_guard()),
         config,
         AdapterLogin,
-    );
+    )
+}
+
+/// An [`idle_adapter`] whose IDLE connection is open.
+async fn waiting_adapter(
+    srv: &support::Server,
+    cert: &TestCert,
+    calm: Duration,
+) -> ImapAdapter<Loopback, AdapterLogin> {
+    let adapter = idle_adapter(srv, cert, calm);
     assert_eq!(adapter.wait_for_change(ROUND).await, Ok(true), "opened");
     adapter
 }
@@ -1366,6 +1375,26 @@ async fn a_throttling_answer_ends_the_short_rounds_for_a_while() {
         r = adapter.wait_for_change(LONG) => panic!("nothing changed: {r:?}"),
         () = counted(&srv, "NOOP", 3) => {}
     }
+}
+
+#[tokio::test]
+async fn a_throttling_answer_while_the_idle_connection_opens_ends_the_short_rounds_too() {
+    let cert = test_cert(&[HOST]);
+    let script = quiet_script();
+    script.once.lock().unwrap().push((
+        "EXAMINE".to_owned(),
+        String::new(),
+        "NO [THROTTLED] slow down".to_owned(),
+    ));
+    let srv = start(script, &cert).await;
+    let adapter = idle_adapter(&srv, &cert, LONG);
+    adapter.watch_closely(true);
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(false));
+    assert!(adapter.throttled_until().is_some());
+    // The next wait opens the connection, the one after it only listens.
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(true));
+    assert_eq!(adapter.wait_for_change(ROUND * 4).await, Ok(false));
+    assert_eq!((count(&srv, "IDLE"), count(&srv, "NOOP")), (1, 0));
 }
 
 #[tokio::test]
