@@ -51,6 +51,8 @@ const SCREENS: [string, string, number][] = [
   ['workspace', '?dir=rtl', 1280],
   ['workspace', '?textScale=2', 1280],
   ['workspace', '?locale=tr', 390],
+  ['workspace', '?density=compact', 1280],
+  ['workspace', '?density=compact&locale=tr&theme=dark', 1280],
   ['reader', '', 1280],
   ['reader', '?locale=tr', 1280],
   ['inbox', '', 1280],
@@ -177,10 +179,11 @@ for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
   });
 }
 
-for (const query of ['', '?locale=tr']) {
+for (const query of ['', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) {
   test(`axe and keyboard: search${query}, a result that is not on this device, Spam and Trash (P21.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'search', query);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', query.includes('theme=dark') ? 'dark' : 'light');
     await page.locator('[data-action="search-open"]').focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('#mail-search-text')).toBeFocused();
@@ -206,6 +209,7 @@ for (const query of ['', '?locale=tr']) {
     await page.locator('[data-chip="date"]').focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('input[name="after"]')).toBeFocused();
+    await expect(remote.locator('mark').first()).toBeVisible();
     expect(await serious(page)).toEqual([]);
     await page.locator('[data-action="search-filters"]').focus();
     await page.keyboard.press('Enter');
@@ -219,7 +223,7 @@ for (const query of ['', '?locale=tr']) {
   });
 }
 
-for (const query of ['?reminders=1&drafts=1', '?reminders=1&drafts=1&locale=tr&theme=dark', '?reminders=1&drafts=1&density=compact']) {
+for (const query of ['?reminders=1&drafts=1', '?reminders=1&drafts=1&locale=tr&theme=dark', '?reminders=1&drafts=1&density=compact', '?reminders=1&drafts=1&density=compact&locale=tr&theme=dark']) {
   test(`axe and keyboard: Starred, Sent, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
@@ -246,6 +250,24 @@ for (const query of ['?reminders=1&drafts=1', '?reminders=1&drafts=1&locale=tr&t
     await page.keyboard.press('Enter');
     await expect(page.locator('.reminder-item')).toHaveCount(0);
     await expect(page.locator('body')).not.toBeFocused();
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const query of ['', '&locale=tr', '&theme=dark', '&locale=tr&theme=dark']) {
+  test(`axe: the dense list and a selection in it${query} (P22.03)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'actions', `?density=compact${query}`);
+    await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', query.includes('theme=dark') ? 'dark' : 'light');
+    await page.locator('.tree-item[data-view="all"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.inbox-row').first()).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.inbox-select').first().focus();
+    await page.keyboard.press('Space');
+    await expect(page.locator('.inbox-select:checked')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 }

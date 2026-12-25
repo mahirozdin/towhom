@@ -3,7 +3,8 @@
 // store Worker (an in-memory "public computer" profile), seeded through the Worker protocol: a Gmail-like mailbox and a
 // Fastmail one. Bodies of a1/a2 are cached; the body source (the backend stream in production) answers after 400 ms
 // and records each call, so a test can tell a cache-first open from a fetch. Nothing sends the outbox: actions stay on
-// the device (as offline), where undo cancels them. Query parameters: `locale=tr`, `markRead=open|delay|manual`.
+// the device (as offline), where undo cancels them. Query parameters: `locale=tr`, `markRead=open|delay|manual`,
+// `theme=dark`, `density=compact`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -82,7 +83,12 @@ Object.assign(globalThis, {
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
-applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
+applyAppearance(document.documentElement, {
+  theme: params.get('theme') === 'dark' ? 'dark' : 'light',
+  contrast: 'standard',
+  density: params.get('density') === 'compact' ? 'compact' : 'comfortable',
+  motion: 'reduced',
+});
 document.documentElement.lang = locale;
 
 const ACTIONS = { onQueued: () => void queued++, markReadDelayMs: 1000, noticeMs: 0 };
