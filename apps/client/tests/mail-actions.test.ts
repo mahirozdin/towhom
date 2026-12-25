@@ -6,7 +6,9 @@
 //   * undo of an action still on the device removes it from the outbox and the projection returns to the base;
 //   * undo of an action already sent (in flight, accepted) or already reconciled cannot recall it: new desired-state
 //     actions restore exactly the state the user saw before (read/star value, previous inbox folder);
-//   * undo of a rolled-back action only dismisses it;
+//   * undo of a rolled-back action the backend never took only dismisses it;
+//   * P20.21: an action the backend took and then failed may be done for some of its messages (the worker keeps what the
+//     provider applied): its undo brings every message back, one action each, and is never "undone" at once;
 //   * P20.09b (docs/development/live-mvp/p20-trust.md, ADR-0031): the undo result counts only messages that were
 //     cancelled or restored; the others are counted as not undone, per mailbox, and one failed chunk hides nothing;
 //     a move that was already sent is only on its way back (`movingBack`);
@@ -197,6 +199,65 @@ describe('undo (P11.06)', () => {
     expect(out).toEqual({ outcome: 'dismissed', actions: [] });
     expect(await store.listActions()).toEqual([]);
     expect((await state(store, 'a1')).flagged).toBe(false);
+  });
+
+  /** The backend took the action, then its operation failed: some of its messages may have moved. */
+  async function failAtProvider(store: LocalStore, actionId: string) {
+    await sendAll(store);
+    await store.settleAction(actionId, {
+      type: 'operation',
+      operation: { operation_id: actionId, status: 'failed', provider_confirmed: false, revision: 2, request_id: 'r' },
+    }, NOW);
+  }
+  const queue = async (store: LocalStore) => (await store.listActions('acc-a')).map((a) => [a.kind, a.targetFolderId, a.messageIds, a.state]);
+
+  it('a delete that failed for one message moves the others back, before and after the sync saw it (P20.21)', async () => {
+    for (const synced of [false, true]) {
+      const { store, caller } = await fixture();
+      const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+      await failAtProvider(store, first(r).actionId);
+      expect((await store.listActions()).map((a) => a.state)).toEqual(['FAILED']);
+      // the provider moved a2 and refused a3
+      if (synced) await store.upsertMessages('acc-a', [message('a2', iso(2), ['a-tr'], { revision: 2, flags: flags({ seen: true, flagged: true }) })]);
+      expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 2, left: [] });
+      // one action each: a message the backend no longer has must not refuse the way back of the others
+      expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED'], ['move', 'a-in', ['a3'], 'QUEUED']]);
+      expect((await state(store, 'a2')).folders).toEqual(['a-in']);
+      expect((await state(store, 'a3')).folders).toEqual(['a-in']);
+    }
+  });
+
+  it('a message that is gone after a partly failed delete is counted as not undone (P20.21)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+    await failAtProvider(store, first(r).actionId);
+    await store.removeMessages(['a3']);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 1, movingBack: 1, left: [{ accountId: 'acc-a', count: 1 }] });
+    expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED']]);
+  });
+
+  it('a partly failed flag change goes back to each previous value (P20.21)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'set_flagged', value: true }, [await get(store, 'a1'), await get(store, 'a2')], ids);
+    await failAtProvider(store, first(r).actionId);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 0, left: [] });
+    expect((await store.listActions()).map((a) => [a.kind, a.value, a.messageIds]))
+      .toEqual([['set_flagged', false, ['a1']], ['set_flagged', true, ['a2']]]);
+  });
+
+  it('a partly failed delete that was retried is not simply cancelled or dismissed (P20.21)', async () => {
+    for (const refused of [false, true]) {
+      const { store, caller } = await fixture();
+      const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+      await failAtProvider(store, first(r).actionId);
+      await store.retryAction(first(r).actionId, NOW);
+      if (refused) {
+        await store.claimNextActions(NOW);
+        await store.settleAction(first(r).actionId, { type: 'conflict', code: 'not_found' }, NOW);
+      }
+      expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 2, left: [] });
+      expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED'], ['move', 'a-in', ['a3'], 'QUEUED']]);
+    }
   });
 
   it('refuses an undo that names another mailbox than the action', async () => {

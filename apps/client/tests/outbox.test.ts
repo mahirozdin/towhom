@@ -337,6 +337,29 @@ describe('outbox and optimistic projection (P6.05)', () => {
     }
   });
 
+  it('undo of a delete that failed for one message brings the others back at the provider (P20.21)', async () => {
+    const { b, store, engine, outbox, ms, inbox, trash } = await setup();
+    const [a, gone, c] = [idOf(ms, 0), idOf(ms, 1), idOf(ms, 2)];
+    b.deferApply = true;
+    await store.enqueueAction({ actionId: uuid(20), accountId: ACC, kind: 'trash', messageIds: [a, gone, c] }, NOW);
+    await outbox.flush();
+    // the worker finds one message gone, moves the others and fails the operation; this device has not synced that yet
+    b.deleteMessage(gone);
+    b.applyAction({ account_id: ACC, action: 'trash', message_ids: [a, c] });
+    for (const { op } of b.deferred.splice(0)) op.status = 'failed';
+    b.deferApply = false;
+    await outbox.poll();
+    const prior = [a, gone, c].map((messageId) => ({ messageId, seen: false, flagged: false, folderIds: [inbox.folder_id] }));
+    const out = await store.undoAction({ actionId: uuid(20), accountId: ACC, kind: 'trash', prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    expect([a, c].map((id) => b.messages.get(id)?.folder_ids)).toEqual([[trash.folder_id], [trash.folder_id]]);
+    await outbox.flush();
+    expect([a, c].map((id) => b.messages.get(id)?.folder_ids)).toEqual([[inbox.folder_id], [inbox.folder_id]]);
+    await engine.sync(ACC);
+    expect((await store.getMessage(a))?.folderIds).toEqual([inbox.folder_id]);
+    expect((await store.getMessage(c))?.folderIds).toEqual([inbox.folder_id]);
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);

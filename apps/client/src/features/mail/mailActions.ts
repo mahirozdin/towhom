@@ -7,7 +7,8 @@
 //   - a batch is split per mailbox and into chunks of at most MAX_ACTION_MESSAGES messages (the request contract's
 //     limit); every chunk commits on its own, so a batch can partly succeed and the result says which part did not;
 //   - undo cancels an action still on the device; one already sent is restored by new desired-state actions
-//     (LocalStore.undoAction); the result counts only messages that really were cancelled or restored (P20.09);
+//     (LocalStore.undoAction); the result counts only messages that really were cancelled or restored (P20.09),
+//     and an action that failed at the provider is restored too: a part of it may be done (P20.21);
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
 import type { MailActionKind } from '../../generated/api';
 import type { StoredMessage } from '../../store/localStore';
@@ -147,7 +148,8 @@ export interface UndoResult {
 
 /**
  * Undoes every committed chunk of a batch, newest first. Only what the store reports counts as undone: an action that
- * was cancelled or dismissed, or the messages its compensating actions name. A message the sync has replaced since is
+ * was cancelled or dismissed (never one the provider may have done in part, P20.21), or the messages its compensating
+ * actions name. A message the sync has replaced since is
  * not restored (ADR-0031), and a chunk whose undo fails does not hide the others.
  */
 export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise<UndoResult> {

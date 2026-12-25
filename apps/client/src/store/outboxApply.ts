@@ -473,6 +473,14 @@ export function dismissActionTx(db: SqlDb, actionId: string): void {
 /** States in which an action has not left the device yet: the user's undo simply cancels it (P11.06). */
 export const CANCELLABLE_STATES: readonly LocalActionState[] = ['CREATED', 'QUEUED', 'RETRY_WAIT'];
 
+/**
+ * Whether the provider may have applied a rolled-back or retried action to some of its messages (P20.21): the backend
+ * took it (an operation was recorded; `failed` keeps what was applied) or the user retried it (a new key, and the first
+ * round's operation is no longer known). Its undo cannot just drop it.
+ */
+export const maybePartlyApplied = (a: LocalAction): boolean =>
+  a.idempotencyKey !== a.actionId || (ROLLED_BACK_STATES.includes(a.state) && a.operationId !== null);
+
 /** A message's state as the user saw it right before an action (the undo target, P11.06). */
 export interface PriorState {
   messageId: string;

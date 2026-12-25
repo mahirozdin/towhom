@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -427,7 +427,8 @@ actions back to the previous state (read/star value, previous inbox folder). A s
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 "Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
-back." instead: the provider still has to do it. Else "2 of 3 undone." or "Could not be undone.", followed by
+back." instead: the provider still has to do it. So does the undo of an action that failed at the provider: a part of it
+may be done, so every message is sent back (P20.21). Else "2 of 3 undone." or "Could not be undone.", followed by
 where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
 its other label lists and in All Mail, and the move menu names only folders that would change something.
