@@ -8,6 +8,9 @@ rules](p21-wiring.md#shared-rules) (stable sources, lazy chunk, no dead control,
 Where the design needs behaviour that P21 did not build, [Design against code](#design-against-code) decides per item:
 small enough for P22, or not drawn.
 
+> **Where the local prototype is.** On the development machine, in the working tree: `.setup/design-b/` (git-ignored): `prototype/` (pages, `towhom.css`, `icons.json`; open a state with `prototype/mail.html#state=select&theme=dark&lang=en`), `shots/` (`<page>-<state>-<width>-<theme>[-en|-more].png`),
+> `screens.md`, `components.md`, `tokens.md` (Turkish). Open the screenshots of the states of your task before you start and compare the real app with them before you finish. If the folder is missing, this document alone is binding.
+
 ## How to read a task
 
 - `C/` = `apps/client/src/`, `T/` = `apps/client/tests/`, `E/` = `apps/client/e2e/`. Line numbers are those of
