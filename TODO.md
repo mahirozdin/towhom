@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.24 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.16 |
+| P21 | IN_PROGRESS | Live MVP: wiring | P21.16 (faz review), P21.17, P21.18 (second live run) |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -643,26 +643,26 @@ Scope creep into MVP.
 
 ### Alt işler
 Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.md).
-- [x] **P20.01 — A failed token refresh never ends the session.** Network errors keep session and drafts; a retry uses the same key. [Spec](docs/development/live-mvp/p20-trust.md#p2001--a-failed-token-refresh-never-ends-the-session). Kritik yol.
-- [x] ⛓P20.01 **P20.02 — A revoked session differs from an expired one.** Parts a, b: `session_revoked`, wipe rules, confirmation before unsent work is wiped. [Spec](docs/development/live-mvp/p20-trust.md#p2002--a-revoked-session-differs-from-an-expired-one). Kritik yol.
-- [x] ⛓P20.02 **P20.03 — The session persists sealed on the device.** Parts a, b: a reload and an offline start open the mail; app lock at start; one active tab. [Spec](docs/development/live-mvp/p20-trust.md#p2003--the-session-persists-sealed-on-the-device). Kritik yol.
-- [x] **P20.04 — The sent mail stays in Gmail's Sent.** Parts a, b: own Message-ID for the sent mail; the draft goes after the Sent copy. [Spec](docs/development/live-mvp/p20-trust.md#p2004--the-sent-mail-stays-in-gmails-sent). Kritik yol.
-- [x] **P20.05 — Client: user work never waits for the envelope fill.** Parts a, b: own fill lane; a new mailbox appears by itself. [Spec](docs/development/live-mvp/p20-trust.md#p2005--client-user-work-never-waits-for-the-envelope-fill). Kritik yol.
-- [x] ⛓P20.07 **P20.06 — Worker: user work first.** Parts a, b, c: sends and actions before the delta, during a listing and while sync fails; one undo delay. [Spec](docs/development/live-mvp/p20-trust.md#p2006--worker-user-work-first). Kritik yol.
-- [x] **P20.07 — The first sync survives.** Parts a, b, c: lease heartbeat, at most 500 messages per command, no unused bodies. [Spec](docs/development/live-mvp/p20-trust.md#p2007--the-first-sync-survives). Kritik yol.
-- [x] ⛓P20.05 **P20.08 — Envelopes in one batch per folder.** Parts a to d: 50 headers in at most 3 IMAP commands, previews second. [Spec](docs/development/live-mvp/p20-trust.md#p2008--envelopes-in-one-batch-per-folder). Kritik yol.
-- [x] **P20.09 — Gmail archive and an honest undo.** Parts a, b: archive moves INBOX to All Mail; "Undone" only when it is true. [Spec](docs/development/live-mvp/p20-trust.md#p2009--gmail-archive-and-an-honest-undo). Kritik yol.
-- [x] ⛓P20.06,P20.09 **P20.10 — A moved message keeps its identity.** Undo works after a sync; snooze and corrections stay. [Spec](docs/development/live-mvp/p20-trust.md#p2010--a-moved-message-keeps-its-identity). Kritik yol.
-- [x] ⛓P20.10 **P20.11 — One Gmail message is one row.** Parts a, b: copies are grouped; search and projection follow. [Spec](docs/development/live-mvp/p20-trust.md#p2011--one-gmail-message-is-one-row). Kritik yol.
-- [x] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** Parts a, b: one `NO` or one short folder list deletes nothing. [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder). Kritik yol.
-- [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** Parts a to d: a refused password is tried once, shown, and replaced in the same account. [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal). Kritik yol.
+- [x] **P20.01 — A failed token refresh never ends the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2001--a-failed-token-refresh-never-ends-the-session).
+- [x] ⛓P20.01 **P20.02 — A revoked session differs from an expired one.** [Spec](docs/development/live-mvp/p20-trust.md#p2002--a-revoked-session-differs-from-an-expired-one).
+- [x] ⛓P20.02 **P20.03 — The session persists sealed on the device.** [Spec](docs/development/live-mvp/p20-trust.md#p2003--the-session-persists-sealed-on-the-device).
+- [x] **P20.04 — The sent mail stays in Gmail's Sent.** [Spec](docs/development/live-mvp/p20-trust.md#p2004--the-sent-mail-stays-in-gmails-sent).
+- [x] **P20.05 — Client: user work never waits for the envelope fill.** [Spec](docs/development/live-mvp/p20-trust.md#p2005--client-user-work-never-waits-for-the-envelope-fill).
+- [x] ⛓P20.07 **P20.06 — Worker: user work first.** [Spec](docs/development/live-mvp/p20-trust.md#p2006--worker-user-work-first).
+- [x] **P20.07 — The first sync survives.** [Spec](docs/development/live-mvp/p20-trust.md#p2007--the-first-sync-survives).
+- [x] ⛓P20.05 **P20.08 — Envelopes in one batch per folder.** [Spec](docs/development/live-mvp/p20-trust.md#p2008--envelopes-in-one-batch-per-folder).
+- [x] **P20.09 — Gmail archive and an honest undo.** [Spec](docs/development/live-mvp/p20-trust.md#p2009--gmail-archive-and-an-honest-undo).
+- [x] ⛓P20.06,P20.09 **P20.10 — A moved message keeps its identity.** [Spec](docs/development/live-mvp/p20-trust.md#p2010--a-moved-message-keeps-its-identity).
+- [x] ⛓P20.10 **P20.11 — One Gmail message is one row.** [Spec](docs/development/live-mvp/p20-trust.md#p2011--one-gmail-message-is-one-row).
+- [x] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder).
+- [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal).
 - [x] **P20.14 — Bilinen sorun: a takeover save changes who a reviewed send goes to.** `apps/client/src/features/mail/Composer.tsx:825`: a recipient added while Send's first save runs is not in the review list, yet goes out if the send is confirmed after "Use here" saved. Kaynak: P20 faz review. Kritik yol.
-- [x] **P20.15 — A missing `auth_time` never counts as a recent authentication.** Sign in again refuses it; an ordinary session without it never passes step-up. [Spec](docs/development/live-mvp/p20-trust.md#p2015--a-missing-auth_time-never-counts-as-a-recent-authentication). Kritik yol.
+- [x] **P20.15 — A missing `auth_time` never counts as a recent authentication.** [Spec](docs/development/live-mvp/p20-trust.md#p2015--a-missing-auth_time-never-counts-as-a-recent-authentication).
 - [x] **P20.16 — A withdrawn takeover keeps the first tab open.** A save that ends just before `withdrawn` arrives must not leave both tabs without the mail (`apps/client/src/platform/activeTab.ts:96`). Kaynak: P20 faz review. Kritik yol.
-- [x] **P20.17 — A late retry still learns that the user ended the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2017--a-late-retry-still-learns-that-the-user-ended-the-session). Kritik yol.
-- [x] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked). Kritik yol.
-- [x] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited). Kritik yol.
-- [x] ⛓P20.11 **P20.20 — A missing Sent copy is appended again after acceptance.** Not Gmail; before P21.05c. [Spec](docs/development/live-mvp/p20-trust.md#p2020--a-missing-sent-copy-is-appended-again-after-acceptance). Kritik yol.
+- [x] **P20.17 — A late retry still learns that the user ended the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2017--a-late-retry-still-learns-that-the-user-ended-the-session).
+- [x] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked).
+- [x] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited).
+- [x] ⛓P20.11 **P20.20 — A missing Sent copy is appended again after acceptance.** [Spec](docs/development/live-mvp/p20-trust.md#p2020--a-missing-sent-copy-is-appended-again-after-acceptance).
 - [x] **P20.21 — A partly failed delete is never shown as undone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.22 — The first tab reopens when the asking tab is gone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.23 — A move outside Gmail is not shown as a label change.** Kaynak: P20 faz review. Kritik yol.
@@ -696,22 +696,24 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 
 ### Alt işler
 Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wiring.md).
-- [x] **P21.01 — Gate test over the real App.** A registry test fails when a capability is not wired in the real app. [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
-- [x] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** Parts a, b, c: archive, delete, move, star, read, bulk, undo; sync health. [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures). Kritik yol.
-- [x] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** Parts a, b, c: a server-only hit opens; Spam and Trash are left out by default. [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens). Kritik yol.
-- [x] ⛓P21.01 **P21.04 — Attachments and remote images.** Save and preview work; images load only on a click, through the backend. [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images). Kritik yol.
-- [x] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** Parts a, b, c: save on leaving, Drafts view, delete with the provider copy. [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost). Kritik yol.
-- [x] ⛓P21.02,P21.05 **P21.06 — Send outcome.** Parts a, b, c: the outcome is stored and shown in the shell; a failed send keeps its text; size limit known before Send. [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome). Kritik yol.
-- [x] ⛓P21.05 **P21.07 — The right sender.** Parts a, b: From is visible and switchable; a sender name per account. [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender). Kritik yol.
-- [x] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** Parts a, b: sealed HTML cache; stable scroll position. [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place). Kritik yol.
-- [x] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** Parts a, b: live channel client; local notification while the app is open. [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced). Kritik yol.
-- [x] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** Usual keys, also on a Turkish Q keyboard. [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
-- [x] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** Start on All Inbox; nothing promised that this server lacks. [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
-- [x] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** Parts a to d: addresses, localized folder names, suggestions, headers. [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe). Kritik yol.
+- [x] **P21.01 — Gate test over the real App.** [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
+- [x] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures).
+- [x] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens).
+- [x] ⛓P21.01 **P21.04 — Attachments and remote images.** [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images).
+- [x] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost).
+- [x] ⛓P21.02,P21.05 **P21.06 — Send outcome.** [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome).
+- [x] ⛓P21.05 **P21.07 — The right sender.** [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender).
+- [x] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place).
+- [x] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced).
+- [x] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
+- [x] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
+- [x] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe).
 - [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.**
 - [x] **P21.14 — Message details show authentication results only from a trusted server.**
 - [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.**
 - [ ] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
+- [ ] **P21.17 — New mail is found within seconds while the app is open.** [Spec](docs/development/live-mvp/p21-wiring.md#p2117--new-mail-is-found-within-seconds-while-the-app-is-open). Kritik yol.
+- [ ] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Kritik yol.
 
 ### Kabul kriterleri
 - The registry of P21.01 has no `notWired` entry except `ai`.
@@ -748,7 +750,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [ ] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
 - [ ] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
 - [ ] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
-- [ ] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
+- [ ] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Also text size and default sender; choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
 - [ ] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** No sideways scrolling at 360 px. [Spec](docs/development/live-mvp/p22-design.md#p2208--phone-width-and-empty-loading-error-offline-states).
 
 ### Kabul kriterleri

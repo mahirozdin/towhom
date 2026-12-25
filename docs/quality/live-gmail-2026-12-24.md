@@ -131,3 +131,19 @@ These bind every later live run, including the kit of P23.01 and the acceptance 
 
 After this run the tagged messages were in Trash, and the stack, database and browser profile had been deleted.
 The raw screenshots of this run show real mail, so none is published.
+
+## Second run, 2026-12-25 (code at `c33a74d`)
+
+After P20 and P21, same mailbox, same rules, web client.
+
+| Measure | First run | Second run |
+|---|---|---|
+| A newly connected mailbox appears by itself | no | after 18 s |
+| Rows for about 1,630 messages | 3,353 | 1,645 |
+| Opening a message; HTML on the second opening | 0.85 s; plain text | 0.34 s; 0.1 s, layout kept |
+| Send to provider, 10 s undo included; copy in Sent, drafts left | 104 s; 0, 1 | 18 s; 1, 0 |
+| New mail on the screen | over 100 s | 11 to 70 s (P21.17) |
+| Reload | signed out | session, mail and draft are there |
+
+Also correct at the provider: archive, delete, star, archive by key and undo after 62 s; two attachments saved byte for byte; a draft survived another message being opened and a reload; search answered in 125 ms.
+Open after this run: P21.17, P21.18 and four small points taken into P22 (offline state shown late, "1 messages", sender name never asked for, onboarding returns after a reload until it is finished).

@@ -858,3 +858,47 @@ and [ai-agents.md](../../../.claude/rules/ai-agents.md); no code in their paths 
 **Docs to update.** [rest.md](../../api/rest.md) "Body and attachment streams"; [ux.md](../../product/ux.md) UX-02, UX-03,
 UX-04, "Unsubscribe"; [deployment.md](../../self-hosting/deployment.md) API process configuration;
 [ADR-0034](../../adr/0034-client-caches-sanitized-html.md) (c).
+
+---
+
+### P21.17 — New mail is found within seconds while the app is open
+
+**Why.** In the second live run (2026-12-25) a new mail was on the screen after 11 to 70 seconds. From the server's row to the screen it took one second, so the live channel works. The wait is at the provider: Gmail pushed `EXISTS` to an idling connection
+28 s after the mail was sent, while a `NOOP` on an open connection saw the mail after 7.7 s and `STATUS` after 9.4 s (one measurement each).
+
+**Scope**
+
+- While at least one live subscription for the account is open (`/v1/live`), the worker's wait on the idle connection is split into short rounds: `IDLE` for a few seconds, `DONE`, one `NOOP`, again (about 5 s [TARGET], one constant). Without a subscriber the present wait
+  stays. `backend/crates/provider-imap/src/{adapter,idle}.rs` (`wait_for_change`), `backend/bin/worker/src/{account,process}.rs`.
+- The API process knows the subscribers, the worker does not. Use a signal that both already share (the database, as for waking a due send, P20.06), with a lifetime, so that a crashed API process does not keep the short rounds forever. No new provider connection.
+- A changed count ends the wait and starts the delta, as `EXISTS` does today. The delta after such a wake-up reads INBOX first.
+- The provider's patience is respected: a throttling answer (`[THROTTLED]`, `Throttled`) puts the account back on the long wait for some minutes.
+
+**First red tests**
+
+- `backend/crates/provider-imap/tests/delta_idle.rs`: a scripted server that never pushes `EXISTS` but reports it on `NOOP` → with short rounds `wait_for_change` returns "changed" within two rounds; today it runs into the timeout. No `NOOP` without the short mode. A throttled answer ends the
+  short mode.
+- `backend/bin/worker/tests/wiring.rs`: subscriber → short rounds; the subscriber leaves or its lifetime ends → long wait; two subscribers, one leaves → still short.
+
+**Acceptance.** Live: five tagged mails, sent at least 20 s apart, are on the screen within 15 s each [TARGET]. One IDLE connection per account, as today. No body or subject in the signal (I-06).
+**Out of scope.** Folders other than INBOX; mobile push. **Depends on.** P21.09, P20.06. **Critical path rules.** sync-send. **Docs to update.** `docs/architecture/sync.md`, `docs/architecture/providers.md`.
+
+### P21.18 — The open app asks only for what changed
+
+**Why.** With the app open and the first fill running, reminders, scheduled sends and working hours were each requested 33 times in 88 seconds, and the envelope fill was still running after eight minutes. Two of its answers were `503` with nothing in the log.
+
+**Scope**
+
+- `apps/client/src/features/reminders/Reminders.tsx` (`useReminders`) reloads on every `refreshKey`. It loads once, then only after its own changes, a change that concerns it, the return of the connection, and at most once per few minutes otherwise. A fill batch is not such a change.
+- One batch of envelopes causes at most one list refresh; several within a short time are merged.
+- Envelope fill: measure where the time goes for about 1,600 messages (headers, previews, waiting), write the numbers into the task row, then remove the largest avoidable part. Previews of rows far from the screen may wait; headers may not.
+- A provider failure behind a `503` is logged once with its kind (never address, subject or body), so that the next run can name it.
+
+**First red tests**
+
+- `apps/client/tests/` over the real App: ten fill batches → reminders, scheduled sends and working hours are requested once each, today ten times; a snooze made in the app shows at once; an account added later loads them.
+- `apps/client/tests/envelopes.test.ts`: batches in quick succession → one refresh of the list.
+- `backend/crates/server-api/tests/envelopes.rs`: a throttled provider → `503` and one log event with the kind and no content.
+
+**Acceptance.** Live: in the first two minutes with a mailbox of about 1,600 messages at most 5 requests to each of the three endpoints. The first screen of rows is not slower than before (P20.05, P20.08 stay green).
+**Out of scope.** New endpoints. **Depends on.** P21.17 (same worker files are touched first). **Critical path rules.** sync-send. **Docs to update.** `docs/architecture/client.md`, `docs/architecture/sync.md`.
