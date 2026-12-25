@@ -182,9 +182,10 @@ describe('one active tab (P20.03b)', () => {
     await a.click('New message');
     await a.type('#composer-body', 'Tam o anda kaydedilen metin');
     const real = a.client.call.bind(a.client) as (...x: unknown[]) => Promise<unknown>;
-    let save = (): void => undefined;
+    // P21.05: the composer also autosaves meanwhile, so more than one save can be on its way.
+    const saves: (() => void)[] = [];
     const spy = vi.spyOn(a.client, 'call').mockImplementation(((method: string, ...args: unknown[]) => (method === 'saveDraft'
-      ? new Promise((resolve) => { save = () => resolve(real(method, ...args)); }) : real(method, ...args))) as never);
+      ? new Promise((resolve) => { saves.push(() => resolve(real(method, ...args))); }) : real(method, ...args))) as never);
     let close = (): void => undefined;
     if (whileClosing) {
       const realClose = a.client.close.bind(a.client);
@@ -196,7 +197,7 @@ describe('one active tab (P20.03b)', () => {
     await past(6000);
     expect(b.has('[data-start="unsaved"]')).toBe(true);
     spy.mockRestore();
-    await act(async () => save());
+    await act(async () => saves.forEach((save) => save()));
     await past(200);
     if (!tabs) expect(a.log).toContain('close');
     expect(a.has(ELSEWHERE)).toBe(true);

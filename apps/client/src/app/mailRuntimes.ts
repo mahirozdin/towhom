@@ -43,6 +43,8 @@ import { profileKey } from '../store/profile';
 import type { KnownProfiles } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
+import type { OpenDrafts } from '../composer/openDrafts';
+import { providerSaveDue } from '../store/drafts';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
@@ -63,6 +65,8 @@ export interface MailRuntimesOptions {
   store: MailRuntimeStore;
   server: ServerIdentity;
   publicComputer: boolean;
+  /** P21.05: the page's open composers: the runtimes save the drafts that none of them holds. */
+  openDrafts?: OpenDrafts;
   /** Connectivity hints (`window` in the app). */
   connectivity?: ConnectivityEvents;
   /** Push wake-ups of this device (the platform adapter, P10.13). */
@@ -133,6 +137,16 @@ export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
 }
 
 /**
+ * Whether leaving the page would lose something of a store that is in memory only (a public computer, P21.05): a draft
+ * the provider does not have as it is now, a mail that has not left, or a mail action the backend has not accepted.
+ */
+export async function onlyInThisPage(store: MailRuntimeStore): Promise<boolean> {
+  const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
+  return drafts.some((d) => d.status !== 'draft' || d.raw !== undefined || d.provider?.conflict || providerSaveDue(d))
+    || actions.some((a) => BLOCKING_STATES.includes(a.state));
+}
+
+/**
  * Deletes every recorded profile of the servers, each opened by its stored key, then (P8.36) the profiles of those
  * servers that no record names. False when a recorded one could not be deleted; it stays recorded. No store of a
  * session may be open.
@@ -161,6 +175,8 @@ export function wipeDevice(store: MailRuntimeStore, profiles: KnownProfiles): Pr
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
+/** How long the end of a session waits for a draft save on its way to the provider. */
+const SAVE_END_MS = 1500;
 /** Pauses between tries to open the store: the page before this one may hold its files a moment longer (P20.03). */
 const OPEN_RETRY_MS = [250, 500, 1000, 2000];
 
@@ -244,6 +260,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         accountId,
         organizationId: org,
         intervalMs: interval,
+        ...(o.openDrafts ? { openDrafts: o.openDrafts } : {}),
         ...(o.connectivity ? { connectivity: o.connectivity } : {}),
         ...(o.timers ? { timers: o.timers } : {}),
         ...(o.onChange ? { onChange: o.onChange } : {}),
@@ -364,6 +381,14 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       const end = async (): Promise<void> => {
         await (pass ?? Promise.resolve(true));
         await Promise.all([...ending, ...runtimes.map((rt) => rt.fillEnded())]);
+        // The text left in a composer that just closed, and the revision a save on its way reaches: without it the next
+        // save would be refused as a change from elsewhere (P21.05). A slow answer is not waited for long.
+        if (o.openDrafts) {
+          let late: ReturnType<typeof setTimeout> | undefined;
+          await o.openDrafts.closed();
+          await Promise.race([o.openDrafts.idle(), new Promise((res) => { late = setTimeout(res, SAVE_END_MS); })]);
+          clearTimeout(late);
+        }
         detach();
         if (mode === 'signOut') {
           if (organizationId !== null) {

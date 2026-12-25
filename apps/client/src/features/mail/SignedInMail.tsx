@@ -20,7 +20,7 @@ import type { SenderChoices } from '../settings/senderAliases';
 import type { AttachmentServices } from './attachmentFiles';
 import type { RemoteContentSources } from './MessageReader';
 import type { AttachmentLister } from './replyContext';
-import { MailWorkspace, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener } from './MailWorkspace';
+import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener } from './MailWorkspace';
 
 export interface SignedInMailProps {
   /** The session's open local store. */
@@ -53,6 +53,8 @@ export interface SignedInMailProps {
   reminders?: WorkspaceReminders;
   /** P12.21: the composer's From choices (`createSenderAliasSource`); omitted = From is the account's own address. */
   senders?: SenderChoices;
+  /** P21.05: the composer saves by itself, also to the provider's Drafts; omitted = only "Save draft". */
+  drafts?: NonNullable<MailWorkspaceProps['drafts']>;
   /** P12.13: the Settings screen's sources and callbacks (everything but the store); omitted = no Settings entry. */
   settings?: Omit<SettingsProps, 'store'>;
 }
@@ -62,7 +64,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, drafts, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -86,6 +88,7 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
           library={{ entries: LIBRARY, open: () => setSection('boxes') }}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
+          {...(drafts ? { drafts } : {})}
           {...(refreshKey === undefined ? {} : { refreshKey })}
           {...(kick ? { kick } : {})}
           {...(onVisible ? { onVisible } : {})}

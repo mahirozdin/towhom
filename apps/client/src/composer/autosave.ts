@@ -5,8 +5,9 @@
 // through the backend (I-03: never to the provider directly). Offline, the local draft is the only copy and the queued
 // send (sync/drafts.ts) brings the provider copy up to date later.
 //   * The first save creates the provider draft under the local draft ID; later saves update it from the revision this
-//     composer last saw. A create that finds the draft already at the backend (a reopened draft) continues from the
-//     backend's revision; a conflict on the first attachment upload after this composer's own create is reported as
+//     device last saw, which is kept with the local draft (P21.05, `providerState`). A create that finds the draft
+//     already at the backend continues only from revision 1, this device's own create whose answer was lost; a later
+//     revision this device does not know is a `conflict` (P21.05). A conflict on the first attachment upload after this composer's own create is reported as
 //     `conflict`, never written over (P12.30).
 //   * An update refused as stale means the draft changed elsewhere (another device): autosave stops and reports
 //     `conflict`, it never overwrites that copy (sync-send rule: draft conflicts keep both and ask). A draft held by a
@@ -30,7 +31,7 @@
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
-import type { DraftAttachment, DraftInput } from '../store/drafts';
+import type { DraftAttachment, DraftInput, DraftProvider, LostUpload } from '../store/drafts';
 import { type AttachmentApi, attachmentsField, heldCopy, uploadMissing } from './attachments';
 import { draftContent } from './content';
 
@@ -40,12 +41,6 @@ export type AutosaveApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDr
 export const AUTOSAVE_DELAY_MS = 2000;
 
 export type AutosaveOutcome = 'saved' | 'offline' | 'conflict' | 'held' | 'failed';
-
-/** P12.36: a file whose upload has no answer yet, with what the provider draft held before it. */
-export interface LostUpload extends DraftAttachment {
-  /** P12 review r1: the parts (forwarded originals too) at the result's revision, in the provider draft's order. */
-  beside: DraftAttachment[];
-}
 
 export interface AutosaveResult {
   outcome: AutosaveOutcome;
@@ -257,6 +252,7 @@ export async function autosaveProviderDraft(
       }
       const existing = await api.getDraft({ ...org, draftId: draft.draftId });
       if (existing.held) return { outcome: 'held', revision: existing.revision };
+      if (existing.revision !== 1) return { outcome: 'conflict', revision: null };
       return await update(existing.revision);
     }
     try {
@@ -269,4 +265,15 @@ export async function autosaveProviderDraft(
   } catch {
     return reached;
   }
+}
+
+/** What the local draft keeps of a save of its content number `edit` (P21.05); `before` = what it kept until now. */
+export function providerState(r: AutosaveResult, edit: number, before?: DraftProvider): DraftProvider {
+  return {
+    revision: r.revision,
+    saved: r.outcome === 'saved' ? edit : before?.saved ?? null,
+    ...(r.outcome === 'conflict' ? { conflict: true as const } : {}),
+    ...(r.unresolved ? { unresolved: true as const } : {}),
+    ...(r.lost ? { lost: r.lost } : {}),
+  };
 }

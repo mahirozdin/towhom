@@ -15,6 +15,7 @@
 // P16.22 (ADR-0028): after a successful sync the envelopes (sender, subject, snippet, attachment metadata) of the
 // messages the store holds without one are filled (src/sync/envelopes.ts): headers first, then previews, the rows the
 // list says are on screen (`showing`) before the others (P20.08).
+// P21.05: a run that reached the server also saves the drafts that no composer holds (src/sync/draftSaves.ts).
 // P20.13 (ADR-0033): while the mailbox is `auth_required` the lane asks for nothing; it goes on once the state changed.
 // P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
 // a 503 there never fails a run and only pauses the lane. `onChange` fires after every run and every stored envelope answer
@@ -27,11 +28,13 @@ import type { NewAction } from '../store/outboxApply';
 import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type DraftApi, type DraftQueueCaller } from './drafts';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
 import type { MailboxAccount } from '../store/importance';
+import type { OpenDrafts } from '../composer/openDrafts';
+import { type DraftSaveCaller, DraftSaver } from './draftSaves';
 import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
-export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & EnvelopeStoreCaller & {
+export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & DraftSaveCaller & EnvelopeStoreCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
@@ -110,6 +113,8 @@ export interface MailRuntimeOptions {
   outbox?: Pick<OutboxOptions, 'now' | 'random' | 'baseDelayMs' | 'maxDelayMs' | 'maxAttempts'>;
   /** Called after a run or a local action changed what the user sees. */
   onChange?(): void;
+  /** P21.05: the page's open composers; with it a run also saves the drafts nobody has open to the provider's Drafts. */
+  openDrafts?: OpenDrafts;
   /** Connectivity hints: an `online` event starts a run at once. */
   connectivity?: ConnectivityEvents;
   timers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
@@ -127,6 +132,7 @@ export class MailRuntime {
   private readonly engine: SyncEngine;
   private readonly outbox: OutboxDispatcher;
   private readonly envelopes: EnvelopeFiller | null;
+  private readonly drafts: DraftSaver | null;
   private running: Promise<RunReport> | null = null;
   private again = false;
   /** The run in progress reads the feed: user work asked for now does not wait for it. */
@@ -156,6 +162,9 @@ export class MailRuntime {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
     this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org });
     this.outbox = new OutboxDispatcher({ ...opts.outbox, api: opts.api, store: storeClientOutboxStore(opts.store), ...org });
+    this.drafts = opts.openDrafts
+      ? new DraftSaver({ api: opts.api, store: opts.store, open: opts.openDrafts, accountId: opts.accountId, ...org, now: () => this.now() })
+      : null;
     const envelopeApi = opts.api.getMessageEnvelopes?.bind(opts.api);
     this.envelopes = envelopeApi
       ? new EnvelopeFiller({ api: { getMessageEnvelopes: envelopeApi }, store: storeClientEnvelopeStore(opts.store), accountId: opts.accountId, ...org })
@@ -204,6 +213,7 @@ export class MailRuntime {
     this.stopped = true;
     clearTimeout(this.sendTimer);
     this.fillAbort?.abort();
+    this.drafts?.stop();
   }
 
   /** The messages on screen now, of any account (P20.08): their previews are filled next, without waiting for a run. */
@@ -364,6 +374,8 @@ export class MailRuntime {
     await this.opts.store.call('recordSyncResult', this.opts.accountId, r.online ? { ok: true, at } : { ok: false, at, problem: this.problem ?? 'error' })
       .catch(() => undefined);
     if (r.online) await this.opts.store.call('enforceOfflineScopes', at).catch(() => undefined);
+    // Beside the runs: a large attachment never holds up the user's next action.
+    if (r.online && !this.stopped) this.drafts?.start();
     // Envelopes after the scope upkeep: a message that just aged out is not fetched for nothing.
     if (r.online) this.startFill();
     return r;

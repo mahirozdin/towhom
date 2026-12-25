@@ -187,6 +187,7 @@
   "mail.compose.save": "Save draft",
   "mail.compose.send": "Send",
   "mail.compose.cancelSend": "Cancel sending",
+  "mail.compose.temporary": "Drafts are not kept on this computer. What your mailbox's Drafts does not have yet is lost when you close or reload this page.",
   "mail.compose.saved": "Draft saved on this device.",
   "mail.compose.queued": "Queued to send. It stays on this device and is sent once when the connection allows, even after a restart.",
   "mail.compose.error.no_recipient": "Add at least one recipient.",

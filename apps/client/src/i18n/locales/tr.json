@@ -187,6 +187,7 @@
   "mail.compose.save": "Taslağı kaydet",
   "mail.compose.send": "Gönder",
   "mail.compose.cancelSend": "Gönderimi iptal et",
+  "mail.compose.temporary": "Taslaklar bu bilgisayarda saklanmaz. Posta kutunuzun Taslaklar klasörüne henüz ulaşmamış olanlar, sayfayı kapattığınızda ya da yenilediğinizde kaybolur.",
   "mail.compose.saved": "Taslak bu cihaza kaydedildi.",
   "mail.compose.queued": "Gönderim sırasında. Bu cihazda bekler ve bağlantı uygun olduğunda, yeniden başlatmadan sonra bile, bir kez gönderilir.",
   "mail.compose.error.no_recipient": "En az bir alıcı ekleyin.",

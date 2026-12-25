@@ -13,6 +13,7 @@
 // P21.02: `actions` (archive, delete, move, star, read, undo): once queued, the mailbox's runtime sends them at once.
 // P21.04: `surface` is this surface's one adapter for the area: push, Settings and saving an attachment. Attachment bytes,
 // remote images and unsubscribe come through the backend only (I-03).
+// P21.05: `drafts`: the composer saves by itself, on this device and through the backend's draft endpoints.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
 import type { WorkspaceActions, WorkspaceHealth } from '../features/mail/MailWorkspace';
@@ -52,6 +53,8 @@ export interface MailAreaProps {
   health: WorkspaceHealth;
   /** This surface: capability flags, push for Settings, and the save dialog of an attachment (P21.04). */
   surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'saveFile'>;
+  /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
+  publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
   push?: {
     server: Pick<ServerIdentity, 'webPush' | 'vapidPublicKey'>;
@@ -75,7 +78,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, surface, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const sources = useMemo(() => {
     const o = { organizationId };
@@ -93,13 +96,14 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       smartBoxes: createSmartBoxSource(api, o),
       reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
       senders: createSenderAliasSource(api, o),
+      drafts: { api, organizationId, temporary: publicComputer },
     };
-  }, [api, organizationId, canPush, surface]);
+  }, [api, organizationId, canPush, surface, publicComputer]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
     const o = { organizationId };
-    const { deviceId, publicComputer, preparePush, ...session } = settings;
+    const { deviceId, publicComputer: shared, preparePush, ...session } = settings;
     return {
       ...session,
       onSwitchServer,
@@ -108,7 +112,7 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       disconnect: createAccountDisconnector(api, o),
       notifications: createNotificationPreviewSource(api, o),
       push: createPushRegistrar({
-        api, adapter: surface, server: settings.server, deviceId, publicComputer, organizationId,
+        api, adapter: surface, server: settings.server, deviceId, publicComputer: shared, organizationId,
         ...(preparePush ? { prepare: preparePush } : {}),
       }),
       ai: createAiSource(api, o),

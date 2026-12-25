@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The composers open in this page (P20.03b): whoever is about to take the store away (another tab takes over) saves
-// what they hold as local drafts first, and does not go on when a save failed: the text is then only in the page.
-// A composer stays writable while its save is on its way, so one save is only a snapshot: they are saved again until
-// none holds a change that no save has. Each composer registers its plain local save; nothing here sends (I-08).
+// The composers open in this page (P20.03b): whoever is about to take the store away (another tab takes over, a
+// sign-out) saves what they hold as local drafts first, and does not go on when a save failed: the text is then only in
+// the page. A composer stays writable while its save is on its way, so one save is only a snapshot: they are saved
+// again until none holds a change that no save has. Each composer registers its plain local save; nothing here sends
+// (I-08).
+// P21.05: a composer that closed may still be saving (`track`), and that save counts too. A draft has one writer at the
+// provider: an open composer owns its draft (`own`), the mail runtimes save only drafts nobody owns, and saves of one
+// draft run one after the other (`exclusive`).
 import { createContext } from 'react';
 
 export interface OpenDraft {
@@ -14,6 +18,10 @@ export interface OpenDraft {
 
 export class OpenDrafts {
   private readonly drafts = new Set<OpenDraft>();
+  private readonly closing = new Set<Promise<unknown>>();
+  private readonly owners = new Map<string, number>();
+  private readonly saving = new Map<string, Promise<unknown>>();
+  private readonly listeners = new Set<() => void>();
 
   /** Registers a composer; returns the unregister function. */
   register(draft: OpenDraft): () => void {
@@ -27,10 +35,77 @@ export class OpenDrafts {
    */
   async saveAll(): Promise<boolean> {
     do {
-      const saved = await Promise.allSettled([...this.drafts].map(async (d) => d.save()));
+      const saved = await Promise.allSettled([...this.closing, ...[...this.drafts].map(async (d) => d.save())]);
       if (saved.some((s) => s.status === 'rejected')) return false;
-    } while ([...this.drafts].some((d) => d.unsaved()));
+    } while (this.closing.size > 0 || this.unsaved());
     return true;
+  }
+
+  /** Whether an open composer holds a change that no finished save has. */
+  unsaved(): boolean {
+    return [...this.drafts].some((d) => d.unsaved());
+  }
+
+  /** The last save of a composer that closed: `saveAll` waits for it. Never rejects. */
+  track(save: Promise<unknown>): Promise<void> {
+    this.closing.add(save);
+    return save.then(() => undefined, () => undefined).then(() => {
+      this.closing.delete(save);
+      this.changed();
+    });
+  }
+
+  /** Settles once no closed composer is saving any more. */
+  async closed(): Promise<void> {
+    while (this.closing.size > 0) await Promise.allSettled([...this.closing]);
+  }
+
+  /** The draft is in a composer: nobody else saves it. Returns the release function. */
+  own(draftId: string): () => void {
+    this.owners.set(draftId, (this.owners.get(draftId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.owners.get(draftId) ?? 1) - 1;
+      if (left > 0) this.owners.set(draftId, left);
+      else this.owners.delete(draftId);
+    };
+  }
+
+  owned(draftId: string): boolean {
+    return this.owners.has(draftId);
+  }
+
+  /** Runs `save` (a provider save of this draft) after the ones before it. */
+  exclusive<T>(draftId: string, save: () => Promise<T>): Promise<T> {
+    const turn = (this.saving.get(draftId) ?? Promise.resolve()).then(save, save);
+    this.saving.set(draftId, turn);
+    const done = () => {
+      if (this.saving.get(draftId) === turn) this.saving.delete(draftId);
+    };
+    turn.then(done, done);
+    return turn;
+  }
+
+  /** The provider save of this draft on its way, if any. */
+  busy(draftId: string): Promise<unknown> | undefined {
+    return this.saving.get(draftId);
+  }
+
+  /** Settles once no provider save is on its way. */
+  async idle(): Promise<void> {
+    while (this.saving.size > 0) await Promise.allSettled([...this.saving.values()]);
+  }
+
+  /** Told whenever what a draft holds, or where it is kept, may have changed. Returns the unsubscribe function. */
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  }
+
+  changed(): void {
+    for (const fn of [...this.listeners]) fn();
   }
 }
 

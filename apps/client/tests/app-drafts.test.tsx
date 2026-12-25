@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P21.05 — drafts of the shipped app: nothing typed is lost (docs/development/live-mvp/p21-wiring.md, docs/product/ux.md
+// "Compose", docs/architecture/sync.md "Drafts"). The real <App/> against a fake server; expected values from the spec:
+//   * text left behind (another message, a closed app) is a draft on this device, also with a half-typed address; it
+//     reaches the provider's Drafts by the next run, once, and never while an address is unfinished;
+//   * a composer nobody edited leaves nothing; a draft that moved on another device is never written over;
+//   * the Drafts view opens a draft where the user stopped; Delete can be undone for 10 s, then one DELETE goes out;
+//   * a sign-out and a disconnect name what would be lost; a public computer warns before the page is left.
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MailRuntimeStore } from '../src/app/mailRuntimes';
+import type { CreateDraftRequest, UpdateDraftRequest } from '../src/generated/api';
+import type { LocalDraft } from '../src/store/drafts';
+import { ACC, cleanUpApps, connectivity, mailbox, openApp, signedIn, unmount, type Mail, type MountedApp, type Net, type Seen } from './app-support';
+import { folder } from './store-support';
+
+cleanUpApps();
+
+const TIMEOUT = 30_000;
+const mail = (id: string, minute: number): Mail => ({
+  id, receivedAt: `2026-12-20T09:${String(minute).padStart(2, '0')}:00Z`, folders: ['f-inbox'], seen: true,
+  from: { name: 'Ayşe Yılmaz', address: 'ayse@example.com' }, subject: `Konu ${id}`, snippet: 'Merhaba',
+});
+const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
+const refused = (status: number, code: string) =>
+  new Response(JSON.stringify({ error: { code, message: code, retryable: false, request_id: 'req_1' } }), { status });
+
+interface Copy { revision: number; held: boolean; subject: string; text: string; to: string[] }
+
+/** The provider's Drafts behind the backend's draft endpoints: one copy per draft, with its revision. */
+class DraftServer {
+  readonly copies = new Map<string, Copy>();
+
+  constructor(net: Net) {
+    const id = (s: Seen) => s.path.split('?')[0]?.split('/')[3] ?? '';
+    const view = (draftId: string) => ({
+      draft_id: draftId, account_id: ACC, revision: this.copies.get(draftId)?.revision, held: this.copies.get(draftId)?.held,
+    });
+    const known = (s: Seen, run: (c: Copy) => unknown) => {
+      const c = this.copies.get(id(s));
+      return c ? run(c) : refused(404, 'not_found');
+    };
+    (net.routes ??= []).push(
+      { method: 'POST', path: '/v1/drafts', answer: (s) => {
+        const b = s.body as CreateDraftRequest;
+        if (this.copies.has(b.draft_id)) return refused(409, 'conflict');
+        this.copies.set(b.draft_id, { revision: 1, held: false, subject: b.content.subject, text: b.content.body_text, to: b.content.to });
+        return view(b.draft_id);
+      } },
+      { method: 'GET', path: /^\/v1\/drafts\/[^/]+$/, answer: (s) => known(s, () => view(id(s))) },
+      { method: 'PATCH', path: /^\/v1\/drafts\/[^/]+$/, answer: (s) => known(s, (c) => {
+        const b = s.body as UpdateDraftRequest;
+        if (c.held || b.base_revision !== c.revision) return refused(409, 'conflict');
+        Object.assign(c, { revision: c.revision + 1, subject: b.content.subject, text: b.content.body_text, to: b.content.to });
+        return view(id(s));
+      }) },
+      { method: 'DELETE', path: /^\/v1\/drafts\/[^/]+$/, answer: (s) => known(s, (c) => {
+        if (c.held) return refused(409, 'conflict');
+        this.copies.delete(id(s));
+        return { draft_id: id(s), deleted: true };
+      }) },
+    );
+  }
+}
+
+const world = (over: Partial<Net> = {}) => {
+  const net: Net = { online: true, ...over };
+  const box = mailbox(net, ACC, {
+    folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-drafts', 'Taslaklar', 'drafts')], mails: [mail('m-a', 30), mail('m-b', 20)],
+  });
+  return { net, box, server: new DraftServer(net) };
+};
+
+/** What the tests do with a mounted app. */
+function hands(app: MountedApp, server: DraftServer) {
+  const has = (selector: string) => app.el.querySelector(selector) !== null;
+  const shown = async (selector: string, there = true) => {
+    await app.until(() => has(selector) === there);
+    expect(has(selector), selector).toBe(there);
+  };
+  const tap = async (selector: string) => {
+    await shown(selector);
+    await app.press(selector);
+  };
+  const asked = (method: string) => app.seen.filter((s) => s.method === method && s.path.startsWith('/v1/drafts') && !s.path.endsWith('/send'));
+  const drafts = () => app.store.call('listDrafts') as Promise<LocalDraft[]>;
+  const value = (selector: string) => app.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)?.value;
+  const wait = (ms: number) => act(() => new Promise((res) => setTimeout(res, ms)));
+  /** One run of the runtimes, as after a reconnect. */
+  const run = async () => {
+    await act(async () => app.c.online());
+    await app.settle();
+  };
+  const all = async () => {
+    await tap('.tree-item[data-view="all"]');
+    await shown(row('m-a'));
+  };
+  const compose = async (fields: { to?: string; subject?: string; body?: string }) => {
+    await tap('[data-action="compose"]');
+    for (const [k, v] of Object.entries(fields)) await app.type(`#composer-${k}`, v);
+  };
+  return Object.assign(app, { server, has, shown, tap, asked, drafts, value, wait, run, all, compose });
+}
+
+async function start(over: Partial<Net> = {}, o: Parameters<typeof openApp>[1] = {}) {
+  const w = world(over);
+  const app = hands(await openApp(w.net, o), w.server);
+  await app.all();
+  return app;
+}
+
+/** Mounts the app again on the same device (a reload). */
+async function again(app: { store: MailRuntimeStore; net: Net; seen: Seen[]; server: DraftServer }) {
+  await unmount();
+  const c = connectivity();
+  const b = await signedIn(app.store, app.seen, app.net, c);
+  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  const next = hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.server);
+  await next.all();
+  return next;
+}
+
+beforeEach(() => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('the last save on leaving (P21.05a)', () => {
+  it('text left for another message is a draft, reaches the provider by one run, and only once', async () => {
+    const app = await start();
+    await app.compose({ to: 'can@acme.com.tr', subject: 'Çğış 東京', body: 'Yarım kalan mektup' });
+    await app.tap(row('m-b'));
+    await app.shown('.composer', false);
+    expect(await app.drafts()).toMatchObject([{ status: 'draft', to: ['can@acme.com.tr'], subject: 'Çğış 東京', body: 'Yarım kalan mektup' }]);
+    expect(app.asked('POST')).toHaveLength(0);
+    await app.run();
+    await app.run();
+    expect(app.asked('POST')).toHaveLength(1);
+    expect(app.asked('PATCH')).toHaveLength(0);
+    expect([...app.server.copies.values()]).toMatchObject([{ revision: 1, subject: 'Çğış 東京', text: 'Yarım kalan mektup' }]);
+  }, TIMEOUT);
+
+  it('a half-typed address keeps the text on this device, asks the provider for nothing, and Send names it', async () => {
+    const app = await start();
+    await app.compose({ to: 'can@acme.com.tr, half@', body: 'Merhaba' });
+    await app.tap(row('m-a'));
+    await app.run();
+    expect(await app.drafts()).toMatchObject([{ status: 'draft', body: 'Merhaba', raw: { to: 'can@acme.com.tr,half@' } }]);
+    expect(app.asked('POST')).toHaveLength(0);
+    await app.compose({ to: 'half@', body: 'İkinci' });
+    await app.tap('.composer button[type="submit"]');
+    await app.settle();
+    expect(app.el.querySelector('.composer [role="alert"]')?.textContent).toBe('One of the addresses is not a valid email address.');
+    expect((await app.drafts()).map((d) => d.status)).toEqual(['draft', 'draft']);
+  }, TIMEOUT);
+
+  it('an app closed right after the last key has the text when it opens again', async () => {
+    const app = await start();
+    await app.compose({ body: 'Kapanmadan önce' });
+    const next = await again(app);
+    expect(await next.drafts()).toMatchObject([{ body: 'Kapanmadan önce' }]);
+  }, TIMEOUT);
+
+  it('saves by itself while the composer is open: online at the provider, offline once after the reconnect', async () => {
+    const app = await start();
+    await app.compose({ body: 'İlk' });
+    await app.until(() => app.asked('POST').length > 0);
+    await app.until(() => app.has('[data-autosave="saved"]'));
+    expect(app.asked('POST')).toHaveLength(1);
+    // its own run never saves what the open composer owns
+    await app.run();
+    expect(app.asked('PATCH')).toHaveLength(0);
+
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    app.net.online = false;
+    await app.type('#composer-body', 'İlk ve ikinci');
+    await app.until(() => app.has('[data-autosave="offline"]'));
+    await app.tap(row('m-a'));
+    await app.run();
+    expect(app.asked('PATCH')).toHaveLength(0);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    app.net.online = true;
+    await app.run();
+    await app.run();
+    expect(app.asked('POST')).toHaveLength(1);
+    expect(app.asked('PATCH')).toHaveLength(1);
+    expect([...app.server.copies.values()]).toMatchObject([{ revision: 2, text: 'İlk ve ikinci' }]);
+  }, TIMEOUT);
+
+  it('a reply opened and left untouched is no draft', async () => {
+    const app = await start();
+    await app.tap(row('m-a'));
+    await app.tap('[data-action="reply"]');
+    await app.shown('.composer');
+    await app.settle();
+    await app.tap(row('m-b'));
+    await app.settle();
+    expect(await app.drafts()).toEqual([]);
+  }, TIMEOUT);
+
+  it('a hidden page saves at once', async () => {
+    const app = await start();
+    await app.compose({ body: 'Sekme arkada' });
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+    await app.settle();
+    expect(await app.drafts()).toMatchObject([{ body: 'Sekme arkada' }]);
+    await app.type('#composer-body', 'Sekme arkada ve kapandı');
+    await act(async () => void window.dispatchEvent(new Event('pagehide')));
+    await app.settle();
+    expect(await app.drafts()).toMatchObject([{ body: 'Sekme arkada ve kapandı' }]);
+  }, TIMEOUT);
+
+  it('a file still being read when the composer closes is in the draft', async () => {
+    const app = await start();
+    await app.compose({ body: 'Ek geliyor' });
+    let read: (b: ArrayBuffer) => void = () => undefined;
+    const file = { name: 'rapor.pdf', type: 'application/pdf', size: 3, arrayBuffer: () => new Promise<ArrayBuffer>((res) => { read = res; }) };
+    await act(async () => {
+      const input = app.el.querySelector<HTMLInputElement>('#composer-attach');
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input?.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await app.tap(row('m-b'));
+    await act(async () => read(new Uint8Array([1, 2, 3]).buffer));
+    await app.settle();
+    expect(await app.drafts()).toMatchObject([{ body: 'Ek geliyor', attachments: [{ name: 'rapor.pdf', size: 3 }] }]);
+  }, TIMEOUT);
+
+  it('signing out right after the last key asks first', async () => {
+    const app = await start();
+    await app.compose({ body: 'Daha bitmedi' });
+    await app.click('Sign out');
+    await app.shown('[data-question="sign-out"] [data-unsent="drafts"]');
+    await app.press('[data-action="sign-out-cancel"]');
+    expect(app.value('#composer-body')).toBe('Daha bitmedi');
+  }, TIMEOUT);
+});
+
+describe('a public computer (P21.05a)', () => {
+  /** Whether the page asks before it is left. */
+  const warns = () => {
+    const e = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+
+  it('warns while text exists only here, and says that drafts are not kept', async () => {
+    const app = await start({}, { publicComputer: true });
+    expect(warns()).toBe(false);
+    await app.tap('[data-action="compose"]');
+    expect(app.el.querySelector('.composer')?.textContent).toContain('Drafts are not kept on this computer');
+    expect(warns()).toBe(false);
+    await app.type('#composer-body', 'Yalnız burada');
+    expect(warns()).toBe(true);
+    // at the provider: nothing is lost any more
+    await app.until(() => app.has('[data-autosave="saved"]'));
+    await app.settle();
+    expect(warns()).toBe(false);
+    app.net.online = false;
+    await app.type('#composer-body', 'Yalnız burada, yeni satır');
+    await app.tap(row('m-a'));
+    await app.settle();
+    expect(warns()).toBe(true);
+  }, TIMEOUT);
+
+  it('any other computer neither warns nor says so', async () => {
+    const app = await start();
+    await app.compose({ body: 'Bu cihazda kalır' });
+    expect(app.el.querySelector('.composer')?.textContent).not.toContain('Drafts are not kept');
+    expect(warns()).toBe(false);
+  }, TIMEOUT);
+});

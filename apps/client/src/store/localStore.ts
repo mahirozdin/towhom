@@ -33,7 +33,10 @@ import {
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
 import { isDraftId, newDraftId } from '../composer/draftId';
-import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
+import {
+  checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
+  type LocalDraft,
+} from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
@@ -1063,16 +1066,39 @@ export class LocalStore {
     });
   }
 
-  /** Saves a plain-text draft (sealed). A draft already queued for sending is not editable until cancelled. */
+  /**
+   * Saves a draft (sealed). A draft already queued for sending is not editable until cancelled. The number of its content
+   * and what is known about the provider's copy stay with it (P21.05).
+   */
   saveDraft(d: DraftInput, now: string = new Date().toISOString()): Promise<LocalDraft> {
     return this.serial(async () => {
       const clean = checkDraft(d);
       const prev = await this.readDraft(clean.draftId);
       if (prev && prev.accountId !== clean.accountId) throw new DraftError('unknown_draft', 'draft belongs to another account');
       if (prev?.status === 'pending_send') throw new DraftError('not_editable');
-      const draft: LocalDraft = { ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      const edit = prev ? (prev.edit ?? 0) + (sameContent(prev, clean) ? 0 : 1) : 1;
+      const draft: LocalDraft = {
+        ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, edit, ...(prev?.provider ? { provider: prev.provider } : {}),
+      };
       await this.writeDraft(draft);
       return draft;
+    });
+  }
+
+  /**
+   * P21.05: what a save at the provider's Drafts reached, with where it holds the files (`placed`). The content and its
+   * number stay as they are, so an edit made meanwhile is still to be saved. An unknown draft is ignored.
+   */
+  recordDraftProvider(draftId: string, provider: DraftProvider, placed: readonly Pick<DraftAttachment, 'key' | 'part'>[] = []): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) return;
+      const at = new Map(placed.map((a) => [a.key, a.part] as const));
+      const attachments = prev.attachments?.map((a) => {
+        const part = at.get(a.key);
+        return part ? { ...a, part } : a;
+      });
+      await this.writeDraft({ ...prev, provider, ...(attachments ? { attachments } : {}) });
     });
   }
 
@@ -1150,7 +1176,8 @@ export class LocalStore {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return null;
       if (typeof prev.sendRevision === 'number') return prev.sendRevision;
-      await this.writeDraft({ ...prev, sendRevision: revision });
+      // The dispatcher saved this content as `revision`: a cancelled send is edited from there (P21.05).
+      await this.writeDraft({ ...prev, sendRevision: revision, provider: { revision, saved: prev.edit ?? 0 } });
       return revision;
     });
   }

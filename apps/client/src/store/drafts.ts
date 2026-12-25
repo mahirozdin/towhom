@@ -67,10 +67,45 @@ export interface DraftInput {
    * saves leave the provider copy's parts as they are; present (also empty) = exactly these.
    */
   attachments?: DraftAttachment[];
+  /**
+   * P21.05: the recipient fields as typed, kept while they hold something that cannot be sent yet (an unfinished
+   * address, too many). `to`, `cc` and `bcc` then hold only what is an address. Such a draft stays on this device and
+   * cannot be queued.
+   */
+  raw?: RawRecipients;
+}
+
+export interface RawRecipients {
+  to: string;
+  cc: string;
+  bcc: string;
+}
+
+/** P12.36: a file whose upload has no answer yet, with what the provider draft held before it. */
+export interface LostUpload extends DraftAttachment {
+  /** P12 review r1: the parts (forwarded originals too) at the known revision, in the provider draft's order. */
+  beside: DraftAttachment[];
+}
+
+/** P21.05: what this device knows about the provider's copy of a draft (docs/architecture/sync.md "Drafts"). */
+export interface DraftProvider {
+  /** The revision this device saved last (null = none yet): an edit is made from it, so a draft that moved is refused. */
+  revision: number | null;
+  /** The `edit` that revision holds; null = none. Another `edit` in the draft means it still has to be saved. */
+  saved: number | null;
+  /** The provider's copy was changed elsewhere: it is never written over, and this text stays on this device. */
+  conflict?: true;
+  /** A file upload without an answer, settled before the next save (composer/autosave.ts, P12.32, P12.36). */
+  unresolved?: true;
+  lost?: LostUpload;
 }
 
 export interface LocalDraft extends DraftInput {
   status: DraftStatus;
+  /** P21.05: number of the content; grows with every save that changes it. */
+  edit?: number;
+  /** P21.05: the provider's copy as this device knows it; absent = never saved there. */
+  provider?: DraftProvider;
   /** Idempotency key of the send; set once when the draft is queued and never changed by a repeat. */
   sendKey: string | null;
   queuedAt: string | null;
@@ -216,6 +251,30 @@ export function isAddress(a: string): boolean {
   return a.length <= 320 && ADDRESS.test(a);
 }
 
+/**
+ * The recipients of the three fields as typed (P21.05): the addresses when all are whole, else the whole ones and the
+ * fields' text (`raw`), so that a draft can be kept at any moment of typing.
+ */
+export function typedRecipients(raw: RawRecipients): Pick<DraftInput, 'to' | 'cc' | 'bcc' | 'raw'> {
+  const all = { to: parseRecipients(raw.to), cc: parseRecipients(raw.cc), bcc: parseRecipients(raw.bcc) };
+  if (recipientProblem(all) === null) return all;
+  let left = MAX_RECIPIENTS;
+  const whole = (list: string[]) => {
+    const kept = list.filter(isAddress).slice(0, left);
+    left -= kept.length;
+    return kept;
+  };
+  return { to: whole(all.to), cc: whole(all.cc), bcc: whole(all.bcc), raw: { to: raw.to, cc: raw.cc, bcc: raw.bcc } };
+}
+
+/** Why these recipients cannot be sent to: too many, or one that is not an address. */
+function recipientProblem(d: { to: readonly string[]; cc: readonly string[]; bcc?: readonly string[] | undefined }): DraftError | null {
+  const all = [...d.to, ...d.cc, ...(d.bcc ?? [])];
+  if (new Set(all.map((a) => a.toLowerCase())).size > MAX_RECIPIENTS) return new DraftError('too_many_recipients');
+  const bad = all.find((a) => !isAddress(a));
+  return bad === undefined ? null : new DraftError('bad_address', bad);
+}
+
 /** Normalizes and checks a draft for saving: addresses well-formed, bounded size. Recipients may still be empty. */
 export function checkDraft(d: DraftInput): DraftInput {
   if (!UUID.test(d.draftId)) throw new DraftError('unknown_draft', 'draftId must be a UUID');
@@ -224,12 +283,11 @@ export function checkDraft(d: DraftInput): DraftInput {
   // An address already visible in To or Cc is not also a blind recipient (the backend wants distinct addresses).
   const visible = new Set([...to, ...cc].map((a) => a.toLowerCase()));
   const bcc = parseRecipients((d.bcc ?? []).join(',')).filter((a) => !visible.has(a.toLowerCase()));
-  if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) throw new DraftError('too_many_recipients');
-  const bad = [...to, ...cc, ...bcc].find((a) => !isAddress(a));
-  if (bad !== undefined) throw new DraftError('bad_address', bad);
+  const problem = recipientProblem({ to, cc, bcc });
+  if (problem) throw problem;
   const subject = d.subject.replace(/[\r\n]+/g, ' ');
   const html = typeof d.html === 'string' ? d.html : undefined;
-  if (new TextEncoder().encode(subject + d.body + (html ?? '')).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
+  if (new TextEncoder().encode(subject + d.body + (html ?? '') + (d.raw ? d.raw.to + d.raw.cc + d.raw.bcc : '')).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
   if (html === undefined && d.inline && Object.keys(d.inline).length) throw new DraftError('bad_attachment', 'inline images need html');
   const inline = html !== undefined && d.inline ? checkInline(d.inline) : {};
   const from = d.from?.trim();
@@ -245,10 +303,29 @@ export function checkDraft(d: DraftInput): DraftInput {
     ...(html !== undefined ? { html, ...(Object.keys(inline).length ? { inline } : {}) } : {}),
     ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}),
     ...(d.attachments !== undefined ? { attachments: checkAttachments(d.attachments) } : {}),
+    ...(d.raw ? { raw: { to: d.raw.to, cc: d.raw.cc, bcc: d.raw.bcc } } : {}),
   };
 }
 
-/** A draft can be queued only with at least one recipient. */
+/** Whether two saves of one draft hold the same content (an attachment's key stands for its bytes). */
+export function sameContent(a: DraftInput, b: DraftInput): boolean {
+  const text = (d: DraftInput) => JSON.stringify([
+    d.from ?? '', d.to, d.cc, d.bcc ?? [], d.subject, d.body, d.html ?? null, Object.entries(d.inline ?? {}).sort(([x], [y]) => (x < y ? -1 : 1)),
+    d.originalMessageId ?? '', d.attachments?.map((x) => [x.key, x.name, x.type, x.size, x.original ?? '']) ?? null, d.raw ?? null,
+  ]);
+  return text(a) === text(b);
+}
+
+/** Whether the provider's Drafts still lack this content (P21.05): an editable draft, whole recipients, no conflict. */
+export function providerSaveDue(d: LocalDraft): boolean {
+  return d.status === 'draft' && !d.raw && !d.provider?.conflict && d.provider?.saved !== (d.edit ?? 0);
+}
+
+/** A draft can be queued only with at least one recipient, and only once every address is whole (P21.05). */
 export function checkSendable(d: DraftInput): void {
+  if (d.raw) {
+    const problem = recipientProblem({ to: parseRecipients(d.raw.to), cc: parseRecipients(d.raw.cc), bcc: parseRecipients(d.raw.bcc) });
+    if (problem) throw problem;
+  }
   if (d.to.length + d.cc.length + (d.bcc?.length ?? 0) === 0) throw new DraftError('no_recipient');
 }

@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P21.04, P21.02, P20.16
+> Last updated: 2026-12-24 — P21.05, P21.04, P21.02, P20.16
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -252,7 +252,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   single window) holds one exclusive Web Lock per origin for the life of the page; only its holder reads the record,
   refreshes and opens the store. A new tab waits 500 ms for it (a reload), then shows "Use here", which asks the holder over
   a `BroadcastChannel`. The holder saves the open composers as local drafts (`src/composer/openDrafts.ts`; an address still
-  being typed is left out) and, since they stay writable meanwhile, saves again until no change is unsaved; it closes them
+  being typed stays as typed, P21.05) and, since they stay writable meanwhile, saves again until no change is unsaved; it closes them
   in the same turn, before it waits for anything else (P20-R2-1). It then closes the store and its OPFS files (`releasablePool`), then lets go. When a composer could not be saved it answers `kept` and
   goes on, and the asking tab says so instead of taking the lock; the same when saving takes longer than 10 s (the asking
   tab withdraws, and the holder goes on; when the save ended just before that message arrived, the holder has closed for
@@ -266,7 +266,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   `wipesStore` in `src/session/signIn.ts`, applied by `App.tsx`):** `user` (Sign out, server switch, this device in the
   device list), `revoked` (`401 session_revoked`) and `account_deleted` wipe it; `expired`, `lockout` (app lock screen)
   and `replaced` (another sign-in finished meanwhile) only close it, so the same user's profile opens again with its
-  drafts and queue. Before a `user` end `unsentWork` (`src/app/mailRuntimes.ts`) counts drafts, queued sends and actions
+  drafts and queue. Before a `user` end the open composers are saved (P21.05), then `unsentWork` (`src/app/mailRuntimes.ts`) counts drafts, queued sends and actions
   the backend has not accepted; any, or a count that fails or takes over 3 s, opens `SignOutQuestion`. The rule that a
   sign-out with an unknown organization wipes every profile of the server does not apply to `revoked`. `wipeDevice` is the
   sign-in screen's "Remove data from this device". The session record is

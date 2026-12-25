@@ -251,7 +251,8 @@ export const settle = async () => {
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
-async function unmount() {
+/** Closes the app (the page goes away). */
+export async function unmount() {
   if (root) await act(async () => root?.unmount());
   host?.remove();
   root = undefined;
@@ -303,6 +304,8 @@ export async function mount(app: React.ReactElement) {
 export interface SignInOptions {
   /** Another build of the app (a test double below it). */
   app?: typeof App;
+  /** Signs in as on a public computer: the store is in memory only. */
+  publicComputer?: boolean;
   /** Replaced parts of the surface. */
   adapter?: Partial<PlatformAdapter>;
   /** Wraps the device's store (a fault, a late answer). */
@@ -316,6 +319,7 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   const a = await mount(<Shown adapter={start.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} />);
   await a.click('Connect');
   await a.settle();
+  if (o.publicComputer) await a.press('input[data-signin="public-computer"]');
   await a.click('Continue in your browser');
   await a.settle();
   const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';

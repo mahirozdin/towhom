@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P21.04, P21.02, P20.16
+> Last updated: 2026-12-24 — P21.05, P21.04, P21.02, P20.16
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -254,6 +254,12 @@ the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measure
 store work while typing (tested), the rich editor reports its HTML only after a 150 ms pause, and a jsdom check types
 in the editor with ~860 KB of quoted history outside it (median under 30 ms, `composer-rich.test.tsx`); no
 reference-device measurement in this task.
+
+**Drafts in the shipped app (P21.05):** what is typed is saved by itself, on this device and in the mailbox's Drafts, also
+when the user opens another message or section, or closes the page; an unfinished address stays as typed and only Send
+refuses it. The composer says where the draft is. One that was changed on another device is not written over: both copies
+stay. A composer left without typing leaves no draft. A public computer keeps no drafts: the composer says so, and the browser asks
+before the page is left while something exists only there ([sync](../architecture/sync.md#drafts)).
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

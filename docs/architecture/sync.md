@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-24 — P21.02, P20.12
+> Last updated: 2026-12-24 — P21.05, P21.02, P20.12
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -260,6 +260,20 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   returns the same key, the queued send survives a restart, a queued draft is read-only until cancelled, and a new
   Send after a cancel is a new key. Addresses are checked locally (one address per entry, internationalized parts
   allowed, ≤ 100 recipients, 1 MiB text). The §8.5 send states are P8.09 (below); the `/v1/drafts` REST dispatch is P8.16.
+- **Nothing typed is lost (P21.05):** the composer saves the local draft 2 s after the last edit and at once when it goes away
+  (another message, another section, a hidden or closed page, a takeover by another tab, before a sign-out counts what would
+  be lost). A composer nobody edited saves nothing. An unfinished address, or too many, does not stop the local save: the
+  recipient fields stay as typed (`raw`), the draft stays on this device, and only `queueSend` refuses it.
+- **One provider copy per draft (P21.05):** the local draft carries the number of its content (`edit`) and what is known of
+  the provider's copy (`provider`: the revision this device saved last, which `edit` it holds, a conflict, an unanswered
+  upload); `recordDraftProvider` writes it after every save. An edit is made from that revision only. A copy that moved is a
+  conflict: both stay, the text on this device, and nothing is written over; so is a draft the backend already holds at a
+  revision above 1 that this device never saw.
+- **Who saves it (P21.05):** an open composer owns its draft (`OpenDrafts.own`) and saves it itself. Every run that reached
+  the server saves the drafts that are due and that nobody has open ([`sync/draftSaves.ts`](../../apps/client/src/sync/draftSaves.ts)), beside the
+  runs, so a large file never holds up the next action. Saves of one draft run one after the other. One that failed waits
+  1 min, doubled up to 1 h, or until the draft changes. An update whose answer was lost is refused as a conflict next
+  time, because the backend cannot tell it from another device's edit. Tests: `apps/client/tests/app-drafts.test.tsx`, `draft-saves.test.ts`.
 
 ### Scheduled send
 

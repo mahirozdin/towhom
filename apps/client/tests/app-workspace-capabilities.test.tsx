@@ -229,7 +229,11 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-action="load-remote"]');
     await sent(app, 'GET', new RegExp(`/messages/${TASK}/remote-images/0$`));
   } },
-  drafts: { notWired: 'the composer saves by itself neither here nor at the backend', until: 'P21.05' },
+  drafts: { async probe(app) {
+    await tap(app, '[data-action="compose"]');
+    await app.type('#composer-body', 'Kendiliğinden kaydedilir');
+    expect((await sent(app, 'POST', /^\/v1\/drafts$/)).body).toMatchObject({ account_id: ACC, content: { body_text: 'Kendiliğinden kaydedilir' } });
+  } },
   commands: { notWired: 'no shortcut and no command palette', until: 'P21.10' },
   ai: { notWired: 'no server offers AI until a BYOK provider adapter exists', until: 'P13.14' },
 };

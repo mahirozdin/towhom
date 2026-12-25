@@ -611,7 +611,10 @@ export function App({
   const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
   const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus() }), [mailRuntimes, surface]);
   const runner = useMemo(() => new RuntimeKick(), []);
-  const kickMail = runner.kick;
+  const kickMail = useCallback((accountId?: string) => {
+    runner.kick(accountId);
+    openDrafts.changed(); // work was queued: on a public computer it exists only here until it left
+  }, [runner, openDrafts]);
   useEffect(() => {
     void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
   }, []);
@@ -639,6 +642,7 @@ export function App({
           profiles: knownProfiles(webStorage('localStorage')),
           after,
           wakeUps: surface,
+          openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
           onRuntimes: (all) => {
@@ -667,7 +671,7 @@ export function App({
       if (running) running.stop(end && wipesStore(end) ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
       else void after.then(markClosed);
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts]);
   // P20.02: mail data an ended session left on this device (known once the last session's store was closed or wiped).
   const [leftBehind, setLeftBehind] = useState(false);
   useEffect(() => {
@@ -713,7 +717,9 @@ export function App({
     try {
       let work: UnsentWork | null = null;
       if (store.current && mailStore) {
-        const count = loadRuntimes().then((m) => m.unsentWork(mailStore.store as unknown as MailRuntimeStore));
+        // P21.05: what an open composer holds counts too; when it cannot be saved the question comes without numbers.
+        const count = Promise.all([loadRuntimes(), openDrafts.saveAll()])
+          .then(([m, saved]) => (saved ? m.unsentWork(mailStore.store as unknown as MailRuntimeStore) : null));
         const late = new Promise<null>((res) => { setTimeout(() => res(null), COUNT_TIMEOUT_MS); });
         work = await Promise.race([count, late]).catch(() => null);
       } else if (!store.current || publicComputer) {
@@ -727,7 +733,30 @@ export function App({
       asking.current = false;
       setQuestion(null);
     }
-  }, [mailStore, publicComputer]);
+  }, [mailStore, publicComputer, openDrafts]);
+  // P21.05: a public computer keeps its store in memory: a reload or a closed tab loses what exists only here, so the
+  // browser asks first. It asks nothing asynchronous then: the count is kept up to date, the open composers answer now.
+  const onlyHere = useRef(false);
+  useEffect(() => {
+    if (!publicComputer || !mailStore) return undefined;
+    let turn = 0;
+    const recount = () => {
+      const mine = ++turn;
+      void loadRuntimes().then((m) => m.onlyInThisPage(mailStore.store as unknown as MailRuntimeStore))
+        .then((v) => { if (mine === turn) onlyHere.current = v; }, () => undefined);
+    };
+    const ask = (e: BeforeUnloadEvent) => {
+      if (onlyHere.current || openDrafts.unsaved()) e.preventDefault();
+    };
+    recount();
+    const stop = openDrafts.subscribe(recount);
+    window.addEventListener('beforeunload', ask);
+    return () => {
+      turn = -1;
+      stop();
+      window.removeEventListener('beforeunload', ask);
+    };
+  }, [publicComputer, mailStore, openDrafts, mailRefresh]);
   const dropSession = useCallback((end: SessionEnd) => {
     // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session. The backend no longer pushes
     // to a device without a live session either (P10 review r1); a dropped endpoint also answers `gone` there.
@@ -835,7 +864,7 @@ export function App({
   }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} health={mailHealth} surface={surface}
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
     </Suspense>

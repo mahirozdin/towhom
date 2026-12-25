@@ -3,7 +3,8 @@
 // .claude/rules/sync-send.md "never silently overwrite a draft body"). Expected behaviour:
 //   * online, the first save creates the provider draft under the local draft ID, later saves update it from the
 //     revision last seen; offline nothing is requested;
-//   * a reopened draft the backend already holds continues from the backend's revision;
+//   * a create refused because the draft exists continues from revision 1 only (its own lost create); a later revision this
+//     device never saw is a conflict (P21.05);
 //   * a stale update (changed on another device) stops with `conflict` and is never retried over the other copy;
 //     a draft held by a send reports `held`; a network failure keeps the revision for the next try;
 //   * nothing is ever sent (no sendDraft).
@@ -94,11 +95,17 @@ describe('provider draft autosave', () => {
     expect(calls).toEqual([]);
   });
 
-  it('a reopened draft the backend already holds continues from its revision', async () => {
-    const { api, calls } = fakeApi({ existing: { revision: 4, held: false } });
-    expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'saved', revision: 5 });
+  it("continues from this device's own create whose answer was lost (revision 1)", async () => {
+    const { api, calls } = fakeApi({ existing: { revision: 1, held: false } });
+    expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'saved', revision: 2 });
     expect(calls.map((c) => c.op)).toEqual(['create', 'get', 'update']);
-    expect(calls[2]?.arg).toMatchObject({ body: { base_revision: 4 } });
+    expect(calls[2]?.arg).toMatchObject({ body: { base_revision: 1 } });
+  });
+
+  it('a later revision this device never saw is a conflict, not written over (P21.05)', async () => {
+    const { api, calls } = fakeApi({ existing: { revision: 4, held: false } });
+    expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'conflict', revision: null });
+    expect(calls.map((c) => c.op)).toEqual(['create', 'get']);
   });
 
   it('a draft held by a send is not touched', async () => {
