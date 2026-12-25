@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -431,7 +431,8 @@ back." instead: the provider still has to do it. So does the undo of an action t
 may be done, so every message is sent back (P20.21). Else "2 of 3 undone." or "Could not be undone.", followed by
 where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
-its other label lists and in All Mail, and the move menu names only folders that would change something.
+its other label lists and in All Mail, and the move menu names only folders that would change something. Another provider's
+All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
 Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most

@@ -179,14 +179,17 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
   };
 }
 
-/** The folder the action put the messages of a mailbox in (archive: Archive, else All Mail); none for a flag. */
+/** The roles of one mailbox's folders. */
+const rolesIn = (own: readonly MailboxFolder[]) => rolesOf(own, own.some((f) => f.labels === true));
+
+/** The folder the action put the messages of a mailbox in (archive: Archive, else Gmail's All Mail); none for a flag. */
 export function destinationFolder(r: ActionRequest, accountId: string, folders: readonly MailboxFolder[]): MailboxFolder | undefined {
   const own = folders.filter((f) => f.accountId === accountId);
   switch (r.kind) {
     case 'trash':
       return own.find((f) => f.role === 'trash');
     case 'archive':
-      return own.find((f) => f.role === 'archive') ?? own.find((f) => f.role === 'all');
+      return own.find((f) => f.role === 'archive') ?? own.find((f) => f.folderId === rolesIn(own).all);
     case 'move':
       return own.find((f) => f.folderId === r.targetFolderId);
     default:
@@ -205,7 +208,7 @@ export function leavesList(r: ActionRequest, folder: { accountId: string; folder
   if (r.kind === 'set_read' || r.kind === 'set_flagged') return false;
   const folderId = folder?.folderId ?? null;
   if (folderId !== null) {
-    const roles = rolesOf(folders.filter((f) => f.accountId === folder?.accountId));
+    const roles = rolesIn(folders.filter((f) => f.accountId === folder?.accountId));
     if (roles.all !== null) {
       const listed = { seen: false, flagged: false, folders: roles.alone.has(folderId) ? [folderId] : [folderId, roles.all] };
       return !applyIntent(listed, intentOf(r), roles).folders.includes(folderId);
@@ -222,7 +225,7 @@ export function moveTargets(targets: readonly StoredMessage[], folders: readonly
   const accountId = targets[0]?.accountId;
   if (targets.some((m) => m.accountId !== accountId)) return [];
   const own = folders.filter((f) => f.accountId === accountId);
-  const roles = rolesOf(own);
+  const roles = rolesIn(own);
   return own.filter((f) => targets.some((m) => {
     const now = [...m.folderIds].sort();
     const then = applyIntent({ seen: false, flagged: false, folders: now }, { kind: 'move', value: null, targetFolderId: f.folderId }, roles);

@@ -28,7 +28,7 @@ import {
   setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
-  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, maybePartlyApplied,
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybePartlyApplied,
   listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
@@ -848,6 +848,7 @@ export class LocalStore {
             WHERE m.account_id = f.account_id AND ${IN_FOLDER})
         FROM folders f JOIN accounts a ON a.account_id = f.account_id
         WHERE a.connection_state <> 'disabled' ORDER BY f.account_id`);
+      const labelled = new Set([...new Set(rows.map((r) => String(r[0])))].filter((id) => foldersAreLabels(this.db, id)));
       const folders = await Promise.all(rows.map(async ([account, id, role, name, unread, total]): Promise<MailboxFolder> => ({
         accountId: String(account),
         folderId: String(id),
@@ -855,6 +856,7 @@ export class LocalStore {
         role: role === null || role === undefined ? null : String(role) as MailboxFolder['role'],
         unread: Number(unread),
         total: Number(total),
+        ...(labelled.has(String(account)) ? { labels: true } : {}),
       })));
       const byAccount = new Map<string, MailboxFolder[]>();
       for (const f of folders) byAccount.set(f.accountId, [...(byAccount.get(f.accountId) ?? []), f]);

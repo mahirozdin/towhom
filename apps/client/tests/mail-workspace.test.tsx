@@ -79,7 +79,7 @@ describe('provider folders and All Inbox — store (UX-02)', () => {
     expect(rows.map((f) => f.folderId)).toEqual([
       'a-in', 'a-imp', 'a-sent', 'a-ar', 'a-junk', 'a-tr', 'a-akt', 'a-user', 'b-in',
     ]);
-    expect(folderRow(rows, 'a-in')).toEqual({ accountId: 'acc-a', folderId: 'a-in', name: 'Gelen Kutusu', role: 'inbox', unread: 3, total: 4 });
+    expect(folderRow(rows, 'a-in')).toEqual({ accountId: 'acc-a', folderId: 'a-in', name: 'Gelen Kutusu', role: 'inbox', unread: 3, total: 4, labels: true });
     expect(folderRow(rows, 'a-ar')).toMatchObject({ name: 'Arşiv', role: 'archive', unread: 0, total: 1 });
     expect(folderRow(rows, 'a-user')).toMatchObject({ name: 'Projeler/2026', role: null, unread: 1, total: 1 });
     expect(folderRow(rows, 'a-tr')).toMatchObject({ unread: 0, total: 0 });
@@ -194,7 +194,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
 
 describe('undo notice (P20.09)', () => {
   const box = (accountId: string, folderId: string, name: string, role: MailboxFolder['role']): MailboxFolder =>
-    ({ accountId, folderId, name, role, unread: 0, total: 0 });
+    ({ accountId, folderId, name, role, unread: 0, total: 0, ...(accountId === 'acc-a' ? { labels: true } : {}) });
   const FOLDERS = [
     box('acc-a', 'a-in', 'Inbox', 'inbox'), box('acc-a', 'a-tr', 'Trash', 'trash'), box('acc-a', 'a-all', 'All Mail', 'all'),
     box('acc-a', 'a-user', 'Projects', null), box('acc-b', 'b-ar', 'Old mail', 'archive'), box('acc-b', 'b-all', 'Everything', 'all'),

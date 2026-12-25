@@ -19,7 +19,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageFlags } from '../src/generated/api';
 import {
-  type BatchResult, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, runBatch, splitBatch,
+  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, runBatch, splitBatch,
   spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
@@ -329,8 +329,9 @@ describe('batch actions (P11.06)', () => {
   });
 
   // P20.11 (ADR-0031): on Gmail one message is in several folders; a row leaves the list only with its label.
-  const gmail = (['inbox', 'all', 'trash', 'junk', null, 'sent'] as const).map((role) => (
+  const plain = (['inbox', 'all', 'trash', 'junk', null, 'sent'] as const).map((role) => (
     { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0 }));
+  const gmail = plain.map((f) => ({ ...f, labels: true as const }));
   const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds }) as unknown as StoredMessage;
 
   it('on Gmail a row stays in a label list that its message stays in', () => {
@@ -343,6 +344,15 @@ describe('batch actions (P11.06)', () => {
     expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'trash' }, f))).toEqual([true, true, true]);
     expect(leaves({ kind: 'move', targetFolderId: 'g-junk' }, 'g-label')).toBe(true);
     expect(leavesList({ kind: 'archive' }, null, gmail)).toBe(true);
+  });
+
+  it('outside Gmail an All Mail folder does not keep a row in the list, and archive is not said to go there (P20.23)', () => {
+    const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, plain);
+    expect(['g-label', 'g-all', 'g-sent'].map((f) => leaves({ kind: 'move', targetFolderId: 'g-inbox' }, f))).toEqual([true, true, true]);
+    expect(leaves({ kind: 'move', targetFolderId: 'g-label' }, 'g-label')).toBe(false);
+    expect(moveTargets([at('g-label')], plain).map((f) => f.folderId)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk', 'g-sent']);
+    expect(destinationFolder({ kind: 'archive' }, 'acc-g', plain)).toBeUndefined();
+    expect(destinationFolder({ kind: 'archive' }, 'acc-g', gmail)?.folderId).toBe('g-all');
   });
 
   it('offers only moves that change something', () => {

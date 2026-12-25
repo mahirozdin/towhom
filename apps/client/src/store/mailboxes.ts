@@ -18,6 +18,8 @@ export interface MailboxFolder {
   role: FolderRole | null;
   unread: number;
   total: number;
+  /** The mailbox's folders are labels (Gmail): one message can be in several of them (`foldersAreLabels`). */
+  labels?: true;
 }
 
 /** System roles first in this order (docs/product/smart-boxes.md, System group), then provider-specific folders. */

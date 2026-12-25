@@ -286,6 +286,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
   // (docs/quality/live-gmail-2026-12-24.md): the projection equals it, so nothing jumps and the action settles.
   it('on Gmail an action changes only the labels it is about, and settles on the synced base', async () => {
     const b = new FakeBackend(ACC, rng(11));
+    b.account.provider_preset = 'gmail';
     const f = Object.fromEntries((['inbox', 'all', 'important', 'trash', 'junk'] as const).map((r) => [r, b.addFolder(r, r).folder_id]));
     f.label = b.addFolder('İş').folder_id;
     const id = (name: string) => f[name] as string;
@@ -322,6 +323,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
 
   it('on Gmail the undo of a delete goes back to INBOX, else to a label, and to All Mail only without one', async () => {
     const b = new FakeBackend(ACC, rng(12));
+    b.account.provider_preset = 'google_workspace';
     const all = b.addFolder('Tüm Postalar', 'all').folder_id;
     const inbox = b.addFolder('Gelen', 'inbox').folder_id;
     const trash = b.addFolder('Çöp', 'trash').folder_id;
@@ -335,6 +337,54 @@ describe('outbox and optimistic projection (P6.05)', () => {
       const out = await store.undoAction({ actionId: uuid(900 + i), accountId: ACC, kind: 'trash', prior }, NOW);
       expect(out.actions.map((a) => a.targetFolderId)).toEqual([home]);
     }
+  });
+
+  // P20.23: an All Mail folder alone does not make folders labels. The provider holds such a message in one folder only.
+  it.each([['imap', 'other'], ['jmap', 'fastmail']] as const)('with an All Mail folder outside Gmail (%s) a move shows the message only in its target', async (protocol, preset) => {
+    const b = new FakeBackend(ACC, rng(13));
+    b.account.protocol = protocol;
+    b.account.provider_preset = preset;
+    const inbox = b.addFolder('INBOX', 'inbox').folder_id;
+    const all = b.addFolder('All', 'all').folder_id;
+    const work = b.addFolder('Work').folder_id;
+    const m = b.createMessage(T0, [inbox]).message_id;
+    const copy = b.createMessage(T0 + 60_000, [all]).message_id; // the same mail in \All is a message of its own
+    if (protocol === 'jmap') b.createMessage(T0 + 120_000, [all, work]); // several folders, but a move still replaces them
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    const outbox = new OutboxDispatcher({ api: b, store, now: () => new Date(NOW), random: () => 0.5 });
+    await engine.sync(ACC);
+    expect((await store.listMailboxFolders()).some((f) => f.labels)).toBe(false);
+    b.deferApply = true;
+    for (const target of [work, inbox, all]) {
+      await store.enqueueAction({ accountId: ACC, messageIds: [m], kind: 'move', targetFolderId: target }, NOW);
+      expect((await store.getMessage(m))?.folderIds).toEqual([target]);
+      await outbox.flush();
+      b.move(m, [target]);
+      await engine.sync(ACC);
+      expect(await store.listActions(ACC)).toEqual([]);
+      expect(await store.getMessage(m)).toMatchObject({ folderIds: [target], pending: false });
+    }
+    expect((await store.getMessage(copy))?.folderIds).toEqual([all]);
+    // archive has no target here: it is never shown as "out of INBOX, in All Mail"
+    b.move(m, [inbox]);
+    await engine.sync(ACC);
+    await store.enqueueAction({ accountId: ACC, messageIds: [m], kind: 'archive' }, NOW);
+    expect((await store.getMessage(m))?.folderIds).toEqual([]);
+  });
+
+  it('a Gmail account connected by its server address keeps its labels in a move (P20.23)', async () => {
+    const b = new FakeBackend(ACC, rng(14));
+    b.account.provider_preset = 'other';
+    const inbox = b.addFolder('INBOX', 'inbox').folder_id;
+    const all = b.addFolder('[Gmail]/Tüm Postalar', 'all').folder_id;
+    const label = b.addFolder('İş').folder_id;
+    const m = b.createMessage(T0, [inbox, all]).message_id;
+    const { store } = await crashable();
+    await new SyncEngine({ api: b, store }).sync(ACC);
+    expect((await store.listMailboxFolders()).every((f) => f.labels)).toBe(true);
+    await store.enqueueAction({ accountId: ACC, messageIds: [m], kind: 'move', targetFolderId: label }, NOW);
+    expect((await store.getMessage(m))?.folderIds).toEqual([all, label].sort());
   });
 
   it('undo of a delete that failed for one message brings the others back at the provider (P20.21)', async () => {

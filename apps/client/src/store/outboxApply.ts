@@ -102,23 +102,24 @@ export interface FolderRoles {
   archive: string | null;
   trash: string | null;
   /**
-   * All Mail of an account whose folders are labels (Gmail, ADR-0031: an All Mail folder and no archive folder): one
-   * message is in several folders there, and archive or a move only changes its labels. `null` elsewhere.
+   * All Mail of an account whose folders are labels (Gmail, ADR-0031, with no archive folder): one message is in
+   * several folders there, and archive or a move only changes its labels. `null` elsewhere, also when another server
+   * has an All Mail folder (P20.23).
    */
   all: string | null;
   /** Trash and Spam: a message there is in no other folder. */
   alone: ReadonlySet<string>;
 }
 
-/** The roles of one account's folders. */
-export function rolesOf(folders: readonly { folderId: string; role: string | null }[]): FolderRoles {
+/** The roles of one account's folders; `labels`: its folders are labels (`foldersAreLabels`). */
+export function rolesOf(folders: readonly { folderId: string; role: string | null }[], labels: boolean): FolderRoles {
   const of = (...roles: string[]) => folders.filter((f) => f.role !== null && roles.includes(f.role)).map((f) => f.folderId).sort();
   const archive = of('archive')[0] ?? null;
   return {
     inbox: new Set(of('inbox')),
     archive,
     trash: of('trash')[0] ?? null,
-    all: archive === null ? of('all')[0] ?? null : null,
+    all: labels && archive === null ? of('all')[0] ?? null : null,
     alone: new Set(of('trash', 'junk')),
   };
 }
@@ -160,9 +161,24 @@ export function applyIntent(
 const sameState = (a: FieldState, b: FieldState) =>
   a.seen === b.seen && a.flagged === b.flagged && a.folders.length === b.folders.length && a.folders.every((f, i) => f === b.folders[i]);
 
+/**
+ * Whether the folders of an account are labels (P20.23). The client is not told the server's Gmail extensions, so it
+ * goes by the Gmail presets, and for Gmail connected by its server address by the synced base: over IMAP only a server
+ * with those extensions has one message in All Mail and in another folder (one location per message elsewhere).
+ * Never over JMAP: a message can be in several folders there, but a move replaces them all.
+ */
+export function foldersAreLabels(db: SqlDb, accountId: string): boolean {
+  const [protocol, preset] = db.selectArrays('SELECT protocol, provider_preset FROM accounts WHERE account_id = ?', [accountId])[0] ?? [];
+  if (protocol !== 'imap') return false;
+  if (preset === 'gmail' || preset === 'google_workspace') return true;
+  return db.selectValue(`SELECT 1 FROM folders f JOIN message_locations a ON a.folder_id = f.folder_id
+    JOIN message_locations o ON o.message = a.message AND o.folder_id <> a.folder_id
+    WHERE f.account_id = ? AND f.role = 'all' LIMIT 1`, [accountId]) !== undefined;
+}
+
 export function folderRoles(db: SqlDb, accountId: string): FolderRoles {
   const rows = db.selectArrays('SELECT folder_id, role FROM folders WHERE account_id = ? ORDER BY folder_id', [accountId]);
-  return rolesOf(rows.map(([id, role]) => ({ folderId: String(id), role: role === null ? null : String(role) })));
+  return rolesOf(rows.map(([id, role]) => ({ folderId: String(id), role: role === null ? null : String(role) })), foldersAreLabels(db, accountId));
 }
 
 interface BaseRow {
