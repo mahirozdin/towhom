@@ -73,6 +73,8 @@ async function storeDevice() {
   };
   const keys = new MemoryKeyStore();
   const deleted: string[] = [];
+  /** Deletes that fail from now on (P20.18). */
+  const broken = { deletes: 0 };
   // Persistent files survive close until deleted (a fake OPFS, P8.36 lists them).
   const files = new Map<string, Awaited<ReturnType<typeof fresh>>>();
   const host = createStoreHost({
@@ -82,7 +84,14 @@ async function storeDevice() {
       if (!db) files.set(f, (db = await fresh()));
       return db;
     },
-    deleteDb: async (f) => void (files.delete(f), deleted.push(f)),
+    deleteDb: async (f) => {
+      if (broken.deletes > 0) {
+        broken.deletes--;
+        throw new Error('the file is in use');
+      }
+      files.delete(f);
+      deleted.push(f);
+    },
     listDbs: async () => [...files.keys()],
     keyStore: keys,
     memoryKeyStore: () => new MemoryKeyStore(),
@@ -110,7 +119,7 @@ async function storeDevice() {
     },
     wipeProfiles: (keep: string[], instanceId?: string) => client.wipeProfiles(keep, instanceId),
   } as unknown as MailRuntimeStore;
-  return { client, store, log, keys, deleted, files };
+  return { client, store, log, keys, deleted, files, broken };
 }
 
 /** Queues a Send offline the way the composer does (store/mailbox saveDraft + queueSend). */
@@ -541,6 +550,27 @@ describe('sign-out of a session that never learned its organization (P8.35)', ()
     expect(dev.log).toEqual([]);
     expect(profiles.organizations(SERVER)).toEqual([ORG]);
     expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).not.toBeNull();
+  });
+
+  it('a wipe mark stays until the profile is forgotten; opening another profile leaves it (P20.18)', () => {
+    const profiles = knownProfiles(localStorage);
+    const a: LocalProfile = { instanceId: SERVER, organizationId: ORG };
+    const b: LocalProfile = { instanceId: 'https://other.example.net', organizationId: ORG };
+    profiles.remember(a);
+    expect(profiles.marked()).toEqual([]);
+    profiles.mark(a);
+    profiles.mark(a);
+    profiles.remember(a);
+    profiles.remember(b);
+    expect(knownProfiles(localStorage).all()).toEqual([a, b]);
+    expect(knownProfiles(localStorage).marked()).toEqual([a]);
+    profiles.mark(b);
+    profiles.forget(a);
+    expect(profiles.marked()).toEqual([b]);
+    // Only a real mark counts.
+    localStorage.setItem('towhom.localProfiles', JSON.stringify([{ ...a, wipe: 'true' }, { ...b, wipe: null }]));
+    expect(profiles.all()).toEqual([a, b]);
+    expect(profiles.marked()).toEqual([]);
   });
 
   it('the record survives broken or foreign storage contents and holds no duplicates', () => {
@@ -1048,6 +1078,126 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(await x.dev.client.call('listDrafts')).toEqual([]);
     expect(await x.dev.client.call('listActions')).toEqual([]);
     expect(x.c.fns.size).toBe(0);
+  });
+
+  const startAgain = async (dev: Awaited<ReturnType<typeof storeDevice>>) => {
+    await act(async () => root?.unmount());
+    root = undefined;
+    dev.log.length = 0;
+    const again = await mount(<App adapter={surface('/').adapter} fetch={backend([], { online: true })} localStore={() => dev.store} />);
+    await again.settle();
+    return again;
+  };
+  const endedText = (el: HTMLElement) => el.querySelector('[data-session-ended]')?.textContent ?? '';
+
+  it('a wipe that fails is never called done; the next start finishes it (P20.18)', async () => {
+    const x = await expiredSession(() => error(401, 'session_revoked'));
+    x.dev.broken.deletes = 1;
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(x.dev.deleted).toEqual([]);
+    expect(endedText(x.b.el)).toContain('signed out from another device');
+    expect(endedText(x.b.el)).not.toContain('was removed');
+    expect(endedText(x.b.el)).toContain('Remove data from this device');
+    expect(x.b.el.querySelector('[data-action="local-data-remove"]')).not.toBeNull();
+    expect(knownProfiles(localStorage).all()).toEqual([PROFILE]);
+    expect(knownProfiles(localStorage).marked()).toEqual([PROFILE]);
+
+    const again = await startAgain(x.dev);
+    await wiped(x.dev);
+    expect(again.el.querySelector('[data-left-behind]')).toBeNull();
+  });
+
+  it('a sign-out whose wipe fails says so; the profile is wiped before the next sign-in opens it (P20.18)', async () => {
+    const x = await expiredSession(rotated);
+    x.dev.broken.deletes = 1;
+    await x.b.click('Sign out');
+    await x.b.settle();
+    await x.b.click('Sign out and delete');
+    await x.b.settle();
+    expect(endedText(x.b.el)).toContain('could not be removed');
+    expect(knownProfiles(localStorage).marked()).toEqual([PROFILE]);
+    await x.signIn();
+    expect(x.b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(x.dev.log).toEqual([OPEN, 'signOut delete', OPEN, 'signOut delete', OPEN]);
+    expect(x.dev.deleted).toHaveLength(1);
+    expect(await x.dev.client.call('listDrafts')).toEqual([]);
+    expect(knownProfiles(localStorage).all()).toEqual([PROFILE]);
+    expect(knownProfiles(localStorage).marked()).toEqual([]);
+  });
+
+  it('while the wipe still fails a marked profile is not opened for mail (P20.18)', async () => {
+    const x = await expiredSession(() => error(401, 'session_revoked'));
+    x.dev.broken.deletes = 2;
+    await act(async () => x.c.online());
+    await x.b.settle();
+    const again = await startAgain(x.dev);
+    expect(x.dev.deleted).toEqual([]);
+    expect(knownProfiles(localStorage).marked()).toEqual([PROFILE]);
+    expect(again.el.querySelector('[data-left-behind]')).not.toBeNull();
+    await startAgain(x.dev);
+    await wiped(x.dev);
+  });
+
+  it('an ending that keeps the store never marks it: the next start wipes nothing (P20.18)', async () => {
+    const x = await expiredSession(() => error(401, 'unauthorized'));
+    const written = vi.spyOn(Storage.prototype, 'setItem');
+    await act(async () => x.c.online());
+    await x.b.settle();
+    expect(written.mock.calls.filter(([, v]) => v.includes('wipe'))).toEqual([]);
+    const again = await startAgain(x.dev);
+    expect(again.el.querySelector('[data-left-behind]')).not.toBeNull();
+    expect(x.dev.log).toEqual([]);
+    await kept(x.dev);
+  });
+
+  it('a session that ends before the runtimes module loaded is wiped once it has (P20.18)', async () => {
+    const dev = await storeDevice();
+    const earlier = startMailRuntimes({ api: api().client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles: knownProfiles(localStorage), timers: noTimers });
+    await earlier.ready;
+    await queueSend(dev.client, DRAFT, ACC);
+    earlier.stop();
+    await earlier.closed;
+    dev.log.length = 0;
+    let load: () => void = () => undefined;
+    const gate = new Promise<void>((res) => { load = res; });
+    const real = await vi.importActual<typeof import('../src/app/mailRuntimes')>('../src/app/mailRuntimes');
+    vi.resetModules();
+    vi.doMock('../src/app/mailRuntimes', async () => {
+      await gate;
+      return { ...real };
+    });
+    try {
+      const { App: SlowApp } = await import('../src/app/App');
+      const fetchFn = backend([], { online: true });
+      const start = surface('/');
+      const a = await mount(<SlowApp adapter={start.adapter} fetch={fetchFn} localStore={() => dev.store} />);
+      await a.click('Connect');
+      await a.settle();
+      await a.click('Continue in your browser');
+      await a.settle();
+      const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+      await act(async () => root?.unmount());
+      root = undefined;
+      const b = await mount(<SlowApp adapter={surface(`/auth/callback?code=twc_1&state=${encodeURIComponent(state)}`).adapter} fetch={fetchFn} localStore={() => dev.store} />);
+      await b.settle();
+      expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+      await b.click('Sign out');
+      await b.settle();
+      await b.click('Sign out and delete');
+      await b.settle();
+      expect(b.el.querySelector('section.signin')).not.toBeNull();
+      expect(dev.log).toEqual([]);
+      expect(knownProfiles(localStorage).marked()).toEqual([PROFILE]);
+      load();
+      await b.settle();
+      await wiped(dev);
+      expect(endedText(b.el)).toBe('');
+    } finally {
+      load();
+      vi.doUnmock('../src/app/mailRuntimes');
+      vi.resetModules();
+    }
   });
 
   it("another user signing in after an expired session neither opens nor deletes the first user's profile (P20.02)", async () => {

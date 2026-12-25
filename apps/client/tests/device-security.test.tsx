@@ -246,7 +246,54 @@ describe('app lock', () => {
     expect(a.enabled()).toBe(false);
   });
 
-  it('an unreadable or tampered record is no lock; blocked storage cannot keep one', async () => {
+  it('off, on and unreadable are different (P20.18)', async () => {
+    const s = new AppLockStore(localStorage, 'x', ITER);
+    expect(s.state()).toBe('off');
+    await s.enable('2468');
+    expect(s.state()).toBe('on');
+    const good = JSON.parse(localStorage.getItem('towhom.appLock.x') ?? '') as Record<string, unknown>;
+    const bad: unknown[] = [
+      null, 42, [], {}, { ...good, v: 2 }, { ...good, idleMinutes: 7 }, { ...good, iterations: 0 }, { ...good, salt: '' },
+      { ...good, hash: '%%' }, { ...good, hash: 'AA==' },
+    ];
+    for (const raw of ['', '{not json', ...bad.map((b) => JSON.stringify(b))]) {
+      localStorage.setItem('towhom.appLock.x', raw);
+      expect([raw, s.state(), await s.verify('2468')]).toEqual([raw, 'unreadable', false]);
+    }
+    expect(new AppLockStore({ getItem: () => { throw new Error('x'); }, setItem: () => undefined, removeItem: () => undefined }, 'x', ITER).state()).toBe('unreadable');
+    expect(new AppLockStore(undefined, 'x', ITER).state()).toBe('off');
+    s.disable();
+    expect(s.state()).toBe('off');
+  });
+
+  it('the settings say that the record cannot be read and replace it (P20.18)', async () => {
+    const store = new AppLockStore(localStorage, 'srv', ITER);
+    localStorage.setItem('towhom.appLock.srv', '{not json');
+    const v = await mount(<DeviceSecurity sessions={source([HERE]).s} appLock={store} onSignedOut={vi.fn()} />);
+    await v.settle();
+    const panel = () => v.el.querySelector('[data-security="app-lock"]');
+    expect(panel()?.getAttribute('data-lock')).toBe('unreadable');
+    expect(panel()?.textContent).toContain(t('security.lock.unreadable'));
+    await v.click(t('security.lock.change'));
+    const [code, repeat] = [...v.el.querySelectorAll('input[type="password"]')] as HTMLInputElement[];
+    await v.type(code as HTMLInputElement, '24680');
+    await v.type(repeat as HTMLInputElement, '24680');
+    await v.click(t('security.lock.save'));
+    expect(panel()?.getAttribute('data-lock')).toBe('on');
+    expect(await store.verify('24680')).toBe(true);
+  });
+
+  it('a record that breaks behind the lock screen does not open the app (P20.18)', async () => {
+    const store = new AppLockStore(localStorage, 'srv', ITER);
+    await store.enable('2468');
+    const v = await mount(<AppLockGate store={store} startLocked onLockout={vi.fn()}><p data-testid="secret">inbox</p></AppLockGate>);
+    localStorage.setItem('towhom.appLock.srv', '{not json');
+    await v.type(v.el.querySelector('input[type="password"]') as HTMLInputElement, '2468');
+    expect(v.el.querySelector('[data-app-lock="locked"]')).not.toBeNull();
+    expect(v.el.querySelector('[data-testid="secret"]')).toBeNull();
+  });
+
+  it('an unreadable or tampered record gives no lock settings; blocked storage cannot keep one', async () => {
     localStorage.setItem('towhom.appLock.x', '{not json');
     expect(new AppLockStore(localStorage, 'x', ITER).load()).toBeNull();
     localStorage.setItem('towhom.appLock.x', JSON.stringify({ v: 1, salt: 'AA==', hash: 'AA==', iterations: 1000, idleMinutes: 7 }));

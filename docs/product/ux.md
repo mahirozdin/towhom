@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -196,13 +196,16 @@ mail data on this device. When drafts, mails waiting to be sent or mail actions 
 their numbers first ("Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
 they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
 session that expired or was left at the lock screen the sign-in screen says that the drafts are still here, and after a
-remote sign-out that the session's data was removed. While data of an earlier session is on the device it offers "Remove
+remote sign-out that the session's data was removed. It says so only once that is true (P20.18): when the data could not be
+removed, after a sign-out here too, it says that and points to "Remove data from this device"; the next start tries again
+by itself. While data of an earlier session is on the device it offers "Remove
 data from this device", confirmed first. In code: `features/signin/SignOutQuestion.tsx`, `features/signin/SignInScreen.tsx`
 (`LeftBehindData`); locked by `apps/client/tests/app-mail-runtimes.test.tsx` and `app-settings.test.tsx`.
 
 **Staying signed in, tabs, public computer (P20.03):** after a reload or restart the mail is there without a sign-in, also
 offline; until the app knows, it shows "Opening ToWhom…", never the sign-in form. With an app lock it opens on the lock
-screen and the tries already used stay used. A cancelled or failed sign-in leaves the session as it was and shows its
+screen and the tries already used stay used. When the lock's settings on the device cannot be read, the lock screen says so
+and offers only "Sign out", which keeps mail and drafts; after the next sign-in Settings can replace them (P20.18). A cancelled or failed sign-in leaves the session as it was and shows its
 reason, dismissible. When the device's key storage fails, "Try again" and "Sign in instead" are offered. A second tab says
 "ToWhom is open in another tab" and offers "Use here"; the first tab keeps the text being written as a draft, also what
 is typed until it closes, and shows the same screen. When that draft cannot be saved, or not within 10 s, the first tab stays open and in use, its composer says so, and the second

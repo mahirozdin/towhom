@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-25 — P20.17, P20.15
+> Last updated: 2026-12-25 — P20.18, P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -170,7 +170,8 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   decision deletes the local store (P20.02): `session_revoked`, a sign-out here (confirmed when unsent work would be
   lost) or an account deletion. After an expired session or a lockout at the app lock the store stays, closed until the
   same user signs in; it is not protected from someone who controls the browser profile, and the sign-in screen offers
-  to delete it. A remote sign-out takes effect when the device next reaches the backend. A custom server is never
+  to delete it. A wipe that failed or was cut off stays marked on the device and is finished at the next start, before that
+  profile can be opened again; "removed" is said only when it is true (P20.18). A remote sign-out takes effect when the device next reaches the backend. A custom server is never
   shown as official ([client → sign-in](../architecture/client.md#client-rules)).
 - **Session at rest on the device (P20.03, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** the rotating
   refresh token, its pending `Idempotency-Key`, the server identity and the organization ID are stored in one IndexedDB
@@ -178,10 +179,18 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   in the page and wrapped by the OS where the surface offers it. No token is ever written in the clear, a record is read
   only for the configured server (**I-12**), and a public computer stores nothing. The record is deleted with the session.
   A restored session starts behind the app lock, agent access requests included, and wrong passcodes are counted across
-  reloads. **Not covered:** code running in the page can use the key (the CSP and the sandboxed reader are the defence,
+  reloads. A lock record that cannot be read keeps a restored session locked, with only the sign-out (P20.18); this covers
+  accidents, not someone who can delete the record, which turns the lock off. **Not covered:** code running in the page can use the key (the CSP and the sandboxed reader are the defence,
   DPoP is a follow-up), and a copied browser profile carries record and key; the sign-in screen says so. Between tabs only a
   random tab ID and the mailbox-connect redirect URL (no token, no code) are exchanged, on a same-origin channel. Tests:
   `apps/client/tests/session-record.test.tsx`, `apps/client/tests/session-tabs.test.tsx`.
+- **Known limits (review of 2026-12-24, no task):**
+  - The session record is bound to the server's TLS origin, not to an installation ID.
+  - A tab takeover during a refresh recovers with the stored key, for 300 s.
+  - The Message-ID of a mail shows when Send was pressed.
+  - Each API process may try a refused mailbox password once per 5 minutes.
+  - The vault commits before the account row; a retry heals a failure in between.
+  - A changed JMAP account ID is not compared.
 - **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
   reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
   provider's token endpoint and JWKS only over HTTPS with verified certificates, and returns to the client's exact

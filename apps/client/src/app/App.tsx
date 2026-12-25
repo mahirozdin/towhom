@@ -46,6 +46,8 @@
 // P14.19: the MCP consent screen (MCP_CONSENT_PATH = the operator's TOWHOM_MCP_CONSENT_URL): the `request` ID is kept in
 // this tab's session storage across the sign-in; once signed in the consent screen replaces the app until the member
 // approves or denies (the browser then goes to the client redirect) or leaves a request that is gone.
+// P20.18: the profiles an ending wipes are marked before anything else goes; what is left of a wipe (it failed, the page
+// closed, the runtimes module never loaded) is finished at the next start, and "removed" is said only when it is true.
 // P20.03 (ADR-0029): the session goes on after a reload from the device's sealed record (src/session/sessionRecord.ts):
 // the store opens and the cached mail shows without waiting for the network, behind the app lock when one is set. Only
 // one tab of the origin is active (src/platform/activeTab.ts); another one offers "Use here".
@@ -85,7 +87,7 @@ import {
 import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
-import { knownProfiles } from '../store/knownProfiles';
+import { knownProfiles, markWipe } from '../store/knownProfiles';
 import { type WebSocketCtor, createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
@@ -196,10 +198,25 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
   return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
 }
 
-/** The sign-in screen's line about the session that just ended; null when the user ended it here. */
+/** The sign-in screen's line about the session that just ended; null when the user ended it here. What a wipe did follows. */
 function endedMessage(end: SessionEnd, publicComputer: boolean): MessageKey | null {
   if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.ended.expired';
-  return end === 'lockout' || end === 'revoked' ? `signin.ended.${end}` : null;
+  if (end === 'revoked') return 'signin.ended.revoking';
+  return end === 'lockout' ? 'signin.ended.lockout' : null;
+}
+
+/** How the last session of this page ended (P20.18). */
+interface Ended {
+  end: SessionEnd;
+  instanceId: string;
+  organizationId: string | null;
+  publicComputer: boolean;
+}
+
+/** Whether a wiping end left mail data of its session here, or data that may be its (the organization was never learned). */
+function leftOf({ instanceId, organizationId, publicComputer }: Ended): boolean {
+  const recorded = knownProfiles(webStorage('localStorage')).organizations(instanceId);
+  return !publicComputer && (organizationId === null ? recorded.length > 0 : recorded.includes(organizationId));
 }
 
 /** Kicks the mail runtimes of the current session (P20.05); without one it does nothing. */
@@ -208,6 +225,11 @@ class RuntimeKick {
 
   use(runtimes: MailRuntimes | null): void {
     this.current = runtimes;
+  }
+
+  /** The organization the current runtimes work for. */
+  get organizationId(): string | null {
+    return this.current?.organizationId ?? null;
   }
 
   /** Every mailbox, or the one a mail action was queued for (P21.02). */
@@ -259,19 +281,46 @@ export function App({
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
   const session = useRef<SignedIn | null>(null);
   // Why the session ended (null on unmount): decides whether its store is wiped or just closed (P20.02).
-  const sessionEnd = useRef<SessionEnd | null>(null);
+  const sessionEnd = useRef<Ended | null>(null);
+  const runner = useMemo(() => new RuntimeKick(), []);
+  // The organization a session's runtimes opened, also after they stopped (a tab set aside).
+  const learned = useRef<{ session: SignedIn; organizationId: string } | null>(null);
   const [endedNotice, setEndedNotice] = useState<MessageKey | null>(null);
   const endSession = useCallback((end: SessionEnd, shared: boolean) => {
-    // P20.03: the record ends with the session; a replacing sign-in writes its own.
-    if (session.current && end !== 'replaced') void records?.remove(session.current.server.instanceId);
+    const ending = session.current;
+    if (ending) {
+      const { instanceId } = ending.server;
+      const organizationId = runner.organizationId
+        ?? (learned.current?.session === ending ? learned.current.organizationId : ending.organizationId ?? null);
+      // P20.18: first of all, so that a wipe that does not get to its end is finished at the next start.
+      if (wipesStore(end) && !shared) markWipe(knownProfiles(webStorage('localStorage')), instanceId, organizationId, end !== 'revoked');
+      // P20.03: the record ends with the session; a replacing sign-in writes its own.
+      if (end !== 'replaced') void records?.remove(instanceId);
+      sessionEnd.current = { end, instanceId, organizationId, publicComputer: shared };
+    }
     session.current = null;
-    sessionEnd.current = end;
     setSignedIn(null);
     setEndedNotice(endedMessage(end, shared));
-  }, [records]);
+  }, [records, runner]);
   // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
   const store = useRef<MailRuntimeStore | null | undefined>(undefined);
-  const storeClosed = useRef<Promise<void>>(Promise.resolve());
+  // Settles once no session uses the store; false when a wipe asked for before that failed (P20.18).
+  const storeClosed = useRef<Promise<boolean>>(Promise.resolve(true));
+  const localStoreClient = useCallback((): MailRuntimeStore | null => {
+    if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
+    return store.current;
+  }, [localStore, surface]);
+  // P20.02: mail data an ended session left on this device (known once the last session's store was closed or wiped).
+  const [leftBehind, setLeftBehind] = useState(false);
+  /** Finishes the wipes earlier sessions left marked (P20.18); a session signed in meanwhile opens its store after it. */
+  const finishMarked = useCallback((): void => {
+    const profiles = knownProfiles(webStorage('localStorage'));
+    const client = profiles.marked().length > 0 ? localStoreClient() : null;
+    if (!client) return;
+    const wipe = storeClosed.current.then(loadRuntimes).then((m) => m.finishWipes(client, profiles)).catch(() => false);
+    storeClosed.current = wipe;
+    void wipe.then(() => setLeftBehind(profiles.all().length > 0));
+  }, [localStoreClient]);
   const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
   const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
@@ -473,6 +522,8 @@ export function App({
     /** Runs once this tab is the active one, and again on "Try again". */
     const begin = async (): Promise<void> => {
       active = true;
+      // This tab holds the lock and no store is open, except a public computer's in memory: closing that would empty it.
+      if (!session.current || !inMemory) finishMarked();
       if (callback !== null) redeem(callback);
       callback = null;
       setStep('starting');
@@ -598,7 +649,7 @@ export function App({
       const left = leave();
       void left.then(() => tab?.stop());
     };
-  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession, records, resumeAddress, openDrafts, setStep]);
+  }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession, finishMarked, records, resumeAddress, openDrafts, setStep]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
   // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
@@ -612,17 +663,12 @@ export function App({
       ...(fetchFn ? { fetch: fetchFn } : {}),
     })
     : null), [signedIn, fetchFn]);
-  const localStoreClient = useCallback((): MailRuntimeStore | null => {
-    if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
-    return store.current;
-  }, [localStore, surface]);
   // P10.14: the session's open store and its organization, set once the runtimes opened it.
   const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
   const [mailRefresh, setMailRefresh] = useState(0);
   // P21.02: the session's mail runtimes, for the sync health line.
   const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
   const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus() }), [mailRuntimes, surface]);
-  const runner = useMemo(() => new RuntimeKick(), []);
   // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
   const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
   const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingInbox }), [arrival, runner]);
@@ -645,8 +691,9 @@ export function App({
     sessionEnd.current = null;
     // This session's close: the next session opens the store only after it (and after the session before this one).
     const after = storeClosed.current;
-    let markClosed: () => void = () => undefined;
-    storeClosed.current = new Promise<void>((res) => { markClosed = res; });
+    let markClosed: (done: boolean) => void = () => undefined;
+    storeClosed.current = new Promise<boolean>((res) => { markClosed = res; });
+    const profiles = knownProfiles(webStorage('localStorage'));
     let running: MailRuntimes | null = null;
     let ended = false;
     const attempt = (): void => {
@@ -658,7 +705,7 @@ export function App({
           store: sessionStore,
           server: signedIn.server,
           publicComputer,
-          profiles: knownProfiles(webStorage('localStorage')),
+          profiles,
           after,
           wakeUps: surface,
           newMail: {
@@ -681,6 +728,7 @@ export function App({
           },
           onProfile: (organizationId) => {
             if (ended) return;
+            learned.current = organizationId === null ? null : { session: signedIn, organizationId };
             setMailStore(organizationId === null ? null : { store: sessionStore as unknown as MailStoreCaller, organizationId });
             if (organizationId !== null) void signedIn.record?.save({ organizationId });
           },
@@ -700,23 +748,31 @@ export function App({
       setNewMailWanted(false);
       setMailRuntimes([]);
       hints?.removeEventListener('online', attempt);
-      const end = sessionEnd.current;
-      if (running) running.stop(end && wipesStore(end) ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
-      else void after.then(markClosed);
+      const end = sessionEnd.current?.end;
+      const wipes = end !== undefined && wipesStore(end);
+      if (running) running.stop(wipes ? 'signOut' : 'close', { everyProfile: end !== 'revoked' });
+      // P20.18: the session ended before the module was loaded; what it had to wipe is marked.
+      else if (wipes && !publicComputer) void after.then(loadRuntimes).then((m) => m.finishWipes(sessionStore, profiles)).then(markClosed, () => markClosed(false));
+      else void after.then(() => markClosed(true));
     };
   }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, fetchFn, webSocket, locale]);
-  // P20.02: mail data an ended session left on this device (known once the last session's store was closed or wiped).
-  const [leftBehind, setLeftBehind] = useState(false);
   useEffect(() => {
-    if (signedIn) return undefined;
+    if (signedIn || aside) return undefined;
     let live = true;
-    void storeClosed.current.then(() => {
-      if (live) setLeftBehind(knownProfiles(webStorage('localStorage')).all().length > 0);
+    void storeClosed.current.then((done) => {
+      if (!live) return;
+      setLeftBehind(knownProfiles(webStorage('localStorage')).all().length > 0);
+      // P20.18: only now is it known whether the wipe worked.
+      const last = sessionEnd.current;
+      if (!last || !wipesStore(last.end)) return;
+      const removed = done && !leftOf(last);
+      if (last.end === 'revoked') setEndedNotice(removed ? 'signin.ended.revoked' : 'signin.ended.revokedKept');
+      else setEndedNotice(removed ? null : 'signin.ended.kept');
     });
     return () => {
       live = false;
     };
-  }, [signedIn]);
+  }, [signedIn, aside]);
   const removeLocalData = useCallback(async (): Promise<boolean> => {
     const client = localStoreClient();
     if (!client) return false;
@@ -725,7 +781,7 @@ export function App({
       .then((m) => m.wipeDevice(client, knownProfiles(webStorage('localStorage'))))
       .catch(() => false);
     // A session signed in meanwhile opens its store only after the wipe.
-    storeClosed.current = wipe.then(() => undefined);
+    storeClosed.current = wipe;
     void records?.removeAll();
     const removed = await wipe;
     if (removed) {
@@ -795,9 +851,9 @@ export function App({
     // to a device without a live session either (P10 review r1); a dropped endpoint also answers `gone` there.
     void surface.unsubscribePush().catch(() => false);
     session.current?.tokens.signOut(end);
-    endSession(end, false);
+    endSession(end, publicComputer);
     setPublicComputer(false);
-  }, [surface, endSession]);
+  }, [surface, endSession, publicComputer]);
   const accountDeleted = useCallback(() => dropSession('account_deleted'), [dropSession]);
   const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string; again?: boolean }) => {
     if (!pending) return;
@@ -824,10 +880,10 @@ export function App({
     // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
     void surface.unsubscribePush().catch(() => false);
     const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
-    endSession(end, false);
+    endSession(end, publicComputer);
     setPublicComputer(false);
     void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending.tokens.signOut(end));
-  }, [surface, api, endSession]);
+  }, [surface, api, endSession, publicComputer]);
   const signOut = useCallback(() => {
     void confirmWipe().then((yes) => { if (yes) endHere('user'); });
   }, [confirmWipe, endHere]);

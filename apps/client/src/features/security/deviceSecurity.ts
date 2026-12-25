@@ -71,6 +71,11 @@ export interface AppLockRecord {
   readonly idleMinutes: IdleMinutes;
 }
 
+/** P20.18: `unreadable` is a record that is there (or may be) but cannot be used; it never counts as no lock. */
+export type AppLockState = 'off' | 'on' | 'unreadable';
+
+const HASH_BYTES = 32;
+
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
@@ -86,6 +91,15 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   return diff === 0;
+}
+
+/** The bytes of a stored value; none when it is not base64. */
+function decoded(v: unknown): Uint8Array {
+  try {
+    return typeof v === 'string' ? unb64(v) : new Uint8Array(0);
+  } catch {
+    return new Uint8Array(0);
+  }
 }
 
 function isIdle(v: unknown): v is IdleMinutes {
@@ -115,30 +129,35 @@ export class AppLockStore {
     this.wrongKey = WRONG_KEY_PREFIX + instanceId;
   }
 
-  /** The stored record; anything unreadable counts as no lock. */
-  load(): AppLockRecord | null {
-    let raw: string | null;
+  private read(): AppLockRecord | 'off' | 'unreadable' {
     try {
-      raw = this.storage?.getItem(this.key) ?? null;
-    } catch {
-      return null;
-    }
-    if (!raw) return null;
-    try {
+      const raw = this.storage?.getItem(this.key) ?? null;
+      if (raw === null) return 'off';
       const r = JSON.parse(raw) as Partial<AppLockRecord>;
-      if (r.v !== 1 || typeof r.salt !== 'string' || typeof r.hash !== 'string' || !Number.isInteger(r.iterations)
-        || (r.iterations ?? 0) < 1 || !isIdle(r.idleMinutes)) return null;
+      if (r.v !== 1 || decoded(r.salt).length === 0 || decoded(r.hash).length !== HASH_BYTES || !Number.isInteger(r.iterations)
+        || (r.iterations ?? 0) < 1 || !isIdle(r.idleMinutes)) return 'unreadable';
       return r as AppLockRecord;
     } catch {
-      return null;
+      return 'unreadable';
     }
+  }
+
+  /** The stored record; null without a usable one (`state` says which: no lock, or one that cannot be read). */
+  load(): AppLockRecord | null {
+    const r = this.read();
+    return typeof r === 'string' ? null : r;
+  }
+
+  state(): AppLockState {
+    const r = this.read();
+    return typeof r === 'string' ? r : 'on';
   }
 
   enabled(): boolean {
-    return this.load() !== null;
+    return this.state() === 'on';
   }
 
-  /** Turns the lock on (or changes the passcode); false when this device cannot keep it (blocked storage). */
+  /** Turns the lock on (or changes the passcode, or replaces an unreadable record); false when this device cannot keep it (blocked storage). */
   async enable(passcode: string, idleMinutes: IdleMinutes = DEFAULT_IDLE_MINUTES): Promise<boolean> {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const hash = await derive(passcode, salt, this.iterations);

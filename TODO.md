@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.18–P20.20 (review), P20.21–P20.23 (faz review) |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.19–P20.20 (review), P20.21–P20.23 (faz review) |
 | P21 | IN_PROGRESS | Live MVP: wiring | P21.13–P21.15 (faz review) |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -660,7 +660,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.15 — A missing `auth_time` never counts as a recent authentication.** Sign in again refuses it; an ordinary session without it never passes step-up. [Spec](docs/development/live-mvp/p20-trust.md#p2015--a-missing-auth_time-never-counts-as-a-recent-authentication). Kritik yol.
 - [x] **P20.16 — A withdrawn takeover keeps the first tab open.** A save that ends just before `withdrawn` arrives must not leave both tabs without the mail (`apps/client/src/platform/activeTab.ts:96`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.17 — A late retry still learns that the user ended the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2017--a-late-retry-still-learns-that-the-user-ended-the-session). Kritik yol.
-- [ ] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked). Kritik yol.
+- [x] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked). Kritik yol.
 - [ ] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited). Kritik yol.
 - [ ] ⛓P20.11 **P20.20 — A missing Sent copy is appended again after acceptance.** Not Gmail; before P21.05c. [Spec](docs/development/live-mvp/p20-trust.md#p2020--a-missing-sent-copy-is-appended-again-after-acceptance). Kritik yol.
 - [ ] **P20.21 — A partly failed delete is never shown as undone.** Undo of a group with one failed move still moves the others back (`apps/client/src/features/mail/mailActions.ts:159`). Kaynak: P20 faz review. Kritik yol.

@@ -37,12 +37,15 @@
 // another organization that profile is closed (kept) and the other one opened.
 // P21.09: with `live` one socket per session (src/sync/live.ts) says which mailbox changed: its runtime runs at once. The
 // periodic runs stay as the fallback. With `newMail` what a run brought into an inbox is announced (src/app/newMail.ts).
+// P20.18: a wipe is marked in the record first (`KnownProfiles.mark`) and only its success forgets the profile. A marked
+// profile is wiped before it is opened; `finishWipes` wipes all of them (at the app's start, and when a session ended
+// before this module was loaded).
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
 import { openSessionStore, type LocalStoreClient } from '../store/client';
-import { profileKey } from '../store/profile';
-import type { KnownProfiles } from '../store/knownProfiles';
+import { type LocalProfile, profileKey } from '../store/profile';
+import { type KnownProfiles, markWipe } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
 import type { OpenDrafts } from '../composer/openDrafts';
@@ -106,8 +109,11 @@ export interface MailRuntimes {
   readonly runtimes: readonly MailRuntime[];
   /** The organization of the store's profile (`GET /v1/me`, or the session record's); null until it is known. */
   readonly organizationId: string | null;
-  /** Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped). */
-  readonly closed: Promise<void>;
+  /**
+   * Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped); false when
+   * something `stop` had to wipe may still be on the device (P20.18: it stays marked).
+   */
+  readonly closed: Promise<boolean>;
   /**
    * Runs every runtime now and, beside them, one account pass; settles with the pass. With an account that has a
    * runtime (P21.02: a mail action was queued there), only that runtime and no pass. Never rejects.
@@ -155,6 +161,26 @@ export async function onlyInThisPage(store: MailRuntimeStore): Promise<boolean> 
     || actions.some((a) => BLOCKING_STATES.includes(a.state));
 }
 
+/** Wipes one persistent profile, opened by its stored key; its record goes only when that worked. No store may be open. */
+async function wipeProfile(store: MailRuntimeStore, profiles: KnownProfiles, profile: LocalProfile, stopped: () => boolean = () => true): Promise<void> {
+  await openPatiently(store, profile, false, stopped);
+  await store.signOut('delete');
+  profiles.forget(profile);
+}
+
+/** Finishes every marked wipe (P20.18); false when one failed: it stays marked. No store of a session may be open. */
+export async function finishWipes(store: MailRuntimeStore, profiles: KnownProfiles): Promise<boolean> {
+  let complete = true;
+  for (const profile of profiles.marked()) {
+    try {
+      await wipeProfile(store, profiles, profile, () => false);
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
+}
+
 /**
  * Deletes every recorded profile of the servers, each opened by its stored key, then (P8.36) the profiles of those
  * servers that no record names. False when a recorded one could not be deleted; it stays recorded. No store of a
@@ -164,9 +190,7 @@ async function wipeServers(store: MailRuntimeStore, profiles: KnownProfiles, ins
   let complete = true;
   for (const profile of profiles.all().filter((p) => instanceIds.includes(p.instanceId))) {
     try {
-      await openSessionStore(store, profile, { publicComputer: false });
-      await store.signOut('delete');
-      profiles.forget(profile);
+      await wipeProfile(store, profiles, profile);
     } catch {
       complete = false; // This one stays recorded; the others are still wiped.
     }
@@ -188,6 +212,21 @@ const DEFAULT_INTERVAL_MS = 30_000;
 const SAVE_END_MS = 1500;
 /** Pauses between tries to open the store: the page before this one may hold its files a moment longer (P20.03). */
 const OPEN_RETRY_MS = [250, 500, 1000, 2000];
+
+/** Opens a store, trying again after each pause until `stopped`. */
+async function openPatiently(store: MailRuntimeStore, profile: LocalProfile, publicComputer: boolean, stopped: () => boolean): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      await openSessionStore(store, profile, { publicComputer });
+      return;
+    } catch (e) {
+      const pause = OPEN_RETRY_MS[i];
+      if (stopped() || pause === undefined) throw e;
+      await new Promise((res) => { setTimeout(res, pause); });
+      if (stopped()) throw e;
+    }
+  }
+}
 
 /**
  * Opens the session's store and keeps one runtime per account running. The bootstrap (`GET /v1/me`, store open) and
@@ -220,23 +259,17 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   let again = false;
   let settle: (r: readonly MailRuntime[]) => void = () => undefined;
   const ready = new Promise<readonly MailRuntime[]>((res) => { settle = res; });
-  let markClosed: () => void = () => undefined;
-  const closed = new Promise<void>((res) => { markClosed = res; });
+  let markClosed: (done: boolean) => void = () => undefined;
+  const closed = new Promise<boolean>((res) => { markClosed = res; });
 
   const openStore = async (org: string): Promise<void> => {
     if (opened) return;
     const profile = profileFor(o.server, org);
-    for (let i = 0; ; i++) {
-      try {
-        await openSessionStore(o.store, profile, { publicComputer: o.publicComputer });
-        break;
-      } catch (e) {
-        const pause = OPEN_RETRY_MS[i];
-        if (stopped || pause === undefined) throw e;
-        await new Promise((res) => { setTimeout(res, pause); });
-        if (stopped) throw e;
-      }
+    if (!o.publicComputer && o.profiles?.marked().some((p) => p.instanceId === profile.instanceId && p.organizationId === org)) {
+      // An earlier session's wipe is not finished: this one never shows what that one had to delete.
+      await wipeProfile(o.store, o.profiles, profile, () => stopped);
     }
+    await openPatiently(o.store, profile, o.publicComputer, () => stopped);
     opened = true;
     let live = true;
     detach = () => { live = false; };
@@ -337,7 +370,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (!verified) {
       const me = await o.api.getMe();
       if (stopped) return true;
-      if (organizationId !== null && organizationId !== me.organization_id) {
+      const moved = organizationId !== null && organizationId !== me.organization_id;
+      organizationId = me.organization_id; // at once: a sign-out from here on is about this organization
+      if (moved) {
         endOrganization();
         stopRuntimes([...runtimes]);
         announced = null;
@@ -347,7 +382,6 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         await o.store.close();
         opened = false;
       }
-      organizationId = me.organization_id;
       verified = true;
     }
     const org = organizationId as string;
@@ -428,7 +462,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       endOrganization();
       for (const rt of runtimes) rt.stop();
       settle(runtimes);
-      const end = async (): Promise<void> => {
+      // Marked before anything is waited for: a page that closes meanwhile leaves the wipe to the next start.
+      if (mode === 'signOut' && !o.publicComputer && o.profiles) markWipe(o.profiles, o.server.instanceId, organizationId, everyProfile);
+      const end = async (): Promise<boolean> => {
         await (pass ?? Promise.resolve(true));
         await Promise.all([...ending, ...runtimes.map((rt) => rt.fillEnded())]);
         // The text left in a composer that just closed, and the revision a save on its way reaches: without it the next
@@ -451,13 +487,14 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
             if (!o.publicComputer) o.profiles?.forget(profile);
           } else if (everyProfile && !o.publicComputer && o.profiles) {
             // The organization was never learned: wipe every persistent profile of this server.
-            await wipeServers(o.store, o.profiles, [o.server.instanceId]);
+            return wipeServers(o.store, o.profiles, [o.server.instanceId]);
           }
         } else if (opened) {
           await o.store.close();
         }
+        return true;
       };
-      void end().catch(() => undefined).then(() => markClosed());
+      void end().catch(() => mode !== 'signOut').then(markClosed);
     },
   };
 }

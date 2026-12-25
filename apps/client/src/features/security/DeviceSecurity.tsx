@@ -113,7 +113,8 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   const [idle, setIdle] = useState<IdleMinutes>(record?.idleMinutes ?? DEFAULT_IDLE_MINUTES);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [saving, setSaving] = useState(false);
-  const changed = () => { setRecord(store.load()); onLockChanged?.(); };
+  const [state, setState] = useState(() => store.state());
+  const changed = () => { setRecord(store.load()); setState(store.state()); onLockChanged?.(); };
 
   const save = (e: FormEvent) => {
     e.preventDefault();
@@ -129,7 +130,7 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   };
 
   return (
-    <div data-security="app-lock" data-lock={record ? 'on' : 'off'}>
+    <div data-security="app-lock" data-lock={state}>
       <h3>{t('security.lock.title')}</h3>
       <p>{t('security.lock.body')}</p>
       <label>
@@ -142,9 +143,9 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
           {IDLE_CHOICES.map((m) => <option key={m} value={m}>{t('security.lock.minutes', { count: m })}</option>)}
         </select>
       </label>
-      {record && !editing ? (
+      {state !== 'off' && !editing ? (
         <p>
-          {t('security.lock.on')}{' '}
+          {t(state === 'on' ? 'security.lock.on' : 'security.lock.unreadable')}{' '}
           <button type="button" onClick={() => setEditing(true)}>{t('security.lock.change')}</button>{' '}
           <button type="button" onClick={() => { store.disable(); changed(); }}>{t('security.lock.turnOff')}</button>
         </p>
@@ -194,7 +195,7 @@ export interface AppLockGateProps {
   onLockout(): void;
   /** Bumped by the caller after the lock settings changed (re-reads the record). */
   revision?: number;
-  /** Start locked when a lock is set (P20.03: a session restored after a reload). */
+  /** Start locked when a lock is set, or its record cannot be read (P20.03, P20.18: a session restored after a reload). */
   startLocked?: boolean;
   /** The right code was entered. */
   onUnlocked?(): void;
@@ -206,11 +207,12 @@ export interface AppLockGateProps {
 
 /**
  * Shows `children` until the member has been idle for the chosen time (no pointer or key input, also while the
- * app is hidden), then the lock screen instead: the signed-in content is unmounted, not just covered.
+ * app is hidden), then the lock screen instead: the signed-in content is unmounted, not just covered. A lock record that
+ * cannot be read (P20.18) leaves no passcode to check: the lock screen then offers only the sign-out, which keeps the data.
  */
 export function AppLockGate({ store, onLockout, revision = 0, startLocked = false, onUnlocked, now = Date.now, tickMs = 15_000, children }: AppLockGateProps) {
   const t = useT();
-  const [locked, setLocked] = useState(() => startLocked && store?.enabled() === true);
+  const [locked, setLocked] = useState(() => startLocked && store !== undefined && store.state() !== 'off');
   const [code, setCode] = useState('');
   const [wrong, setWrong] = useState(() => store?.wrongCodes() ?? 0);
   const [checking, setChecking] = useState(false);
@@ -246,7 +248,8 @@ export function AppLockGate({ store, onLockout, revision = 0, startLocked = fals
     if (spent) lockout.current();
   }, [spent]);
 
-  if (!locked || !store || idle === null) return <>{children}</>;
+  const state = store?.state() ?? 'off';
+  if (!locked || !store || state === 'off') return <>{children}</>;
 
   const unlock = (e: FormEvent) => {
     e.preventDefault();
@@ -266,6 +269,13 @@ export function AppLockGate({ store, onLockout, revision = 0, startLocked = fals
     <section className="app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title" data-app-lock="locked"
       onKeyDown={(e) => trapTab(e, e.currentTarget)}>
       <h1 id="app-lock-title">{t('security.lock.lockedTitle')}</h1>
+      {state === 'unreadable' ? (
+        <p>
+          {t('security.lock.lockedUnreadable')}{' '}
+          <button type="button" autoFocus onClick={onLockout}>{t('security.lock.signOut')}</button>
+        </p>
+      ) : (
+      <>
       <form onSubmit={unlock}>
         <label>
           {t('security.lock.passcode')}{' '}
@@ -280,6 +290,8 @@ export function AppLockGate({ store, onLockout, revision = 0, startLocked = fals
         {t('security.lock.forgot')}{' '}
         <button type="button" onClick={onLockout}>{t('security.lock.signOut')}</button>
       </p>
+      </>
+      )}
     </section>
   );
 }

@@ -380,6 +380,29 @@ describe('the app lock of a restored session (P20.03a)', () => {
     expect(again.text()).not.toContain(SUBJECT);
   });
 
+  it('a lock record that cannot be read stays locked: only a sign-out, the mail is kept, Settings replaces it (P20.18)', async () => {
+    const backend = new Backend();
+    await signedInBefore(backend);
+    await lock().enable('2468');
+    localStorage.setItem(`towhom.appLock.${SERVER}`, '{not json');
+    const tab = await device.open(backend);
+    expect(tab.has(LOCKED)).toBe(true);
+    expect(tab.has('.app-lock input')).toBe(false);
+    expect(tab.has('.inbox-row')).toBe(false);
+    expect(tab.text()).not.toContain(SUBJECT);
+    await tab.click('Sign out');
+    await settle();
+    expect(tab.has(FORM)).toBe(true);
+    expect(tab.log).not.toContain('wipe');
+    expect(knownProfiles(localStorage).all()).toEqual([PROFILE]);
+    expect(knownProfiles(localStorage).marked()).toEqual([]);
+    // A new sign-in opens the kept mail; the broken record is still there until it is replaced.
+    const state = await device.leaveToSignIn(tab);
+    const back = await device.open(backend, { path: `/auth/callback?code=twc_2&state=${encodeURIComponent(state)}` });
+    expect(back.text()).toContain(SUBJECT);
+    expect(lock().state()).toBe('unreadable');
+  });
+
   it('an agent access request is not shown before the passcode either', async () => {
     const backend = new Backend();
     await signedInBefore(backend);

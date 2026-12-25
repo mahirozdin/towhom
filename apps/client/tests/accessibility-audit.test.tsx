@@ -375,6 +375,15 @@ describe('on-demand panels and dialogs: no serious axe violation, nothing pointe
       expect({ axe: await serious(el), keyboard: mouseOnly(el) }).toEqual({ axe: [], keyboard: [] });
     });
 
+    it(`app lock screen with an unreadable record (${locale})`, async () => {
+      localStorage.setItem('towhom.appLock.srv', '{not json');
+      const el = await mount(
+        <AppLockGate store={new AppLockStore(localStorage, 'srv', 1_000)} startLocked onLockout={vi.fn()}><p>inbox</p></AppLockGate>, locale);
+      expect(el.querySelector('[data-app-lock="locked"]')).not.toBeNull();
+      expect({ axe: await serious(el), keyboard: mouseOnly(el) }).toEqual({ axe: [], keyboard: [] });
+      localStorage.removeItem('towhom.appLock.srv');
+    });
+
     it(`workspace with a message open and the palette (${locale})`, async () => {
       const r = await audit(
         <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />,

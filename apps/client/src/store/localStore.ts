@@ -1619,13 +1619,16 @@ export class LocalStore {
    */
   signOut(mode: SignOutMode = 'delete'): Promise<void> {
     return this.serial(async () => {
-      if (mode === 'delete') {
-        wipeRows(this.db, this.profile);
-        run(this.db, 'DELETE FROM settings');
-        await this.keyStore.drop(this.profile);
-        this.db.exec('VACUUM');
+      try {
+        if (mode === 'delete') {
+          wipeRows(this.db, this.profile);
+          run(this.db, 'DELETE FROM settings');
+          await this.keyStore.drop(this.profile);
+          this.db.exec('VACUUM');
+        }
+      } finally {
+        this.shut(); // also after a failed wipe: the next try opens the file again (P20.18)
       }
-      this.shut();
     });
   }
 
