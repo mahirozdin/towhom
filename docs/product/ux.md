@@ -392,13 +392,15 @@ Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify
 Pane resizing by drag is not built yet.
 
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
-search and Settings. The address is read once per mailbox and kept on the device, so it is there offline; while it is not
-known the provider preset stands in, numbered when two are the same (`features/mailboxes/mailboxAddresses.ts`). A folder with a
-role has a localized name: Inbox, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred, Important. Any other folder has the
-provider's name without a leading `[Gmail]/` or `[Google Mail]/`. When two folders of one mailbox would read the same (two with
-the role "sent", or a label called "Sent"), they keep the provider's names. This is display only, in every place that names a
-folder (`features/mail/folderNames.ts`); the stored name and the provider do not change (I-07). The agent consent page still
-names mailboxes by preset. Locked by `apps/client/tests/app-account-labels.test.tsx`.
+search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there
+offline; while it is not known the provider preset stands in, numbered when two are the same
+(`features/mailboxes/mailboxAddresses.ts`). A folder with a role has a localized name: Inbox, Sent, Drafts, Trash, Spam,
+Archive, All Mail, Starred, Important. Any other folder has the provider's name without a leading `[Gmail]/` or
+`[Google Mail]/`. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
+the provider's names. This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
+name and the provider do not change (I-07). The consent page asks the server for the addresses of the chosen organization's
+mailboxes and does not wait for them; two that would read the same show the end of the account ID. Locked by
+`apps/client/tests/app-account-labels.test.tsx`.
 
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others

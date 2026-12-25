@@ -11,6 +11,7 @@
 //   - P14.28: the grant belongs to one organization (ADR-0010), so `GET /v1/organizations` lists the member's
 //     organizations and the mailboxes (`GET /v1/accounts`) and the decision are asked for the chosen one
 //     (`X-Organization-Id`); a member whose only mailbox is a company one can authorize it.
+//   - P21.12: `GET /v1/accounts/{id}/sender-addresses` for the own address, by which the screen names a mailbox.
 // High-risk scopes are approvable only when the client asked for them by name; they are never preselected and every
 // action under one still waits for a per-action approval (I-08).
 import type { AccountSummary, ApiClient, McpAuthorization, OrganizationMembership } from '../../generated/api';
@@ -66,7 +67,7 @@ export function forgetConsentRequest(storage: KeyValueStorage | undefined): void
   }
 }
 
-export type McpConsentApi = Pick<ApiClient, 'getMcpAuthorization' | 'decideMcpAuthorization' | 'listAccounts' | 'listOrganizations'>;
+export type McpConsentApi = Pick<ApiClient, 'getMcpAuthorization' | 'decideMcpAuthorization' | 'listAccounts' | 'listOrganizations' | 'listSenderAddresses'>;
 
 export interface ApproveInput {
   /** The organization the grant is issued in (`X-Organization-Id`); absent = the personal organization. */
@@ -84,6 +85,8 @@ export interface McpConsentSource {
   organizations(signal?: AbortSignal): Promise<OrganizationMembership[]>;
   /** The member's mailboxes in an organization (absent = personal) a grant can be limited to (disabled ones left out). */
   accounts(organizationId?: string, signal?: AbortSignal): Promise<AccountSummary[]>;
+  /** The mailbox's own address (P21.12), or null when the answer has none; rejects when the server refuses it. */
+  address(accountId: string, organizationId?: string, signal?: AbortSignal): Promise<string | null>;
   /** Approves; resolves to the client redirect (with `code`). */
   approve(input: ApproveInput): Promise<string>;
   /** Denies; resolves to the client redirect (with `error=access_denied`). */
@@ -117,6 +120,10 @@ export function createMcpConsentSource(api: McpConsentApi, requestId: string, o:
       const l = (await api.listAccounts({ ...org(organizationId), ...sig(signal) }))?.accounts;
       if (!Array.isArray(l)) throw new Error('malformed account list');
       return l.filter((a) => a.connection_state !== 'disabled');
+    },
+    address: async (accountId, organizationId, signal) => {
+      const l = (await api.listSenderAddresses({ accountId, ...org(organizationId), ...sig(signal) }))?.addresses;
+      return (Array.isArray(l) ? l.find((a) => a.source === 'account')?.address : undefined) ?? null;
     },
     approve: async (i) => redirect(await api.decideMcpAuthorization({
       authorizationId: requestId,
@@ -202,12 +209,17 @@ export function consentProblem(e: unknown): ConsentProblem {
   }
 }
 
-/** Labels of the mailboxes: the provider preset, with the end of the account ID when two share one. */
-export function mailboxLabels(accounts: readonly Pick<AccountSummary, 'account_id' | 'provider_preset'>[]): Map<string, string> {
+const NO_ADDRESSES: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Labels of the mailboxes: the own address (P21.12), the provider preset while that is not known, with the end of the
+ * account ID when two would read the same.
+ */
+export function mailboxLabels(
+  accounts: readonly Pick<AccountSummary, 'account_id' | 'provider_preset'>[], addresses = NO_ADDRESSES,
+): Map<string, string> {
+  const named = accounts.map((a) => ({ id: a.account_id, name: addresses.get(a.account_id) ?? a.provider_preset }));
   const count = new Map<string, number>();
-  for (const a of accounts) count.set(a.provider_preset, (count.get(a.provider_preset) ?? 0) + 1);
-  return new Map(accounts.map((a) => [
-    a.account_id,
-    (count.get(a.provider_preset) ?? 0) > 1 ? `${a.provider_preset} (…${a.account_id.slice(-4)})` : a.provider_preset,
-  ]));
+  for (const { name } of named) count.set(name, (count.get(name) ?? 0) + 1);
+  return new Map(named.map(({ id, name }) => [id, (count.get(name) ?? 0) > 1 ? `${name} (…${id.slice(-4)})` : name]));
 }

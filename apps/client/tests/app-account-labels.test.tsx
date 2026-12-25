@@ -5,6 +5,7 @@
 // fake server; expected values from the spec:
 //   * tree, filter, rows, search and Settings name a mailbox by its own address, also offline after one load; while the
 //     address is not known, by its provider preset, numbered;
+//   * the agent consent page does the same for the mailboxes of the chosen organization;
 //   * a folder with a role has a localized name everywhere; two folders of one mailbox with the same role keep the
 //     provider's names; "[Gmail]/" is shown nowhere; the stored name does not change.
 import { act } from 'react';
@@ -13,7 +14,10 @@ import type { FolderMeta } from '../src/generated/api';
 import { displayFolders } from '../src/features/mail/folderNames';
 import type { MailboxFolder } from '../src/store/mailboxes';
 import { translate } from '../src/i18n';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, unmount, type Mail, type MountedApp, type Net } from './app-support';
+import { MCP_CONSENT_STORAGE_KEY } from '../src/features/mcp/mcpConsent';
+import {
+  ACC, ACC2, ORG, cleanUpApps, connectivity, mailbox, openApp, signedIn, storeDevice, unmount, type Mail, type MountedApp, type Net, type Seen,
+} from './app-support';
 import { account, folder } from './store-support';
 
 cleanUpApps();
@@ -105,6 +109,58 @@ describe('mailboxes are named by address (P21.12a)', () => {
     await act(async () => app.c.online());
     await app.until(() => names(app)[0] === OWN[ACC]);
     expect(names(app)).toEqual(both);
+  }, TIMEOUT);
+});
+
+describe('the agent consent page names mailboxes by address (P21.12a)', () => {
+  const COMPANY = '01900000-0000-7000-8000-00000000c0c0';
+  const ACC_CO = '01900000-0000-7000-8000-00000000acc0';
+  /** The app with a pending consent request; `refused` = the server refuses the addresses of that mailbox. */
+  async function openConsent(refused?: string) {
+    const { net } = world();
+    const seen: Seen[] = [];
+    net.routes?.unshift(
+      { method: 'GET', path: '/v1/mcp-authorizations/req-1', answer: () => ({
+        client_name: 'Agent', redirect_uri: 'https://agent.example/cb', requested_scopes: ['mail:search'], grantable_scopes: ['mail:search'],
+        expires_at: '2099-01-01T00:00:00Z',
+      }) },
+      { method: 'GET', path: '/v1/organizations', answer: () => ({ organizations: [
+        { organization_id: ORG, kind: 'personal', name: 'Ayşe', role: 'owner' }, { organization_id: COMPANY, kind: 'company', name: 'Örnek A.Ş.', role: 'member' },
+      ] }) },
+      { method: 'GET', path: '/v1/accounts', answer: (s) => ({
+        accounts: (s.org === COMPANY ? [ACC_CO] : [ACC, ACC2]).map((id) => ({ ...account(id), provider_preset: 'gmail' })),
+      }) },
+      { method: 'GET', path: `/v1/accounts/${ACC_CO}/sender-addresses`, answer: (s) => (s.org === COMPANY ? {
+        declarable: true, addresses: [
+          { address: 'takma@ornek.example', source: 'declared', status: 'verified', usable: true },
+          { address: 'info@ornek.example', source: 'account', status: 'verified', usable: true },
+        ],
+      } : new Response('{}', { status: 404 })) },
+    );
+    if (refused) net.routes?.unshift({ method: 'GET', path: `/v1/accounts/${refused}/sender-addresses`, answer: () => new Response('{}', { status: 403 }) });
+    sessionStorage.setItem(MCP_CONSENT_STORAGE_KEY, 'req-1');
+    const app = await signedIn(await storeDevice(), seen, net, connectivity());
+    await app.until(() => app.el.querySelector('input[name="consent-account"]') !== null);
+    await app.settle();
+    return app;
+  }
+  const offered = (app: Pick<MountedApp, 'el'>) => texts(app, '[data-mcp-consent="accounts"] label');
+
+  it('in the organization the grant is for', async () => {
+    const app = await openConsent();
+    expect(offered(app)).toEqual(both);
+    await act(async () => {
+      const s = app.el.querySelector<HTMLSelectElement>('#mcp-consent-organization');
+      if (!s) throw new Error('no organization choice');
+      s.value = COMPANY;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await app.settle();
+    expect(offered(app)).toEqual(['info@ornek.example']);
+  }, TIMEOUT);
+
+  it('by the provider only where the address is refused', async () => {
+    expect(offered(await openConsent(ACC2))).toEqual([OWN[ACC], 'gmail']);
   }, TIMEOUT);
 });
 

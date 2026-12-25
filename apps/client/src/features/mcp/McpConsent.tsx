@@ -8,8 +8,8 @@
 // not_found while the request still loads was a mailbox the member can no longer read (the server keeps the request
 // pending): the form stays with the mailboxes reloaded (P14 review r1). P14.28: a member of several organizations
 // chooses the one the grant is issued in (opening on the first holding a mailbox, personal first); the mailboxes and
-// the decision are that organization's. P14.32: an organization whose mailbox lookup fails is left out. Logic:
-// mcpConsent.ts.
+// the decision are that organization's. P14.32: an organization whose mailbox lookup fails is left out. P21.12: a
+// mailbox is named by its own address, asked for once the form shows; the form does not wait for it. Logic: mcpConsent.ts.
 import { type FormEvent, useEffect, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -129,9 +129,21 @@ function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
   const [invalid, setInvalid] = useState<MessageKey | null>(null);
   const [problem, setProblem] = useState<ConsentProblem | null>(null);
   const [busy, setBusy] = useState(false);
-  const labels = mailboxLabels(accounts);
+  const [addresses, setAddresses] = useState<ReadonlyMap<string, string>>(new Map());
+  const labels = mailboxLabels(accounts, addresses);
   const normal = auth.grantable_scopes.filter((s) => !isHighRisk(s));
   const highRisk = auth.grantable_scopes.filter(isHighRisk);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    for (const { account_id: id } of (orgId === undefined ? undefined : lists.get(orgId)) ?? []) {
+      // Without an answer the provider keeps naming the mailbox.
+      source.address(id, orgId, ctl.signal).then((address) => {
+        if (address && !ctl.signal.aborted) setAddresses((m) => new Map(m).set(id, address));
+      }, () => undefined);
+    }
+    return () => ctl.abort();
+  }, [source, orgId, lists]);
 
   const toggle = (set: (f: (l: readonly string[]) => readonly string[]) => void, v: string, on: boolean) =>
     set((l) => (on ? [...l.filter((x) => x !== v), v] : l.filter((x) => x !== v)));

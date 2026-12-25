@@ -232,6 +232,7 @@ const consent: McpConsentSource = {
     { organization_id: '01900000-0000-7000-8000-0000000000c1', kind: 'company', name: 'Örnek Lojistik A.Ş.', role: 'member' },
   ],
   accounts: async () => [ACC('01900000-0000-7000-8000-00000001a001', 'gmail'), ACC('01900000-0000-7000-8000-00000001a002', 'fastmail')],
+  address: async (id) => (id.endsWith('1') ? 'ayse@gmail.com' : null),
   approve: async () => 'http://127.0.0.1:43117/callback?code=c',
   deny: async () => 'http://127.0.0.1:43117/callback?error=access_denied',
 };
