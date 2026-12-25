@@ -384,7 +384,7 @@ function withoutThisSend(a: LocalAction): number {
  */
 export function recoverInFlightTx(db: SqlDb, now: string): number {
   const rows = db.selectArrays(`SELECT ${ACTION_COLS} FROM pending_actions WHERE state = 'IN_FLIGHT'`).map((r) => toAction(db, r));
-  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null, attempts: withoutThisSend(a) });
+  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null, error_code: 'network', attempts: withoutThisSend(a) });
   return rows.length;
 }
 
@@ -410,6 +410,12 @@ export function claimNextTx(db: SqlDb, now: string): LocalAction[] {
   }
   return claimed;
 }
+
+/**
+ * The error code of a try that never left the device: no network, or no session token (P20.24). A waiting action has
+ * it only while that is true of every try, so its undo can simply drop it.
+ */
+export const NOT_SENT = 'not_sent';
 
 /** What the dispatcher learned about an action. */
 export type ActionOutcome =
@@ -452,7 +458,9 @@ export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, no
         break;
     }
   } else if (o.type === 'retry') {
-    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: o.code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
+    // the claim kept the code of the try before: none, or NOT_SENT, or one that may have reached the backend
+    const code = o.code === NOT_SENT ? a.errorCode ?? NOT_SENT : o.code;
+    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
   } else {
     const to: LocalActionState = o.type === 'conflict' ? 'CONFLICT' : o.type === 'failed' ? 'FAILED' : 'UNKNOWN_OUTCOME';
     setState(db, a, to, now, { error_code: o.code, not_before: null });
@@ -486,16 +494,20 @@ export function dismissActionTx(db: SqlDb, actionId: string): void {
   run(db, 'DELETE FROM pending_actions WHERE action_id = ?', [actionId]);
 }
 
-/** States in which an action has not left the device yet: the user's undo simply cancels it (P11.06). */
+/** States in which no answer is expected: the user's undo takes the action out of the outbox (P11.06; `maybeApplied`). */
 export const CANCELLABLE_STATES: readonly LocalActionState[] = ['CREATED', 'QUEUED', 'RETRY_WAIT'];
 
 /**
- * Whether the provider may have applied a rolled-back or retried action to some of its messages (P20.21): the backend
- * took it (an operation was recorded; `failed` keeps what was applied) or the user retried it (a new key, and the first
- * round's operation is no longer known). Its undo cannot just drop it.
+ * Whether the provider may have applied an action, or a part of it, although the outbox still has it as waiting or
+ * rolled back. Its undo cannot just drop it. The backend records an action before it answers, so this holds when
+ *   - it was sent and no usable answer came (P20.24): RETRY_WAIT, unless no try ever left the device (`NOT_SENT`), or
+ *     FAILED after the last of such tries;
+ *   - the backend took it and its operation failed (P20.21): `failed` keeps what was applied;
+ *   - the user retried it (P20.21): it has a new key, and the first round's operation is no longer known.
  */
-export const maybePartlyApplied = (a: LocalAction): boolean =>
-  a.idempotencyKey !== a.actionId || (ROLLED_BACK_STATES.includes(a.state) && a.operationId !== null);
+export const maybeApplied = (a: LocalAction): boolean =>
+  a.idempotencyKey !== a.actionId || (a.state === 'RETRY_WAIT' && a.errorCode !== NOT_SENT)
+  || (ROLLED_BACK_STATES.includes(a.state) && (a.operationId !== null || a.errorCode === 'retries_exhausted'));
 
 /** A message's state as the user saw it right before an action (the undo target, P11.06). */
 export interface PriorState {
@@ -515,7 +527,7 @@ export interface UndoRequest {
 
 export type UndoOutcome = 'cancelled' | 'dismissed' | 'compensated';
 
-/** Removes an action that has not been sent (undo before it left the device) and recomputes the projection. */
+/** Removes an action that waits to be sent (or sent again) and recomputes the projection. */
 export function cancelActionTx(db: SqlDb, actionId: string): void {
   const a = readAction(db, actionId);
   if (!a) return;

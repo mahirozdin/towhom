@@ -11,12 +11,13 @@
 //   * "When I open a message": nothing is marked before the stored choice is known, and nothing when it cannot be read;
 //     an opening marks at most once, and never after the user marked the message unread.
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net, type SignInOptions } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+afterEach(() => vi.restoreAllMocks());
 
 const TIMEOUT = 30_000;
 /** Longer than the 3 s delay of "Mark it as read after 3 seconds". */
@@ -65,7 +66,9 @@ async function start(o: { mails?: Mail[]; two?: boolean } & SignInOptions = {}) 
     await app.until(() => notice() === text);
     expect(notice()).toBe(text);
   };
+  /** Without a network the browser says so (`navigator.onLine`); `net.online` alone is a server out of reach. */
   const go = (online: boolean) => act(async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
     net.online = online;
     if (online) app.c.online();
   });
@@ -183,6 +186,21 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.go(true);
     await app.settle();
     expect(app.asked()).toEqual([]);
+  }, TIMEOUT);
+
+  it('Undo after a request whose answer was lost sends the message back, and is not called "Undone" (P20.24)', async () => {
+    const app = await start();
+    await openMail(app, 'm-b');
+    app.box.feed.actionFaults = { dropAfter: 1 };
+    await app.press(`${IN_READER} [data-action="trash"]`);
+    await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-trash');
+    app.box.feed.actionFaults = {};
+    await app.shown('[data-action="undo"]');
+    await app.press('[data-action="undo"]');
+    await app.says('1 message is being moved back.');
+    await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-inbox');
+    expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
+    await app.shown(row('m-b'));
   }, TIMEOUT);
 
   it('Undo of a sent archive moves the message back to the inbox', async () => {

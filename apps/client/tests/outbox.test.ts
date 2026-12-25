@@ -410,6 +410,34 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect((await store.getMessage(c))?.folderIds).toEqual([inbox.folder_id]);
   });
 
+  it.each(['lost answer', 'crash before the answer'])('undo of a delete after a %s moves the mail back at the provider (P20.24)', async (how) => {
+    const { b, store, reopen, engine, clock, ms, inbox, trash } = await setup();
+    const [m, other] = [idOf(ms, 0), idOf(ms, 1)];
+    b.deferApply = true; // the backend records the action, the worker does it later
+    await store.enqueueAction({ actionId: uuid(24), accountId: ACC, kind: 'trash', messageIds: [m, other] }, NOW);
+    let cur = store;
+    if (how === 'lost answer') {
+      b.actionFaults = { dropAfter: 1 };
+      await new OutboxDispatcher({ api: b, store, now: clock.now }).flush();
+      b.actionFaults = {};
+    } else {
+      for (const { action, request } of await store.claimNextActions(NOW)) await b.createAction({ idempotencyKey: action.idempotencyKey, body: request });
+      cur = await reopen();
+    }
+    expect((await cur.listActions(ACC)).map((a) => a.state)).toEqual(['RETRY_WAIT']);
+    const prior = [m, other].map((messageId) => ({ messageId, seen: false, flagged: false, folderIds: [inbox.folder_id] }));
+    const out = await cur.undoAction({ actionId: uuid(24), accountId: ACC, kind: 'trash', prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    b.applyDeferred();
+    expect(b.messages.get(m)?.folder_ids).toEqual([trash.folder_id]);
+    b.deferApply = false;
+    await new OutboxDispatcher({ api: b, store: cur, now: clock.now }).flush();
+    expect([m, other].map((id) => b.messages.get(id)?.folder_ids)).toEqual([[inbox.folder_id], [inbox.folder_id]]);
+    await engine.sync(ACC);
+    expect((await cur.getMessage(m))?.folderIds).toEqual([inbox.folder_id]);
+    expect(b.received.filter((x) => x.key === uuid(24))).toHaveLength(1); // the delete itself is not sent again
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);

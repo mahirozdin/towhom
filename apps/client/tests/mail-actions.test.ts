@@ -9,6 +9,8 @@
 //   * undo of a rolled-back action the backend never took only dismisses it;
 //   * P20.21: an action the backend took and then failed may be done for some of its messages (the worker keeps what the
 //     provider applied): its undo brings every message back, one action each, and is never "undone" at once;
+//   * P20.24: an action whose answer was lost may be done too (the backend records it before it answers), so its undo
+//     brings every message back in the same way; only an action that was never sent is cancelled;
 //   * P20.09b (docs/development/live-mvp/p20-trust.md, ADR-0031): the undo result counts only messages that were
 //     cancelled or restored; the others are counted as not undone, per mailbox, and one failed chunk hides nothing;
 //     a move that was already sent is only on its way back (`movingBack`);
@@ -23,6 +25,7 @@ import {
   spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
+import { NOT_SENT } from '../src/store/outboxApply';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
@@ -258,6 +261,45 @@ describe('undo (P11.06)', () => {
       expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 2, left: [] });
       expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED'], ['move', 'a-in', ['a3'], 'QUEUED']]);
     }
+  });
+
+  it.each<[string, (store: LocalStore, id: string) => Promise<unknown>]>([
+    ['the answer was lost', (store, id) => store.settleAction(id, { type: 'retry', notBefore: iso(99_999), code: 'network', uncounted: true }, NOW)],
+    ['the last try got an unreadable answer', (store, id) => store.settleAction(id, { type: 'failed', code: 'retries_exhausted' }, NOW)],
+  ])('a delete that was sent, but %s, is moved back and not called undone (P20.24)', async (_l, settle) => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a2'), await get(store, 'a3')], ids);
+    await store.claimNextActions(NOW);
+    await settle(store, first(r).actionId);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 2, left: [] });
+    // one action each: the backend may have lost one of the messages meanwhile
+    expect(await queue(store)).toEqual([['move', 'a-in', ['a2'], 'QUEUED'], ['move', 'a-in', ['a3'], 'QUEUED']]);
+    expect((await state(store, 'a2')).folders).toEqual(['a-in']);
+  });
+
+  it('an action is cancelled only while no try ever left the device (P20.24)', async () => {
+    const lost = { type: 'retry', notBefore: NOW, code: 'network', uncounted: true } as const;
+    const notSent = { ...lost, code: NOT_SENT };
+    for (const [tries, cancelled] of [[[notSent, notSent], true], [[lost, notSent], false], [[notSent, lost], false]] as const) {
+      const { store, caller } = await fixture();
+      const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a3')], ids);
+      for (const outcome of tries) {
+        expect(await store.claimNextActions(NOW)).toHaveLength(1);
+        await store.settleAction(first(r).actionId, outcome, NOW);
+      }
+      expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 0, movingBack: cancelled ? 0 : 1, left: [] });
+      expect(await queue(store)).toEqual(cancelled ? [] : [['move', 'a-in', ['a3'], 'QUEUED']]);
+    }
+  });
+
+  it('a flag change whose answer was lost goes back to each previous value (P20.24)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'set_read', value: true }, [await get(store, 'a1'), await get(store, 'a2')], ids);
+    await store.claimNextActions(NOW);
+    await store.settleAction(first(r).actionId, { type: 'retry', notBefore: iso(99_999), code: 'network', uncounted: true }, NOW);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 0, left: [] });
+    expect((await store.listActions()).map((a) => [a.kind, a.value, a.messageIds]))
+      .toEqual([['set_read', false, ['a1']], ['set_read', true, ['a2']]]);
   });
 
   it('refuses an undo that names another mailbox than the action', async () => {

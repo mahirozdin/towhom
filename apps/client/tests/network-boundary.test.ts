@@ -8,9 +8,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NetworkBoundaryError,
+  NotSentError,
   SessionUnavailableError,
   backendFetch,
   createBackendClient,
@@ -205,6 +206,30 @@ describe('session token (P12 review r1)', () => {
     const r = refusing([{ status: 401, code: 'unauthorized' }], '');
     await expect(r.revoke()).rejects.toBeInstanceOf(SessionUnavailableError);
     expect(r.sent).toHaveLength(1);
+  });
+});
+
+describe('a request that never left the device (P20.24)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const dropped = new TypeError('Failed to fetch');
+  const send = (address: string, before: boolean, after = before) => {
+    vi.stubGlobal('navigator', { onLine: before });
+    const fetchFn = (() => {
+      vi.stubGlobal('navigator', { onLine: after });
+      return Promise.reject(dropped);
+    }) as typeof fetch;
+    return backendFetch(resolveBackend(address, 'https://app.towhom.example'), fetchFn)(`${address}/v1/actions`).catch((e: unknown) => e);
+  };
+
+  it('is one that failed and was started without a network', async () => {
+    expect(await send('https://mail.example.org', false)).toBeInstanceOf(NotSentError);
+    expect(new SessionUnavailableError()).toBeInstanceOf(NotSentError);
+  });
+
+  it('is not one whose connection dropped on the way, nor one to a backend on this device', async () => {
+    expect(await send('https://mail.example.org', true)).toBe(dropped);
+    expect(await send('https://mail.example.org', true, false)).toBe(dropped);
+    expect(await send('http://127.0.0.1:8080', false)).toBe(dropped);
   });
 });
 

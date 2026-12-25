@@ -28,7 +28,7 @@ import {
   setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
-  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybePartlyApplied,
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
   listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
@@ -1121,32 +1121,33 @@ export class LocalStore {
    * The user's undo of an action (P11.06, docs/product/ux.md "Mail actions and undo"), atomically: an action that has
    * not left the device is cancelled (removed from the outbox, its projection gone); a rolled-back one the backend
    * never took is dismissed; one already sent or reconciled cannot be recalled, so new desired-state actions restore the
-   * state the user saw before it (`compensationFor`), queued behind it in per-account order. One that may be done for
-   * some of its messages (P20.21) is removed and restored the same way, with one action per message: the backend refuses
-   * a whole action that names a message it no longer has, and that must not keep the others where they are.
+   * state the user saw before it (`compensationFor`), queued behind it in per-account order. One that waits or failed
+   * but may be done, or done for some of its messages (`maybeApplied`; P20.21, P20.24), is removed and restored the
+   * same way, with one action per message: the backend refuses a whole action that names a message it no longer has, and
+   * that must not keep the others where they are.
    */
   undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[] }> {
     return this.serial(async () => {
       const a = readAction(this.db, u.actionId);
       if (a && a.accountId !== u.accountId) throw new Error('local store: undo names another mailbox');
-      const partly = a !== null && maybePartlyApplied(a);
-      if (a && !partly && CANCELLABLE_STATES.includes(a.state)) {
+      const maybeDone = a !== null && maybeApplied(a);
+      if (a && !maybeDone && CANCELLABLE_STATES.includes(a.state)) {
         transaction(this.db, () => cancelActionTx(this.db, u.actionId));
         return { outcome: 'cancelled' as const, actions: [] };
       }
-      if (a && !partly && ROLLED_BACK_STATES.includes(a.state)) {
+      if (a && !maybeDone && ROLLED_BACK_STATES.includes(a.state)) {
         transaction(this.db, () => dismissActionTx(this.db, u.actionId));
         return { outcome: 'dismissed' as const, actions: [] };
       }
       const back = compensationFor(this.db, u);
-      const plans = (partly ? back.flatMap((n) => n.messageIds.map((id) => ({ ...n, messageIds: [id] }))) : back).map((n) => {
+      const plans = (maybeDone ? back.flatMap((n) => n.messageIds.map((id) => ({ ...n, messageIds: [id] }))) : back).map((n) => {
         const actionId = crypto.randomUUID();
         return { actionId, valid: validateNewAction(this.db, n, actionId) };
       });
       const sealed = await Promise.all(plans.map((p) => sealJson(this.keys, `pending_actions:${p.actionId}`, requestOf(p.valid))));
       const actions = transaction(this.db, () => {
-        if (a && partly && CANCELLABLE_STATES.includes(a.state)) cancelActionTx(this.db, u.actionId);
-        if (a && partly && ROLLED_BACK_STATES.includes(a.state)) dismissActionTx(this.db, u.actionId);
+        if (a && maybeDone && CANCELLABLE_STATES.includes(a.state)) cancelActionTx(this.db, u.actionId);
+        if (a && maybeDone && ROLLED_BACK_STATES.includes(a.state)) dismissActionTx(this.db, u.actionId);
         return plans.map((p, i) => enqueueActionTx(this.db, p.actionId, p.valid, sealed[i] as Uint8Array, now));
       });
       return { outcome: 'compensated' as const, actions };
