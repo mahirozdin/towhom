@@ -861,6 +861,8 @@ export interface SearchRequest {
   before?: string;
   has_attachment?: boolean;
   unread?: boolean;
+  /** Leave out a message whose folders all have the role `junk` or `trash` (P21.03); one that is also in another folder stays. Without effect when `folder_id` names a folder. Absent or false: every folder is searched. */
+  exclude_junk_trash?: boolean;
   limit?: number;
 }
 

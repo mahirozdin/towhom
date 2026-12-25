@@ -5,10 +5,12 @@
 // attachments (from its cached envelope, inline parts excluded) go with it for a forward to keep; while they are not
 // known (the preview is pending, P20.08) the envelope is read from the store again, and a forward then asks the backend
 // for the list. Without an answer the forward opens without them and says so (`attachmentsUnknown`).
+// P21.03: a search result the store does not hold brings its headers along (`remote`).
 import type { ReplyContext, ReplyMode } from '../../composer/reply';
 import type { AttachmentMeta } from '../../store/attachments';
 import type { StoredMessage } from '../../store/localStore';
-import { type BodySource, type MailStoreCaller, openBody } from '../../store/mailbox';
+import { type BodySource, bodyText, type MailStoreCaller, openBody } from '../../store/mailbox';
+import type { RemoteEnvelope } from './mailSearch';
 
 /** Lists the attachments of one message through the backend (I-03; `createAttachmentLister`, src/sync/streams.ts). */
 export type AttachmentLister = (accountId: string, messageId: string, signal: AbortSignal) => Promise<readonly AttachmentMeta[]>;
@@ -33,18 +35,20 @@ export async function loadReplyContext(
   message: StoredMessage,
   mode: ReplyMode,
   listAttachments?: AttachmentLister,
+  remote?: RemoteEnvelope,
 ): Promise<ReplyContext> {
-  const people = await store.call('getParticipants', message.messageId).catch(() => []);
+  const people = remote?.participants ?? await store.call('getParticipants', message.messageId).catch(() => []);
   const of = (role: string) => people.filter((p) => p.role === role).map((p) => p.address);
   let text = '';
   try {
-    await openBody(store, bodySource, message);
-    text = (await store.call('getBody', message.messageId))?.text ?? '';
+    const { body } = await openBody(store, bodySource, message);
+    // a body this device does not keep is quoted all the same
+    text = (await store.call('getBody', message.messageId))?.text ?? bodyText(body);
   } catch {
     // offline and not cached: no quoted text
   }
-  const envelope = message.envelope?.attachments === undefined
-    ? ((await store.call('getMessage', message.messageId).catch(() => null))?.envelope ?? message.envelope) : message.envelope;
+  const envelope = remote?.envelope ?? (message.envelope?.attachments === undefined
+    ? ((await store.call('getMessage', message.messageId).catch(() => null))?.envelope ?? message.envelope) : message.envelope);
   const attachments = envelope?.attachments
     ?? (mode === 'forward' && listAttachments ? await listed(listAttachments, message) : undefined);
   const from = of('from');

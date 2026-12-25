@@ -58,7 +58,7 @@ export const SCENARIOS: { name: string; run: (page: Page, url: HarnessUrl) => Pr
       await expect(page.locator('.inbox-row[data-message-id="old-1"] .inbox-source')).toHaveText('From the server');
       await expect(page.locator('.inbox-source')).toHaveCount(1);
       await expect(coverage(page).locator('[data-part="server"]')).toHaveText('The server added 1 more. The search is complete.');
-      expect(await h(page, (x) => x.serverCalls())).toEqual([{ account_ids: ['acc-jp', 'acc-tr'], text: 'isik', limit: 50 }]);
+      expect(await h(page, (x) => x.serverCalls())).toEqual([{ account_ids: ['acc-jp', 'acc-tr'], text: 'isik', limit: 50, exclude_junk_trash: true }]);
 
       for (const [q, want] of [['IŞIK', ['t2', 't1']], ['ÇAĞRI', ['t1']], ['cagri', ['t1']], ['İstanbul', ['t3', 't1']],
         ['gozluk', ['t3']], ['会議', ['j1']], ['議事録', ['j1']], ['확인', ['j1']], ['会京', []]] as const) {

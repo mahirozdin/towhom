@@ -15,6 +15,7 @@
 // remote images and unsubscribe come through the backend only (I-03).
 // P21.07: the sender addresses are read once per mailbox for the composer, and its own address is kept for offline use
 // (src/sync/accountIdentity.ts); a change made in Settings is seen by the next composer.
+// P21.03: `search`: the server search and the headers of a result this device does not hold.
 // P21.05: `drafts`: the composer saves by itself, on this device and through the backend's draft endpoints.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
@@ -31,10 +32,12 @@ import type { PlatformAdapter } from '../platform/adapter';
 import type { ServerIdentity } from '../session/handshake';
 import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
+import { createEnvelopeReader } from '../sync/envelopes';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
 import { createRemindersSource } from '../sync/reminders';
 import { createRemoteImageSource, createUnsubscribeSource } from '../sync/remoteContent';
 import { createScreenerDecider } from '../sync/screener';
+import { createServerSearchSource } from '../sync/search';
 import { createSmartBoxSource } from '../sync/smartBoxes';
 import { createAttachmentLister, createAttachmentSource, createBodySource } from '../sync/streams';
 import { createTaskCorrector } from '../sync/taskCorrection';
@@ -95,6 +98,7 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
         save: (name: string, bytes: Uint8Array) => surface.saveFile(name, new Blob([bytes.slice().buffer], { type: 'application/octet-stream' })),
       },
       remoteContent: { images: createRemoteImageSource(api, o), unsubscribe: createUnsubscribeSource(api, o) },
+      search: { server: createServerSearchSource(api, o), envelope: createEnvelopeReader(api, o) },
       screener: { decide: createScreenerDecider(api, o) },
       actionViews: { correct: createTaskCorrector(api, o) },
       smartBoxes: createSmartBoxSource(api, o),

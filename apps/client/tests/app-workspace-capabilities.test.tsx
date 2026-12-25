@@ -217,7 +217,22 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/changes`), before);
     await need(app, '.sync-health[data-level="ok"]');
   } },
-  search: { notWired: 'the mail area builds no search source', until: 'P21.03' },
+  search: { async probe(app) {
+    await app.type('#mail-search-text', 'fatura');
+    await tap(app, '[data-action="search"]');
+    expect((await sent(app, 'POST', /^\/v1\/search$/)).body).toMatchObject({ account_ids: [ACC], text: 'fatura' });
+  } },
+  // a search result that is not on this device: its headers are read once, when it is opened
+  readEnvelope: { async probe(app) {
+    app.net.routes?.push({ method: 'POST', path: '/v1/search', answer: () => ({ complete: true, hits: [{
+      account_id: ACC, message_id: 'm-far', thread_id: 't-far', received_at: '2024-01-01T00:00:00Z', sender: 'Arşiv', subject: 'Eski fatura', seen: true,
+    }] }) });
+    await app.type('#mail-search-text', 'fatura');
+    await tap(app, '[data-action="search"]');
+    await tap(app, row('m-far'));
+    expect((await sent(app, 'POST', new RegExp(`^/v1/accounts/${ACC}/envelopes$`), app.seen.findIndex((s) => s.path === '/v1/search'))).body)
+      .toMatchObject({ message_ids: ['m-far'] });
+  } },
   attachmentFiles: { async probe(app) {
     await tap(app, row(TASK));
     await tap(app, '[data-part-id="2"] [data-action="attachment-save"]');

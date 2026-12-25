@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P8.21 acceptance (client half): the production ServerSearchSource asks only the backend (I-03) through the
 // generated client: `POST /v1/search` with the bearer token, the organization, an Idempotency-Key and the
-// ServerSearchRequest body unchanged; the SearchResult comes back as the ServerSearchResponse runSearch merges.
+// ServerSearchRequest body unchanged; the SearchResult comes back as the ServerSearchResponse MailSearch merges.
 // Expected values come from contracts/openapi.yaml and apps/client/src/features/mail/mailSearch.ts: 503
 // provider_unavailable is "server search unavailable" (ServerSearchUnavailableError), any other error is a failure,
 // abort propagates.

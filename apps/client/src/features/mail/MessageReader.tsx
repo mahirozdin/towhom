@@ -23,8 +23,9 @@ import {
 } from '../../reader/unsubscribe';
 import type { Participant, StoredMessage } from '../../store/localStore';
 import {
-  BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, type MessageHeader, cachedBody, fetchBody,
+  BodyOfflineError, BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, type MessageHeader, cachedBody, fetchBody,
 } from '../../store/mailbox';
+import type { RemoteEnvelope } from './mailSearch';
 import { AttachmentList } from './Attachments';
 import type { AttachmentServices } from './attachmentFiles';
 
@@ -32,7 +33,7 @@ export type ReaderState =
   | { readonly step: 'skeleton' }
   /** `simplified`: only the text of an HTML message is here, and the message itself could not be fetched (P21.08). */
   | { readonly step: 'ready'; readonly body: MessageBody; readonly simplified?: boolean }
-  | { readonly step: 'error'; readonly reason: 'unavailable' | 'failed' };
+  | { readonly step: 'error'; readonly reason: 'unavailable' | 'offline' | 'failed' };
 
 export type ReaderPanel = 'none' | 'headers' | 'source';
 
@@ -272,7 +273,7 @@ export function MessageCard({
       ) : null}
       {state.step === 'error' && (
         <div role="alert">
-          <p>{t(state.reason === 'unavailable' ? 'mail.reader.unavailable' : 'mail.reader.failed')}</p>
+          <p>{t(`mail.reader.${state.reason}`)}</p>
           {onRetry ? <button type="button" onClick={onRetry}>{t('mail.reader.retry')}</button> : null}
         </div>
       )}
@@ -349,9 +350,10 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
  * Loads one message's body (cache first, else skeleton + backend fetch) and its participants. The body belongs to the
  * message's identity: a new object for the same message (flags flipped by star, read/unread) keeps the loaded body.
  * A cached body shows at once (P21.08): its `cid:` images are asked for again, and a copy that is only the text is
- * replaced by the fetched message; without a connection both stay as they are.
+ * replaced by the fetched message; without a connection both stay as they are. The participants of a message this device
+ * does not hold come through `readEnvelope` (P21.03), with every try.
  */
-function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: BodySource) {
+function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: BodySource, readEnvelope?: LoadedProps['readEnvelope']) {
   const [state, setState] = useState<ReaderState>({ step: 'skeleton' });
   const [participants, setParticipants] = useState<readonly Participant[]>([]);
   const [attempt, setAttempt] = useState(0);
@@ -378,18 +380,22 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
           if (Object.keys(inline).length > 0) show({ ...body, inline });
         }
       } catch (e) {
-        if (!ctrl.signal.aborted) setState({ step: 'error', reason: e instanceof BodyUnavailableError ? 'unavailable' : 'failed' });
+        if (!ctrl.signal.aborted) setState({ step: 'error', reason: e instanceof BodyUnavailableError ? 'unavailable' : e instanceof BodyOfflineError ? 'offline' : 'failed' });
       }
     })();
     return () => ctrl.abort();
   }, [store, bodySource, accountId, messageId, attempt]);
+  const { remoteOnly } = message;
+  const tries = remoteOnly ? attempt : 0;
   useEffect(() => {
     let live = true;
-    store.call('getParticipants', message.messageId).then((p) => live && setParticipants(p), () => undefined);
+    const read = remoteOnly ? readEnvelope?.({ accountId, messageId }).then((e) => e?.participants ?? []) : store.call('getParticipants', messageId);
+    // what the backend said stays until the store knows more
+    read?.then((p) => live && p.length > 0 && setParticipants(p), () => undefined);
     return () => {
       live = false;
     };
-  }, [store, message.messageId]);
+  }, [store, readEnvelope, accountId, messageId, remoteOnly, tries]);
   const retry = () => {
     setState({ step: 'skeleton' });
     setAttempt((n) => n + 1);
@@ -408,11 +414,13 @@ interface LoadedProps {
   junkFolders?: ReadonlySet<string> | null;
   /** Attachment bytes and saving (P11.08); default: unavailable source, browser download. */
   attachmentFiles?: AttachmentServices;
+  /** P21.03: the headers of a message this device does not hold (`remoteOnly`); null = not readable now. */
+  readEnvelope?(message: Pick<StoredMessage, 'accountId' | 'messageId'>): Promise<RemoteEnvelope | null>;
 }
 
-/** Junk facts of a message for its card: unknown (nothing offered) until the folders loaded. */
+/** Junk facts of a message for its card: unknown (nothing offered) until the folders loaded, or while its folders are not here. */
 const junkProps = (m: StoredMessage, junk: ReadonlySet<string> | null | undefined) =>
-  junk ? { inJunk: m.folderIds.some((f) => junk.has(f)), riskKnown: true } : { inJunk: false, riskKnown: false };
+  junk && !m.remoteOnly ? { inJunk: m.folderIds.some((f) => junk.has(f)), riskKnown: true } : { inJunk: false, riskKnown: false };
 
 /** An expanded thread message other than the opened one. */
 function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders, attachmentFiles }: LoadedProps) {
@@ -428,8 +436,8 @@ export interface MessageReaderProps extends LoadedProps {
   onArchive?(): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, onArchive }: MessageReaderProps) {
-  const { state, participants, retry } = useMessage(message, store, bodySource);
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive }: MessageReaderProps) {
+  const { state, participants, retry } = useMessage(message, store, bodySource, readEnvelope);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
   const [thread, setThread] = useState<readonly StoredMessage[]>([message]);

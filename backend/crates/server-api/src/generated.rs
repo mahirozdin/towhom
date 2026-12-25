@@ -2162,6 +2162,9 @@ pub struct SearchRequest {
     /// `unread`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<bool>,
+    /// Leave out a message whose folders all have the role `junk` or `trash` (P21.03); one that is also in another folder stays. Without effect when `folder_id` names a folder. Absent or false: every folder is searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_junk_trash: Option<bool>,
     /// `limit`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,

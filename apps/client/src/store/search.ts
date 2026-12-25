@@ -26,6 +26,8 @@ export interface SearchQuery {
   accountId?: string;
   /** One provider folder (with its mailbox). */
   folderId?: string;
+  /** Also mail that is only in Spam or Trash (P21.03); a chosen folder is searched whatever it is. */
+  includeJunkTrash?: boolean;
   limit?: number;
 }
 
@@ -141,6 +143,7 @@ export function checkSearchQuery(q: SearchQuery): SearchQuery {
   if (folder !== undefined && account === undefined) throw new SearchQueryInvalid('folder_without_account');
   if (account !== undefined) out.accountId = account;
   if (folder !== undefined) out.folderId = folder;
+  else if (q.includeJunkTrash === true) out.includeJunkTrash = true;
   out.limit = Math.min(Math.max(1, Math.floor(q.limit ?? SEARCH_LIMIT)), MAX_SEARCH_LIMIT);
   const narrows = out.text ?? out.from ?? out.to ?? out.subject ?? out.after ?? out.before;
   if (narrows === undefined && !out.hasAttachment && !out.unread) throw new SearchQueryInvalid('empty');
@@ -175,6 +178,12 @@ export function searchWhere(q: SearchQuery): { where: string[]; bind: SqlValue[]
       THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id = ?)
       ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?) END)`);
     bind.push(q.folderId, q.folderId);
+  } else if (!q.includeJunkTrash) {
+    // a message with no known folder stays: nothing says it is spam or deleted
+    const elsewhere = (locations: string) => `(EXISTS (SELECT 1 FROM ${locations} l WHERE l.message = m.id
+        AND l.folder_id NOT IN (SELECT folder_id FROM folders WHERE role IN ('junk', 'trash')))
+      OR NOT EXISTS (SELECT 1 FROM ${locations} l WHERE l.message = m.id))`;
+    where.push(`(CASE WHEN o.has_locations = 1 THEN ${elsewhere('overlay_locations')} ELSE ${elsewhere('message_locations')} END)`);
   }
   if (q.after !== undefined) {
     where.push('julianday(m.received_at) >= julianday(?)');

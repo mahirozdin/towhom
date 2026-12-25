@@ -22,7 +22,7 @@ import type { AttachmentServices } from './attachmentFiles';
 import type { RemoteContentSources } from './MessageReader';
 import type { AttachmentLister } from './replyContext';
 import { OutgoingBar } from './OutgoingBar';
-import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener } from './MailWorkspace';
+import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceHealth, type WorkspaceScreener, type WorkspaceSearch } from './MailWorkspace';
 
 export interface SignedInMailProps {
   /** The session's open local store. */
@@ -45,6 +45,8 @@ export interface SignedInMailProps {
   actions?: WorkspaceActions;
   /** P21.02: the sync health line (mail runtimes, storage status); omitted = not shown. */
   health?: WorkspaceHealth;
+  /** P21.03: search over the lists (server search, headers of results not on this device); omitted = no search form. */
+  search?: WorkspaceSearch;
   /** Screener decisions (`createScreenerDecider`). */
   screener: WorkspaceScreener;
   /** Action view corrections (`createTaskCorrector`). */
@@ -66,7 +68,7 @@ type Section = 'mail' | 'boxes' | 'settings';
 /** P10.11: the mail tree's Library group: Drafts (P21.05, shown by the workspace) and the Custom boxes section. */
 const LIBRARY = ['drafts', 'boxes'] as const;
 
-export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, drafts, settings }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -104,6 +106,7 @@ export function SignedInMail({ store, bodySource, listAttachments, attachmentFil
           {...(onVisible ? { onVisible } : {})}
           {...(actions ? { actions } : {})}
           {...(health ? { health } : {})}
+          {...(search ? { search } : {})}
         />
       ) : section === 'settings' && settings ? (
         <Settings store={store} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />

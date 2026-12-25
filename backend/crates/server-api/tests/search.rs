@@ -18,7 +18,9 @@
 //!   request (cross-tenant negatives); a read-only grantee may search;
 //! * terms, senders and subjects are never stored (canary scan);
 //! * a folder filter scopes the provider query itself, so matches in other folders cannot fill the provider pages and
-//!   hide the folder's own (P8.30).
+//!   hide the folder's own (P8.30);
+//! * `exclude_junk_trash` leaves out a message whose folders are all junk or trash, never one that is also elsewhere,
+//!   and never the mail of a folder that was chosen; without it everything is searched (P21.03).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -97,6 +99,7 @@ fn query(accounts: &[&str]) -> wire::SearchRequest {
         before: None,
         has_attachment: None,
         unread: None,
+        exclude_junk_trash: None,
         limit: None,
     }
 }
@@ -506,6 +509,74 @@ async fn a_folder_search_is_scoped_at_the_provider() {
     assert_eq!(r.hits.len(), 50);
     assert!(!r.complete, "cut at limit");
     assert!(!ids(&r).contains(&MSG_A_ARCHIVED));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn junk_and_trash_are_left_out_only_when_asked() {
+    let e = env().await;
+    let app = &e.app;
+    // M0 is only in junk, M1 only in trash and junk, M2 in the inbox and in junk.
+    const JUNK: &str = "01900000-0000-7000-8000-0000000fa001";
+    const TRASH: &str = "01900000-0000-7000-8000-0000000fa002";
+    let [m0, m1, m2] = MSG_A;
+    let at = |n: u8, m: &str, folder: &str| {
+        format!(
+            "INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id)
+             VALUES ('01900000-0000-7000-8000-0000000fb00{n}', '{ORG_A}', '{ACCT_A}', '{m}', '{folder}');"
+        )
+    };
+    e.f.exec(&format!(
+        "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name, role) VALUES
+           ('{JUNK}', '{ORG_A}', '{ACCT_A}', 'mb-junk', 'Spam', 'junk'),
+           ('{TRASH}', '{ORG_A}', '{ACCT_A}', 'mb-trash', 'Trash', 'trash');
+         DELETE FROM message_locations WHERE message_id IN ('{m0}', '{m1}');
+         {}{}{}{}",
+        at(1, m0, JUNK),
+        at(2, m1, TRASH),
+        at(3, m1, JUNK),
+        at(4, m2, JUNK),
+    ))
+    .await;
+    let run = |body: wire::SearchRequest| async move {
+        search(app, U_OWNER_A, ORG_A, &body).await.result()
+    };
+    let exclude = |on: Option<bool>, body: wire::SearchRequest| wire::SearchRequest {
+        exclude_junk_trash: on,
+        ..body
+    };
+
+    // Absent or false: as before.
+    for on in [None, Some(false)] {
+        let r = run(exclude(on, text(&[ACCT_A], "rapor"))).await;
+        assert_eq!((ids(&r), r.complete), (vec![m2, m0], true), "{on:?}");
+    }
+    // Asked: the junk-only hit is out, which is no gap in the coverage.
+    let r = run(exclude(Some(true), text(&[ACCT_A], "rapor"))).await;
+    assert_eq!((ids(&r), r.complete), (vec![m2], true));
+    // Also without a term (the synced rows are the candidates).
+    let all = wire::SearchRequest {
+        after: Some("2026-12-01T00:00:00Z".into()),
+        ..query(&[ACCT_A])
+    };
+    assert_eq!(ids(&run(all.clone()).await), [m2, m1, m0]);
+    assert_eq!(ids(&run(exclude(Some(true), all.clone())).await), [m2]);
+    // A message without a known folder stays.
+    e.f.exec(&format!(
+        "DELETE FROM message_locations WHERE message_id = '{m1}';"
+    ))
+    .await;
+    assert_eq!(ids(&run(exclude(Some(true), all)).await), [m2, m1]);
+    // The chosen folder is searched, whatever its role.
+    let r = run(exclude(
+        Some(true),
+        wire::SearchRequest {
+            folder_id: Some(JUNK.into()),
+            after: Some("2026-12-01T00:00:00Z".into()),
+            ..query(&[ACCT_A])
+        },
+    ))
+    .await;
+    assert_eq!(ids(&r), [m2, m0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

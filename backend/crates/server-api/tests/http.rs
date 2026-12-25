@@ -466,6 +466,7 @@ fn request_for(
                 before: None,
                 has_attachment: None,
                 unread: None,
+                exclude_junk_trash: None,
                 limit: None,
             },
         ),

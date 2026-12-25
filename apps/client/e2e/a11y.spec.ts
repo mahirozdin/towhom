@@ -103,6 +103,34 @@ for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
   });
 }
 
+for (const query of ['', '?locale=tr']) {
+  test(`axe and keyboard: search${query}, a result that is not on this device, Spam and Trash (P21.03)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'search', query);
+    await page.locator('#mail-search-text').focus();
+    await page.keyboard.type('ışık');
+    await page.keyboard.press('Enter');
+    const remote = page.locator('.inbox-row[data-message-id="old-1"]');
+    await expect(remote).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await remote.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-remote-only]')).toBeVisible();
+    await expect(page.locator('[data-sender-address="arsiv@ornek.com.tr"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-action="search-junk-trash"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-action="search-junk-trash"]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeFocused();
+    await expect(remote).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.reply-actions [data-action="reply"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-to')).toHaveValue(/arsiv@ornek\.com\.tr/);
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const query of ['?senders=1', '?senders=1&locale=tr&theme=dark']) {
   test(`axe and keyboard: From${query}, another mailbox (P21.07)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });

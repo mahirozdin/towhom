@@ -17,6 +17,7 @@
 // in its own lane (P20.05, ADR-0032): `onStored` reports every stored answer, `signal` ends the fill at once.
 import type { ApiClient, AttachmentPart, ContextParticipant, MessageEnvelope as WireEnvelope } from '../generated/api';
 import { MAX_ATTACHMENTS, type AttachmentMeta } from '../store/attachments';
+import type { RemoteEnvelopeReader } from '../features/mail/mailSearch';
 import type { EnvelopeState, EnvelopeStep, MessageEnvelope, Participant } from '../store/localStore';
 
 export type EnvelopeApi = Pick<ApiClient, 'getMessageEnvelopes'>;
@@ -90,6 +91,19 @@ export function envelopeFromWire(w: WireEnvelope): { envelope: MessageEnvelope; 
     }
   }
   return { envelope, participants };
+}
+
+/** The production RemoteEnvelopeReader (P21.03): one message the local store does not hold; nothing is stored. */
+export function createEnvelopeReader(api: EnvelopeApi, o: { organizationId?: string; newKey?: () => string } = {}): RemoteEnvelopeReader {
+  const newKey = o.newKey ?? (() => crypto.randomUUID());
+  return async (accountId, messageId) => {
+    const res = await api.getMessageEnvelopes({
+      ...(o.organizationId === undefined ? {} : { organizationId: o.organizationId }),
+      accountId, idempotencyKey: newKey(), body: { message_ids: [messageId], parts: 'preview' },
+    });
+    const wire = res.envelopes.find((e) => e.message_id === messageId);
+    return wire ? envelopeFromWire(wire) : null;
+  };
 }
 
 export interface EnvelopeFillerOptions {

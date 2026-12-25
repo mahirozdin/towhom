@@ -54,6 +54,14 @@ export class BodyUnavailableError extends Error {
   }
 }
 
+/** No server answered: the body is not on this device and needs a connection (P21.03). */
+export class BodyOfflineError extends Error {
+  constructor() {
+    super('message body: no connection');
+    this.name = 'BodyOfflineError';
+  }
+}
+
 /** Body source without a backend session: every uncached open reports unavailable. */
 export const unavailableBodySource: BodySource = () => Promise.reject(new BodyUnavailableError());
 
@@ -215,10 +223,13 @@ export async function fetchBody(
 ): Promise<MessageBody> {
   const body = await source(msg.accountId, msg.messageId, signal);
   await store.call('putBody', msg.messageId, body.kind === 'html'
-    ? { kind: 'html', text: simplifyText(body.content), html: body.content, ...(body.parts ? { parts: body.parts } : {}) }
+    ? { kind: 'html', text: bodyText(body), html: body.content, ...(body.parts ? { parts: body.parts } : {}) }
     : { kind: 'text', text: body.content }, now());
   return body;
 }
+
+/** The text of a body, for search and quoting. */
+export const bodyText = (body: MessageBody): string => (body.kind === 'html' ? simplifyText(body.content) : body.content);
 
 /** Cache first, then the backend. */
 export async function openBody(store: MailStoreCaller, source: BodySource, msg: Pick<StoredMessage, 'accountId' | 'messageId'>, signal?: AbortSignal): Promise<BodyOpen> {

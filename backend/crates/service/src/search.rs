@@ -15,7 +15,8 @@
 //!    matched to the account's live messages by their stored provider key, so a hit the backend has not synced, a
 //!    duplicate or a key of another account is dropped (the result is then not `complete`). Without a textual term
 //!    (dates, unread, attachment only) the candidates are the account's live messages. Date range (half-open:
-//!    `after` ≤ received < `before`), unread (`\Seen` clear) and folder are metadata filters on the stored rows.
+//!    `after` ≤ received < `before`), unread (`\Seen` clear) and folder are metadata filters on the stored rows, and
+//!    so is `exclude_junk_trash` (P21.03): without the messages whose folders are all junk or trash.
 //! 2. **Verification.** Candidates are taken newest first across accounts; each one's header block is fetched
 //!    transiently ([`SearchSource::fetch`]) and `from` (name or address of From), `to` (To/Cc/Bcc) and `subject` must
 //!    contain their term (case-insensitive, Turkish dotted/dotless I folded, like the client index); with
@@ -173,6 +174,8 @@ pub struct SearchRequest {
     pub has_attachment: bool,
     /// Only unread messages.
     pub unread: bool,
+    /// Without messages whose folders are all junk or trash (no effect with `folder`).
+    pub exclude_junk_trash: bool,
     /// Most hits ([`DEFAULT_LIMIT`] when absent; 1..=[`MAX_LIMIT`]).
     pub limit: Option<u32>,
 }
@@ -190,6 +193,7 @@ impl fmt::Debug for SearchRequest {
             .field("before", &self.before)
             .field("has_attachment", &self.has_attachment)
             .field("unread", &self.unread)
+            .field("exclude_junk_trash", &self.exclude_junk_trash)
             .field("limit", &self.limit)
             .finish()
     }
@@ -244,6 +248,7 @@ struct Query {
     before_ms: Option<i64>,
     has_attachment: bool,
     unread: bool,
+    exclude_junk_trash: bool,
     limit: usize,
 }
 
@@ -302,6 +307,8 @@ fn check(req: &SearchRequest) -> Result<Query, ServiceError> {
         before_ms: date(&req.before, "before must be an RFC 3339 date-time")?,
         has_attachment: req.has_attachment,
         unread: req.unread,
+        // The chosen folder is what the caller wants to see, whatever its role.
+        exclude_junk_trash: req.exclude_junk_trash && req.folder.is_none(),
         limit: match req.limit {
             None => DEFAULT_LIMIT as usize,
             Some(l) if (1..=MAX_LIMIT).contains(&l) => l as usize,
@@ -403,8 +410,12 @@ impl Service {
                 AND (NOT $5 OR m.flags & 1 = 0)
                 AND ($6::uuid IS NULL OR EXISTS (
                         SELECT 1 FROM message_locations l WHERE l.message_id = m.id AND l.folder_id = $6::uuid))
+                AND (NOT $7
+                     OR NOT EXISTS (SELECT 1 FROM message_locations l WHERE l.message_id = m.id)
+                     OR EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.id = l.folder_id
+                                 WHERE l.message_id = m.id AND coalesce(f.role, '') NOT IN ('junk', 'trash')))
               ORDER BY m.received_at DESC, m.id DESC
-              LIMIT $7",
+              LIMIT $8",
         )
         .bind(account.to_string())
         .bind(keys)
@@ -412,6 +423,7 @@ impl Service {
         .bind(q.before_ms)
         .bind(q.unread)
         .bind(q.folder.map(|f| f.to_string()))
+        .bind(q.exclude_junk_trash)
         .bind(MAX_SCAN as i64 + 1)
         .fetch_all(&mut *auth.tx)
         .await?;

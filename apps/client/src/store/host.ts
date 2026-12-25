@@ -15,7 +15,7 @@ export const STORE_METHODS = [
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
   'saveDraft', 'moveDraft', 'recordDraftProvider', 'queueSend', 'cancelSend', 'claimSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'settleSend', 'failSend', 'reopenSend', 'dismissSend', 'getDraft',
   'listDrafts', 'deleteDraft', 'discardDraft', 'restoreDraft', 'claimDelete', 'settleDelete', 'ownAddresses',
-  'listAccounts', 'listInbox', 'inboxCounts', 'boxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail',
+  'listAccounts', 'listInbox', 'inboxCounts', 'boxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail', 'matchHeld',
   'listAttachments', 'listContacts', 'contactHistory',
   'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',
   'recordSyncResult', 'listSyncHealth',

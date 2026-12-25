@@ -2458,6 +2458,7 @@ fn search_request(body: wire::SearchRequest) -> Result<SearchRequest, ServiceErr
         before: body.before,
         has_attachment: body.has_attachment == Some(true),
         unread: body.unread == Some(true),
+        exclude_junk_trash: body.exclude_junk_trash == Some(true),
         limit: body
             .limit
             .map(|l| u32::try_from(l).map_err(|_| bad("limit must be 1 to 500")))

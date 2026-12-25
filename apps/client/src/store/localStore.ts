@@ -107,6 +107,8 @@ export interface StoredMessage {
   pending: boolean;
   /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
   importance: Importance;
+  /** Never set by the store: a search result only the server has (P21.03). It can be read and answered, nothing else. */
+  remoteOnly?: true;
 }
 
 /** An action claimed for sending with its request body (unsealed from the outbox row). */
@@ -468,12 +470,13 @@ export class LocalStore {
   /**
    * Caches a message body: its text (search, reply quoting) and, up to MAX_CACHED_HTML_BYTES, the backend's HTML with its
    * inline part descriptors (ADR-0034); re-indexes the message. A message outside its mailbox's offline scope (P11.09)
-   * is not kept: the body was shown, but this device does not hold it (returns false).
+   * is not kept: the body was shown, but this device does not hold it (returns false). The same goes for a message the
+   * store does not hold, a search result of the server (P21.03).
    */
   putBody(messageId: string, body: BodyInput, fetchedAt: string): Promise<boolean> {
     return this.serial(async () => {
-      const id = this.requireRow(messageId);
-      if (!this.inScope(id, new Date())) return false;
+      const id = this.rowId(messageId);
+      if (id === null || !this.inScope(id, new Date())) return false;
       const { kind, text } = body;
       const htmlBytes = kind === 'html' && body.html !== undefined ? te.encode(body.html).length : 0;
       const html = kind === 'html' && htmlBytes <= MAX_CACHED_HTML_BYTES ? body.html : undefined;
@@ -608,6 +611,25 @@ export class LocalStore {
       }
       const messages = await Promise.all(rows.slice(0, limit).map((r) => this.toMessage(r)));
       return { messages, truncated: rows.length > limit, coverage: buildCoverage(this.mailboxCoverage(q.accountId), q) };
+    });
+  }
+
+  /**
+   * P21.03: of the messages the server found for `query`, those this device holds, and the rows among them that fit the
+   * mailbox, folder, date and read filters as they are here (an action the provider does not know yet counts). Text and
+   * attachments are the server's match: this device may not know them.
+   */
+  matchHeld(query: SearchQuery, messageIds: readonly string[]): Promise<{ held: string[]; messages: StoredMessage[] }> {
+    return this.serial(async () => {
+      const asked = JSON.stringify(messageIds);
+      const held = this.db.selectArrays('SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))', [asked])
+        .map(([id]) => String(id));
+      if (held.length === 0) return { held, messages: [] };
+      const { where, bind } = searchWhere({ ...query, hasAttachment: false });
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+        WHERE m.message_id IN (SELECT value FROM json_each(?)) AND ${where.join(' AND ')}
+        ORDER BY m.received_at DESC, m.message_id DESC`, [asked, ...bind]);
+      return { held, messages: await Promise.all(rows.map((r) => this.toMessage(r))) };
     });
   }
 

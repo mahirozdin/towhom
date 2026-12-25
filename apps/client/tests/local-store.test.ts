@@ -101,6 +101,15 @@ describe('LocalStore (P6.01)', () => {
     expect(await store.getBody('m1')).toEqual({ kind: 'html', text: 'kısa' });
   });
 
+  it('does not keep the body of a message it does not hold, and does not fail (P21.03)', async () => {
+    const { db, store } = await seeded();
+    const before = count(db, 'body_cache');
+    expect(await store.putBody('m-unknown', { kind: 'text', text: 'Eski fatura' }, '2026-12-02T11:00:00Z')).toBe(false);
+    expect(count(db, 'body_cache')).toBe(before);
+    expect(await store.getBody('m-unknown')).toBeNull();
+    expect(ids(await store.search('eski'))).toEqual([]);
+  });
+
   it('searches with the ADR-0002 tokenizer: Turkish case/diacritic folding, CJK substrings, body text', async () => {
     const { store } = await seeded();
     expect(ids(await store.search('kırmızı'))).toEqual(['m1']);

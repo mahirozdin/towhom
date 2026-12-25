@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-24 — P21.08, P21.05, P21.04, P21.02, P20.16
+> Last updated: 2026-12-25 — P21.03, P21.08, P21.05, P21.04
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -141,12 +141,18 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
-  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
+  `mailSearch.ts` (class `MailSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
   production `createServerSearchSource` in `sync/search.ts` (P8.21), `unavailableServerSearch` without a backend — only for the mailboxes `mailboxComplete` says the device cannot answer;
   server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
   `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
-  `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
-  a store refresh. `InboxList` `rowBadge` marks server rows.
+  `LocalStore.searchMail` (in the Worker). A newer search ends the older one; after an action or
+  a store refresh this device is read again. `InboxList` `rowBadge` marks server rows.
+- **Search in the shipped app (P21.03):** `mailArea.tsx` hands over the server search and `createEnvelopeReader`
+  (`sync/envelopes.ts`). The server is asked once per submitted search and mailbox; a refresh keeps its answer and a
+  request on its way, and repeats only a failed one. `LocalStore.matchHeld` says which hits the device holds: those are
+  ordinary rows, filtered by their state here. The others are `StoredMessage.remoteOnly`: the body comes through the
+  backend and is not kept (`putBody` answers `false`), the headers are read once and held in memory, and actions,
+  snooze, selection and the unsubscribe offer are left out until the message arrives by sync.
 - **Attachments and contacts (P11.08, UX-11):** `src/features/mail/AttachmentExplorer.tsx` (explorer: name words,
   kind, mailbox), `ContactsExplorer.tsx` (correspondents → history with roles, keyset-paged, + the files they sent),
   `Attachments.tsx` (`AttachmentItem`: preview / save / open message; `AttachmentList` in `MessageCard`, inline parts

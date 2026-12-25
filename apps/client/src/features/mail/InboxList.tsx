@@ -31,7 +31,7 @@ export interface InboxListProps {
   rowAside?(message: StoredMessage): ReactNode;
   /** Text when the list is empty (default: the plain inbox text). */
   emptyText?: string;
-  /** P11.06: a checkbox before each row selects it for a batch action (omitted = no selection). */
+  /** P11.06: a checkbox before each row this device holds selects it for a batch action (omitted = no selection). */
   selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage): void };
   /** P11.07: a short marker of where a row came from (search results the server added); null = none. */
   rowBadge?(message: StoredMessage): string | null;
@@ -85,7 +85,7 @@ export function InboxList({
         {rendered.map((m, i) => (
           <Row key={m.messageId} message={m} index={range.start + i} setSize={state.hasMore ? -1 : state.items.length}
             current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}
-            {...(selection ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
+            {...(selection && !m.remoteOnly ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
             {...(accountLabel ? { accountLabel } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} />
         ))}
       </ul>

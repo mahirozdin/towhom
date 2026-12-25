@@ -700,6 +700,7 @@ async fn run(
                 before: a.before,
                 has_attachment: a.has_attachment == Some(true),
                 unread: a.unread == Some(true),
+                exclude_junk_trash: false,
                 limit: a.limit,
             };
             let r = service.search(caller, &request).await?;

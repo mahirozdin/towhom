@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P21.08, P21.07, P21.06, P21.05, P21.04, P21.02, P20.16
+> Last updated: 2026-12-25 — P21.03, P21.08, P21.07, P21.06
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -385,6 +385,12 @@ server search is unavailable / failed and the results are this device's only. Fi
 attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
 or an invalid date is explained and not run. The backend endpoint is `POST /v1/search` (P8.21); a backend without a
 configured search answers `provider_unavailable` and the line says server search is not available.
+**In the shipped app (P21.03):** every result opens and can be answered. One that is not on this device yet is read from
+the server, says that it can only be read and answered, and has no actions until it arrives by sync; offline it says it
+needs a connection and offers a retry. Mail that is only in Spam or Trash is left out until "Search Spam and Trash too"
+under the results, or a chosen folder. When the server did not search everything, the line names the mailboxes it was
+asked for (the answer does not say which one was cut). Choosing a mailbox, view or folder ends the search. Locked by
+`apps/client/tests/app-search.test.tsx`.
 
 **Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
 reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment

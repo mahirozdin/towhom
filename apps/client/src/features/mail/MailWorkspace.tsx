@@ -15,6 +15,9 @@
 // opens in its place (else the newer one; one pane: the list) and is marked read only after the delay.
 // P11.07 (`search`): a search form over the list (UX-05); while a search is active the list shows local results first,
 // then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
+// P21.03: wired in the shipped app. A result this device does not hold (`remoteOnly`) opens and can be answered; its headers
+// are read once, when it opens (`search.envelope`), and it has no action until it arrives by sync. Another mailbox, view
+// or folder ends the search.
 // P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
 // the per-mailbox offline scope (SyncHealth.tsx).
 // P10.06 (`screener`, UX-10): the Screener switch (default off) in the sidebar; while on, the Screener and Screened out
@@ -73,8 +76,8 @@ import {
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
 import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
-import { SearchCoverageBar, SearchForm } from './MailSearch';
-import { type SearchView, type ServerSearchSource, runSearch, unavailableServerSearch } from './mailSearch';
+import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm } from './MailSearch';
+import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
 import { MessageReader, type RemoteContentSources } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
@@ -153,6 +156,8 @@ export interface WorkspaceScreener {
 export interface WorkspaceSearch {
   /** Server-side provider search (`POST /v1/search`); default: unavailable until the backend serves it. */
   server?: ServerSearchSource;
+  /** P21.03: the headers of a result this device does not hold; omitted = such a result cannot be answered. */
+  envelope?: RemoteEnvelopeReader;
 }
 
 export interface WorkspaceActions {
@@ -243,13 +248,33 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   // P12.01: Reply / Reply all / Forward of the open message. It opens once its original is loaded, unless the user went
   // on to something else meanwhile: a late answer never replaces what is being written (P20 review r2).
   const paneTurn = useRef(0);
+  // P21.03: without its headers a message this device does not hold has nobody to answer; Reply asks for them again.
+  const [unanswered, setUnanswered] = useState<string | null>(null);
   const answer = (message: StoredMessage, mode: ReplyMode) => {
     const turn = ++paneTurn.current;
-    void loadReplyContext(store, bodySource, message, mode, listAttachments).then((reply) => {
+    setUnanswered(null);
+    void (async () => {
+      const remote = message.remoteOnly ? await readEnvelope(message) : undefined;
+      const reply = remote === null ? null : await loadReplyContext(store, bodySource, message, mode, listAttachments, remote);
       if (paneTurn.current !== turn) return;
-      startComposing({ accountId: message.accountId, reply });
-    });
+      if (reply) startComposing({ accountId: message.accountId, reply });
+      else setUnanswered(message.messageId);
+    })();
   };
+  /** Headers of results this device does not hold, by message ID: read once, in memory only (P21.03). */
+  const envelopes = useRef(new Map<string, Promise<RemoteEnvelope | null>>());
+  const envelopeSource = search?.envelope;
+  const readEnvelope = useCallback((m: Pick<StoredMessage, 'accountId' | 'messageId'>): Promise<RemoteEnvelope | null> => {
+    const known = envelopes.current.get(m.messageId);
+    if (known) return known;
+    const read = (envelopeSource?.(m.accountId, m.messageId) ?? Promise.resolve(null)).catch(() => null).then((e) => {
+      if (e) setOpen((o) => (o?.messageId === m.messageId && o.remoteOnly ? { ...o, envelope: e.envelope } : o));
+      else envelopes.current.delete(m.messageId); // asked again next time
+      return e;
+    });
+    envelopes.current.set(m.messageId, read);
+    return read;
+  }, [envelopeSource]);
   const [stage, setStage] = useState<PaneStage>('list');
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -267,6 +292,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const [query, setQuery] = useState<SearchQuery | null>(null);
   const [found, setFound] = useState<SearchView | null>(null);
   const [searchFailed, setSearchFailed] = useState(false);
+  /** What the search form starts with: the fields last searched, or empty after the search ended (a new `turn`). */
+  const [searched, setSearched] = useState<{ turn: number; fields: SearchFields }>({ turn: 0, fields: EMPTY_FIELDS });
   const [screenerOn, setScreenerOn] = useState(false);
   const [screenerNotice, setScreenerNotice] = useState<ScreenerNotice | null>(null);
   const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
@@ -296,7 +323,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const [draftsOpen, setDraftsOpen] = useState(false);
   const searching = search !== undefined && query !== null && !draftsOpen;
   const listState = useMemo<PagerState>(() => (searching
-    ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: found === null && !searchFailed, error: searchFailed }
+    ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: !searchFailed && (found === null || (found.serverPhase === 'searching' && found.local.length + found.server.length === 0)), error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
   const snoozed = useRef<(messageIds: readonly string[]) => void>(() => undefined);
   const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1), (ids) => snoozed.current(ids));
@@ -311,19 +338,40 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   });
   const serverSearch = search?.server ?? unavailableServerSearch;
 
-  // A search runs on submit and again when the store changed (an action, a sync); a newer run aborts the older one.
+  // A search starts on submit and ends the one before it; when the store changed (an action, a sync) this device is read
+  // again, and the server is not (MailSearch).
+  const running = useRef<MailSearch | null>(null);
+  const searches = search !== undefined;
   useEffect(() => {
-    if (!search || query === null) return undefined;
-    const ctl = new AbortController();
-    runSearch(store, serverSearch, query, (v) => {
-      if (ctl.signal.aborted) return;
+    if (!searches || query === null) return undefined;
+    const run = new MailSearch(store, serverSearch, query, (v) => {
       setSearchFailed(false);
       setFound(v);
-    }, ctl.signal).catch(() => {
-      if (!ctl.signal.aborted) setSearchFailed(true);
     });
-    return () => ctl.abort();
-  }, [store, search, serverSearch, query, refreshKey, metaKey]);
+    running.current = run;
+    return () => {
+      run.stop();
+      running.current = null;
+    };
+  }, [store, searches, serverSearch, query]);
+  useEffect(() => {
+    const run = running.current;
+    run?.refresh().catch(() => {
+      if (running.current === run) setSearchFailed(true);
+    });
+  }, [store, searches, serverSearch, query, refreshKey, metaKey]);
+  const startSearch = (q: SearchQuery) => {
+    setFound(null);
+    setSearchFailed(false);
+    setSelected(new Set());
+    setWhy(null);
+    setQuery(q);
+  };
+  const endSearch = useCallback(() => {
+    setQuery(null);
+    setFound(null);
+    setSearched((s) => ({ turn: s.turn + 1, fields: EMPTY_FIELDS }));
+  }, []);
   // Try again and Dismiss of a refused change alter what the list shows, also without a connection (P21.02)
   const healthChanged = useCallback(() => {
     setMetaKey((n) => n + 1);
@@ -422,12 +470,18 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     if (!panes.list && openId !== undefined) onVisible?.([openId]);
   }, [panes.list, openId, onVisible]);
   // The open message is a copy: when it was opened before its preview (or its headers) arrived, take it over.
-  const openWaits = open !== null && open.envelope?.attachments === undefined;
+  // One the device did not hold is an ordinary message once it is here (P21.03).
+  const openWaits = open !== null && (open.remoteOnly === true || open.envelope?.attachments === undefined);
   useEffect(() => {
     if (openId === undefined || !openWaits) return undefined;
     let live = true;
     void Promise.resolve(store.call('getMessage', openId)).then((m) => {
-      if (live && m?.envelope) setOpen((o) => (o?.messageId === openId ? { ...o, envelope: m.envelope } : o));
+      if (!live || !m) return;
+      setOpen((o) => {
+        if (o?.messageId !== openId) return o;
+        if (o.remoteOnly) return { ...m, envelope: m.envelope?.attachments ? m.envelope : o.envelope };
+        return m.envelope ? { ...o, envelope: m.envelope } : o;
+      });
     }, () => undefined);
     return () => {
       live = false;
@@ -446,8 +500,10 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const mailboxes = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
 
   const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
+  const isSearch = query !== null;
   const select = useCallback((s: MailboxSelection) => {
     paneTurn.current++;
+    if (isSearch) endSearch();
     setDraftsOpen(false);
     setSelection(s);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
@@ -458,7 +514,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     setComposing(false);
     setDrawer(false);
     go('list');
-  }, [go, chooseWindow]);
+  }, [go, chooseWindow, isSearch, endSearch]);
   // P21.05: the drafts of this device, read again whenever one was saved, queued or deleted
   const openDrafts = useContext(OpenDraftsContext);
   const [draftTurn, setDraftTurn] = useState(0);
@@ -480,8 +536,6 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       return;
     }
     select(IMPORTANT);
-    setQuery(null);
-    setFound(null);
     setDraftsOpen(true);
   }, [hostLibrary, select]);
   const composeFrom = compose.accountId ?? sendFrom;
@@ -619,7 +673,9 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   }, [panes.reader, openId]);
   const openMessage = useCallback((m: StoredMessage) => {
     paneTurn.current++;
-    setOpen(m);
+    // the open copy knows more than the row of a result that is not on this device
+    setOpen((o) => (m.remoteOnly && o?.messageId === m.messageId ? o : m));
+    setUnanswered(null);
     if (m.messageId !== inReader.current) setOpening((o) => ({ turn: o.turn + 1, byUser: true }));
     setComposing(false);
     go('reader');
@@ -671,8 +727,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
    * chunk the store refused comes back (the notice says which part did not change).
    */
   const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false) => {
-    // a second click before the next message is there names one that already left
-    const targets = asked.filter((m) => !layer.get(m.messageId)?.hide);
+    // a second click before the next message is there names one that already left; the outbox knows only stored messages
+    const targets = asked.filter((m) => !m.remoteOnly && !layer.get(m.messageId)?.hide);
     if (targets.length === 0) return;
     if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening.turn;
     const token = ++tokens.current;
@@ -752,7 +808,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       if (open) act({ kind: 'set_read', value: true }, [open], true);
     };
   });
-  const openUnread = open !== null && !open.flags.seen;
+  const openUnread = open !== null && !open.remoteOnly && !open.flags.seen;
   useEffect(() => {
     if (!actions || !openUnread || markRead === null || readDecided.current === opening.turn) return undefined;
     // a message that opened by itself (the one before it left the list) is not read yet: never at once
@@ -774,7 +830,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   };
   const targets = (): StoredMessage[] => {
     const ticked = state.items.filter((m) => selected.has(m.messageId));
-    return ticked.length > 0 ? ticked : open ? [open] : [];
+    return ticked.length > 0 ? ticked : open && !open.remoteOnly ? [open] : [];
   };
   const step = (by: number) => {
     const at = open ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
@@ -807,7 +863,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
     setFilter(accountId);
     setWhy(null);
     if (current.kind === 'folder') select(IMPORTANT);
-  }, [current.kind, select]);
+    else if (isSearch) endSearch();
+  }, [current.kind, select, isSearch, endSearch]);
   const onGesture = (command: CommandId, messageId: string) => {
     const m = state.items.find((x) => x.messageId === messageId);
     if (!m || !actions) return;
@@ -893,17 +950,13 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
           </header>
           {health ? <SyncHealthPanel {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
           {search && !draftsOpen ? (
-            <SearchForm accounts={accounts ?? []} labels={labels} folders={folders} active={searching}
-              onSearch={(q) => {
-                setFound(null);
-                setSearchFailed(false);
-                setSelected(new Set());
-                setWhy(null);
-                setQuery(q);
+            <SearchForm key={searched.turn} accounts={accounts ?? []} labels={labels} folders={folders} active={searching} initial={searched.fields}
+              onSearch={(q, fields) => {
+                setSearched((s) => ({ ...s, fields }));
+                startSearch(q);
               }}
               onClear={() => {
-                setQuery(null);
-                setFound(null);
+                endSearch();
                 setSelected(new Set());
               }} />
           ) : null}
@@ -940,6 +993,11 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
               : !searching && screenerView && screener ? { rowAside: screenerButtons }
                 : !searching && actionView ? { rowAside: correctButton } : {})} />
           )}
+          {searching && found && query.folderId === undefined && !query.includeJunkTrash ? (
+            <button type="button" data-action="search-junk-trash" onClick={() => startSearch({ ...query, includeJunkTrash: true })}>
+              {t('mail.search.junkTrash')}
+            </button>
+          ) : null}
         </section>
       ) : null}
       {panes.reader ? (
@@ -967,16 +1025,21 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
               }} />
           ) : open ? (
             <>
-              {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
-              {rem.buttons(open)}
+              {open.remoteOnly ? <p className="reader-note" role="note" data-remote-only="true">{t('mail.search.remoteOnly')}</p> : (
+                <>
+                  {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
+                  {rem.buttons(open)}
+                </>
+              )}
               <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
                 <button type="button" data-action="reply" onClick={() => answer(open, 'reply')}>{t('mail.compose.reply')}</button>
                 <button type="button" data-action="reply-all" onClick={() => answer(open, 'replyAll')}>{t('mail.compose.replyAll')}</button>
                 <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
               </div>
-              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
+              {unanswered === open.messageId ? <p role="alert" data-answer="failed">{t('mail.search.remoteUnread')}</p> : null}
+              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource} readEnvelope={readEnvelope}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
-              {ai ? (
+              {ai && !open.remoteOnly ? (
                 <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
                   const subject = open.envelope?.subject ?? '';
                   paneTurn.current++;

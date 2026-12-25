@@ -82,7 +82,14 @@ const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 document.documentElement.lang = locale;
-const SEARCH = { server: params.get('server') === 'none' ? unavailableServerSearch : fakeServer };
+const SEARCH = {
+  server: params.get('server') === 'none' ? unavailableServerSearch : fakeServer,
+  // the headers of the message this device does not have
+  envelope: () => Promise.resolve({
+    envelope: { sender: '"Arşiv Ekibi" <arsiv@ornek.com.tr>', subject: 'Eski ışık faturası', snippet: '', attachments: [] },
+    participants: [{ role: 'from' as const, address: '"Arşiv Ekibi" <arsiv@ornek.com.tr>' }],
+  }),
+};
 
 function Harness() {
   const [ready, setReady] = useState(false);

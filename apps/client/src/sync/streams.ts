@@ -17,7 +17,7 @@ import { ApiError, type ApiClient } from '../generated/api';
 import { AttachmentOfflineError, AttachmentUnavailableError, type AttachmentSource } from '../features/mail/attachmentFiles';
 import type { AttachmentLister } from '../features/mail/replyContext';
 import type { InlinePart } from '../store/bodyCache';
-import { BodyUnavailableError, type BodySource, type MessageBody } from '../store/mailbox';
+import { BodyOfflineError, BodyUnavailableError, type BodySource, type MessageBody } from '../store/mailbox';
 import { attachmentsFromWire } from './envelopes';
 import { noAnswer } from './network';
 
@@ -82,6 +82,7 @@ export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySou
       body = await api.getMessageBody({ accountId, messageId, grant: grant.grant, ...opt });
     } catch (e) {
       if (unavailable(e)) throw new BodyUnavailableError();
+      if (noAnswer(e)) throw new BodyOfflineError();
       throw e;
     }
     const out: MessageBody = { kind: body.kind, content: body.content };
