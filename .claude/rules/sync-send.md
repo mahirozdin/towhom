@@ -36,7 +36,7 @@ paths:
 - **Traps:**
   - No final reply after SMTP `DATA` = `ambiguous_submission`: reconcile against Sent by the outgoing Message-ID
     (IMAP/SMTP: per operation, never the draft's; Gmail files no copy of a shared ID), never blind-retry; append to
-    Sent exactly once only when the provider does not; the draft goes only after a confirmed Sent copy.
+    Sent exactly once only when the provider does not (filed later only for `accepted`); the draft goes only after a confirmed Sent copy.
   - UIDVALIDITY change → scoped re-map of that folder + review of pending optimistic actions;
     `cannotCalculateChanges` → controlled snapshot; old client → `reset_required`.
   - IDLE, EventSource and push are hints: duplicate, out-of-order and lost events are normal; stale cursor →

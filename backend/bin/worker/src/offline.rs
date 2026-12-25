@@ -86,6 +86,13 @@ impl ProviderAdapter for Offline {
     ) -> impl Future<Output = Result<()>> + Send {
         down()
     }
+    fn file_sent_copy(
+        &self,
+        _: &ProviderDraftRef,
+        _: OperationId,
+    ) -> impl Future<Output = Result<()>> + Send {
+        down()
+    }
     fn find_by_message_id(
         &self,
         _: &AccountRef,

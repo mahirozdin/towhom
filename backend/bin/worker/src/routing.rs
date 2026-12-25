@@ -433,6 +433,17 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         self.settle(account, &used, r)
     }
 
+    async fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> provider_core::Result<()> {
+        let account = draft.account();
+        let used = self.adapter(account).await?;
+        let r = used.file_sent_copy(draft, operation).await;
+        self.settle(account, &used, r)
+    }
+
     async fn find_by_message_id(
         &self,
         account: &AccountRef,

@@ -6,7 +6,8 @@
 //!
 //! * [`ProviderAdapter`] — the one canonical contract every adapter implements (`provider-imap`,
 //!   `provider-jmap`, the [`fake`] provider): `capabilities`, `bootstrap`, `changes`, `fetch_message`,
-//!   `search`, `apply`, `save_draft` (P8.09), `submit`, `outgoing_message_id` and `remove_draft` (P20.04).
+//!   `search`, `apply`, `save_draft` (P8.09), `submit`, `outgoing_message_id` and `remove_draft` (P20.04),
+//!   `file_sent_copy` (P20.20).
 //! * [`ProviderError`] — a typed error: one [`ProviderErrorKind`] of the §7.1 taxonomy (with its one
 //!   recovery policy) plus the provider's `Retry-After`. It never carries mail content, provider
 //!   messages or credentials.
@@ -656,6 +657,19 @@ pub trait ProviderAdapter {
         message_id: &str,
     ) -> impl Future<Output = Result<()>> + Send {
         let _ = (draft, message_id);
+        std::future::ready(Ok(()))
+    }
+
+    /// Files the sender's copy of the mail that [`Self::submit`] sent for `draft` under `operation`, when that call could
+    /// not (P20.20): the same bytes with the same `Message-ID`, into Sent, and only while Sent holds no message with that
+    /// id. Never submits. Call only for a definitely accepted send. A draft that is gone is `not_found`. The default does
+    /// nothing: the provider keeps the copy itself.
+    fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (draft, operation);
         std::future::ready(Ok(()))
     }
 

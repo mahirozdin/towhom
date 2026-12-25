@@ -34,8 +34,8 @@
 //!   (587 STARTTLS / 465 TLS through the SSRF guard), appends the sender's copy to Sent exactly once when the
 //!   provider keeps none, and removes the draft only once a Sent copy is confirmed (appended, already there, or
 //!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy, until
-//!   the sync finds the Sent copy and the worker calls [`ProviderAdapter::remove_draft`]. A lost
-//!   final SMTP reply is `ambiguous_submission`.
+//!   the sync finds the Sent copy and the worker calls [`ProviderAdapter::remove_draft`]. A copy that could not be
+//!   appended then is appended later by [`ProviderAdapter::file_sent_copy`] (P20.20). A lost final SMTP reply is `ambiguous_submission`.
 //!
 //! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
 
@@ -451,6 +451,18 @@ pub fn draft_envelope(raw: &[u8]) -> Result<Envelope, ProviderError> {
             .filter_map(|m| m.address.clone())
             .collect();
     Envelope::new(from, recipients).map_err(ProviderError::from)
+}
+
+/// The mail that goes out for the draft `raw` under `operation`, and its `Message-ID` (P20.04, ADR-0031): it carries an
+/// id of its own, on the wire and in its Sent copy; every other byte stays.
+fn mail_of_draft(raw: &[u8], operation: OperationId) -> Result<(Vec<u8>, String), ProviderError> {
+    let head = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(raw, |i| &raw[..i + 4]);
+    let draft_id = mime::message_id(head).ok_or(err(ProviderErrorKind::Permanent))?;
+    let id = outgoing_message_id(operation, head, &draft_id)?;
+    Ok((with_message_id(raw, &id)?, id))
 }
 
 /// P12.21: the kind of a failed sender check. A 5xx refusal of `MAIL FROM` or of the message itself is the provider
@@ -2159,14 +2171,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .await?;
         let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
         let envelope = draft_envelope(&raw)?;
-        // P20.04 (ADR-0031): the mail carries an id of its own, on the wire and in its Sent copy.
-        let head = raw
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .map_or(raw.as_slice(), |i| &raw[..i + 4]);
-        let draft_id = mime::message_id(head).ok_or(err(ProviderErrorKind::Permanent))?;
-        let outgoing_id = outgoing_message_id(operation, head, &draft_id)?;
-        let raw = with_message_id(&raw, &outgoing_id)?;
+        let (raw, _) = mail_of_draft(&raw, operation)?;
         let message = OutgoingMessage::prepare(&raw).map_err(ProviderError::from)?;
         let mut smtp_session = SmtpSession::connect(
             &self.guard,
@@ -2214,6 +2219,39 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             self.note_write(key, Write::GoneBut(None));
         }
         Ok(SubmissionOutcome::Accepted)
+    }
+
+    /// P20.20: the Sent copy that [`Self::do_submit`] could not append after the accept: the same bytes, unless Sent
+    /// holds that `Message-ID` by now.
+    async fn do_file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> Result<(), ProviderError> {
+        if !draft.is_consistent() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        if self.config.sent_copy != SentCopy::ClientAppends {
+            return Ok(());
+        }
+        let key = *self.imap_key(draft.key())?;
+        let folder = self.folder(key.folder)?;
+        let (_, sent) = self
+            .special(SpecialUse::Sent)
+            .ok_or(err(ProviderErrorKind::Unsupported))?;
+        let fetched = self
+            .with_session(async |s| {
+                // As in the submission: never a draft that only an open mailbox still shows.
+                s.selected = None;
+                s.fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
+                    .await
+            })
+            .await?;
+        let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
+        let (mail, id) = mail_of_draft(&raw, operation)?;
+        self.with_session(async |s| s.append_sent_copy(&sent, &mail, &id, None).await)
+            .await?;
+        Ok(())
     }
 
     /// P20.04: removes the draft of a send whose Sent copy the sync found. Only the mapped Drafts folder, only the
@@ -2446,6 +2484,15 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
     ) -> provider_core::Result<()> {
         self.check(draft.account())?;
         self.do_remove_draft(draft, message_id).await
+    }
+
+    async fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> provider_core::Result<()> {
+        self.check(draft.account())?;
+        self.do_file_sent_copy(draft, operation).await
     }
 
     async fn find_by_message_id(

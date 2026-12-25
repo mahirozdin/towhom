@@ -323,6 +323,28 @@ async fn send_sent_check_migration_sees_every_tenant_as_a_non_superuser_migratio
         assert!(forced().await, "forced RLS is back on");
     }
 
+    // P20.20: an older send starts without a try; the counter belongs to sends only.
+    let attempts: i32 =
+        sqlx::query_scalar("SELECT sent_copy_attempts FROM operation_dedupe WHERE id = $1::uuid")
+            .bind(SEND)
+            .fetch_one(&admin)
+            .await
+            .expect("attempts");
+    assert_eq!(attempts, 0);
+    let refused = admin
+        .execute(
+            "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest,
+                    sent_copy_attempts)
+             VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'k2',
+                     decode(repeat('00', 32), 'hex'), 1)",
+        )
+        .await
+        .expect_err("not a send");
+    assert_eq!(
+        refused.as_database_error().and_then(|e| e.constraint()),
+        Some("operation_dedupe_sent_copy_shape_check")
+    );
+
     // Undo as the same role: the check time of every tenant's send becomes its submitted_at.
     admin
         .execute(AssertSqlSafe(format!(

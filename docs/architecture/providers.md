@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-25 — P21.06, P20 review r1
+> Last updated: 2026-12-25 — P20.20, P21.06, P20 review r1
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -24,6 +24,7 @@ trait ProviderAdapter {
     async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
     async fn outgoing_message_id(&self, account: AccountRef, key: OperationId, draft_headers: &[u8], draft_id: &str) -> Result<String>;
     async fn remove_draft(&self, draft: ProviderDraftRef, message_id: &str) -> Result<()>;
+    async fn file_sent_copy(&self, draft: ProviderDraftRef, key: OperationId) -> Result<()>;
     async fn find_by_message_id(&self, account: AccountRef, folder: FolderId, message_id: &str) -> Result<Vec<ProviderKey>>;
 }
 ```
@@ -38,7 +39,8 @@ commands are desired state (`applied: false` on replay) and an IMAP move returns
 operation key (same key, other draft → `conflict`). `outgoing_message_id` (P20.04, [ADR-0031](../adr/0031-gmail-one-message-one-row.md))
 names the `Message-ID` that `submit` puts on the wire, the same on every retry: the draft's own one by default (JMAP submits
 the draft object), a derived one for IMAP/SMTP. `remove_draft` removes a sent draft once its Sent copy is confirmed; the
-default does nothing (JMAP moved the draft). `find_by_message_id` (P8 review r3) reads the provider, never synced
+default does nothing (JMAP moved the draft). `file_sent_copy` (P20.20) files the Sent copy that `submit` could not, never
+submits, and does nothing by default (the provider keeps the copy). `find_by_message_id` (P8 review r3) reads the provider, never synced
 state: the keys a folder holds now whose own `Message-ID` equals the given one (all of them; IMAP via the read-only
 `ImapSession::find_by_message_id` below, JMAP via `Email/query` `inMailbox` + `header`). The worker's pre-submission Sent
 check uses it ([sync](sync.md#sync-worker-wiring-p814)). Payloads and search text are redacted in `Debug` (I-06).
@@ -441,7 +443,9 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   pre-submission `UIDNEXT`. No mapped Sent, a refused append or an unseen provider copy keeps the draft as the only
   sender-side copy (P8.27). If the provider files its copy later, the worker calls `remove_draft`
   ([sync](sync.md#sync-worker-wiring-p814)): only in the mapped Drafts, only in the key's UIDVALIDITY, only while the
-  message at that UID has the draft's `Message-ID`, and then only `UID EXPUNGE` of that UID (P20.04). Tests: `stalwart_worker_adapter`,
+  message at that UID has the draft's `Message-ID`, and then only `UID EXPUNGE` of that UID (P20.04). For `ClientAppends`
+  the worker calls `file_sent_copy` when the append failed: the copy is built again from the draft, byte for byte with the
+  submitted `Message-ID`, and appended only when Sent holds no message with that id (P20.20). Tests: `stalwart_worker_adapter`,
   [`submit_sent_copy.rs`](../../backend/crates/provider-imap/tests/submit_sent_copy.rs).
 
 <sub>Blueprint §7.5</sub>

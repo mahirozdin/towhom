@@ -67,6 +67,8 @@ pub enum Op {
     SaveDraft,
     /// `submit`.
     Submit,
+    /// `file_sent_copy` (P20.20).
+    FileSentCopy,
     /// `find_by_message_id`.
     FindByMessageId,
     /// `sender_identities` (P12.21).
@@ -725,6 +727,13 @@ impl FakeProvider {
         })
     }
 
+    /// Only the failures and the missing draft: the fake has no Sent folder of its own.
+    fn do_file_sent_copy(&self, draft: &ProviderDraftRef) -> Result<()> {
+        self.call(draft.account(), Op::FileSentCopy, |s, _| {
+            s.find(draft.key()).map(|_| ()).ok_or_else(not_found)
+        })
+    }
+
     fn do_sender_identities(&self, account: &AccountRef) -> Result<Vec<SenderIdentity>> {
         self.call(account, Op::SenderIdentities, |s, _| {
             s.identities.clone().ok_or_else(unsupported)
@@ -901,6 +910,14 @@ impl ProviderAdapter for FakeProvider {
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
         ready(self.do_submit(draft, key))
+    }
+
+    fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        _: OperationId,
+    ) -> impl Future<Output = Result<()>> + Send {
+        ready(self.do_file_sent_copy(draft))
     }
 
     fn find_by_message_id(

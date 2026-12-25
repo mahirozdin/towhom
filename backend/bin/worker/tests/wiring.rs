@@ -462,6 +462,38 @@ impl ProviderAdapter for TestAdapter {
         self.fake.vanish(d.account(), d.key());
         Ok(())
     }
+    /// Like IMAP on a server that keeps no copy: one with [`outgoing_id`] in Sent, unless it is there.
+    async fn file_sent_copy(
+        &self,
+        d: &ProviderDraftRef,
+        op: OperationId,
+    ) -> provider_core::Result<()> {
+        if !self.imap_ids.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.calls.note("file_sent_copy");
+        self.fake.file_sent_copy(d, op).await?;
+        let sent = self.map.lock().unwrap().as_ref().unwrap().get("sent");
+        let (sent, id) = (sent.expect("Sent"), outgoing_id(op));
+        let there = self.fake.find_by_message_id(d.account(), sent, &id).await?;
+        if there.is_empty() {
+            let n = 9_000 + u32::from(op.uuid().as_bytes()[15]);
+            let copy = RemoteMessage {
+                key: key(n),
+                thread: None,
+                locations: vec![sent],
+                flags: MessageFlags::default(),
+                received_at: Timestamp(T0),
+                size: 1,
+                headers: ThreadHeaders {
+                    message_id: Some(id),
+                    ..ThreadHeaders::default()
+                },
+            };
+            self.fake.deliver(d.account(), copy, b"x".to_vec());
+        }
+        Ok(())
+    }
 }
 
 impl MailboxAdapter for TestAdapter {
@@ -2554,6 +2586,176 @@ async fn a_draft_removal_is_tried_five_times_and_spares_what_is_not_the_draft() 
     }
     // Drafts 1, 3 (now another message) and 4 are still there.
     assert_eq!(env.fake.draft_count(&a), 3);
+}
+
+// ---------------------------------------------------------------- the missing Sent copy (P20.20)
+
+/// The Sent checks of all sends were made `minutes` ago.
+async fn checked_ago(db: &PgPool, minutes: u32) {
+    db.execute(AssertSqlSafe(format!(
+        "UPDATE operation_dedupe SET sent_checked_at = now() - interval '{minutes} minutes'
+          WHERE sent_checked_at IS NOT NULL"
+    )))
+    .await
+    .unwrap();
+}
+
+async fn copy_attempts(db: &PgPool, op: OperationId) -> i32 {
+    sqlx::query_scalar("SELECT sent_copy_attempts FROM operation_dedupe WHERE id = $1::uuid")
+        .bind(op.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// How often a copy was asked for since the last look.
+fn filings(env: &Env) -> usize {
+    let calls = env.calls.take();
+    calls.iter().filter(|c| **c == "file_sent_copy").count()
+}
+
+async fn copies(env: &Env, op: OperationId) -> usize {
+    env.fake
+        .find_by_message_id(&account(), env.folder("sent"), &outgoing_id(op))
+        .await
+        .unwrap()
+        .len()
+}
+
+#[tokio::test]
+async fn a_missing_sent_copy_is_filed_later_and_the_mail_is_never_sent_again() {
+    // The provider accepted the mail, then the connection was lost: no copy in Sent, the draft still in Drafts.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    assert_eq!(
+        w.cycle().await.unwrap().submitted[0].state,
+        SendState::Accepted
+    );
+    w.cycle().await.unwrap();
+    assert_eq!(filings(&env), 0, "a fresh send is left alone");
+
+    // The first try fails too; the second one waits longer.
+    checked_ago(&db, 4).await;
+    env.fake.script(
+        &a,
+        Op::FileSentCopy,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    assert_eq!(w.cycle().await.unwrap().copies_settled, 0);
+    assert_eq!((filings(&env), copy_attempts(&db, op).await), (1, 1));
+    w.cycle().await.unwrap();
+    assert_eq!(filings(&env), 0, "not again at once");
+    checked_ago(&db, 7).await;
+    assert_eq!(w.cycle().await.unwrap().copies_settled, 1);
+    assert_eq!((filings(&env), copies(&env, op).await), (1, 1));
+
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!((r.confirmed.len(), r.drafts_settled), (1, 1));
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+    assert_eq!(env.fake.draft_count(&a), 0);
+
+    checked_ago(&db, 600).await;
+    now.store(T0 + 700_000, Ordering::SeqCst);
+    let lease = claim(&pool, "worker-b", T0 + 700_000).await;
+    let bodies = CountingBodies::default();
+    let mut next = account_worker(&pool, "worker-b", lease, &env, bodies, clock(&now));
+    next.start().await.unwrap();
+    next.hint();
+    next.cycle().await.unwrap();
+    assert_eq!((filings(&env), copies(&env, op).await), (0, 1));
+    assert_eq!(env.fake.sent_count(&a), 1, "submitted once");
+}
+
+#[tokio::test]
+async fn a_sent_copy_is_filed_only_for_an_accepted_send_with_the_same_draft_and_five_times_at_most()
+{
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent().with_imap_ids();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    // The reply after DATA was lost: nobody knows whether this mail left.
+    let unknown = immediate_send(&pool, &env, 1, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::UnknownOutcome);
+    let mut ops = Vec::new();
+    for n in 2..=6 {
+        ops.push(immediate_send(&pool, &env, n, T0).await);
+    }
+    assert_eq!(w.cycle().await.unwrap().submitted.len(), 5);
+    let [gone, other_draft, other_mail, older, failing] = ops[..] else {
+        unreachable!()
+    };
+    let draft = store.send(&a, gone).await.unwrap().unwrap().draft_key;
+    env.fake.vanish(&a, &draft);
+    for (column, value, op) in [
+        (
+            "draft_message_id_hash",
+            "decode(repeat('ab', 32), 'hex')",
+            other_draft,
+        ),
+        (
+            "message_id_hash",
+            "decode(repeat('ab', 32), 'hex')",
+            other_mail,
+        ),
+        // Sent by a version that recorded no draft id.
+        ("draft_message_id_hash", "NULL", older),
+    ] {
+        db.execute(AssertSqlSafe(format!(
+            "UPDATE operation_dedupe SET {column} = {value} WHERE id = '{op}'"
+        )))
+        .await
+        .unwrap();
+    }
+    for _ in 0..9 {
+        env.fake.script(
+            &a,
+            Op::FileSentCopy,
+            ScriptedFailure::new(ProviderErrorKind::Transient),
+        );
+    }
+    checked_ago(&db, 600).await;
+    filings(&env);
+    let mut settled = 0;
+    for _ in 0..9 {
+        settled += w.cycle().await.unwrap().copies_settled;
+    }
+    assert_eq!(settled, 3, "gone, another draft, another mail");
+    assert_eq!(filings(&env), 5, "only the failing one, five times");
+    for op in ops.iter().chain([&unknown]) {
+        assert_eq!(copies(&env, *op).await, 0);
+    }
+    assert_eq!(copy_attempts(&db, unknown).await, 0);
+    assert_eq!(copy_attempts(&db, failing).await, 5);
+    assert_eq!(
+        store.send(&a, failing).await.unwrap().unwrap().state,
+        SendState::Accepted
+    );
+    assert_eq!(env.fake.draft_count(&a), 5, "every other draft stays");
 }
 
 // ---------------------------------------------------------------- API provider port (P8 review r1)

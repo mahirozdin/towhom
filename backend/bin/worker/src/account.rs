@@ -58,6 +58,12 @@ pub const OPERATION_UPDATED: &str = "operation.updated";
 /// How often the removal of a sent draft is tried (P20.04b); then the draft stays where it is.
 pub const DRAFT_REMOVE_ATTEMPTS: i32 = 5;
 
+/// How often the worker tries to file a missing Sent copy (P20.20); then the send stays `accepted` with its draft. [TARGET]
+pub const SENT_COPY_ATTEMPTS: i32 = 5;
+/// The first try comes this long after the submission's Sent check (seconds), so the sync has had time to find a copy
+/// that is there; each further try waits twice as long. [TARGET]
+const SENT_COPY_AFTER_SECS: i32 = 180;
+
 /// Time source (Unix ms).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -124,6 +130,8 @@ pub struct CycleReport {
     pub submitted: Vec<SendRecord>,
     /// Accepted sends whose copy was found in Sent (`sent_reconciled`).
     pub confirmed: Vec<SendRecord>,
+    /// P20.20: accepted sends whose Sent copy is settled (filed, already there, or nothing to file).
+    pub copies_settled: u32,
     /// P20.04b: reconciled sends whose provider draft is settled (removed, already gone, or nothing to remove).
     pub drafts_settled: u32,
     /// P12.04: the account's snoozes and follow-ups that fell due or were closed by their reply.
@@ -631,7 +639,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// One cycle: the user's work (`mail.action` jobs, then due sends), the delta run while hints are pending (each
-    /// hint during a run is one follow-up), the classification pass, the Sent reconciliation, a few backfill steps, the
+    /// hint during a run is one follow-up), the classification pass, the Sent reconciliation with
+    /// the missing Sent copies and the sent drafts, a few backfill steps, the
     /// reminder due pass and the `box.rescore` jobs. User work that falls due meanwhile runs beside them. A failing delta
     /// ends the cycle with its error; the user's work has run by then.
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
@@ -660,6 +669,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .alongside(None, &mut report, self.run_classification())
             .await??;
         report.confirmed = self.reconcile_sent().await?;
+        report.copies_settled = self.file_sent_copies().await?;
         report.drafts_settled = self.remove_sent_drafts().await?;
         report.backfilled = self
             .alongside(None, &mut report, self.run_backfill())
@@ -1161,6 +1171,110 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(out)
     }
 
+    /// P20.20: files the Sent copy of `accepted` sends that the submission could not file (a connection lost after the
+    /// accept, a refused `APPEND`), through [`ProviderAdapter::file_sent_copy`]; the next delta finds it and
+    /// [`Self::reconcile_sent`] confirms the send. Never for an `unknown_outcome` send (that mail may not have left), and
+    /// only for a send with a recorded Sent check whose draft still has the recorded `Message-ID` and gives the recorded
+    /// outgoing one. Each try is counted before the provider is asked, at most [`SENT_COPY_ATTEMPTS`] in all; a send
+    /// with nothing (more) to file — filed, already there, kept by the provider, draft gone or not the same — goes
+    /// straight to that limit. A provider failure ends the pass. Returns how many sends are settled.
+    pub async fn file_sent_copies(&self) -> Result<u32, WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        let open: Vec<OpenCopy> = sqlx::query_as(
+            "SELECT id::text, provider_ref, message_id_hash, draft_message_id_hash FROM operation_dedupe
+              WHERE mailbox_account_id = $1::uuid AND action = 'send' AND send_state = 'accepted'
+                AND message_id_hash IS NOT NULL AND draft_message_id_hash IS NOT NULL
+                AND sent_copy_attempts < $2
+                AND sent_checked_at <= clock_timestamp() - make_interval(secs => $3 * power(2, sent_copy_attempts))
+              ORDER BY id LIMIT $4",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(SENT_COPY_ATTEMPTS)
+        .bind(f64::from(SENT_COPY_AFTER_SECS))
+        .bind(i64::from(self.config.send_limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let mut settled = 0;
+        for (id, draft, mail_hash, draft_hash) in open {
+            self.keep_lease().await?;
+            let op = OperationId::from_uuid(id.parse().map_err(|_| WorkerError::Database)?);
+            let key = draft.and_then(|d| provider_sync::key::parse_key(self.lease.account, &d));
+            if let Some(key) = key {
+                self.count_sent_copy(&id, false).await?;
+                match self
+                    .file_sent_copy(op, key, &mail_hash, &draft_hash)
+                    .await?
+                {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ProviderErrorKind::NotFound => {}
+                    Err(e) if e.sign_in_refused() => return Err(e.into()),
+                    Err(_) => break,
+                }
+            }
+            self.count_sent_copy(&id, true).await?;
+            settled += 1;
+        }
+        Ok(settled)
+    }
+
+    /// Files the Sent copy of the accepted send `op` if its draft `key` still is the message that was submitted: its own
+    /// `Message-ID` and the one its mail carried have the recorded keyed hashes. The inner `Ok`: nothing is left to file.
+    async fn file_sent_copy(
+        &self,
+        op: OperationId,
+        key: ProviderKey,
+        mail_hash: &[u8],
+        draft_hash: &[u8],
+    ) -> Result<Result<(), ProviderError>, WorkerError> {
+        let account = self.account();
+        let draft = ProviderRef::new(account, key);
+        let fetched = self
+            .adapter
+            .fetch_message(&draft, FetchFields::Headers)
+            .await;
+        self.keep_lease().await?;
+        let payload = match fetched {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        let own = self.store.own_message_id(payload.raw());
+        let Some((own, _)) = own.filter(|(id, _)| self.store.is_message_id(id, draft_hash)) else {
+            return Ok(Ok(()));
+        };
+        let mail = self
+            .adapter
+            .outgoing_message_id(&account, op, payload.raw(), &own)
+            .await;
+        match mail {
+            Ok(id) if self.store.is_message_id(&id, mail_hash) => {
+                Ok(self.adapter.file_sent_copy(&draft, op).await)
+            }
+            Ok(_) => Ok(Ok(())),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// Records, behind the lease fence, a try to file the Sent copy of the accepted send `op`, or (`done`) that there is
+    /// nothing left to file.
+    async fn count_sent_copy(&self, op: &str, done: bool) -> Result<(), WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
+        sqlx::query(
+            "UPDATE operation_dedupe
+                SET sent_copy_attempts = CASE WHEN $3 THEN $4 ELSE sent_copy_attempts + 1 END
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send' AND send_state = 'accepted'",
+        )
+        .bind(op)
+        .bind(self.lease.account.to_string())
+        .bind(done)
+        .bind(SENT_COPY_ATTEMPTS)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// P20.04b (ADR-0031): removes the provider draft of the account's `sent_reconciled` sends — the Sent copy is
     /// confirmed, so the draft is no longer the sender's only copy (the provider may file it after the submission
     /// looked for it). Before the call the draft is read again: only a message whose own `Message-ID` still is the one
@@ -1312,6 +1426,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .await
     }
 }
+
+/// An accepted send without a Sent copy: id, provider draft, keyed hash of the mail's id and of the draft's own one.
+type OpenCopy = (String, Option<String>, Vec<u8>, Vec<u8>);
 
 /// The account's task ends with this error, whatever else is going on.
 fn ends_account(e: WorkerError) -> bool {

@@ -1653,6 +1653,29 @@ async fn stalwart_worker_adapter() {
         );
     }
 
+    // P20.20: a missing Sent copy is filed once under the mail's id, without a delivery; a second call adds none.
+    let late = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("filed later")), None)
+        .await
+        .expect("save draft");
+    let late = ProviderRef::new(acct, late);
+    let late_op: domain::id::OperationId = "01900000-0000-7000-8000-0000000000da".parse().unwrap();
+    let late_id = stable_message_id(late_op, USER.rsplit_once('@').unwrap().1).unwrap();
+    for _ in 0..2 {
+        adapter
+            .file_sent_copy(&late, late_op)
+            .await
+            .expect("file the Sent copy");
+        let found = adapter.find_by_message_id(&acct, sent, &late_id).await;
+        assert_eq!(found.unwrap().len(), 1, "one Sent copy");
+    }
+    adapter
+        .remove_draft(&late, &draft_id)
+        .await
+        .expect("remove draft");
+    let gone = adapter.file_sent_copy(&late, late_op).await;
+    assert_eq!(gone.unwrap_err().kind(), ProviderErrorKind::NotFound);
+
     // Search (Stalwart indexes asynchronously).
     let start = Instant::now();
     loop {

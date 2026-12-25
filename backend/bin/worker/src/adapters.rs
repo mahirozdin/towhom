@@ -247,6 +247,14 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         delegate!(self, a => a.remove_draft(draft, message_id))
     }
 
+    async fn file_sent_copy(
+        &self,
+        draft: &ProviderDraftRef,
+        operation: OperationId,
+    ) -> provider_core::Result<()> {
+        delegate!(self, a => a.file_sent_copy(draft, operation))
+    }
+
     async fn find_by_message_id(
         &self,
         account: &AccountRef,

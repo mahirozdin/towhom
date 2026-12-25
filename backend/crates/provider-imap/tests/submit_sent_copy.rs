@@ -14,6 +14,8 @@
 //! the appended Sent copy and in the Sent lookup — and nothing else of the draft changes; `remove_draft` removes only
 //! the draft itself.
 //!
+//! P20.20: `file_sent_copy` appends the copy that was refused at the submission, without a second submission.
+//!
 //! P20.08: the lookup before a send reads each message of Sent once per epoch, and confirms a remembered hit at the
 //! provider.
 
@@ -515,6 +517,80 @@ async fn the_announced_message_id_is_the_submitted_one_on_every_attempt() {
     assert!(refusing.smtp.payloads().is_empty());
     accepting.submit().await.expect("submit");
     assert!(wire(&accepting).contains(&format!("\r\nMessage-ID: {OUTGOING_ID}\r\n")));
+}
+
+#[tokio::test]
+async fn a_refused_sent_copy_is_filed_later_without_a_second_submission() {
+    // Bcc and non-ASCII text: the later copy is the one the submission would have filed.
+    let draft = draft_raw()
+        .replace("To: Bob", "Bcc: carol@example.test\r\nTo: Bob")
+        .replace("The only copy.", "Tek kopya: \u{15f}\u{131}\u{11f}.");
+    let script =
+        imap_script_of(true, &draft).once("APPEND", "", "NO [UNAVAILABLE] Try again later");
+    let t = Setup::new(script, smtp_script(), SentCopy::ClientAppends).await;
+    assert_eq!(t.submit().await, Ok(SubmissionOutcome::Accepted));
+    let refused = t.imap.literals().len();
+    t.adapter
+        .file_sent_copy(&t.key(1, 7), op())
+        .await
+        .expect("filed");
+    let copies = t.imap.literals();
+    assert_eq!(copies.len(), refused + 1, "one more APPEND");
+    assert_eq!(
+        String::from_utf8(copies[refused].clone()).unwrap(),
+        draft.replace(MESSAGE_ID, OUTGOING_ID)
+    );
+    let cmds = t.commands();
+    let last = cmds.iter().rfind(|l| l.contains(" APPEND ")).unwrap();
+    assert!(last.contains("APPEND \"Sent Items\" (\\Seen)"), "{last}");
+    assert_eq!(t.smtp.payloads().len(), 1, "one submission");
+    assert!(!draft_removed(&cmds), "the worker removes the draft later");
+}
+
+#[tokio::test]
+async fn a_sent_copy_is_filed_only_when_it_is_missing_and_ours_to_file() {
+    let header = format!("Message-ID: {OUTGOING_ID}\r\n\r\n");
+    // The refused APPEND did store the copy (its answer was lost).
+    let present = imap_script(true).listing(
+        1,
+        "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+        &format!(
+            "* 1 FETCH (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})\r\n",
+            header.len()
+        ),
+    );
+    let gone = imap_script(true).once(
+        "UID FETCH 5 (UID FLAGS BODY.PEEK[])",
+        "",
+        "OK UID FETCH completed",
+    );
+    for (script, copy, expected, case) in [
+        (present, SentCopy::ClientAppends, Ok(()), "already there"),
+        (
+            imap_script(true),
+            SentCopy::ProviderSaves,
+            Ok(()),
+            "the provider keeps it",
+        ),
+        (
+            gone,
+            SentCopy::ClientAppends,
+            Err(ProviderErrorKind::NotFound),
+            "draft gone",
+        ),
+        (
+            imap_script(false),
+            SentCopy::ClientAppends,
+            Err(ProviderErrorKind::Unsupported),
+            "no Sent folder",
+        ),
+    ] {
+        let t = Setup::new(script, smtp_script(), copy).await;
+        let filed = t.adapter.file_sent_copy(&t.key(1, 7), op()).await;
+        assert_eq!(filed.map_err(|e| e.kind()), expected, "{case}");
+        assert!(!appended(&t.commands()), "{case}: {:?}", t.commands());
+        assert!(t.smtp.commands().is_empty(), "{case}");
+    }
 }
 
 /// The header fetch of UID 5 answers `raw`'s header block (`None`: the UID is gone).
