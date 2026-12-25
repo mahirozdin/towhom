@@ -72,14 +72,13 @@ async function start(o: { mails?: Mail[]; two?: boolean } & SignInOptions = {}) 
     net.online = online;
     if (online) app.c.online();
   });
-  const choose = (selector: string, value: string) => act(async () => {
-    const s = app.el.querySelector<HTMLSelectElement>(selector);
-    if (!s) throw new Error(`no ${selector}`);
-    s.value = value;
-    s.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  /** Moves through the folder menu of a bar. */
+  const moveTo = async (bar: string, folderId: string) => {
+    await app.press(`${bar} [data-action="move"]`);
+    await app.press(`[data-folder-target="${folderId}"]`);
+  };
   const wait = (ms: number) => act(() => new Promise((res) => setTimeout(res, ms)));
-  return Object.assign(app, { box, has, shown, asked, requests, notice, says, go, choose, wait });
+  return Object.assign(app, { box, has, shown, asked, requests, notice, says, go, moveTo, wait });
 }
 
 /** The store of the app with one method replaced. */
@@ -121,7 +120,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.press(`${IN_READER} [data-action="unread"]`);
     await app.requests(2);
     await openMail(app, 'm-b');
-    await app.choose(`${IN_READER} select[data-action="move"]`, 'f-user');
+    await app.moveTo(IN_READER, 'f-user');
     await app.requests(3);
     await openMail(app, 'm-c');
     await app.press(`${IN_READER} [data-action="trash"]`);

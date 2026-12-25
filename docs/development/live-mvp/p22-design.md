@@ -662,6 +662,20 @@ CSS: §3 without the tree, the notice block of §3, `.mail-prompt` and `.pending
   waiting messages by subject from `listDrafts`, then "and n more"; when they cannot be read, the counts of P20.02
   remain.
 
+**As built** (P22.02, where it differs or was open)
+
+- The notices stand beside the workspace in the grid of `.signed-in-mail`; the workspace takes the tracks of that grid as a
+  `subgrid`, so the notice row shortens the sidebar only. A workspace that stands alone (harnesses) keeps notices of its own.
+- Custom boxes open in place of the workspace on the mail screen (`data-mail-section="boxes"`), back by
+  `[data-action="boxes-back"]`. Onboarding from "Add account" has `[data-action="onboarding-back"]`.
+- Settings starts at its top each time it opens: kept hidden, it would hold typed keys and a token that is shown once. P22.07
+  makes it pages.
+- There is no minimized composer yet, so that case of test 4 belongs to P22.05a. Until P22.03c a failed send keeps its row with
+  Edit and Dismiss instead of one line; sends that can be undone stand first and a long card scrolls inside.
+- The notice of a deleted draft does not wait for the pointer: the store deletes the draft when its undo ends.
+- The boot of a session whose store cannot open waits for the four tries (about 4 s) before onboarding shows.
+- `AppLockGate` has a file of its own, so the device panel left the entry: 164,224 B before, 164,292 B after.
+
 **First red tests**
 
 - `T/app-shell-screens.test.tsx` (real App)
@@ -1036,7 +1050,8 @@ CSS: all of §6.
 **First red tests**
 
 - `T/app-compose-layout.test.tsx`: reply → `.reader-message` and `.composer` are both there; opening another message →
-  minimized and saved; open again → same text and cursor field; a second New message → the first is in Drafts; `Escape`
+  minimized and saved; open again → same text and cursor field; minimized, then Settings and back → still there, no false
+  conflict (from P22.02a); a second New message → the first is in Drafts; `Escape`
   in the suggestion list closes only the list. With a minimized composer: `E` archives the visible message, the next one
   opens and the draft stays; `U` closes only the message. With a composer that covers the message `E` changes nothing.
   With a reply open, `E` archives, the next message opens and the reply is minimized. Every cell of the table has a

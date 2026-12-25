@@ -13,6 +13,10 @@ export interface DialogProps {
   /** Something it started is running: it cannot be closed. */
   busy?: boolean;
   wide?: boolean;
+  /** One more class for the panel. */
+  className?: string;
+  /** False when the body is a table or form that nobody wants read out as a description. */
+  described?: boolean;
   /** `alertdialog` for a question that must be answered. */
   role?: 'dialog' | 'alertdialog';
 }
@@ -21,7 +25,7 @@ export interface DialogProps {
  * A modal dialog. The focus starts on the element marked `data-autofocus`, else in the first field, else on the title: a
  * dialog never opens with the focus on a button nobody called harmless.
  */
-export function Dialog({ title, onClose, children, actions, busy = false, wide = false, role = 'dialog' }: DialogProps) {
+export function Dialog({ title, onClose, children, actions, busy = false, wide = false, className, described = true, role = 'dialog' }: DialogProps) {
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -36,7 +40,7 @@ export function Dialog({ title, onClose, children, actions, busy = false, wide =
       e.preventDefault(); // the focus stays in the dialog, or goes to the opener
       if (!busy) onClose();
     }}>
-      <div ref={panel} className={wide ? 'dialog dialog-wide' : 'dialog'} role={role} aria-modal="true" aria-labelledby={`${id}-title`} {...(children ? { 'aria-describedby': `${id}-body` } : {})}
+      <div ref={panel} className={['dialog', wide ? 'dialog-wide' : '', className ?? ''].filter(Boolean).join(' ')} role={role} aria-modal="true" aria-labelledby={`${id}-title`} {...(children && described ? { 'aria-describedby': `${id}-body` } : {})}
         aria-busy={busy} onKeyDown={(e) => {
           if (trapTab(e, e.currentTarget) || e.key !== 'Escape') return;
           e.preventDefault();

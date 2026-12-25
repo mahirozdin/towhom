@@ -180,7 +180,9 @@ describe('system folders are named in the language of the user (P21.12a)', () =>
     await app.press('[data-folder-id="in"]');
     await app.until(() => app.el.querySelector('[data-select="m-1"]') !== null);
     await app.press('[data-select="m-1"]');
-    expect(texts(app, 'select[data-action="move"] option')).toEqual(expect.arrayContaining(['Faturalar', 'Notlar']));
+    await app.press('.mail-list [data-action="move"]');
+    expect(texts(app, '[data-folder-target]')).toEqual(expect.arrayContaining(['Faturalar', 'Notlar']));
+    await app.press('.mail-list [data-action="move"]');
     await app.press('[data-action="search-filters"]');
     await act(async () => {
       const s = app.el.querySelector<HTMLSelectElement>('select[name="accountId"]');

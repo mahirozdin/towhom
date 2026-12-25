@@ -35,6 +35,6 @@ describe('client workspace (P4.02)', () => {
       .toMatch(/^<main id="app-root" data-backend="checking"><section class="signin"[^]*<\/main>$/);
     const locks = { request: async () => undefined };
     expect(renderToStaticMarkup(<App adapter={createWebAdapter({ navigator: { locks } })} />))
-      .toMatch(/^<main id="app-root" data-backend="checking"><p role="status" data-start="starting">[^<]+<\/p><\/main>$/);
+      .toMatch(/^<main id="app-root" data-backend="checking"><p class="lock-screen" role="status" data-start="starting">[^<]+<\/p><\/main>$/);
   });
 });

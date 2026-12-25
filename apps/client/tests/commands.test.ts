@@ -155,8 +155,10 @@ describe('default bindings', () => {
     expect(new Set(chords).size).toBe(chords.length);
     for (const env of ENVS) {
       const reserved = reservedChords(env);
-      expect(chords.filter((c) => reserved.has(c)), JSON.stringify(env)).toEqual([]);
-      expect(resolveBindings(null, env)).toEqual(DEFAULT_BINDINGS);
+      // P22.02: a browser on a Mac keeps Cmd+, for itself; there Settings has no key, everywhere else it has one
+      const kept = env.web && env.keys === 'mac';
+      expect(chords.filter((c) => reserved.has(c)), JSON.stringify(env)).toEqual(kept ? ['Mod+,'] : []);
+      expect(resolveBindings(null, env)).toEqual(kept ? { ...DEFAULT_BINDINGS, 'settings.open': null } : DEFAULT_BINDINGS);
     }
   });
 
@@ -167,6 +169,16 @@ describe('default bindings', () => {
       'mail.select': 'X', 'mail.undo': 'Z', 'mail.markRead': 'Shift+I', 'mail.markUnread': 'Shift+U', 'mail.snooze': 'B',
       'compose.send': 'Mod+Enter', 'palette.open': 'Mod+K', 'shortcuts.open': '?', 'nav.all': null, 'nav.important': null, 'mail.toggleRead': null,
     });
+  });
+
+  it('P22.02: V moves, Mod+, opens Settings where the app may have it, Drafts has no key', () => {
+    expect(DEFAULT_BINDINGS).toMatchObject({ 'mail.move': 'V', 'settings.open': 'Mod+,', 'nav.drafts': null });
+    const macWeb = shortcutEnv('macos', true);
+    const electron = shortcutEnv('macos', false);
+    expect(checkBinding(DEFAULT_BINDINGS, 'settings.open', 'Mod+,', macWeb)).toEqual({ ok: false, reason: 'reserved' });
+    expect(checkBinding(DEFAULT_BINDINGS, 'settings.open', 'Mod+,', electron)).toEqual({ ok: true });
+    // what the browser keeps is no choice of the user: nothing is stored for it
+    expect(remapsToStore(resolveBindings(null, macWeb), macWeb)).toEqual({});
   });
 
   it('give every gesture command a shortcut (non-gesture alternative); a toggle has one for each direction', () => {
@@ -225,8 +237,8 @@ describe('resolveBindings (stored remaps)', () => {
   });
 
   it('stores only the differences from the defaults', () => {
-    expect(remapsToStore(DEFAULT_BINDINGS)).toEqual({});
-    expect(remapsToStore({ ...DEFAULT_BINDINGS, 'mail.archive': 'Y', 'mail.snooze': null })).toEqual({ 'mail.archive': 'Y', 'mail.snooze': null });
+    expect(remapsToStore(DEFAULT_BINDINGS, WEB_WIN)).toEqual({});
+    expect(remapsToStore({ ...DEFAULT_BINDINGS, 'mail.archive': 'Y', 'mail.snooze': null }, WEB_WIN)).toEqual({ 'mail.archive': 'Y', 'mail.snooze': null });
   });
 });
 

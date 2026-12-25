@@ -50,11 +50,11 @@ export const legacyCss = `
 :where(.reader-headers-title) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 :where(.reader-headers) { font-size: var(--font-size-xs); max-block-size: 40vh; overflow: auto; overflow-wrap: anywhere; }
 :where(.reader-header) { display: grid; grid-template-columns: minmax(6rem, 30%) minmax(0, 1fr); column-gap: var(--space-2); }
-:where(.inbox-select) { flex: 0 0 auto; margin-inline: var(--space-2) 0; min-inline-size: 1.25rem; min-block-size: 1.25rem; }
+:where(.inbox-select) { flex: 0 0 auto; margin-inline: var(--space-2) 0; min-inline-size: 1.5rem; min-block-size: 1.5rem; }
 :where(.inbox-star) { grid-column: 3; grid-row: 2; font-size: var(--font-size-xs); color: var(--color-accent-text); }
 :where(.mail-actions) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); border-block-end: 1px solid var(--color-border); }
 :where(.mail-actions-count) { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
-:where(.mail-actions-move, .mark-read-setting) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+:where(.mark-read-setting) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 :where(.mark-read-setting) { padding: var(--space-2) var(--density-row-padding-x); font-size: var(--font-size-sm); }
 :where(.mail-search) { display: grid; row-gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); border-block-end: 1px solid var(--color-border); }
 :where(.mail-search-row) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

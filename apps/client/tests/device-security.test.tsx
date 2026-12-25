@@ -18,9 +18,8 @@ import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
-import {
-  AppLockGate, DeviceSecurity, type DeviceSecurityProps,
-} from '../src/features/security/DeviceSecurity';
+import { AppLockGate } from '../src/features/security/AppLockGate';
+import { DeviceSecurity, type DeviceSecurityProps } from '../src/features/security/DeviceSecurity';
 import {
   AppLockStore, MAX_UNLOCK_ATTEMPTS, PUBLIC_COMPUTER_KEY, type SessionsSource, createSessionsSource, idleExpired,
   localStoreOptions, passcodeProblem, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer, revokeOutcome,

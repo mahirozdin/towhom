@@ -13,6 +13,8 @@ export interface SearchOption {
   keywords?: readonly string[];
   hint?: string;
   icon?: IconShape;
+  /** Hooks for tests, on the option. */
+  data?: Readonly<Record<`data-${string}`, string>>;
 }
 
 export interface SearchMenuProps {
@@ -88,7 +90,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
       <ul id={`${id}-list`} role="listbox" aria-label={label}>
         {shown.map((o, i) => (
           // the mouse picks here; the keyboard drives the list from the field (aria-activedescendant)
-          <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key}
+          <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key} {...o.data}
             onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)}>
             {o.icon ? <Icon of={o.icon} /> : null}
             <span className="menu-text" dir="auto">{o.label}{o.hint ? <small>{o.hint}</small> : null}</span>

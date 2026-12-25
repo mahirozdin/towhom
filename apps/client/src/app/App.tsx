@@ -103,7 +103,7 @@ import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
 import { captureConsentRequest, createMcpConsentSource, forgetConsentRequest } from '../features/mcp/mcpConsent';
 import { SignOutQuestion } from '../features/signin/SignOutQuestion';
 import { StartScreen, type StartStep } from '../features/signin/StartScreen';
-import { AppLockGate } from '../features/security/DeviceSecurity';
+import { AppLockGate } from '../features/security/AppLockGate';
 import { OpenDrafts, OpenDraftsContext } from '../composer/openDrafts';
 import { ReconnectContext, createReconnector } from '../features/mailboxes/reconnect';
 import { isAccountDeletionPath } from '../features/settings/accountData';

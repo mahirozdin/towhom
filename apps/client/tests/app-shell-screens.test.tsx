@@ -386,3 +386,26 @@ describe('a composer and Settings (P22.02a)', () => {
     expect(app.el.querySelector('[data-send-at]')?.getAttribute('data-send-at')).toBe(at);
   }, TIMEOUT);
 });
+
+describe('the question before a sign-out (P22.02c)', () => {
+  it('names at most five messages that wait, then how many more', async () => {
+    const app = await start(world());
+    const store = app.store as unknown as MailStoreCaller;
+    app.net.online = false;
+    for (let i = 1; i <= 7; i++) {
+      const draftId = `01900000-0000-7000-8000-00000000d00${i}`;
+      await store.call('saveDraft', { draftId, accountId: ACC, to: ['can@acme.com.tr'], cc: [], subject: i === 3 ? '' : `Teklif ${i}`, body: 'x' });
+      await store.call('queueSend', draftId);
+    }
+    await app.signOut();
+    await app.shown('[role="alertdialog"][aria-modal="true"] .pending-list');
+    const rows = [...app.el.querySelectorAll('.pending-list li')].map((x) => x.textContent);
+    expect(rows).toHaveLength(5);
+    expect(rows.every((r) => /^(Teklif \d|\(no subject\))$/.test(r ?? ''))).toBe(true);
+    expect(app.el.querySelector('[data-question="sign-out"]')?.textContent).toContain('and 2 more');
+    expect(app.el.querySelector('[data-unsent="sends"]')?.textContent).toContain('7');
+    expect((document.activeElement as HTMLElement).dataset['action']).toBe('sign-out-cancel');
+    await app.press('[data-action="sign-out-cancel"]');
+    expect(app.screen()).toEqual(['settings']);
+  }, TIMEOUT);
+});

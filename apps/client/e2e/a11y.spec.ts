@@ -251,6 +251,75 @@ for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
   });
 }
 
+for (const [locale, theme] of [['en-GB', 'light'], ['tr-TR', 'dark']] as const) {
+  test(`axe and keyboard: the shell with its question, notice, folder menu, drawer, sign-out question and other tab, ${locale} ${theme} (P22.02)`, async ({ browser }) => {
+    test.setTimeout(120_000);
+    // without the short fade-ins: axe would measure their colours half-way
+    const context = await browser.newContext({ locale, colorScheme: theme, reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    // a headless browser denies notifications; here nobody was asked yet
+    await context.addInitScript(() => Object.defineProperty(Notification, 'permission', { get: () => 'default' }));
+    const fake = new SessionBackend();
+    await context.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    const page = ridesOutNetworkChange(await context.newPage());
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const names = NAMES[locale];
+    await page.goto('/');
+    await page.getByRole('button', { name: names.connect, exact: true }).click();
+    await page.getByRole('button', { name: names.go, exact: true }).click();
+    const rows = page.locator('.inbox-row');
+    await expect(rows).toHaveCount(3, { timeout: 45_000 });
+    expect(await serious(page)).toEqual([]);
+
+    fake.mail.b.createMessage(Date.now() + 60_000, [fake.mail.inbox]);
+    await expect.poll(async () => {
+      await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
+      return page.locator('.mail-prompt').count();
+    }, { timeout: 30_000 }).toBe(1);
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-action="notify-later"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.mail-prompt')).toHaveCount(0);
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+
+    await page.locator('.inbox-select').first().focus();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('v');
+    await expect(page.locator('.mail-list .menu-search input')).toBeFocused();
+    await expect(page.locator('.menu-search')).toBeInViewport({ ratio: 1 });
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.mail-notice [data-action="undo"]')).toBeVisible();
+    await page.locator('.mail-notice [data-action="undo"]').focus();
+    expect(await serious(page)).toEqual([]);
+
+    await page.setViewportSize({ width: 800, height: 700 });
+    await page.locator('[data-action="toggle-sidebar"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.workspace[data-drawer="open"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.workspace-sidebar [data-action="compose"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
+    await page.locator('#composer-body').fill('Yarım kalan');
+    await page.keyboard.press('Control+,');
+    await expect(page.locator('#settings-title')).toBeFocused();
+    await page.locator('[data-action="sign-out"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-action="sign-out-cancel"]')).toBeFocused();
+    expect(await serious(page, '[data-question="sign-out"]')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-action="sign-out"]')).toBeFocused();
+
+    const other = ridesOutNetworkChange(await context.newPage());
+    await other.goto('/');
+    await expect(other.locator('[data-start="elsewhere"]')).toBeVisible();
+    expect(await serious(other)).toEqual([]);
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+}
+
 for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
   test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
     const context = await browser.newContext({ locale: browserLocale });
@@ -614,13 +683,13 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await page.keyboard.press('Enter');
   const dialog = page.locator('[role="dialog"].shortcut-settings');
   await expect(dialog).toBeVisible();
-  expect(await focused(page)).toMatch(/^dialog\.shortcut-settings>/);
+  expect(await focused(page)).toMatch(/^dialog\..*shortcut-settings>/);
   for (let i = 0; i < 40; i++) {
     await page.keyboard.press('Tab');
-    expect(await focused(page), `Tab ${i + 1}`).toMatch(/^dialog\.shortcut-settings>/);
+    expect(await focused(page), `Tab ${i + 1}`).toMatch(/^dialog\..*shortcut-settings>/);
   }
   await page.keyboard.press('Shift+Tab');
-  expect(await focused(page)).toMatch(/^dialog\.shortcut-settings>/);
+  expect(await focused(page)).toMatch(/^dialog\..*shortcut-settings>/);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   expect(await focused(page)).not.toBe('body');

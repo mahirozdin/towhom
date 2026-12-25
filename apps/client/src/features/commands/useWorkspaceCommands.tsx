@@ -25,7 +25,7 @@ import { GESTURES, type PointerTrack, detectSwipe } from './gestures';
 import type { PaletteCommand } from './palette';
 import { COMMAND_LABEL, ShortcutSettings } from './ShortcutSettings';
 import {
-  type Bindings, COMMAND_IDS, type CommandId, SHORTCUTS_SETTING, chordFromEvent, commandFor, isSingleKey, isTypingTarget,
+  type Bindings, COMMAND_IDS, type CommandId, SHORTCUTS_SETTING, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget,
   remapsToStore, resolveBindings, shortcutEnv,
 } from './shortcuts';
 
@@ -48,6 +48,8 @@ export interface CommandContext {
   /** Active mailboxes for "Switch to …" (only offered with more than one). */
   accounts: readonly { accountId: string; label: string }[];
   onAccount(accountId: string): void;
+  /** P22.02: the palette searches the mail for a text that is no command; null = nothing to search for in it. */
+  onSearch?: ((text: string) => (() => void) | null) | undefined;
   /** A swipe on a row: the gesture's command on that message only. */
   onGesture(command: CommandId, messageId: string): void;
 }
@@ -66,7 +68,9 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, absent, accounts, onAccount, onGesture }: CommandContext): { overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null } {
+export function useWorkspaceCommands({ store, config, handlers, absent, accounts, onAccount, onSearch, onGesture }: CommandContext): {
+  overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null; keysOf(command: CommandId): string | undefined;
+} {
   const t = useT();
   const locale = useLocale();
   const env = useMemo(() => shortcutEnv(config?.device ?? 'web', config?.web), [config?.device, config?.web]);
@@ -86,10 +90,10 @@ export function useWorkspaceCommands({ store, config, handlers, absent, accounts
   }, [store, enabled]);
 
   const changeBindings = useCallback((next: Bindings) => {
-    const remaps = remapsToStore(next);
+    const remaps = remapsToStore(next, env);
     setStored(remaps);
     void store.call('setSetting', SHORTCUTS_SETTING, remaps).catch(() => undefined);
-  }, [store]);
+  }, [store, env]);
 
   const all = useMemo<Partial<Record<CommandId, () => void>>>(() => ({
     ...handlers,
@@ -183,9 +187,14 @@ export function useWorkspaceCommands({ store, config, handlers, absent, accounts
   }), [enabled, onGesture]);
 
   const node = !enabled ? null : overlay === 'palette' ? (
-    <CommandPalette commands={commands} bindings={bindings} keys={env.keys} onClose={() => setOverlay(null)} />
+    <CommandPalette commands={commands} bindings={bindings} keys={env.keys} onClose={() => setOverlay(null)} onSearch={onSearch} />
   ) : overlay === 'shortcuts' ? (
     <ShortcutSettings bindings={bindings} env={env} {...(absent ? { absent } : {})} onChange={changeBindings} onClose={() => setOverlay(null)} />
   ) : null;
-  return { overlay: node, gestures, openPalette: enabled ? all['palette.open'] ?? null : null };
+  /** The shortcut of a command as text, for the tooltip of its button. */
+  const keysOf = (command: CommandId) => {
+    const chord = enabled ? bindings[command] : null;
+    return chord === null ? undefined : formatChord(chord, env.keys);
+  };
+  return { overlay: node, gestures, openPalette: enabled ? all['palette.open'] ?? null : null, keysOf };
 }

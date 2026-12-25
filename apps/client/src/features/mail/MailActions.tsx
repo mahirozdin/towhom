@@ -6,6 +6,7 @@ import { x } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
+import { MoveMenu, type MoveMenuControl } from './MoveMenu';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
   type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
@@ -20,9 +21,13 @@ export interface ActionBarProps {
   /** Shown as "Selected: n" with a clear button when the bar acts on a selection. */
   selection?: { onClear(): void };
   onAction(request: ActionRequest): void;
+  /** P22.02: who opens the folder menu (the command does); omitted = only its button. */
+  move?: MoveMenuControl | undefined;
+  /** The shortcut of that menu, as text. */
+  moveKeys?: string | undefined;
 }
 
-export function ActionBar({ targets, folders, selection, onAction }: ActionBarProps) {
+export function ActionBar({ targets, folders, selection, onAction, move, moveKeys }: ActionBarProps) {
   const t = useT();
   if (targets.length === 0) return null;
   const accounts = new Set(targets.map((m) => m.accountId));
@@ -54,18 +59,10 @@ export function ActionBar({ targets, folders, selection, onAction }: ActionBarPr
           {spam.spam ? t('mail.actions.spam') : t('mail.actions.notSpam')}
         </button>
       ) : null}
-      {single !== undefined && moveTo.length > 0 ? (
-        <label className="mail-actions-move">
-          <span>{t('mail.actions.move')}</span>
-          <select data-action="move" value="" onChange={(e) => {
-            const target = e.currentTarget.value;
-            if (target !== '') onAction({ kind: 'move', targetFolderId: target, targetAccountId: single });
-          }}>
-            <option value="">{t('mail.actions.moveChoose')}</option>
-            {moveTo.map((f) => <option key={f.folderId} value={f.folderId}>{f.name}</option>)}
-          </select>
-        </label>
-      ) : null}
+      {single === undefined ? null : (
+        <MoveMenu folders={moveTo} control={move} keys={moveKeys}
+          onMove={(f) => onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single })} />
+      )}
     </div>
   );
 }

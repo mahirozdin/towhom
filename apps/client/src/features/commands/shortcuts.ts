@@ -30,9 +30,10 @@ export function shortcutEnv(device: DevicePlatform, web: boolean = device === 'w
 /** Every command of the palette that can carry a shortcut (UX-06: switch account, search, compose, archive, snooze, filter, navigate). */
 export const COMMAND_IDS = [
   'palette.open', 'compose.new', 'compose.send', 'search.focus',
-  'mail.archive', 'mail.trash', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
+  'mail.archive', 'mail.trash', 'mail.move', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
   'mail.markRead', 'mail.markUnread', 'mail.toggleRead', 'mail.snooze', 'mail.undo',
-  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.important', 'nav.review', 'nav.all', 'filter.allAccounts', 'shortcuts.open',
+  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts',
+  'settings.open', 'shortcuts.open',
 ] as const;
 export type CommandId = (typeof COMMAND_IDS)[number];
 
@@ -43,6 +44,7 @@ export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'search.focus': '/',
   'mail.archive': 'E',
   'mail.trash': '#',
+  'mail.move': 'V',
   'mail.reply': 'R',
   'mail.replyAll': 'A',
   'mail.forward': 'F',
@@ -60,7 +62,9 @@ export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'nav.important': null,
   'nav.review': 'Shift+R',
   'nav.all': null,
+  'nav.drafts': null,
   'filter.allAccounts': null,
+  'settings.open': 'Mod+,',
   'shortcuts.open': '?',
 };
 
@@ -154,7 +158,7 @@ const range = (prefix: string, from: number, to: number) => Array.from({ length:
 /** Kept by every surface: editing (text fields), focus movement and dialog keys (accessibility). */
 const EVERYWHERE = ['Mod+A', 'Mod+C', 'Mod+V', 'Mod+X', 'Mod+Z', 'Mod+Shift+Z', 'Mod+Y', 'Tab', 'Shift+Tab', 'Escape', 'Enter', 'Space', 'Mod+Tab', 'Mod+Shift+Tab'];
 const OS: Record<KeyPlatform, string[]> = {
-  mac: ['Mod+Q', 'Mod+H', 'Mod+Alt+H', 'Mod+M', 'Mod+Space', 'Mod+Alt+Escape', 'Mod+,', 'Mod+`', 'Mod+Shift+3', 'Mod+Shift+4', 'Mod+Shift+5'],
+  mac: ['Mod+Q', 'Mod+H', 'Mod+Alt+H', 'Mod+M', 'Mod+Space', 'Mod+Alt+Escape', 'Mod+`', 'Mod+Shift+3', 'Mod+Shift+4', 'Mod+Shift+5'],
   other: ['Alt+F4', 'Alt+Tab', 'Alt+Shift+Tab', 'Alt+Space', 'Mod+Alt+Delete', 'Mod+Escape', 'Mod+Shift+Escape'],
 };
 /** A browser tab cannot take these (tabs, windows, address bar, history, zoom, find, print, save, devtools, reload). */
@@ -163,7 +167,7 @@ const BROWSER: Record<KeyPlatform, string[]> = {
     'Mod+T', 'Mod+W', 'Mod+N', 'Mod+Shift+N', 'Mod+Shift+T', 'Mod+Shift+W', 'Mod+L', 'Mod+R', 'Mod+Shift+R', 'Mod+F', 'Mod+G',
     'Mod+Shift+G', 'Mod+P', 'Mod+S', 'Mod+D', 'Mod+O', 'Mod+Y', 'Mod+Shift+J', 'Mod+Shift+B', 'Mod+Shift+Delete', 'Mod+=',
     'Mod+-', 'Mod+0', 'Mod+[', 'Mod+]', 'Mod+ArrowLeft', 'Mod+ArrowRight', 'Mod+Alt+I', 'Mod+Alt+J', 'Mod+Alt+C', 'Mod+Alt+U',
-    'Mod+Shift+[', 'Mod+Shift+]', 'Mod+Shift+F', ...range('Mod+', 1, 9),
+    'Mod+Shift+[', 'Mod+Shift+]', 'Mod+Shift+F', 'Mod+,', ...range('Mod+', 1, 9),
   ],
   other: [
     'Mod+T', 'Mod+W', 'Mod+N', 'Mod+Shift+N', 'Mod+Shift+T', 'Mod+Shift+W', 'Mod+Shift+Q', 'Mod+L', 'Mod+R', 'Mod+Shift+R',
@@ -202,7 +206,8 @@ function isCommandId(k: string): k is CommandId {
 /**
  * Effective bindings: the defaults with the user's stored remaps over them. A stored value that is malformed, reserved
  * on this surface or already taken is ignored (the command keeps its default if that is still free, else none);
- * unknown command ids are dropped; the palette cannot be left without one. Defaults that collide with the surface (none today) are dropped too.
+ * unknown command ids are dropped; the palette cannot be left without one. A default the surface keeps for itself is dropped too
+ * (P22.02: `Mod+,` in a browser on a Mac).
  */
 export function resolveBindings(stored: unknown, env: ShortcutEnv): Bindings {
   const reserved = reservedChords(env);
@@ -243,10 +248,11 @@ export function resolveBindings(stored: unknown, env: ShortcutEnv): Bindings {
   return out;
 }
 
-/** What to store: only the commands whose binding differs from the default. */
-export function remapsToStore(bindings: Bindings): Partial<Record<CommandId, string | null>> {
+/** What to store: only the commands whose binding differs from the default on this surface. */
+export function remapsToStore(bindings: Bindings, env: ShortcutEnv): Partial<Record<CommandId, string | null>> {
+  const defaults = resolveBindings(null, env);
   const out: Partial<Record<CommandId, string | null>> = {};
-  for (const id of COMMAND_IDS) if (bindings[id] !== DEFAULT_BINDINGS[id]) out[id] = bindings[id];
+  for (const id of COMMAND_IDS) if (bindings[id] !== defaults[id]) out[id] = bindings[id];
   return out;
 }
 

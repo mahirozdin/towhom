@@ -83,13 +83,13 @@ import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
   type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
-  markReadPreference, nextOpen, optimisticFlags, runBatch,
+  markReadPreference, moveTargets, nextOpen, optimisticFlags, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
 import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
-import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm } from './MailSearch';
+import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
 import { MessageReader, type RemoteContentSources } from './MessageReader';
@@ -1021,6 +1021,31 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     go('list');
     setSearchFocus((n) => n + 1);
   };
+  /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
+  const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
+  const moveMenu = (at: 'list' | 'reader') => ({ open: moveAt === at, onOpen: (on: boolean) => setMoveAt(on ? at : null) });
+  const openMove = () => {
+    const at = state.items.some((m) => selected.has(m.messageId)) ? 'list' : 'reader';
+    if (!panes[at]) go(at);
+    setMoveAt(at);
+  };
+  /** The palette found no command: the text is searched for. */
+  const searchFor = (text: string): (() => void) | null => {
+    const fields = { ...EMPTY_FIELDS, text };
+    let q: SearchQuery;
+    try {
+      q = fieldsToQuery(fields);
+    } catch {
+      return null;
+    }
+    return () => {
+      setDraftsOpen(false);
+      setDrawer(false);
+      go('list');
+      setSearched((s) => ({ turn: s.turn + 1, fields }));
+      startSearch(q);
+    };
+  };
   const { undoable } = notices;
   const handlers: Partial<Record<CommandId, () => void>> = {
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
@@ -1028,6 +1053,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(targets().length > 0 && actions ? {
       'mail.archive': () => act({ kind: 'archive' }, targets()),
       'mail.trash': () => act({ kind: 'trash' }, targets()),
+      ...(moveTargets(targets(), folders).length > 0 ? { 'mail.move': openMove } : {}),
       'mail.star': () => {
         const list = targets();
         act({ kind: 'set_flagged', value: !list.every((m) => m.flags.flagged) }, list);
@@ -1068,6 +1094,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       'nav.review': () => select({ kind: 'view', view: 'review' }),
     } : {}),
     'nav.all': () => select(ALL_INBOX),
+    ...(listsDrafts ? { 'nav.drafts': () => openLibrary('drafts') } : {}),
+    ...(onSettings ? { 'settings.open': () => leaveTo(onSettings) } : {}),
     ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
   };
   const switchAccount = useCallback((accountId: string) => {
@@ -1083,7 +1111,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
   };
   const cmd = useWorkspaceCommands({
-    store, config: commands, handlers, onAccount: switchAccount, onGesture, ...(classification ? {} : { absent: MODEL_COMMANDS }),
+    store, config: commands, handlers, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), ...(classification ? {} : { absent: MODEL_COMMANDS }),
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
 
@@ -1103,6 +1131,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
                   : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.workspace.allEmpty');
+  const keysProp = (command: CommandId) => {
+    const keys = cmd.keysOf(command);
+    return keys === undefined ? {} : { keys };
+  };
   const toggleSidebar = (
     <IconButton icon={menu} data-action="toggle-sidebar" label={panes.sidebar ? t('mail.workspace.hideSidebar') : t('mail.workspace.showSidebar')}
       aria-expanded={panes.sidebar} onClick={() => (layout === 'three' ? setCollapsed((c) => !c) : setDrawer((d) => !d))} />
@@ -1126,7 +1158,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <span className="wordmark">{t('app.name')}</span>
             <span className="spacer" />
             {layout === 'three' ? toggleSidebar : null}
-            {search ? <IconButton icon={searchIcon} data-action="search-open" label={t('mail.search.label')} tooltip="end" onClick={openSearch} /> : null}
+            {search ? <IconButton icon={searchIcon} data-action="search-open" label={t('mail.search.label')} tooltip="end" {...keysProp('search.focus')} onClick={openSearch} /> : null}
           </div>
           {sendFrom ? (
             <div className="sidebar-compose">
@@ -1143,7 +1175,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {onSettings ? (
             <div className="sidebar-foot">
               <span className="spacer" />
-              <IconButton icon={settingsIcon} data-action="settings" label={t('shell.openSettings')} tooltip="end" onClick={() => leaveTo(onSettings)} />
+              <IconButton icon={settingsIcon} data-action="settings" label={t('shell.openSettings')} tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)} />
             </div>
           ) : null}
         </aside>
@@ -1210,7 +1242,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {taskNotice ? <TaskCorrectionNoticeBar notice={taskNotice} onDismiss={() => setTaskNotice(null)} /> : null}
           {actions && selected.size > 0 ? (
             <ActionBar targets={state.items.filter((m) => selected.has(m.messageId))} folders={folders}
-              selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
+              move={moveMenu('list')} moveKeys={cmd.keysOf('mail.move')} selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
           ) : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           {draftsOpen ? (
@@ -1264,7 +1296,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <>
               {open.remoteOnly ? <p className="reader-note" role="note" data-remote-only="true">{t('mail.search.remoteOnly')}</p> : (
                 <>
-                  {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
+                  {actions ? <ActionBar targets={[open]} folders={folders} move={moveMenu('reader')} moveKeys={cmd.keysOf('mail.move')} onAction={(r) => act(r, [open])} /> : null}
                   {rem.buttons(open)}
                 </>
               )}

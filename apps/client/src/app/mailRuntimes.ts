@@ -146,6 +146,8 @@ export interface UnsentWork {
   sends: number;
   /** Mail actions the backend has not accepted yet, the deletion of a draft too (P21.05). */
   actions: number;
+  /** The subjects of `sends` (P22.02); omitted = not read. */
+  waiting?: readonly string[];
 }
 
 /** Counts the unsent work of every account of the open store. */
@@ -155,6 +157,7 @@ export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
   return {
     drafts: count('draft'),
     sends: drafts.filter(isUnsent).length,
+    waiting: drafts.filter(isUnsent).map((d) => d.subject),
     actions: count('deleted') + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
   };
 }

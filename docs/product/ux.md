@@ -161,6 +161,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | Next / previous message | `J` / `K` |
 | Open the current message / back to the list | `O` / `U` |
 | Archive / delete | `E` / `#` (also `Delete`) |
+| Move to a folder (P22.02) | `V` |
 | Reply / reply all / forward | `R` / `A` / `F` |
 | Star / select | `S` / `X` |
 | Mark as read / unread | `Shift+I` / `Shift+U` |
@@ -169,7 +170,8 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | Send, in the composer | `Mod+Enter` |
 | Commands / shortcut list | `Mod+K` / `?` |
 | Needs review (a server that sorts mail) | `Shift+R` |
-| All Inbox, Important, all mailboxes | none, in the palette |
+| Open settings (P22.02) | `Mod+,`; none in a browser on a Mac, which keeps it |
+| All Inbox, Drafts, Important, all mailboxes | none, in the palette |
 
 - **Layouts.** A symbol is the character typed, without the Shift, AltGr or Option that typed it, so on Turkish Q `/`
   (Shift+7), `#` (AltGr+3) and `?` (Shift+*) work. With Mod held the physical key counts.
@@ -181,6 +183,12 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; no key
   changes the message behind it. `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
+- **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the
+  folders these messages can go to, by role and then by name; typing narrows it without case and accents, `Enter` takes the
+  first. It acts on the ticked messages, else on the open one. Messages of two mailboxes have no Move.
+- **Palette (P22.02):** the commands stand in the groups "On the open message", "Go to" and "Other", the group with the best
+  match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
+  "Writing" and "Message".
 
 Locked by `apps/client/tests/app-commands.test.tsx` and the P21.10 cases of `apps/client/e2e/a11y.spec.ts`.
 
@@ -205,7 +213,7 @@ waiting for sync, cancellable on this device ([scheduled send](../architecture/s
 
 **Sign-in and sign-out (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** signing out deletes the
 mail data on this device. When drafts, mails waiting to be sent or mail actions not done yet would be lost, a dialog names
-their numbers first ("Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
+their numbers and the subjects of the first five waiting mails first (P22.02; "Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
 they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
 session that expired or was left at the lock screen the sign-in screen says that the drafts are still here, and after a
 remote sign-out that the session's data was removed. It says so only once that is true (P20.18): when the data could not be

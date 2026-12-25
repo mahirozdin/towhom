@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Move to" (P22.02): a button that opens the folders these messages can go to, by role and then by name, narrowed by typing;
+// Enter takes the first. It is a menu and no `select`, so that the command (`V`, the palette) can open it.
+import { useRef, useState } from 'react';
+import { IconButton } from '../../design/controls/IconButton';
+import { SearchMenu } from '../../design/controls/SearchMenu';
+import type { IconShape } from '../../design/Icon';
+import { archive, filePen, folder, folderInput, inbox, octagonAlert, send, star, trash2 } from '../../design/icons/mail';
+import { useT } from '../../i18n/I18nProvider';
+import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
+
+const ROLE_ICON: Partial<Record<NonNullable<MailboxFolder['role']>, IconShape>> = {
+  inbox, flagged: star, drafts: filePen, sent: send, archive, all: archive, junk: octagonAlert, trash: trash2,
+};
+
+/** Who opens it: with it the menu is open as long as the holder says so. */
+export interface MoveMenuControl {
+  open: boolean;
+  onOpen(open: boolean): void;
+}
+
+export interface MoveMenuProps {
+  /** The folders to offer (`moveTargets`); without one there is no button. */
+  folders: readonly MailboxFolder[];
+  onMove(folder: MailboxFolder): void;
+  control?: MoveMenuControl | undefined;
+  /** The shortcut, as text. */
+  keys?: string | undefined;
+}
+
+export function MoveMenu({ folders, onMove, control, keys }: MoveMenuProps) {
+  const t = useT();
+  const button = useRef<HTMLButtonElement>(null);
+  const [own, setOwn] = useState(false);
+  const open = control?.open ?? own;
+  const setOpen = control?.onOpen ?? setOwn;
+  if (folders.length === 0) return null;
+  return (
+    <span className="menu-layer">
+      <IconButton ref={button} icon={folderInput} data-action="move" label={t('mail.actions.move')} aria-haspopup="listbox" aria-expanded={open}
+        {...(keys === undefined ? {} : { keys })} onClick={() => setOpen(!open)} />
+      <SearchMenu open={open} opener={button} label={t('mail.actions.move')} placeholder={t('mail.actions.findFolder')} empty={t('mail.actions.noFolder')}
+        options={sortFolders(folders).map((f) => ({ key: f.folderId, label: f.name, icon: (f.role && ROLE_ICON[f.role]) || folder, data: { 'data-folder-target': f.folderId } }))}
+        onClose={() => setOpen(false)}
+        onSelect={(id) => {
+          const target = folders.find((f) => f.folderId === id);
+          if (target) onMove(target);
+        }} />
+    </span>
+  );
+}

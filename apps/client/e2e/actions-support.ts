@@ -54,9 +54,9 @@ async function open(page: Page, url: string): Promise<string[]> {
 
 /**
  * Time from a user action to the DOM showing its result, measured inside the page: `trigger` runs the action
- * (a click, or a select change), `until` is a selector that must match (or, with `absent`, stop matching).
+ * (a click), `until` is a selector that must match (or, with `absent`, stop matching).
  */
-async function feedback(page: Page, trigger: { click: string } | { select: string; value: string }, until: string, absent = false): Promise<number> {
+async function feedback(page: Page, trigger: { click: string }, until: string, absent = false): Promise<number> {
   const ms = await page.evaluate(([t, sel, gone]) => new Promise<number>((resolve, reject) => {
     const done = () => (document.querySelector(sel) === null) === gone;
     const t0 = performance.now();
@@ -70,13 +70,7 @@ async function feedback(page: Page, trigger: { click: string } | { select: strin
       mo.disconnect();
       reject(new Error(`no feedback for ${sel}`));
     }, 5000);
-    if ('click' in t) {
-      (document.querySelector(t.click) as HTMLElement).click();
-    } else {
-      const s = document.querySelector(t.select) as HTMLSelectElement;
-      s.value = t.value;
-      s.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+    (document.querySelector(t.click) as HTMLElement).click();
   }), [trigger, until, absent] as const);
   test.info().annotations.push({ type: 'feedback-ms', description: `${until}: ${ms.toFixed(1)}` });
   return ms;
@@ -135,8 +129,11 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   }, () => feedback(page, { click: `${LIST_BAR} [data-action="unread"]` }, '.inbox-row[data-message-id="a2"][data-unread="true"]'));
 
   // move to a user folder of the same mailbox
-  await withinBudget(() => select(page, 'a4'),
-    () => feedback(page, { select: `${LIST_BAR} select[data-action="move"]`, value: 'a-user' }, '.inbox-row[data-message-id="a4"]', true));
+  await withinBudget(async () => {
+    await select(page, 'a4');
+    await page.locator(`${LIST_BAR} [data-action="move"]`).click();
+    await expect(page.locator('[data-folder-target="a-user"]')).toBeInViewport({ ratio: 1 });
+  }, () => feedback(page, { click: '[data-folder-target="a-user"]' }, '.inbox-row[data-message-id="a4"]', true));
 
   // delete (to the provider's Trash)
   await withinBudget(() => select(page, 'b2'),
@@ -166,7 +163,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   for (const id of ['b1', 'a3', 'a4']) await select(page, id);
   await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Selected: 3');
   // two mailboxes selected: no move menu (a folder belongs to one mailbox)
-  await expect(page.locator(`${LIST_BAR} select[data-action="move"]`)).toHaveCount(0);
+  await expect(page.locator(`${LIST_BAR} [data-action="move"]`)).toHaveCount(0);
   // sync removed a4 at the provider while it was still on screen
   await h(page, (x) => x.removeMessages(['a4']));
   await page.locator(`${LIST_BAR} [data-action="archive"]`).click();

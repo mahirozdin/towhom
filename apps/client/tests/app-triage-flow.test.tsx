@@ -80,13 +80,12 @@ async function start(o: { mails?: Mail[]; junk?: boolean; two?: boolean; width?:
     expect(now()).toBe(text);
   };
   const wait = (ms: number) => act(() => new Promise((res) => setTimeout(res, ms)));
-  const choose = (selector: string, value: string) => act(async () => {
-    const s = app.el.querySelector<HTMLSelectElement>(selector);
-    if (!s) throw new Error(`no ${selector}`);
-    s.value = value;
-    s.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  return Object.assign(app, { has, shown, show, open, reads, asked, requests, notice, wait, choose });
+  /** Moves through the folder menu of a bar. */
+  const moveTo = async (bar: string, folderId: string) => {
+    await app.press(`${bar} [data-action="move"]`);
+    await app.press(`[data-folder-target="${folderId}"]`);
+  };
+  return Object.assign(app, { has, shown, show, open, reads, asked, requests, notice, wait, moveTo });
 }
 
 describe('the next message after one leaves (P21.02b)', () => {
@@ -119,7 +118,7 @@ describe('the next message after one leaves (P21.02b)', () => {
     await app.open('m-a');
     await app.press(`${IN_READER} [data-action="trash"]`);
     await app.reads('m-b');
-    await app.choose(`${IN_READER} select[data-action="move"]`, 'f-user');
+    await app.moveTo(IN_READER, 'f-user');
     await app.reads('m-c');
     await app.press('.workspace-reader [data-action="snooze"]');
     await app.shown('[data-reminder-picker="snooze"] [data-preset]');

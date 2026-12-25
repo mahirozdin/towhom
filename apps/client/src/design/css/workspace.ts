@@ -78,6 +78,36 @@ ${WIDE} .mail-notice { grid-template-columns: minmax(0, 1fr) auto auto; padding-
 ${WIDE} .mail-notice-actions { grid-column: 2; grid-row: 1; padding: 0; }
 ${WIDE} .mail-notice > .tooltip-anchor { grid-column: 3; grid-row: 1; }
 
+/* Commands. */
+.command-palette-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 15dvh 1rem 1rem; background: var(--color-scrim); }
+.command-palette { display: flex; flex-direction: column; inline-size: min(38rem, 100%); max-block-size: 100%; overflow: hidden; border-radius: var(--radius-lg); background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
+.command-palette-input { display: flex; align-items: center; flex: none; gap: 0.75rem; min-block-size: 3.5rem; padding-inline: 1.25rem 0.5rem; border-block-end: 1px solid var(--color-border); font-size: var(--font-size-reading); }
+.command-palette-input > .icon { color: var(--color-text-muted); }
+.command-palette-input input { flex: 1; min-inline-size: 0; border: 0; background: none; outline: 0; }
+.command-palette-input input::placeholder { color: var(--color-text-muted); opacity: 1; }
+.command-palette-list { overflow: auto; padding: 0.375rem; }
+.command-palette-group { padding: 0.625rem 0.75rem 0.25rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); }
+.command-palette-option { display: flex; align-items: center; gap: 0.75rem; min-block-size: 2.75rem; padding: 0 0.75rem; border-radius: 0.625rem; cursor: pointer; }
+.command-palette-option > .icon { color: var(--color-text-muted); }
+.command-palette-option[aria-selected="true"] { background: var(--color-selected); }
+.command-palette-label { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.command-palette-empty { padding: 1.5rem 0.75rem 0.75rem; text-align: center; color: var(--color-text-muted); }
+.command-palette-foot { display: flex; align-items: center; flex: none; gap: 0.375rem; padding: 0.625rem 1.25rem; border-block-start: 1px solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.command-palette-foot span { margin-inline-end: 0.75rem; }
+.shortcut-settings-hint { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.shortcut-settings-status { position: sticky; inset-block-start: calc(-1 * var(--space-4)); z-index: 1; padding-block: 0.75rem; background: var(--color-surface-raised); font-weight: var(--font-weight-semibold); }
+.shortcut-settings-status:empty { padding: 0; }
+.shortcut-settings-table { inline-size: 100%; border-collapse: collapse; }
+.shortcut-settings-table :is(th, td) { padding: 0.375rem 0.5rem 0.375rem 0; border-block-end: 1px solid var(--color-border); text-align: start; font-weight: inherit; }
+.shortcut-settings-table .shortcut-group { padding-block: 1rem 0.375rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); }
+.shortcut-settings-table .shortcut-actions { text-align: end; }
+.shortcut-actions .btn { margin-inline-start: 0.75rem; font-size: var(--font-size-sm); }
+
+/* The folder menu lies under the whole bar, not under its button: so it fits into the narrowest list. */
+.mail-actions { position: relative; }
+.mail-actions > .menu-layer { position: static; }
+.mail-actions > .menu-layer > .menu { inset-inline-start: 0.5rem; inline-size: min(20rem, calc(100% - 1rem)); }
+
 .workspace[data-drawer="open"] > .workspace-sidebar { position: fixed; z-index: 45; inset-block: 0; inset-inline-start: 0; inline-size: 18rem; padding-block: 0.5rem; background: var(--color-app); box-shadow: var(--shadow-pop); animation: slide var(--motion-slow) var(--easing-standard); }
 .drawer-scrim { position: fixed; inset: 0; z-index: 44; background: var(--color-scrim); }
 @keyframes slide { from { transform: translateX(-100%); } }

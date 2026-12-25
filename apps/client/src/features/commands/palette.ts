@@ -7,6 +7,10 @@
 import { filterByText, foldText } from '../../i18n/match';
 import type { CommandId } from './shortcuts';
 
+/** Where an entry stands (P22.02): it acts on the open message (or the ticked ones), it goes somewhere, or neither. */
+export type PaletteGroup = 'message' | 'go' | 'other';
+const GROUPS: readonly PaletteGroup[] = ['message', 'go', 'other'];
+
 export interface PaletteCommand {
   /** Unique per entry (a command id, or `account:<id>` for one entry per mailbox). */
   key: string;
@@ -16,6 +20,22 @@ export interface PaletteCommand {
   /** Extra words that find the entry (the other language's term, synonyms, the mailbox address). */
   keywords?: readonly string[];
   run(): void;
+}
+
+export function groupOf(c: PaletteCommand): PaletteGroup {
+  if (c.command === undefined) return 'go'; // a mailbox
+  if (c.command === 'mail.undo') return 'other';
+  if (c.command.startsWith('mail.')) return 'message';
+  return /^(nav|filter|settings)\./.test(c.command) ? 'go' : 'other';
+}
+
+/**
+ * The entries in their groups, each in the order given. While the user types (then the order is the closeness of the match)
+ * the group of the best match comes first, so Enter always runs it.
+ */
+export function groupCommands(commands: readonly PaletteCommand[], typing: boolean): { group: PaletteGroup; commands: PaletteCommand[] }[] {
+  const order = typing ? [...new Set(commands.map(groupOf))] : GROUPS;
+  return order.map((group) => ({ group, commands: commands.filter((c) => groupOf(c) === group) })).filter((g) => g.commands.length > 0);
 }
 
 export { filterByText as filterCommands, foldText };

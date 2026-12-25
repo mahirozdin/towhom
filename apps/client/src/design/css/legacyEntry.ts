@@ -3,16 +3,15 @@
 // would turn their buttons, headings and lists into plain text, so it is taken back here for them only. The task that
 // redraws a screen deletes it from the list (docs/development/live-mvp/p22-design.md), and P22.08 deletes the file.
 const SCREENS = [
-  '[data-start]', '.signin', '.signin-left-behind', '.signin-ended', '.app-lock', '.mailbox-returned', '.account-deletion-info', // P22.06
+  '.signin', '.signin-left-behind', '.signin-ended', '.app-lock', '.mailbox-returned', '.account-deletion-info', // P22.06
   '.mcp-consent', '.mcp-consent-signin', '.onboarding',
-  '.signout-question', '.command-palette', '.shortcut-settings', // P22.02
   '.workspace', '.mail-toolbar', '.unified-views', '.inbox', '.smart-boxes', '.reminders', '.explorer', '.contact-history', '.sync-health', '.screener', // P22.03
   '.reader', '.mail-actions', '.reminder-picker', '.attachments', '.ai-panel', // P22.04
   '.composer', '.settings', '.device-security', '[data-approvals]', '.plan-panel', '.working-hours', // P22.05, P22.07
 ].join(', ');
 const RESET = 'h1, h2, h3, h4, p, ul, ol, dl, dd, figure, fieldset, legend, button, input, select, textarea';
 /** New controls inside a screen that is not redrawn yet keep their own look. */
-const NEW = '[class^="btn"], .menu *, .dialog *, .shell-notices *';
+const NEW = '[class^="btn"], .menu *, .dialog *, .command-palette *, .shell-notices *';
 
 export const legacyEntryCss = `
 :where(${SCREENS}):where(${RESET}), :where(${SCREENS}) :where(${RESET}):where(:not(${NEW})) {

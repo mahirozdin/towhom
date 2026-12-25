@@ -6,7 +6,7 @@
 // left, although the account enters the store while it still needs the screen. After that only "Add account" opens it, or
 // the removal of the last account.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { AppLockGate } from '../security/DeviceSecurity';
+import { AppLockGate } from '../security/AppLockGate';
 import type { AppLockStore } from '../security/deviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -51,7 +51,7 @@ function Opening({ onSignOut }: { onSignOut(): void }) {
     return () => clearTimeout(h);
   }, []);
   return (
-    <div className="shell-opening" data-opening={slow ? 'slow' : 'now'}>
+    <div className="lock-screen shell-opening" data-opening={slow ? 'slow' : 'now'}>
       <p role="status">{t('start.opening')}{slow ? <> {t('shell.opening.slow')}</> : null}</p>
       {slow ? <button type="button" className="btn btn-secondary" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button> : null}
     </div>
