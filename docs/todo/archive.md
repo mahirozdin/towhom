@@ -800,3 +800,9 @@ Moved from [TODO.md](../../TODO.md) for its size budget.
 - P20.21: Undo of a group with one failed move still moves the others back (`apps/client/src/features/mail/mailActions.ts:159`).
 - P20.22: A tab closed during the takeover save must not leave the mail closed (`apps/client/src/platform/activeTab.ts:276`).
 - P20.23: An IMAP account with `\All` but no Gmail extensions gets no All membership (`apps/client/src/store/outboxApply.ts:121`).
+
+## P21 — closed task detail moved from TODO.md (size budget)
+
+- [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.** Without a Trash folder the copy stays and delete is retried (`backend/crates/service/src/drafts.rs:1166`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.14 — Message details show authentication results only from a trusted server.** A sender-forged header can appear as the result (`apps/client/src/features/mail/MessageReader.tsx:175`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.** The dispatcher takes its own revision for another editor's (`apps/client/src/sync/drafts.ts:138`). Kaynak: P21 faz review. Kritik yol.
