@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-24 — P20.15
+> Last updated: 2026-12-25 — P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -195,9 +195,10 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   opens a session whose authentication time is unknown (epoch 0), which passes no step-up (P20.15).
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
   revoked session's tokens fail at once. Another user's session is never visible (404). Only the holder of the
-  session's newest refresh token learns that the user ended it (`401 session_revoked`, P20.02); an older or stolen
-  rotated token, reuse and expiry answer `unauthorized`. The same-key retry window stays 300 s: the 24 h proposed in
-  [ADR-0029](../adr/0029-product-session-persists-sealed.md) needs a written acceptance by the security review.
+  session's newest refresh token learns that the user ended it (`401 session_revoked`, P20.02), also when it retries that
+  token's rotation with the same key, however late (P20.17; no token is issued); an older or stolen rotated token, reuse
+  and expiry answer `unauthorized`. The same-key retry window of a live session stays 300 s: the security review of
+  2026-12-24 rejected the 24 h proposed in [ADR-0029](../adr/0029-product-session-persists-sealed.md).
 - **Storage:** tokens and codes are 256-bit random secrets, redacted in `Debug`, zeroized on drop and stored only
   as SHA-256 hashes; see [Auth sessions](../architecture/data-model.md#auth-sessions) for RLS and roles.
 

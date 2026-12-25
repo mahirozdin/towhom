@@ -2446,8 +2446,8 @@ paths:
         second presentation). Another refresh with the superseded pair, under another key or after the window, is
         reuse. The same grant under another key, or after the window, is reuse. A session the user ended (sign-out,
         one session, one device or all sessions) answers 401 session_revoked, but only to its newest refresh token
-        or to a retry of that token's rotation with the same Idempotency-Key within the window; this wins over
-        expiry. The client then deletes the session's local data. Every other refused refresh token (expired,
+        or to a retry of that token's rotation with the same Idempotency-Key, however late; this wins over
+        expiry and issues nothing. The client then deletes the session's local data. Every other refused refresh token (expired,
         unknown, reused) is 401 unauthorized and the client keeps its local data.
       tags: [auth]
       security: []

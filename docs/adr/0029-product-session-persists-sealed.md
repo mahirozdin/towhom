@@ -46,7 +46,7 @@
   valid token exists no authenticated request is sent, and queued actions wait without using up attempts.
 - **[DECISION] `401 session_revoked`** is a new, additive error code of `POST /v1/auth/token`: the user ended this
   session (`revoke_reason` `sign_out`, `session`, `device` or `all_sessions`). Only a caller presenting the session's
-  newest refresh token, or retrying its rotation with the same key, receives it. Expiry, reuse and unknown tokens stay
+  newest refresh token, or retrying its rotation with the same key (however late, P20.17), receives it. Expiry, reuse and unknown tokens stay
   `unauthorized`.
 - **[DECISION] What is wiped when:**
 
@@ -66,10 +66,10 @@
 - **[DECISION] One active tab per origin.** A Web Locks lock is held for the life of the tab; another tab offers to take
   over. A refresh invalidates the previous access token and the OPFS store admits one connection, so two live tabs
   would work against each other.
-- **[PROPOSED] The same-key retry window for refresh grows from 300 s to 24 h**, so a lost answer followed by a longer
-  outage does not revoke the session. Condition: the security review of P20.02 accepts it explicitly, because whoever
-  copies the whole record (token and key) gains the longer window too. Until then 300 s stays in force. The window for
-  redeeming a sign-in code does not change.
+- **Rejected: a same-key retry window for refresh of 24 h instead of 300 s.** It was proposed so that a lost answer
+  followed by a longer outage does not revoke the session. The security review of 2026-12-24 rejected it, because whoever
+  copies the whole record (token and key) would gain the longer window too: 300 s stays, also for redeeming a sign-in
+  code. Only the `session_revoked` answer to such a retry has no time limit, as it issues no token (P20.17).
 
 ## Alternatives
 
@@ -102,7 +102,7 @@ All tests below are added by the named task, each seen red first.
   token; queued mail goes out once after reconnecting.
 - **P20.02** (backend `backend/crates/auth/tests/sessions.rs`, client): each revoke reason answers `session_revoked`;
   expiry, reuse and unknown tokens answer `unauthorized`; the wipe table above; sign-out with unsent work asks first;
-  the retry window at its accepted value, another key still revokes. Contract drift: `npm run contracts:check`.
+  the retry window stays 300 s, another key still revokes. Contract drift: `npm run contracts:check`.
 - **P20.03** (client): reload and offline start open the mail list; a public computer leaves neither record nor key; no
   plaintext token in any browser storage and `extractable: false`; a record is never sent to another server (E03); two
   tabs; a damaged record or a lost key keeps the mail store; a cancelled sign-in keeps the stored session; a reload on the

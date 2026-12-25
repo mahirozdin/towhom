@@ -322,7 +322,8 @@ async fn claim_bootstrap(
 }
 
 /// How long after the first answer a token request retried with the same `Idempotency-Key` is still a retry
-/// (seconds; migration `20261209000014_token_retry`). Later it is reuse.
+/// (seconds; migration `20261209000014_token_retry`). Later it is reuse, unless the user ended the session: that
+/// answer has no time limit (P20.17).
 pub const RETRY_WINDOW_S: i64 = 300;
 
 /// A code redemption at the token endpoint.
@@ -747,7 +748,7 @@ pub async fn refresh(
 /// session. A pair that a sibling's first use superseded is refused the same way once (and on a same-key retry of
 /// that request within the window); presented again it is reuse. Anything else is reuse. A session the user ended
 /// answers [`SessionError::SessionRevoked`] to its newest refresh token and to a same-key retry of that token's
-/// rotation within the window, also after expiry; reuse detection never does.
+/// rotation, however late (P20.17) and also after expiry; reuse detection never does.
 pub async fn refresh_with_key(
     pool: &PgPool,
     policy: &SessionPolicy,
