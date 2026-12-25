@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-24 — P21.06, P21.05, P21.04, P21.02, P20.16
+> Last updated: 2026-12-24 — P21.07, P21.06, P21.05, P21.04, P21.02, P20.16
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -192,6 +192,8 @@ field is a password field cleared once stored, and the key is never shown again.
 `towhom-export-<date>.json` and deletes the account: the 30-day rule and its legal exceptions (billing records,
 security log) are stated first, the deletion needs an explicit tick, a stale sign-in asks for a fresh one, and after
 the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests/settings-account-data.test.tsx`.
+**Sender addresses** also has one field per mailbox, "Name shown to recipients" (P21.07): empty until the user writes a name (nothing is
+guessed from the address), with a preview of what recipients see.
 Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). **Mounted (P12.13):** once the
 session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the signed-in app's "Mail sections"
 switch has a Settings entry (`features/mail/SignedInMail.tsx`); `src/app/mailArea.tsx` passes every production source
@@ -266,6 +268,14 @@ format and files. A queued send is not listed, and a draft written in another ma
 folder. **Delete** takes a draft from the list at once and offers Undo for 10 s; then its copy in the mailbox moves to Trash,
 offline as soon as there is a connection. Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
 `features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
+
+**From (P21.07):** From is always shown and lists the usable addresses of every active mailbox, grouped by mailbox, with the
+name recipients see. A new message starts from the mailbox of the open folder, else of the account filter, else of the open
+message, else the one that sent last on this device, else the first [PROPOSED order]; an answer from the mailbox of its original. Offline the
+mailbox's own address is known from the last time. Choosing another mailbox keeps the text, recipients and files and moves the draft: one
+draft in the new mailbox, the old one and its copy go. A signature the user did not edit becomes the new mailbox's; an edited one stays.
+A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
+says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/app-compose-sender.test.tsx`.
 
 **What becomes of a send (P21.06):** after Send the composer closes, what was there before is back, and a line above the
 sections (`features/mail/OutgoingBar.tsx`, in Mail, Custom boxes and Settings alike) says what happens to the message:

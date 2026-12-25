@@ -82,6 +82,11 @@ pub const ROUTES: &[Declared] = &[
         id: "verifySenderAlias",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P21.07: the name recipients see; needs a manage grant, as an alias change.
+    Declared {
+        id: "setSenderName",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P12.12: autodiscovery for the "Other" preset needs what connecting needs; it reads nothing of the tenant.
     Declared {
         id: "discoverAccountSettings",

@@ -2228,7 +2228,7 @@ pub struct SenderAddress {
     pub alias_id: Option<String>,
     /// `address`
     pub address: String,
-    /// The display name the provider's identity carries (only for source provider, when set).
+    /// The name recipients see with this address: the one the provider's identity carries, else the account's (setSenderName, P21.07). Absent = the bare address is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `source`
@@ -2299,6 +2299,13 @@ pub struct SenderAddressList {
     pub declarable: bool,
     /// `addresses`
     pub addresses: Vec<SenderAddress>,
+}
+
+/// `SetSenderNameRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetSenderNameRequest {
+    /// The name recipients see; empty removes it.
+    pub name: String,
 }
 
 /// `AddSenderAliasRequest` object.
@@ -5305,6 +5312,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "setSenderName",
+        method: "PUT",
+        path: "/v1/accounts/{account_id}/sender-name",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "listSenderAddresses",
         method: "GET",
         path: "/v1/accounts/{account_id}/sender-addresses",
@@ -6348,6 +6362,37 @@ pub fn renew_account_credential_request(
 pub fn renew_account_credential_decode(
     response: &Response<'_>,
 ) -> Result<AccountCredentialStored, ClientError> {
+    decode(response)
+}
+
+/// Set or remove the name recipients see for mail from this mailbox account. `PUT /v1/accounts/{account_id}/sender-name` · scope `accounts:manage`.
+pub fn set_sender_name_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &SetSenderNameRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/accounts/{}/sender-name", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_sender_name_request`].
+pub fn set_sender_name_decode(response: &Response<'_>) -> Result<SenderAddress, ClientError> {
     decode(response)
 }
 

@@ -3043,6 +3043,28 @@ async fn list_sender_addresses(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `PUT /v1/accounts/{account_id}/sender-name` (P21.07).
+async fn set_sender_name(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::SetSenderNameRequest>, JsonRejection>,
+) -> Reply<Json<wire::SenderAddress>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let v = state
+            .service
+            .set_sender_name(&c, &key, account, &body.name, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(sender_address_wire(v))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 /// `POST /v1/accounts/{account_id}/sender-addresses` (P12.21).
 async fn add_sender_alias(
     State(state): State<AppState>,
@@ -4906,6 +4928,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/accounts/{account_id}/credential",
             put(renew_account_credential),
+        )
+        .route(
+            "/v1/accounts/{account_id}/sender-name",
+            put(set_sender_name),
         )
         .route(
             "/v1/accounts/{account_id}/sender-addresses",

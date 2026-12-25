@@ -583,6 +583,15 @@ fn request_for(
                 address: format!("{key}@alpha.test"),
             },
         ),
+        "setSenderName" => wire::set_sender_name_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::SetSenderNameRequest {
+                name: "Sweep Name".to_owned(),
+            },
+        ),
         "removeSenderAlias" => wire::remove_sender_alias_request(
             if account == ACCT_A { ACCT_A3 } else { account },
             &grants.alias_remove,

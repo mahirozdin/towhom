@@ -14,6 +14,9 @@
 //! * duplicates (case-insensitive), the own address, malformed addresses and more than 20 aliases are refused;
 //! * no alias address reaches the database in plaintext or the audit trail (I-06, field encryption);
 //! * a read-only grantee is 403, an ungranted member, another tenant or a foreign alias 404 (cross-tenant negatives).
+//! * P21.07: the account's name (docs/development/live-mvp/p21-wiring.md): set, read and removed by a manage grantee
+//!   only; it goes into `From` of every address without a name of its own; the database and the audit trail never hold
+//!   it in plain form; a name that could open a header is refused and changes nothing.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -130,7 +133,8 @@ fn draft(id: &str, account: &str, from: Option<&str>) -> wire::CreateDraftReques
 
 fn header(raw: &str, name: &str) -> Vec<String> {
     let head = raw.split_once("\r\n\r\n").expect("head").0;
-    head.split("\r\n")
+    head.replace("\r\n ", " ")
+        .split("\r\n")
         .filter_map(|l| {
             let (n, v) = l.split_once(": ")?;
             n.eq_ignore_ascii_case(name).then(|| v.to_owned())
@@ -158,6 +162,23 @@ impl Env {
                 Some(ORG_A),
                 &wire::AddSenderAliasRequest {
                     address: address.to_owned(),
+                },
+            ),
+            user,
+        )
+        .await
+    }
+
+    async fn name(&self, account: &str, name: &str, user: &str) -> Reply {
+        call(
+            &self.app,
+            wire::set_sender_name_request(
+                account,
+                "k-name",
+                None,
+                Some(ORG_A),
+                &wire::SetSenderNameRequest {
+                    name: name.to_owned(),
                 },
             ),
             user,
@@ -257,10 +278,14 @@ async fn jmap_identities_are_offered_and_only_they_may_be_from() {
     );
     assert!(r.json()["addresses"][1].get("alias_id").is_none());
 
-    // A draft From an identity, named in another letter case: the provider's own spelling is written.
+    // A draft From an identity, named in another letter case: the provider's own spelling is written,
+    // with the name it carries (P21.07: "Satış Ekibi" as an encoded word).
     let r = e.create(D1, ACCT_A, Some(ALIAS)).await;
     assert_eq!(r.status, 201, "{}", r.show());
-    assert_eq!(e.draft_from(D1, ACCT_A).await, vec!["satış@örnek.test"]);
+    assert_eq!(
+        e.draft_from(D1, ACCT_A).await,
+        vec!["=?UTF-8?B?U2F0xLHFnyBFa2liaQ==?= <satış@örnek.test>"]
+    );
     // No from, or the own address: the own address.
     let r = e.create(D2, ACCT_A, None).await;
     assert_eq!(r.status, 201, "{}", r.show());
@@ -492,6 +517,157 @@ async fn an_imap_alias_is_usable_only_after_one_accepted_test_submission() {
         e.f.canary_hits(&["Satış@", "satış@", "ceo@elsewhere"])
             .await;
     assert!(hits.is_empty(), "alias stored in plaintext: {hits:?}");
+}
+
+/// The names of a list answer, in its order.
+fn names(r: &Reply) -> Vec<Option<String>> {
+    r.json()["addresses"]
+        .as_array()
+        .expect("addresses")
+        .iter()
+        .map(|a| a["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_account_name_is_set_read_sent_and_removed() {
+    let e = env().await;
+    let named = |n: &str| Some(n.to_owned());
+    assert_eq!(names(&e.list(ACCT_A2, U_OWNER_A).await), vec![None]);
+
+    let r = e.name(ACCT_A2, "  Canary-Ad Yilmaz ", U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(
+        (
+            r.json()["name"].as_str(),
+            r.json()["address"].as_str(),
+            r.json()["source"].as_str()
+        ),
+        (Some("Canary-Ad Yilmaz"), Some(OWN_A2), Some("account"))
+    );
+    // A declared alias has no name of its own: it shows, and sends, the account's.
+    let r = e.add(ACCT_A2, "k-n1", ALIAS, U_OWNER_A).await;
+    let alias = r.json()["alias_id"].as_str().expect("alias id").to_owned();
+    assert_eq!(r.json()["name"], "Canary-Ad Yilmaz");
+    assert_eq!(
+        e.verify(ACCT_A2, &alias, "k-n2", U_OWNER_A).await.status,
+        200
+    );
+    assert_eq!(
+        names(&e.list(ACCT_A2, U_OWNER_A).await),
+        vec![named("Canary-Ad Yilmaz"); 2]
+    );
+    for (id, from, address) in [(D1, None, OWN_A2), (D2, Some(ALIAS), ALIAS)] {
+        let r = e.create(id, ACCT_A2, from).await;
+        assert_eq!(r.status, 201, "{}", r.show());
+        assert_eq!(
+            e.draft_from(id, ACCT_A2).await,
+            vec![format!("\"Canary-Ad Yilmaz\" <{address}>")]
+        );
+    }
+
+    // Refused names change nothing.
+    for bad in [
+        "Ayşe\r\nBcc: x@evil.test".to_owned(),
+        "a\u{0}b".to_owned(),
+        "a".repeat(257),
+    ] {
+        let r = e.name(ACCT_A2, &bad, U_OWNER_A).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{bad:?}: {}",
+            r.show()
+        );
+    }
+    assert_eq!(
+        names(&e.list(ACCT_A2, U_OWNER_A).await)[0],
+        named("Canary-Ad Yilmaz")
+    );
+    // Another account of the same owner is untouched.
+    assert_eq!(names(&e.list(ACCT_A, U_OWNER_A).await), vec![None]);
+
+    // In no column in plain form, and audited without it; the same name again is no change.
+    let hits = e.f.canary_hits(&["Canary-Ad"]).await;
+    assert!(hits.is_empty(), "name stored in plaintext: {hits:?}");
+    e.name(ACCT_A2, "Canary-Ad Yilmaz", U_OWNER_A).await;
+    let events = "SELECT count(*) FROM audit_events WHERE action LIKE 'account.sender_name.%'";
+    assert_eq!(e.f.count(events).await, 1);
+
+    // Removed: the bare address again.
+    let r = e.name(ACCT_A2, " ", U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert!(r.json().get("name").is_none(), "{}", r.show());
+    assert_eq!(names(&e.list(ACCT_A2, U_OWNER_A).await), vec![None; 2]);
+    let r = e.create(D3, ACCT_A2, None).await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    assert_eq!(e.draft_from(D3, ACCT_A2).await, vec![OWN_A2]);
+    assert_eq!(e.f.count(events).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jmap_identity_keeps_its_own_name_and_the_others_use_the_accounts() {
+    let e = env().await;
+    e.mail.set_identities(
+        ORG_A,
+        ACCT_A,
+        &[
+            ("sales@example.test", "Sales Team"),
+            ("billing@example.test", ""),
+        ],
+    );
+    let r = e.name(ACCT_A, "Ayse", U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let list = names(&e.list(ACCT_A, U_OWNER_A).await);
+    let shown: Vec<_> = list.iter().map(|n| n.as_deref().unwrap_or("")).collect();
+    assert_eq!(shown, vec!["Ayse", "Sales Team", "Ayse"]);
+    for (id, from, name) in [
+        (D1, None, "Ayse"),
+        (D2, Some("sales@example.test"), "Sales Team"),
+        (D3, Some("billing@example.test"), "Ayse"),
+    ] {
+        let r = e.create(id, ACCT_A, from).await;
+        assert_eq!(r.status, 201, "{}", r.show());
+        assert_eq!(
+            e.draft_from(id, ACCT_A).await,
+            vec![format!("\"{name}\" <{}>", from.unwrap_or(OWN_A))]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_manage_grantee_names_an_account() {
+    let e = env().await;
+    // A read-only grantee: 403. An ungranted member, and a member who manages another account only: 404.
+    let r = e.name(ACCT_A, "X", U_READER_A).await;
+    assert_eq!((r.status, r.code().as_str()), (403, "scope_required"));
+    for user in [U_TEAM_A, U_NOGRANT_A] {
+        let r = e.name(ACCT_A2, "X", user).await;
+        assert_eq!((r.status, r.code().as_str()), (404, "not_found"), "{user}");
+    }
+    // Another tenant, naming A or its own organization.
+    for org in [Some(ORG_A), Some(ORG_B)] {
+        let r = call(
+            &e.app,
+            wire::set_sender_name_request(
+                ACCT_A2,
+                "k-x",
+                None,
+                org,
+                &wire::SetSenderNameRequest {
+                    name: "X".to_owned(),
+                },
+            ),
+            U_OWNER_B,
+        )
+        .await;
+        assert_eq!((r.status, r.code().as_str()), (404, "not_found"), "{org:?}");
+    }
+    assert_eq!(
+        e.f.count("SELECT count(*) FROM mailbox_accounts WHERE sender_name_enc IS NOT NULL")
+            .await,
+        0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

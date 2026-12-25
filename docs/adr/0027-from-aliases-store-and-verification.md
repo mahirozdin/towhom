@@ -49,6 +49,12 @@
   declared aliases with their state; add / verify / remove for declared ones). The composer shows a From picker only
   when the account has more than one usable address; the pick is kept with the local draft and sent as `from`.
 
+- **Added 2026-12-24 (P21.07): the account's name.** One name per mailbox account, chosen by a `manage` grantee in Settings
+  (`setSenderName`), field-encrypted in `mailbox_accounts.sender_name_enc` and never guessed from the address. A JMAP identity keeps
+  the name its provider gives it, which is now written into `From` too; every other address, a declared alias included, uses the
+  account's name; without one `From` is the bare address. Agents compose with it as well: the agent path uses the same code. The
+  composer now always shows From, with the addresses of every mailbox.
+
 ## Alternatives
 
 - **Trust a declared alias without verification** — rejected by KR39: a draft could carry a From the provider later

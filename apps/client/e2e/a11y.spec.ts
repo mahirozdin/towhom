@@ -103,6 +103,25 @@ for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
   });
 }
 
+for (const query of ['?senders=1', '?senders=1&locale=tr&theme=dark']) {
+  test(`axe and keyboard: From${query}, another mailbox (P21.07)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    await page.locator('[data-action="compose"]').first().focus();
+    await page.keyboard.press('Enter');
+    const from = page.locator('#composer-from');
+    await expect(from.locator('option')).toHaveCount(3);
+    await expect(from.locator('option:checked')).toHaveText('acc-a@example.org');
+    expect(await serious(page)).toEqual([]);
+    await from.focus();
+    await page.keyboard.type('Ay');
+    await expect(from.locator('option:checked')).toHaveText('Ayşe Yılmaz <acc-b@example.org>');
+    await expect(from).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
   test(`axe and keyboard: outgoing messages${query}, Dismiss, Edit and Undo (P21.06)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });

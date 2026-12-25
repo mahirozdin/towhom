@@ -34,7 +34,7 @@
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.17–P20.20 (review), P20.21–P20.23 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.07 |
+| P21 | IN_PROGRESS | Live MVP: wiring | P21.08 |
 | P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
@@ -701,7 +701,7 @@ Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wirin
 - [x] ⛓P21.01 **P21.04 — Attachments and remote images.** Save and preview work; images load only on a click, through the backend. [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images). Kritik yol.
 - [x] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** Parts a, b, c: save on leaving, Drafts view, delete with the provider copy. [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost). Kritik yol.
 - [x] ⛓P21.02,P21.05 **P21.06 — Send outcome.** Parts a, b, c: the outcome is stored and shown in the shell; a failed send keeps its text; size limit known before Send. [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome). Kritik yol.
-- [ ] ⛓P21.05 **P21.07 — The right sender.** Parts a, b: From is visible and switchable; a sender name per account. [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender). Kritik yol.
+- [x] ⛓P21.05 **P21.07 — The right sender.** Parts a, b: From is visible and switchable; a sender name per account. [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender). Kritik yol.
 - [ ] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** Parts a, b: sealed HTML cache; stable scroll position. [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place). Kritik yol.
 - [ ] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** Parts a, b: live channel client; local notification while the app is open. [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced). Kritik yol.
 - [ ] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** Usual keys, also on a Turkish Q keyboard. [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).

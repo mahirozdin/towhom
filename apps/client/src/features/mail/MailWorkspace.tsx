@@ -31,6 +31,8 @@
 // P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
 // Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
+// P21.07: a new message starts from the mailbox of the folder, of the filter, of the open message, or the one that sent
+// last (kept on this device); the composer can move its draft to another mailbox.
 // P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
 // shows in the Scheduled tab, first as waiting for sync while it is still on this device.
 // P10.07 (`actionViews`, UX-08): Action Required, Awaiting Reply and Possibly missed in the tree, with a date filter;
@@ -192,10 +194,15 @@ const ScreenerSwitch = memo(ScreenerSetting);
 const queuedAccounts = (r: BatchResult) => [...new Set(r.queued.map((c) => c.accountId))];
 
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
+/** Device setting: the mailbox that sent last (P21.07). */
+const LAST_SENDER_SETTING = 'compose.last_account';
+
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
 
 /** What the composer writes: a new message, an answer, or a draft opened again. */
 interface Composing {
+  /** One opening of the composer: its draft gets another ID when it moves to another mailbox (P21.07). */
+  turn: number;
   draftId: string;
   accountId?: string;
   initial?: Partial<ComposerFields>;
@@ -226,10 +233,11 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   const [open, setOpen] = useState<StoredMessage | null>(null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
-  const [compose, setCompose] = useState<Composing>({ draftId: '' });
+  const [compose, setCompose] = useState<Composing>({ turn: 0, draftId: '' });
   /** Opens the composer; the one before it closes and saves what it holds. */
-  const startComposing = useCallback((c: Omit<Composing, 'draftId'> & { draftId?: string }) => {
-    setCompose({ ...c, draftId: c.draftId ?? newDraftId() });
+  const startComposing = useCallback((c: Omit<Composing, 'draftId' | 'turn'> & { draftId?: string }) => {
+    const draftId = c.draftId ?? newDraftId();
+    setCompose((before) => ({ ...c, draftId, turn: before.turn + 1 }));
     setComposing(true);
   }, []);
   // P12.01: Reply / Reply all / Forward of the open message. It opens once its original is loaded, unless the user went
@@ -425,7 +433,17 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
       live = false;
     };
   }, [store, openId, openWaits, refreshKey]);
-  const sendFrom = (current.kind === 'folder' ? current.accountId : active) ?? accounts?.[0]?.accountId ?? null;
+  const [lastSender, setLastSender] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    store.call('getSetting', LAST_SENDER_SETTING).then((v) => live && setLastSender((now) => now ?? (typeof v === 'string' ? v : null)), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store]);
+  const sendFrom = [current.kind === 'folder' ? current.accountId : active, open?.accountId, lastSender].find((id) => id != null && known(id))
+    ?? accounts?.[0]?.accountId ?? null;
+  const mailboxes = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
 
   const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
   const select = useCallback((s: MailboxSelection) => {
@@ -506,6 +524,8 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   }, [composedId]);
   /** Send was pressed (P21.06): the composer closes and what was there before is back. A scheduled send stays shown. */
   const sendQueued = (d: LocalDraft) => {
+    setLastSender(d.accountId);
+    void store.call('setSetting', LAST_SENDER_SETTING, d.accountId).catch(() => undefined);
     if (d.sendAt) return;
     paneTurn.current++;
     setComposing(false);
@@ -749,7 +769,7 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
   }, [searchFocus]);
   const newMessage = () => {
     paneTurn.current++;
-    startComposing({});
+    startComposing(sendFrom === null ? {} : { accountId: sendFrom });
     go('reader');
   };
   const targets = (): StoredMessage[] => {
@@ -931,8 +951,9 @@ export function MailWorkspace({ store, bodySource, kick, onVisible, refreshKey, 
             </header>
           ) : null}
           {composing && composeFrom ? (
-            <Composer key={compose.draftId} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
+            <Composer key={compose.turn} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(compose.draft ? { draft: compose.draft } : {})} {...(drafts ? { autosave: drafts } : {})}
+              mailboxes={mailboxes} onMoved={(to) => setCompose((c) => ({ ...c, ...to }))} onDiscarded={() => kick?.()}
               {...(senders ? { senders } : {})} {...(composeLimit === undefined ? {} : { messageLimitBytes: composeLimit })}
               {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
               onHeld={(d) => {

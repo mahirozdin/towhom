@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-24 — P21.06, P21.05, P20.15
+> Last updated: 2026-12-24 — P21.07, P21.06, P21.05, P20.15
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -69,6 +69,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
 | PUT /v1/accounts/{id}/credential | Replace the refused password of an `auth_required` account (P20.13, [connect and disconnect](#connect-and-disconnect)) | accounts:manage + step-up |
 | GET/POST /v1/accounts/{id}/sender-addresses, DELETE …/{alias_id}, POST …/{alias_id}/verify | From addresses: own address, JMAP identities, declared IMAP/SMTP aliases; declare, remove, verify once (P12.21, [sender addresses](#sender-addresses-from-aliases)) | mail:draft / accounts:manage |
+| PUT /v1/accounts/{id}/sender-name | The name recipients see for mail from this account; empty removes it (P21.07, [sender addresses](#sender-addresses-from-aliases)) | accounts:manage |
 | POST /v1/accounts/{id}/oauth/authorize, GET /v1/accounts/oauth/callback | Mailbox OAuth connect/reconnect; provider redirect | accounts:write / public |
 | GET /v1/accounts/{id}/folders | Provider folders with their system-box `role` (P14.18, [mail and events](#mail-and-events)) | mail:metadata |
 | GET /v1/messages, GET /v1/messages/{id} | Scoped list, metadata only (P14.18); one message's representations metadata/clean/relevant/raw via `POST /v1/context` | mail:metadata / body / raw |
@@ -243,6 +244,13 @@ Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `
 ### Sender addresses (From aliases)
 
 P12.21 ([ADR-0027](../adr/0027-from-aliases-store-and-verification.md), owner decision KR39; `service::aliases`, operations `listSenderAddresses`, `addSenderAlias`, `removeSenderAlias`, `verifySenderAlias`). `GET /v1/accounts/{id}/sender-addresses` (`mail:draft`) answers `{declarable, addresses}`: the account's own address first (`source: account`), then a JMAP account's live provider identities (`provider`, `Identity/get`, never stored) or an IMAP/SMTP account's declared aliases (`declared`, with `alias_id`, `status` `verified` / `unverified` / `failed`, `verified_at`); `usable` marks what a draft may use. `POST` (`accounts:manage`, `Idempotency-Key`) `{address}` declares an alias `unverified` (`201`); a JMAP account, the own address or a malformed address is `400`, a live duplicate `409`, more than 20 live aliases `400`. `POST …/{alias_id}/verify` submits one short test message `From` the alias `To` the own address through the account's SMTP server: accepted → `verified`, a sender refusal → `failed` (both `200` with the alias), anything else `503 provider_unavailable` with the status unchanged; an already verified alias answers at once. `DELETE …/{alias_id}` tombstones it. Declare, verify and remove are first-party only and audited (`account.alias.*`). `DraftContent.from` (optional, omitted = own address) must be a usable address of the draft's account, compared case-insensitively; anything else is `400`.
+
+**The name recipients see** (P21.07, `setSenderName`): `PUT /v1/accounts/{id}/sender-name` `{name}` (`accounts:manage`, first-party
+only, `Idempotency-Key` in format only) answers the account's own address with its name. An empty name removes it; a line
+break, a control character or more than 256 characters is `400` and changes nothing. In `GET …/sender-addresses`, `name` is what
+recipients see with that address: a JMAP identity's own name, else the account's; absent = the bare address. Every draft
+composed from then on (also an agent's) is written `From: name <address>`; one saved before gets the name with its next save. The
+envelope sender and the `Message-ID` domain stay those of the address. Audited `account.sender_name.set` / `.clear`, without the name.
 
 ### Memberships and invitations
 

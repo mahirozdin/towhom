@@ -905,7 +905,7 @@ export interface SenderAddress {
   /** The declared alias (only for source declared). */
   alias_id?: string;
   address: string;
-  /** The display name the provider's identity carries (only for source provider, when set). */
+  /** The name recipients see with this address: the one the provider's identity carries, else the account's (setSenderName, P21.07). Absent = the bare address is sent. */
   name?: string;
   source: SenderAddressSource;
   status: SenderAddressStatus;
@@ -923,6 +923,11 @@ export interface SenderAddressList {
   /** Whether the account takes declared aliases (an IMAP/SMTP account). A JMAP account's aliases are its provider identities: false. */
   declarable: boolean;
   addresses: SenderAddress[];
+}
+
+export interface SetSenderNameRequest {
+  /** The name recipients see; empty removes it. */
+  name: string;
 }
 
 export interface AddSenderAliasRequest {
@@ -2213,6 +2218,22 @@ export interface RenewAccountCredentialOptions {
   organizationId?: string;
   /** JSON request body. */
   body: RenewAccountCredentialRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setSenderName. */
+export interface SetSenderNameOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SetSenderNameRequest;
   /** Aborts the request. */
   signal?: AbortSignal;
 }
@@ -3750,6 +3771,8 @@ export interface ApiClient {
   disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
   /** Replace the refused password of a mailbox account that needs a new sign-in (step-up). `PUT /v1/accounts/{account_id}/credential` · scope `accounts:manage`. */
   renewAccountCredential(options: RenewAccountCredentialOptions): Promise<AccountCredentialStored>;
+  /** Set or remove the name recipients see for mail from this mailbox account. `PUT /v1/accounts/{account_id}/sender-name` · scope `accounts:manage`. */
+  setSenderName(options: SetSenderNameOptions): Promise<SenderAddress>;
   /** The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`. */
   listSenderAddresses(options: ListSenderAddressesOptions): Promise<SenderAddressList>;
   /** Declare a From alias of an IMAP/SMTP account (unverified until checked once). `POST /v1/accounts/{account_id}/sender-addresses` · scope `accounts:manage`. */
@@ -4041,6 +4064,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AccountCredentialStored>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/credential`, headers, true, opts.signal, opts.body);
+    },
+    setSenderName(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SenderAddress>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/sender-name`, headers, true, opts.signal, opts.body);
     },
     listSenderAddresses(opts) {
       const headers: Record<string, string> = {

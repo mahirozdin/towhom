@@ -9,7 +9,8 @@
 //!
 //! * **Drafts** ([`Service::create_draft`], [`Service::update_draft`], [`Service::get_draft`]): a draft grant
 //!   (`draft`, `send_as`, `send_on_behalf` or `manage`). The plain-text [`DraftContent`] is composed into an
-//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`, or the content's
+//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`, with the name its
+//!   owner chose (P21.07, [`Sender`]), or the content's
 //!   `from` when it is one of the account's usable sender addresses (P12.21, [`crate::aliases`]); headers cannot be
 //!   injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
 //!   (I-06); the backend keeps the provider key and a revision. An edit names its base revision: stale →
@@ -343,6 +344,85 @@ pub const MAX_REFERENCES: usize = 20;
 /// Longest id written (a longer one could break the 998-byte line limit; it is dropped, never cut).
 const MAX_THREAD_ID_BYTES: usize = 900;
 
+/// The field-encryption context of [`Sender::name`] of an account (P21.07).
+pub(crate) const SENDER_NAME_FIELD: &str = "mailbox_accounts.sender_name_enc";
+
+/// Longest sender name (characters, the contract's limit).
+pub const MAX_SENDER_NAME_CHARS: usize = 256;
+
+/// The name a user typed for their sender address (P21.07): trimmed, `None` = no name. A line break or another control
+/// character could start a header of its own and is refused, as is a name over [`MAX_SENDER_NAME_CHARS`].
+pub fn parse_sender_name(name: &str) -> Result<Option<String>, ServiceError> {
+    let name = name.trim();
+    if name.chars().count() > MAX_SENDER_NAME_CHARS {
+        return Err(ServiceError::BadRequest(
+            "name must be at most 256 characters",
+        ));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(ServiceError::BadRequest(
+            "name must not hold line breaks or control characters",
+        ));
+    }
+    Ok((!name.is_empty()).then(|| name.to_owned()))
+}
+
+/// Who a message is from: a bare address ([`is_address`]) and the name recipients see (P21.07). `Debug` hides both.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sender {
+    /// The bare address: `From`, the envelope sender and the `Message-ID` domain.
+    pub address: String,
+    /// The display name; `None` = the bare address.
+    pub name: Option<String>,
+}
+
+impl Sender {
+    /// `address` without a name.
+    pub fn bare(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            name: None,
+        }
+    }
+
+    /// The `From` value: `address`, or the name as a quoted-string (printable ASCII) or as encoded-words (anything
+    /// else, and text a reader could take for an encoded-word), then `<address>`. A provider's identity name is
+    /// untrusted: its control characters become spaces.
+    fn header_value(&self) -> String {
+        let clean: String = self
+            .name
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let name = clean.trim();
+        if name.is_empty() {
+            return self.address.clone();
+        }
+        let plain = name.len() <= MAX_SENDER_NAME_CHARS
+            && name.bytes().all(|b| (0x20..0x7f).contains(&b))
+            && !name.contains("=?");
+        if plain {
+            let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{quoted}\" <{}>", self.address)
+        } else {
+            format!("{}\r\n <{}>", encoded_words(name), self.address)
+        }
+    }
+}
+
+impl fmt::Debug for Sender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sender")
+            .field("name", &self.name.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Threading headers of a reply or forward (P12.18): transient, composed into the draft and never stored (I-06).
 /// `Debug` shows only counts.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -449,7 +529,15 @@ pub fn compose_threaded(
     message_id: &str,
     threading: &Threading,
 ) -> Vec<u8> {
-    compose_with_parts(from, content, date_ms, message_id, threading, &[], "")
+    compose_with_parts(
+        &Sender::bare(from),
+        content,
+        date_ms,
+        message_id,
+        threading,
+        &[],
+        "",
+    )
 }
 
 /// [`compose_threaded`] with attachment parts (P12.19): without parts the message is exactly the plain-text one;
@@ -460,7 +548,7 @@ pub fn compose_threaded(
 /// `Content-Disposition: inline`) inside a `multipart/related` when it has any; the nested boundaries are
 /// `alt-<boundary>` and `rel-<boundary>`, so no delimiter is a prefix of another.
 pub fn compose_with_parts(
-    from: &str,
+    from: &Sender,
     content: &DraftContent,
     date_ms: i64,
     message_id: &str,
@@ -469,7 +557,7 @@ pub fn compose_with_parts(
     boundary: &str,
 ) -> Vec<u8> {
     let mut out = String::new();
-    out += &format!("From: {from}\r\n");
+    out += &format!("From: {}\r\n", from.header_value());
     for (name, list) in [
         ("To", &content.to),
         ("Cc", &content.cc),
@@ -561,15 +649,18 @@ fn body_entity(content: &DraftContent, boundary: &str) -> String {
     )
 }
 
-/// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading` and
+/// The provider copy of `content` from `from` (a fresh `Message-ID` in the address's domain) with `threading` and
 /// the attachment `parts`; a copy over [`MAX_DRAFT_BYTES`] is `too_large`.
 pub(crate) fn compose_from(
-    from: &str,
+    from: &Sender,
     content: &DraftContent,
     threading: &Threading,
     parts: &[DraftPart],
 ) -> Result<DraftMessage, ServiceError> {
-    let domain = from.rsplit_once('@').map_or("towhom.invalid", |(_, d)| d);
+    let domain = from
+        .address
+        .rsplit_once('@')
+        .map_or("towhom.invalid", |(_, d)| d);
     let message_id = format!("{}@{domain}", new_id()?);
     let boundary = format!("towhom-part-{}", new_id()?);
     let raw = compose_with_parts(
@@ -1229,34 +1320,35 @@ impl Service {
             .transpose()
     }
 
-    /// The account's own address (`From`), decrypted from `email_enc`.
-    pub(crate) async fn account_address(
+    /// The account's own address and the name its owner chose (P21.07), decrypted from `email_enc` and
+    /// `sender_name_enc`.
+    pub(crate) async fn account_sender(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,
-    ) -> Result<String, ServiceError> {
-        let accounts = self.accounts_config()?;
-        let enc: Vec<u8> =
-            sqlx::query_scalar("SELECT email_enc FROM mailbox_accounts WHERE id = $1::uuid")
-                .bind(account.to_string())
-                .fetch_optional(&mut *auth.tx)
-                .await?
-                .ok_or(ServiceError::NotFound)?;
-        let plain = accounts
-            .keyring(auth.context.organization)?
-            .decrypt(
-                &FieldContext::new("mailbox_accounts.email_enc", account.uuid()),
-                &enc,
-            )
-            .map_err(|_| ServiceError::Internal("field_decrypt"))?;
-        let address = std::str::from_utf8(&plain)
-            .map_err(|_| ServiceError::Internal("field_decrypt"))?
-            .to_owned();
-        if is_address(&address) {
-            Ok(address)
-        } else {
-            Err(ServiceError::Internal("account_address"))
+    ) -> Result<Sender, ServiceError> {
+        let (email, name): (Vec<u8>, Option<Vec<u8>>) = sqlx::query_as(
+            "SELECT email_enc, sender_name_enc FROM mailbox_accounts WHERE id = $1::uuid",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?
+        .ok_or(ServiceError::NotFound)?;
+        let keys = self.accounts_config()?.keyring(auth.context.organization)?;
+        let open = |column: &'static str, enc: &[u8]| {
+            keys.decrypt(&FieldContext::new(column, account.uuid()), enc)
+                .ok()
+                .and_then(|plain| String::from_utf8(plain.to_vec()).ok())
+                .ok_or(ServiceError::Internal("field_decrypt"))
+        };
+        let address = open("mailbox_accounts.email_enc", &email)?;
+        if !is_address(&address) {
+            return Err(ServiceError::Internal("account_address"));
         }
+        Ok(Sender {
+            address,
+            name: name.map(|enc| open(SENDER_NAME_FIELD, &enc)).transpose()?,
+        })
     }
 
     /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open (the
@@ -2103,6 +2195,99 @@ mod tests {
         assert!(text.lines().all(|l| l.len() <= 998));
     }
 
+    /// A message from `name` at `address`, and its `From` as a mail reader sees it.
+    fn from_named(address: &str, name: Option<&str>) -> (String, mime::Mailbox) {
+        let sender = Sender {
+            address: address.into(),
+            name: name.map(str::to_owned),
+        };
+        let c = content(&["b@example.test"], "s", "x");
+        let raw = compose_with_parts(&sender, &c, 0, "m@x.test", &Threading::default(), &[], "");
+        let parsed = mime::parse(&raw, &mime::Limits::default()).unwrap();
+        assert_eq!(parsed.headers.from.len(), 1, "one sender");
+        assert_eq!(parsed.headers.to.len(), 1, "no other header was opened");
+        assert!(parsed.headers.bcc.is_empty(), "no other header was opened");
+        let from = parsed.headers.from[0].clone();
+        (String::from_utf8(raw).unwrap(), from)
+    }
+
+    #[test]
+    fn the_sender_name_is_written_so_that_every_reader_reads_it_back() {
+        let long = "Çok Uzun Bir Şirket Adı ".repeat(10);
+        for name in [
+            "Ayşe Yılmaz",
+            "Doe, \"J\"",
+            "Back\\slash (Sales) <x@y.test>",
+            "=?UTF-8?B?eA==?=",
+            "東京 📮",
+            long.trim(),
+        ] {
+            let (raw, from) = from_named("ayse@example.test", Some(name));
+            assert_eq!(from.name.as_deref(), Some(name), "{raw}");
+            assert_eq!(from.address.as_deref(), Some("ayse@example.test"), "{raw}");
+            assert!(raw.lines().all(|l| l.len() <= 998));
+        }
+        let (raw, _) = from_named("a@example.test", Some("Ayşe Yılmaz"));
+        assert!(raw.starts_with("From: =?UTF-8?B?"), "{raw}");
+        let (raw, _) = from_named("a@example.test", Some("Doe, \"J\""));
+        assert!(
+            raw.starts_with("From: \"Doe, \\\"J\\\"\" <a@example.test>\r\n"),
+            "{raw}"
+        );
+        // No name: the bare address, as before.
+        for none in [None, Some(""), Some("  ")] {
+            let (raw, _) = from_named("a@example.test", none);
+            assert!(raw.starts_with("From: a@example.test\r\n"), "{raw}");
+        }
+        // A provider's identity name is not checked by us: it cannot open a header either.
+        for bad in ["Evil\r\nBcc: x@evil.test", "Kötü\r\nBcc: x@evil.test"] {
+            let (raw, from) = from_named("a@example.test", Some(bad));
+            assert!(!raw.contains("\nBcc:"), "{raw}");
+            assert_eq!(from.address.as_deref(), Some("a@example.test"));
+        }
+    }
+
+    #[test]
+    fn a_sender_name_is_refused_when_it_could_open_a_header_or_is_too_long() {
+        assert_eq!(
+            parse_sender_name("  Ayşe Yılmaz ").unwrap().as_deref(),
+            Some("Ayşe Yılmaz")
+        );
+        assert_eq!(parse_sender_name("   ").unwrap(), None);
+        assert!(parse_sender_name(&"ş".repeat(256)).is_ok(), "characters");
+        for bad in [
+            "Ayşe\r\nBcc: x@evil.test",
+            "a\nb",
+            "a\rb",
+            "a\0b",
+            "a\tb",
+            "a\u{7f}b",
+            "a\u{85}b",
+            "a\u{2028}b",
+            &"a".repeat(257),
+        ] {
+            assert!(parse_sender_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_message_id_domain_is_the_domain_of_the_address_with_and_without_a_name() {
+        for name in [None, Some("Ayşe Yılmaz"), Some("me@elsewhere.test")] {
+            let sender = Sender {
+                address: "a@example.test".into(),
+                name: name.map(str::to_owned),
+            };
+            let c = content(&["b@example.test"], "s", "x");
+            let m = compose_from(&sender, &c, &Threading::default(), &[]).expect("compose");
+            let raw = String::from_utf8_lossy(m.raw()).into_owned();
+            let id = raw
+                .lines()
+                .find_map(|l| l.strip_prefix("Message-ID: <"))
+                .expect("id");
+            assert!(id.ends_with("@example.test>"), "{name:?}: {id}");
+        }
+    }
+
     #[test]
     fn compose_keeps_blind_recipients_in_the_draft_and_the_envelope_reads_them() {
         let c = DraftContent {
@@ -2440,7 +2625,7 @@ mod tests {
     fn a_rich_draft_is_multipart_alternative_with_its_inline_images() {
         let html = "<p dir=\"auto\">Merhaba <strong>dünya</strong></p><p dir=\"auto\"><img src=\"cid:pasted-1@towhom.invalid\"></p>";
         let raw = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich(html, vec![png()]),
             0,
             "m@example.test",
@@ -2484,7 +2669,7 @@ mod tests {
 
         // Without inline images there is no multipart/related.
         let raw = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich("<p>x</p>", Vec::new()),
             0,
             "m@example.test",
@@ -2506,7 +2691,7 @@ mod tests {
         };
         let html = "<p>Ek <em>burada</em></p><img src=\"cid:pasted-1@towhom.invalid\">";
         let raw = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich(html, vec![png()]),
             0,
             "m@example.test",
@@ -2539,7 +2724,7 @@ mod tests {
         );
         // A rich copy without attachments, uploaded to: the alternative is part 1 as a whole (not only its text).
         let plain_rich = compose_with_parts(
-            "a@example.test",
+            &Sender::bare("a@example.test"),
             &rich(html, vec![png()]),
             0,
             "m@example.test",

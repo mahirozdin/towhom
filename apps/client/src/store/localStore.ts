@@ -42,7 +42,7 @@ import {
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
-import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
+import { IN_FOLDER, type MailboxFolder, identitySetting, sortFolders } from './mailboxes';
 import {
   SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
   screenerWaitingBind,
@@ -1083,18 +1083,36 @@ export class LocalStore {
    * and what is known about the provider's copy stay with it (P21.05).
    */
   saveDraft(d: DraftInput, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(() => this.putDraft(d, now));
+  }
+
+  /**
+   * Another mailbox sends this draft (P21.07): it is saved under its new ID there, and only then the drafts it came from
+   * (`from`) are deleted without Undo, so their provider copies go to Trash (`sync/draftDeletes.ts`). A draft of `from`
+   * that was never saved, or is no longer editable, is left as it is.
+   */
+  moveDraft(from: readonly string[], d: DraftInput, now: string = new Date().toISOString()): Promise<LocalDraft> {
     return this.serial(async () => {
-      const clean = checkDraft(d);
-      const prev = await this.readDraft(clean.draftId);
-      if (prev && prev.accountId !== clean.accountId) throw new DraftError('unknown_draft', 'draft belongs to another account');
-      if (prev && prev.status !== 'draft') throw new DraftError('not_editable');
-      const edit = prev ? (prev.edit ?? 0) + (sameContent(prev, clean) ? 0 : 1) : 1;
-      const draft: LocalDraft = {
-        ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, edit, ...(prev?.provider ? { provider: prev.provider } : {}),
-      };
-      await this.writeDraft(draft);
-      return draft;
+      const moved = await this.putDraft(d, now);
+      for (const id of from) {
+        const old = id === moved.draftId ? null : await this.readDraft(id);
+        if (old?.status === 'draft') await this.writeDraft({ ...old, status: 'deleted', claimedAt: null, deleteAfter: now });
+      }
+      return moved;
     });
+  }
+
+  private async putDraft(d: DraftInput, now: string): Promise<LocalDraft> {
+    const clean = checkDraft(d);
+    const prev = await this.readDraft(clean.draftId);
+    if (prev && prev.accountId !== clean.accountId) throw new DraftError('unknown_draft', 'draft belongs to another account');
+    if (prev && prev.status !== 'draft') throw new DraftError('not_editable');
+    const edit = prev ? (prev.edit ?? 0) + (sameContent(prev, clean) ? 0 : 1) : 1;
+    const draft: LocalDraft = {
+      ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, edit, ...(prev?.provider ? { provider: prev.provider } : {}),
+    };
+    await this.writeDraft(draft);
+    return draft;
   }
 
   /**
@@ -1490,6 +1508,7 @@ export class LocalStore {
         run(this.db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
         run(this.db, 'DELETE FROM messages WHERE account_id = ?', [accountId]);
         run(this.db, 'DELETE FROM accounts WHERE account_id = ?', [accountId]);
+        run(this.db, 'DELETE FROM settings WHERE k = ?', [identitySetting(accountId)]);
         pruneCorrespondents(this.db);
       });
     });

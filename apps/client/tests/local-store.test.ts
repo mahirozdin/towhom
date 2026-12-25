@@ -10,6 +10,7 @@ import { DATA_TABLES } from '../src/store/migrations';
 import { InvalidProfileError, profileKey, type LocalProfile } from '../src/store/profile';
 import type { SqlDb } from '../src/store/sql';
 import { account, containsText, fileBytes, folder, memDb, message, wrapDb, type MemDb } from './store-support';
+import { identitySetting } from '../src/store/mailboxes';
 
 const A: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
 const B: LocalProfile = { instanceId: 'https://other.example.net', organizationId: 'org-1' };
@@ -206,8 +207,12 @@ describe('LocalStore (P6.01)', () => {
     await store.upsertAccount(account('acc-2'));
     await store.upsertMessages('acc-2', [message('z1', '2026-12-04T10:00:00Z', [])]);
     await store.putEnvelope('z1', { sender: 'Zed', subject: 'invoice two', snippet: '' });
+    for (const id of ['acc-1', 'acc-2']) await store.setSetting(identitySetting(id), { address: `${id}@example.org` });
     await store.purgeAccount('acc-1');
     expect(ids(await store.search('invoice'))).toEqual(['z1']);
+    // its own address goes with it (P21.07)
+    expect(await store.getSetting(identitySetting('acc-1'))).toBeNull();
+    expect(await store.getSetting(identitySetting('acc-2'))).toEqual({ address: 'acc-2@example.org' });
     expect(count(db, 'folders')).toBe(0);
     expect(count(db, 'messages')).toBe(1);
   });

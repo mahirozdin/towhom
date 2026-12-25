@@ -5,6 +5,11 @@
 // provider will hold once the outbox has run. Read-only: listing folders never changes provider state (I-07).
 import type { FolderRole } from '../generated/api';
 
+/** Device setting holding a mailbox's own address and name (P21.07, sync/accountIdentity.ts); it goes with the mailbox. */
+export function identitySetting(accountId: string): string {
+  return `identity.${accountId}`;
+}
+
 export interface MailboxFolder {
   accountId: string;
   folderId: string;

@@ -13,6 +13,8 @@
 // P21.02: `actions` (archive, delete, move, star, read, undo): once queued, the mailbox's runtime sends them at once.
 // P21.04: `surface` is this surface's one adapter for the area: push, Settings and saving an attachment. Attachment bytes,
 // remote images and unsubscribe come through the backend only (I-03).
+// P21.07: the sender addresses are read once per mailbox for the composer, and its own address is kept for offline use
+// (src/sync/accountIdentity.ts); a change made in Settings is seen by the next composer.
 // P21.05: `drafts`: the composer saves by itself, on this device and through the backend's draft endpoints.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
@@ -27,6 +29,7 @@ import { createAccountDisconnector, createTelemetryConsentSource } from '../feat
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
 import type { ServerIdentity } from '../session/handshake';
+import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
 import { createRemindersSource } from '../sync/reminders';
@@ -80,6 +83,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
 
 export function MailArea({ api, organizationId, store, refreshKey, kick, onVisible, health, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
+  const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
   const sources = useMemo(() => {
     const o = { organizationId };
     return {
@@ -95,10 +99,10 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       actionViews: { correct: createTaskCorrector(api, o) },
       smartBoxes: createSmartBoxSource(api, o),
       reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
-      senders: createSenderAliasSource(api, o),
+      senders: identities.choices,
       drafts: { api, organizationId, temporary: publicComputer },
     };
-  }, [api, organizationId, canPush, surface, publicComputer]);
+  }, [api, organizationId, canPush, surface, publicComputer, identities]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
     if (!settings || !onSwitchServer) return undefined;
@@ -117,12 +121,12 @@ export function MailArea({ api, organizationId, store, refreshKey, kick, onVisib
       }),
       ai: createAiSource(api, o),
       byok: createByokSource(api, o),
-      senders: createSenderAliasSource(api, o),
+      senders: identities.settings,
       developer: createDeveloperSource(api, o),
       accountData: createAccountDataSource(api, o),
       telemetry: createTelemetryConsentSource(api, o),
       plan: createPlanSource(api, organizationId),
     };
-  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted]);
+  }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities]);
   return <SignedInMail store={store} refreshKey={refreshKey} actions={actions} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

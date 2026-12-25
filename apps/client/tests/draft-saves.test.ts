@@ -139,6 +139,33 @@ describe('drafts nobody has open (P21.05)', () => {
   });
 });
 
+describe('a draft that moves to another mailbox (P21.07)', () => {
+  const OTHER = '01900000-0000-7000-8000-00000001a002';
+
+  it('is saved there first; then the one before waits for its deletion, due at once', async () => {
+    const s = await setup();
+    await s.store.upsertAccount(account(OTHER));
+    await s.store.saveDraft(text('bir'));
+    const next = newDraftId();
+    await s.store.moveDraft([ID, newDraftId()], text('iki', { draftId: next, accountId: OTHER }));
+    expect(await s.store.getDraft(next)).toMatchObject({ accountId: OTHER, status: 'draft', body: 'iki' });
+    expect(await s.store.getDraft(ID)).toMatchObject({ accountId: ACC, status: 'deleted', body: 'bir' });
+    expect(await s.store.claimDelete(ID)).not.toBeNull();
+  });
+
+  it('that cannot be saved there leaves the one before as it was; a queued one is never deleted', async () => {
+    const s = await setup();
+    await s.store.upsertAccount(account(OTHER));
+    await s.store.saveDraft(text('bir', { to: ['a@x.org'] }));
+    const next = newDraftId();
+    await expect(s.store.moveDraft([ID], text('x'.repeat(1024 * 1024 + 1), { draftId: next, accountId: OTHER }))).rejects.toThrow('too_large');
+    expect(await s.store.getDraft(ID)).toMatchObject({ status: 'draft', body: 'bir' });
+    await s.store.queueSend(ID);
+    await s.store.moveDraft([ID], text('iki', { draftId: next, accountId: OTHER }));
+    expect(await s.store.getDraft(ID)).toMatchObject({ status: 'pending_send' });
+  });
+});
+
 describe('recipients as typed (P21.05)', () => {
   it('whole addresses keep no raw text; an unfinished one keeps all three fields', () => {
     expect(typedRecipients({ to: 'a@x.org; B@y.org, a@x.org', cc: '', bcc: ' ' })).toEqual({ to: ['a@x.org', 'B@y.org'], cc: [], bcc: [] });

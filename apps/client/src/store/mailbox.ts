@@ -162,6 +162,7 @@ export async function openBody(store: MailStoreCaller, source: BodySource, msg: 
 // ── Drafts (plain compose, offline pending send) ─────────────────────────────────────────────────────────────
 
 export const saveDraft = (store: MailStoreCaller, d: DraftInput) => store.call('saveDraft', d);
+export const moveDraft = (store: MailStoreCaller, from: readonly string[], d: DraftInput) => store.call('moveDraft', from, d);
 /**
  * Queues a draft for sending; `holdMs` is the Undo Send window (P12.02), during which a cancel takes it back.
  * `sendAt` (P12.10) schedules it instead: the backend holds the send until that time (no Undo Send hold).

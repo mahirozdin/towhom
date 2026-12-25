@@ -396,7 +396,7 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
     expect(x.sends).toHaveLength(0);
     vi.advanceTimersByTime(1);
     await until(() => x.sends.length === 1);
-    await turns();
+    await until(() => vi.getTimerCount() === 1); // the run has ended and set the timer of the next question
     // P21.06: a fresh send is asked for its outcome after a few seconds, and then nothing is left to wait for.
     x.sendState.now = 'accepted';
     vi.advanceTimersByTime(5000);

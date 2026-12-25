@@ -4,11 +4,13 @@
 // unverified; Verify is the member's own action and runs the one test submission (one short message From the alias
 // To this mailbox); a refused alias says so and can be verified again. Only verified addresses reach the composer's
 // From picker.
+// P21.07: one name per mailbox, shown to recipients with every address that has none of its own; empty until the member
+// writes one, with a preview of what recipients see.
 import { type FormEvent, useEffect, useId, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { SenderAddress } from '../../generated/api';
-import { type SenderAliasSource, type SenderList, type SenderProblem, senderProblem } from './senderAliases';
+import { type SenderAliasSource, type SenderList, type SenderProblem, senderProblem, senderText } from './senderAliases';
 
 export interface SenderAliasesProps {
   source: SenderAliasSource;
@@ -27,7 +29,7 @@ export function SenderAliases({ source, accounts }: SenderAliasesProps) {
 }
 
 type Load = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly list: SenderList };
-type Notice = { readonly kind: 'added' | 'verified' | 'failed' | 'removed'; readonly address: string };
+type Notice = { readonly kind: 'added' | 'verified' | 'failed' | 'removed' | 'named' | 'unnamed'; readonly address: string };
 
 const SOURCE: Record<SenderAddress['source'], MessageKey> = {
   account: 'settings.senders.source.account',
@@ -48,7 +50,7 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [problem, setProblem] = useState<SenderProblem | null>(null);
+  const [problem, setProblem] = useState<SenderProblem | 'bad_name' | null>(null);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -59,7 +61,7 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
     return () => ctl.abort();
   }, [source, accountId, reload]);
 
-  const run = (key: string, work: () => Promise<Notice | null>) => {
+  const run = (key: string, work: () => Promise<Notice | null>, invalid: SenderProblem | 'bad_name' = 'invalid') => {
     setNotice(null);
     setProblem(null);
     setBusy(key);
@@ -68,7 +70,10 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
         setNotice(n);
         setReload((x) => x + 1);
       },
-      (e: unknown) => setProblem(senderProblem(e)),
+      (e: unknown) => {
+        const p = senderProblem(e);
+        setProblem(p === 'invalid' ? invalid : p);
+      },
     ).finally(() => setBusy(null));
   };
   const add = (e: FormEvent) => {
@@ -90,6 +95,7 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
     return { kind: 'removed', address: s.address };
   });
 
+  const ownAddress = load.step === 'ready' ? load.list.addresses.find((a) => a.source === 'account') : undefined;
   return (
     <section className="settings-senders-account" data-account={accountId} aria-labelledby={`${ids}-title`}>
       <h3 id={`${ids}-title`}>{label}</h3>
@@ -121,6 +127,12 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
               </li>
             ))}
           </ul>
+          {ownAddress ? (
+            <SenderName key={ownAddress.name ?? ''} own={ownAddress} busy={busy !== null} onSave={(name) => run('name', async () => {
+              const set = await source.setName(accountId, name);
+              return { kind: set.name ? 'named' : 'unnamed', address: set.address };
+            }, 'bad_name')} />
+          ) : null}
           {load.list.declarable ? (
             <form className="settings-senders-add" onSubmit={add} aria-labelledby={`${ids}-add`}>
               <h4 id={`${ids}-add`}>{t('settings.senders.add')}</h4>
@@ -139,5 +151,29 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
       </div>
       {problem ? <p role="alert" data-sender-problem={problem}>{t(`settings.senders.problem.${problem}`)}</p> : null}
     </section>
+  );
+}
+
+/** Longest name (characters, the contract's limit). */
+const MAX_NAME = 256;
+
+/** The name recipients see with this mailbox's address (P21.07). */
+function SenderName({ own, busy, onSave }: { own: SenderAddress; busy: boolean; onSave(name: string): void }) {
+  const t = useT();
+  const ids = useId();
+  const [name, setName] = useState(own.name ?? '');
+  const clean = name.trim();
+  const shown = senderText({ address: own.address, ...(clean ? { name: clean } : {}) });
+  return (
+    <form className="settings-senders-name" onSubmit={(e) => {
+      e.preventDefault();
+      onSave(clean);
+    }}>
+      <label htmlFor={`${ids}-name`}>{t('settings.senders.name')}</label>
+      <input id={`${ids}-name`} name="sender-name" type="text" autoComplete="name" dir="auto" maxLength={MAX_NAME}
+        aria-describedby={`${ids}-preview`} value={name} onChange={(e) => setName(e.target.value)} />
+      <p id={`${ids}-preview`} data-part="sender-preview">{t('settings.senders.name.preview', { sender: shown })}</p>
+      <button type="submit" data-action="sender-name" disabled={busy || clean === (own.name ?? '')}>{t('settings.senders.name.save')}</button>
+    </form>
   );
 }

@@ -458,6 +458,52 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/sender-name:
+    put:
+      operationId: setSenderName
+      summary: Set or remove the name recipients see for mail from this mailbox account.
+      description: >-
+        P21.07 (ADR-0027). First-party only. Messages composed from now on carry the name in `From`, with the account's
+        own address and with every sender address that has no name of its own; without a name `From` is the bare
+        address. Saved drafts change with their next save. Stored field-encrypted. Surrounding spaces are dropped; an
+        empty name removes it. More than 256 characters, a line break or a control character is 400. Setting the same
+        name again changes nothing. Needs a manage grant; a lesser grantee is 403, an ungranted or foreign account
+        not_found. Audited `account.sender_name.set` or `account.sender_name.clear`, without the name.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetSenderNameRequest'
+      responses:
+        '200':
+          description: The account's own address with its name.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SenderAddress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/sender-addresses:
     get:
       operationId: listSenderAddresses
@@ -7505,7 +7551,9 @@ components:
         name:
           type: string
           maxLength: 256
-          description: "The display name the provider's identity carries (only for source provider, when set)."
+          description: >-
+            The name recipients see with this address: the one the provider's identity carries, else the account's
+            (setSenderName, P21.07). Absent = the bare address is sent.
         source:
           $ref: '#/components/schemas/SenderAddressSource'
         status:
@@ -7542,6 +7590,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SenderAddress'
+    SetSenderNameRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 256
+          description: The name recipients see; empty removes it.
     AddSenderAliasRequest:
       type: object
       required: [address]

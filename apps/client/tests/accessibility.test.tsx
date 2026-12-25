@@ -190,6 +190,10 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
           ai={{ consent: vi.fn(async () => ({ granted: false, version: 'v1' })), setConsent: vi.fn(), listModels: vi.fn(async () => ({ revision: 1, models: [] })) }}
           byok={{ list: vi.fn(async () => []), add: vi.fn(), remove: vi.fn() }}
           developer={developer}
+          senders={{
+            list: vi.fn(async () => ({ declarable: true, addresses: [{ address: 'ayse@example.org', name: 'Ayşe', source: 'account' as const, status: 'verified' as const, usable: true }] })),
+            add: vi.fn(), verify: vi.fn(), remove: vi.fn(), setName: vi.fn(),
+          }}
           accountData={{ exportData: vi.fn(), requestDeletion: vi.fn() }}
           plan={{
             entitlements: vi.fn(async () => ({
@@ -200,7 +204,7 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
             credits: vi.fn(async () => ({ available: 0, reserved: 0 })),
           }} />, locale);
       expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')))
-        .toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
+        .toEqual(['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
       expect(el.querySelector('[data-section="mailboxes"] li')).not.toBeNull();
       expect(el.querySelector('#plan-panel-title')).not.toBeNull();
       expect(await serious(el)).toEqual([]);

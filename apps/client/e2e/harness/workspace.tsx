@@ -93,6 +93,13 @@ async function seedSends(): Promise<void> {
 }
 
 const withSends = new URLSearchParams(globalThis.location.search).get('sends') === '1';
+const withSenders = new URLSearchParams(globalThis.location.search).get('senders') === '1';
+const sender = (address: string, source: 'account' | 'declared', name?: string) => ({ address, source, status: 'verified' as const, usable: true, ...(name ? { name } : {}) });
+const SENDERS = {
+  list: async (accountId: string) => ({ declarable: true, addresses: [
+    sender(`${accountId}@example.org`, 'account', accountId === 'acc-b' ? 'Ayşe Yılmaz' : undefined), ...(accountId === 'acc-b' ? [sender('satis@example.org', 'declared')] : []),
+  ] }),
+};
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
 const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : undefined));
 Object.assign(globalThis, {
@@ -133,6 +140,7 @@ function Harness() {
       <I18nProvider locale={locale}>
         {ready && withSends ? <OutgoingBar store={store} onOpen={setDraftId} /> : null}
         {ready ? <MailWorkspace reopen={{ draftId, done: () => setDraftId(null) }} store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})}
+          {...(withSenders ? { senders: SENDERS } : {})}
           {...(withDrafts ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} /> : null}
       </I18nProvider>
     </main>
