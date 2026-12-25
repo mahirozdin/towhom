@@ -260,6 +260,11 @@ when the user opens another message or section, or closes the page; an unfinishe
 refuses it. The composer says where the draft is. One that was changed on another device is not written over: both copies
 stay. A composer left without typing leaves no draft. A public computer keeps no drafts: the composer says so, and the browser asks
 before the page is left while something exists only there ([sync](../architecture/sync.md#drafts)).
+**Drafts** in the Library group, with their count, lists what is unfinished on this device, last changed first: recipients or
+"No recipient", subject, mailbox (with more than one) and time. A click goes on where the user stopped, with the same text, recipients,
+format and files. A queued send is not listed, and a draft written in another mail program is in the provider's own Drafts
+folder. Disconnecting a mailbox first names the drafts and waiting mails that are deleted from this device with it. In code:
+`features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

@@ -61,8 +61,8 @@ export interface SignedInMailProps {
 
 type Section = 'mail' | 'boxes' | 'settings';
 
-/** P10.11: the mail tree's Library group opens the Custom boxes section. */
-const LIBRARY = ['boxes'] as const;
+/** P10.11: the mail tree's Library group: Drafts (P21.05, shown by the workspace) and the Custom boxes section. */
+const LIBRARY = ['drafts', 'boxes'] as const;
 
 export function SignedInMail({ store, bodySource, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, health, screener, actionViews, smartBoxes, reminders, senders, drafts, settings }: SignedInMailProps) {
   const t = useT();

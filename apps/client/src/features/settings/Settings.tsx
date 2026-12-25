@@ -4,6 +4,7 @@
 //     one — switching signs out here and signs in there; each server keeps its own local data (ADR-0002, E03);
 //   - mailboxes: every connected mailbox with its state and Disconnect, confirmed first; the backend runs the §9.2
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
+//     the confirmation names the drafts and waiting mails that go with that copy (P21.05);
 //     a mailbox whose provider refused the sign-in offers "Reconnect" (P20.13, features/mailboxes);
 //   - sender addresses (P12.21, SenderAliases.tsx): per mailbox the From addresses — a JMAP mailbox's provider
 //     identities, an IMAP/SMTP mailbox's aliases, added and verified once by a test message (shown with a
@@ -24,7 +25,7 @@
 //     (ADR-0015 retention rule stated, confirmed, step-up protected; this device signs out afterwards);
 //   - plan: the plan and credit panel (P15.06).
 // Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AiConsent, ConnectionState, Model } from '../../generated/api';
@@ -32,6 +33,7 @@ import type { ServerIdentity } from '../../session/handshake';
 import { addressText } from '../../session/serverAddress';
 import type { MailboxAccount } from '../../store/importance';
 import type { MailStoreCaller } from '../../store/mailbox';
+import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { MailboxScope } from '../../store/offlineScope';
 import type { AiSource } from '../ai/aiPanel';
 import { DeveloperSettings } from '../developer/DeveloperSettings';
@@ -282,9 +284,19 @@ function ServerSettings({ server, checkServer, onSwitchServer }: Pick<SettingsPr
 }
 
 type DisconnectStep =
-  | { readonly step: 'confirm' }
-  | { readonly step: 'working' }
+  /** `work`: what goes with the device's copy; null = it could not be counted, absent = it is being counted. */
+  | { readonly step: 'confirm' | 'working'; readonly work?: MailboxWork | null }
   | { readonly step: 'done'; readonly outcome: Exclude<DisconnectOutcome, 'disconnected'> };
+
+/** What a disconnect deletes from this device besides cached mail (P21.05). */
+interface MailboxWork {
+  drafts: number;
+  /** Mails the user sent that have not left the device. */
+  sends: number;
+}
+
+/** How long the confirmation waits for the count before it says that it could not check. */
+const COUNT_TIMEOUT_MS = 3000;
 
 const STATE_KEYS: Record<ConnectionState, MessageKey> = {
   pending: 'settings.mailboxes.state.pending',
@@ -306,6 +318,21 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
   const [removed, setRemoved] = useState<string | null>(null);
   const setStep = (id: string, s: DisconnectStep | null) =>
     setSteps((m) => (s ? { ...m, [id]: s } : Object.fromEntries(Object.entries(m).filter(([k]) => k !== id))));
+
+  const openDrafts = useContext(OpenDraftsContext);
+  const ask = async (a: MailboxAccount) => {
+    setStep(a.accountId, { step: 'confirm' });
+    let late: ReturnType<typeof setTimeout> | undefined;
+    // The composer closed when Settings opened; its last save counts too.
+    const count = openDrafts.closed().then(() => store.call('listDrafts', a.accountId)).then((all): MailboxWork => {
+      const drafts = all.filter((d) => d.status === 'draft').length;
+      return { drafts, sends: all.filter((d) => d.status === 'pending_send').length };
+    }).catch(() => null);
+    const work = await Promise.race([count, new Promise<null>((res) => { late = setTimeout(() => res(null), COUNT_TIMEOUT_MS); })]);
+    clearTimeout(late);
+    // answered or cancelled meanwhile: nothing to show any more
+    setSteps((m) => (m[a.accountId]?.step === 'confirm' ? { ...m, [a.accountId]: { step: 'confirm', work } } : m));
+  };
 
   const run = async (a: MailboxAccount) => {
     if (!disconnect) return;
@@ -343,14 +370,24 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
               <span className="mailbox-state">{t(STATE_KEYS[a.connectionState])}</span>
               <ReconnectMailbox accountId={a.accountId} providerPreset={a.providerPreset} state={a.connectionState} />
               {disconnect && step === undefined ? (
-                <button type="button" data-action="mailbox-disconnect" onClick={() => setStep(a.accountId, { step: 'confirm' })}>
+                <button type="button" data-action="mailbox-disconnect" onClick={() => void ask(a)}>
                   {t('settings.mailboxes.disconnect')}
                 </button>
               ) : null}
               {step?.step === 'confirm' || step?.step === 'working' ? (
                 <div role="alertdialog" aria-label={t('settings.mailboxes.confirmTitle', { mailbox: label(a.accountId) })}>
                   <p>{t('settings.mailboxes.confirm')}</p>
-                  <button type="button" data-action="mailbox-disconnect-confirm" disabled={step.step === 'working'} onClick={() => void run(a)}>
+                  {step.work === null ? <p>{t('settings.mailboxes.confirm.unknown')}</p> : null}
+                  {step.work && step.work.drafts + step.work.sends > 0 ? (
+                    <>
+                      <p>{t('settings.mailboxes.confirm.lost')}</p>
+                      <ul>
+                        {step.work.drafts > 0 ? <li data-unsent="drafts">{t('session.confirm.drafts', { count: step.work.drafts })}</li> : null}
+                        {step.work.sends > 0 ? <li data-unsent="sends">{t('session.confirm.sends', { count: step.work.sends })}</li> : null}
+                      </ul>
+                    </>
+                  ) : null}
+                  <button type="button" data-action="mailbox-disconnect-confirm" disabled={step.step === 'working' || step.work === undefined} onClick={() => void run(a)}>
                     {step.step === 'working' ? t('settings.mailboxes.disconnecting') : t('settings.mailboxes.confirmYes')}
                   </button>
                   <button type="button" data-action="mailbox-disconnect-cancel" disabled={step.step === 'working'} onClick={() => setStep(a.accountId, null)}>

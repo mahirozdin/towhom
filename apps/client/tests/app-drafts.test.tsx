@@ -96,7 +96,7 @@ function hands(app: MountedApp, server: DraftServer) {
     await tap('.tree-item[data-view="all"]');
     await shown(row('m-a'));
   };
-  const compose = async (fields: { to?: string; subject?: string; body?: string }) => {
+  const compose = async (fields: { to?: string; cc?: string; subject?: string; body?: string }) => {
     await tap('[data-action="compose"]');
     for (const [k, v] of Object.entries(fields)) await app.type(`#composer-${k}`, v);
   };
@@ -235,6 +235,122 @@ describe('the last save on leaving (P21.05a)', () => {
     await app.shown('[data-question="sign-out"] [data-unsent="drafts"]');
     await app.press('[data-action="sign-out-cancel"]');
     expect(app.value('#composer-body')).toBe('Daha bitmedi');
+  }, TIMEOUT);
+});
+
+const DRAFTS = '[data-section="library"] [data-library="drafts"]';
+const DRAFT_ROW = '.draft-row';
+/** What the rows of the Drafts view say. */
+const listed = (app: { el: HTMLElement }) => [...app.el.querySelectorAll(DRAFT_ROW)].map((r) => [
+  r.querySelector('.inbox-sender')?.textContent, r.querySelector('.inbox-subject')?.textContent,
+]);
+
+describe('the Drafts view (P21.05b)', () => {
+  it('lists what is unfinished and opens it where the user stopped: text, recipients, format, attachments', async () => {
+    const app = await start();
+    await app.shown(DRAFTS);
+    expect(app.has(`${DRAFTS} .tree-count`)).toBe(false);
+    await app.compose({ to: 'can@acme.com.tr', cc: 'half@', subject: 'Çğış 東京' });
+    await act(async () => {
+      const input = app.el.querySelector<HTMLInputElement>('#composer-attach');
+      Object.defineProperty(input, 'files', { value: [new File(['abc'], 'rapor.pdf', { type: 'application/pdf' })], configurable: true });
+      input?.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await app.click('Rich text');
+    await app.shown('[data-editor="ready"]');
+    await act(async () => {
+      const paste = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, 'clipboardData', { value: { getData: (t: string) => (t === 'text/html' ? '<b>Kalın</b> metin' : t === 'text/plain' ? 'Kalın metin' : ''), files: [] } });
+      app.el.querySelector('#composer-body')?.dispatchEvent(paste);
+    });
+    await app.tap(row('m-b'));
+    await app.shown('.composer', false);
+    await app.compose({});
+    await app.type('#composer-body', 'x');
+    await app.tap(DRAFTS);
+    await app.until(() => listed(app).length === 2);
+    expect(listed(app)).toEqual([['No recipient', '(no subject)'], ['can@acme.com.tr, half@', 'Çğış 東京']]);
+    expect(app.el.querySelector(`${DRAFTS} .tree-count`)?.textContent).toBe('2');
+    expect(app.el.querySelector(DRAFTS)?.getAttribute('aria-current')).toBe('page');
+    expect(app.el.querySelectorAll('.tree-item[aria-current="page"]')).toHaveLength(1);
+    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe('Drafts');
+
+    await act(async () => app.el.querySelectorAll<HTMLElement>(DRAFT_ROW)[1]?.click());
+    await app.shown('.composer [data-editor="ready"]');
+    expect([app.value('#composer-to'), app.value('#composer-cc'), app.value('#composer-subject')]).toEqual(['can@acme.com.tr', 'half@', 'Çğış 東京']);
+    await app.until(() => app.el.querySelector('#composer-body')?.textContent === 'Kalın metin');
+    expect(app.el.querySelector('#composer-body strong, #composer-body b')?.textContent).toBe('Kalın');
+    expect(app.el.querySelector('.composer-attachments-files')?.textContent).toContain('rapor.pdf');
+
+    // the draft goes on under the same ID, and choosing it again keeps the composer
+    await app.type('#composer-cc', 'cc@acme.com.tr');
+    await act(async () => app.el.querySelector<HTMLElement>(`${DRAFT_ROW}[aria-current="true"]`)?.click());
+    expect(app.value('#composer-cc')).toBe('cc@acme.com.tr');
+    await app.until(() => app.asked('POST').length === 1);
+    expect(await app.drafts()).toHaveLength(2);
+  }, TIMEOUT);
+
+  it('a queued send is not listed; the list follows the store', async () => {
+    const app = await start();
+    await app.compose({ to: 'can@acme.com.tr', body: 'Gidiyor' });
+    await app.tap(row('m-a'));
+    await app.tap(DRAFTS);
+    await app.until(() => listed(app).length === 1);
+    await app.tap(DRAFT_ROW);
+    await app.shown('.composer');
+    await app.tap('.composer button[type="submit"]');
+    await app.until(() => app.has('[data-composer="holding"]') || app.has('[data-part="review"]'));
+    if (app.has('[data-action="confirm-send"]')) await app.press('[data-action="confirm-send"]');
+    await app.until(() => listed(app).length === 0);
+    expect(listed(app)).toEqual([]);
+    expect(app.el.querySelector('.mail-list')?.textContent).toContain('No drafts on this device.');
+  }, TIMEOUT);
+
+  it('a draft that was changed on another device says so and is not written over', async () => {
+    const app = await start();
+    await app.compose({ body: 'Benim metnim' });
+    await app.until(() => app.has('[data-autosave="saved"]'));
+    await app.tap(row('m-a'));
+    const copy = [...app.server.copies.values()][0] as Copy;
+    Object.assign(copy, { revision: 5, text: 'Öteki cihazın metni' });
+    await app.tap(DRAFTS);
+    await app.tap(DRAFT_ROW);
+    await app.shown('.composer');
+    await app.type('#composer-body', 'Benim yeni metnim');
+    await app.shown('[data-autosave="conflict"]');
+    expect(app.asked('PATCH').map((s) => (s.body as UpdateDraftRequest).base_revision)).toEqual([1]);
+    expect(copy.text).toBe('Öteki cihazın metni');
+    // it stays a conflict: nothing is asked again, and the text is still here
+    await app.tap('.tree-item[data-view="all"]');
+    await app.run();
+    await app.tap(DRAFTS);
+    await app.tap(DRAFT_ROW);
+    await app.shown('[data-autosave="conflict"]');
+    expect(app.value('#composer-body')).toBe('Benim yeni metnim');
+    expect(app.asked('PATCH')).toHaveLength(1);
+  }, TIMEOUT);
+});
+
+describe('disconnecting a mailbox (P21.05b)', () => {
+  it('names the drafts and queued mails that go with it; Cancel keeps them', async () => {
+    const app = await start();
+    await app.compose({ body: 'Kesilmeden önce' });
+    await app.click('Settings');
+    await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
+    await app.shown('[role="alertdialog"] [data-unsent="drafts"]');
+    expect(app.el.querySelector('[role="alertdialog"] [data-unsent="drafts"]')?.textContent).toBe('Drafts: 1');
+    expect(app.has('[role="alertdialog"] [data-unsent="sends"]')).toBe(false);
+    await app.press('[data-action="mailbox-disconnect-cancel"]');
+    expect(await app.drafts()).toHaveLength(1);
+    expect(app.seen.some((s) => s.method === 'DELETE')).toBe(false);
+  }, TIMEOUT);
+
+  it('names nothing when nothing would go', async () => {
+    const app = await start();
+    await app.click('Settings');
+    await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
+    await app.shown('[data-action="mailbox-disconnect-confirm"]:not(:disabled)');
+    expect(app.has('[role="alertdialog"] [data-unsent]')).toBe(false);
   }, TIMEOUT);
 });
 

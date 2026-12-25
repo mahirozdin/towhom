@@ -40,8 +40,8 @@ export interface TreeMailbox {
   folders: MailboxFolder[];
 }
 
-/** Library entries (P10.11): places beside the mail lists, opened by the host. */
-export const LIBRARY_ENTRIES = ['boxes'] as const;
+/** Library entries (P10.11): places beside the mail lists, opened by the host; `drafts` (P21.05) by the workspace. */
+export const LIBRARY_ENTRIES = ['drafts', 'boxes'] as const;
 export type LibraryEntry = (typeof LIBRARY_ENTRIES)[number];
 
 export interface MailboxTreeModel {
@@ -97,8 +97,8 @@ export function buildMailboxTree(
   };
 }
 
-export const sameSelection = (a: MailboxSelection, b: MailboxSelection): boolean =>
-  a.kind === 'view' ? b.kind === 'view' && a.view === b.view
+export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
+  a === null ? false : a.kind === 'view' ? b.kind === 'view' && a.view === b.view
     : b.kind === 'folder' && a.accountId === b.accountId && a.folderId === b.folderId;
 
 const CATEGORY_TITLE = Object.fromEntries(
@@ -119,19 +119,25 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
 
 export interface MailboxTreeProps {
   tree: MailboxTreeModel;
-  selected: MailboxSelection;
+  /** Null while a Library entry is open. */
+  selected: MailboxSelection | null;
+  /** P21.05: the Library entry shown in the list pane. */
+  openEntry?: LibraryEntry | null;
+  /** P21.05: unfinished drafts on this device. */
+  draftCount?: number;
   onSelect(selection: MailboxSelection): void;
   /** Opens a Library entry (P10.11). */
   onLibrary?(entry: LibraryEntry): void;
 }
 
-const LIBRARY_TITLE: Record<LibraryEntry, MessageKey> = { boxes: 'mail.tree.library.boxes' };
+const LIBRARY_TITLE: Record<LibraryEntry, MessageKey> = { drafts: 'mail.drafts.title', boxes: 'mail.tree.library.boxes' };
 
-export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTreeProps) {
+export function MailboxTree({ tree, selected, openEntry = null, draftCount = 0, onSelect, onLibrary }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
   const label = (n: number, kind: string) => kind === 'review' ? t('mail.unified.reviewCount', { count: n })
-    : kind === 'screener' ? t('mail.screener.waitingCount', { count: n }) : t('mail.unified.unread', { count: n });
+    : kind === 'screener' ? t('mail.screener.waitingCount', { count: n })
+      : kind === 'drafts' ? t('mail.drafts.count', { count: n }) : t('mail.unified.unread', { count: n });
   const count = (n: number, kind: string) => n > 0 ? (
     <span className="tree-count" data-count={kind} aria-label={label(n, kind)}>{n}</span>
   ) : null;
@@ -185,8 +191,10 @@ export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTree
           <ul className="tree-items">
             {tree.library.map((e) => (
               <li key={e}>
-                <button type="button" className="tree-item" data-kind="library" data-library={e} onClick={() => onLibrary(e)}>
+                <button type="button" className="tree-item" data-kind="library" data-library={e}
+                  {...(openEntry === e ? { 'aria-current': 'page' as const } : {})} onClick={() => onLibrary(e)}>
                   <span className="tree-name">{t(LIBRARY_TITLE[e])}</span>
+                  {e === 'drafts' ? count(draftCount, 'drafts') : null}
                 </button>
               </li>
             ))}

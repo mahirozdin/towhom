@@ -510,6 +510,8 @@ export interface ComposerProps {
   accountId: string;
   /** Re-open an existing draft or pending send. */
   draft?: LocalDraft;
+  /** P21.05: the ID of a new draft, when the caller wants to know it; omitted = `newId`. */
+  draftId?: string;
   /** Fields of a new draft (an applied AI reply draft: subject and body; never recipients). */
   initial?: Partial<ComposerFields>;
   /** P13.06: the AI panel over the draft; omitted = no AI. */
@@ -589,7 +591,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 }
 
 export function Composer({
-  store, accountId, draft, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
+  store, accountId, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
   richEditor, senders,
 }: ComposerProps) {
@@ -597,7 +599,7 @@ export function Composer({
   const locale = useLocale();
   // A Reply all through `reply` is previewed like one through `replyAllOf` (P12.02 guards).
   const replyAllBase = replyAllOf ?? (reply?.mode === 'replyAll' ? reply.original : undefined);
-  const [draftId] = useState(() => draft?.draftId ?? newId());
+  const [draftId] = useState(() => draft?.draftId ?? givenId ?? newId());
   const [own, setOwn] = useState<readonly string[]>(() => ownProp ?? []);
   const [fields, setFields] = useState<ComposerFields>(() => {
     if (draft) return fieldsOf(draft);

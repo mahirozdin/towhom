@@ -75,6 +75,10 @@ const rules: [string, string[]][] = [
     'box-sizing: border-box;', 'padding-inline: var(--density-row-padding-x);', 'border: 0;',
     'border-block-end: 1px solid var(--color-border);', 'background: transparent;', 'text-align: start;', 'cursor: pointer;',
   ]],
+  // P21.05 drafts: the same rows, not placed by index.
+  ['.draft-list', ['list-style: none;', 'margin: 0;', 'padding: 0;']],
+  ['.draft-list > li', ['display: flex;', 'align-items: center;', 'block-size: 64px;']],
+  ['.draft-row', ['flex: 1 1 auto;', 'min-inline-size: 0;']],
   ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;']],
   ['.inbox-sender', ['grid-column: 2;', 'grid-row: 1;']],
   ['.inbox-importance, .inbox-pending', ['grid-column: 3;', 'grid-row: 1;']],
