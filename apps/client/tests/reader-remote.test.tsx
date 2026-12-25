@@ -248,7 +248,7 @@ describe('reader card (static)', () => {
     expect(en.querySelector('iframe.reader-frame')?.getAttribute('data-remote-blocked')).toBe('2');
     const tr = staticCard({}, 'tr');
     expect(tr.querySelector('[data-action="load-remote"]')?.textContent).toBe('Görselleri yükle');
-    expect(tr.querySelector('.reader-remote [role="note"]')?.textContent).toBe('Gizliliğinizi korumak için bu iletideki uzak görseller engellendi.');
+    expect(tr.querySelector('.reader-remote [role="note"] > div')?.textContent).toBe('Gizliliğinizi korumak için bu iletideki uzak görseller engellendi.');
   });
 
   it('shows no remote notice without placeholders and no unsubscribe without the headers', () => {

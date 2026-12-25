@@ -166,6 +166,9 @@ describe('sanitizer fuzz smoke (seeded, time-bounded)', () => {
 describe('reader frame', () => {
   it('the document starts with the reader CSP and no referrer', () => {
     const doc = readerDocument('<p>x</p>');
+    // P22.04 changes no byte of an HTML message, whatever the app looks like
+    expect(doc).toBe(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${READER_CSP}"><meta name="referrer" content="no-referrer">`
+      + '<style>html,body{margin:0;padding:0;overflow-wrap:anywhere}body{padding:8px;font:14px/1.5 system-ui,sans-serif}img{max-width:100%;height:auto}</style></head><body><p>x</p></body></html>');
     expect(doc.indexOf('<meta http-equiv="Content-Security-Policy"')).toBe(doc.indexOf('<head>') + '<head>'.length);
     expect(doc).toContain(`content="${READER_CSP}"`);
     expect(READER_CSP).toContain("default-src 'none'");
@@ -319,5 +322,34 @@ describe('CSS escapes never hide a fetching construct (P7 sanitizer)', () => {
     expect(sheet).toBe('p{font-family:"微软雅黑",sans-serif} li::before{content:"•"}');
     expect(attr).toBe("color:#333;font-family:'宋体';margin:0 auto");
     expect(r.counts.remoteBlocked + r.counts.removed).toBe(0);
+  });
+});
+
+describe('the look of a text message (P22.04)', () => {
+  const DARK = { fontPx: 19.2, lineHeight: 1.625, color: '#EEECE7', background: '#1F1E1C' };
+  const srcdoc = (kind: 'html' | 'text', content: string) => {
+    const html = renderToStaticMarkup(<ReaderFrame body={{ kind, content }} title="t" sanitizer={sanitizer} theme={DARK} />);
+    return new DOMParser().parseFromString(html, 'text/html').querySelector('iframe')?.getAttribute('srcdoc') ?? '';
+  };
+
+  it('a text has the given colours and size; an HTML message does not take them', () => {
+    expect(srcdoc('text', 'Merhaba')).toContain('html{background:#1F1E1C}body{padding:0;color:#EEECE7;font-size:19.2px;line-height:1.625}');
+    expect(srcdoc('html', '<p>Merhaba</p>')).toBe(readerDocument('<p>Merhaba</p>'));
+  });
+
+  it.each([
+    ['a colour that ends the rule', { color: 'red;}' }], ['a named colour', { background: 'red' }], ['a short colour', { color: '#fff' }],
+    ['a url', { background: 'url(https://beacon.example/)' }], ['a line break after a colour', { color: '#EEECE7\n' }],
+    ['no number', { fontPx: Number.NaN }], ['a size of zero', { fontPx: 0 }], ['an endless size', { fontPx: Infinity }],
+    ['a size as text', { fontPx: '14px;}' as unknown as number }], ['a line height out of range', { lineHeight: 40 }],
+  ])('%s is refused: the document is the one without a look', (_name, over) => {
+    expect(readerDocument('x', { ...DARK, ...over })).toBe(readerDocument('x'));
+  });
+
+  it('a text that looks like markup stays text in it', () => {
+    const doc = new DOMParser().parseFromString(srcdoc('text', 'a </style><script>alert(1)</script> b'), 'text/html');
+    expect(doc.querySelector('script')).toBeNull();
+    expect(doc.querySelectorAll('style')).toHaveLength(1);
+    expect(doc.body.textContent).toContain('a </style><script>alert(1)</script> b');
   });
 });

@@ -61,14 +61,14 @@ export const SCENARIOS: Scenario[] = [
 
       // sandboxed body; quote collapsed until asked for
       await expect(card).toHaveAttribute('data-reader', 'ready');
-      const frames = card.locator(':scope > iframe.reader-frame, .reader-quoted iframe');
+      const frames = card.locator(':scope > .reader-body > iframe.reader-frame, .reader-quoted iframe');
       await expect(frames).toHaveCount(1);
-      const main = card.locator(':scope > iframe.reader-frame');
+      const main = card.locator(':scope > .reader-body > iframe.reader-frame');
       await expect(main).toHaveAttribute('sandbox', 'allow-same-origin');
       await expect(main).toHaveAttribute('data-remote-blocked', '1');
-      await expect(page.frameLocator('.reader-message[data-message-id="r2"] > iframe.reader-frame').locator('body'))
+      await expect(page.frameLocator('.reader-message[data-message-id="r2"] > .reader-body > iframe.reader-frame').locator('body'))
         .toContainText('Ödeme bilgileri değişti');
-      await expect(page.frameLocator('.reader-message[data-message-id="r2"] > iframe.reader-frame').locator('body')).not.toContainText('Eski fatura');
+      await expect(page.frameLocator('.reader-message[data-message-id="r2"] > .reader-body > iframe.reader-frame').locator('body')).not.toContainText('Eski fatura');
       const toggle = card.locator('[data-action="quoted"]');
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       await toggle.click();

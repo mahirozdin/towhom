@@ -94,7 +94,7 @@ describe('remote images in the shipped app (P21.04)', () => {
     app.net.online = false;
     await app.press('[data-action="load-remote"]');
     await app.shown('.reader-remote[data-remote="offline"]');
-    expect(app.remote()?.querySelector('[role="alert"]')?.textContent).toBe('Loading images needs a connection. Try again when you are online.');
+    expect(app.remote()?.querySelector('[role="alert"] > div')?.textContent).toBe('Loading images needs a connection. Try again when you are online.');
     expect(app.doc()).toContain('Merhaba İpek');
     app.net.online = true;
     await app.press('[data-action="load-remote"]');

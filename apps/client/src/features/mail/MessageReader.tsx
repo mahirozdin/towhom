@@ -11,15 +11,20 @@
 // when, the reported checks and every header field as text, and asks for the source only on a click. P11.08 lists the
 // P22.02: behind another screen the reader keeps its state while its effects end: images that were loading are offered
 // again, a source that was loading is asked for again, and an unsubscribe on its way still gets its answer.
+// P22.04: the head says who, to whom and in which mailbox; warnings stand under it, before the text; a long conversation keeps
+// its middle behind one button; text messages have the look of the app (reader/theme.ts), HTML mail stays on white.
 // message's attachments from its metadata (Attachments.tsx): sandboxed preview and save on click, never auto-open.
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { AccountDot, Avatar } from '../../design/controls/Avatar';
 import { Dialog } from '../../design/controls/Dialog';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu } from '../../design/controls/Menu';
 import { Notice } from '../../design/controls/Notice';
 import { circleCheck } from '../../design/icons/entry';
-import { ellipsis, mailX } from '../../design/icons/mail';
-import { useLocale, useT } from '../../i18n/I18nProvider';
+import { Icon } from '../../design/Icon';
+import { ellipsis, image, imageOff, mailX, shieldAlert } from '../../design/icons/mail';
+import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
 import { splitQuoted } from '../../reader/quotes';
 import type { MailSanitizer } from '../../reader/sanitize';
@@ -27,6 +32,7 @@ import {
   RemoteContentUnavailableError, type RemoteImageSource, loadRemoteImages, remoteImageIndices, unavailableRemoteImageSource,
 } from '../../reader/remote';
 import { parseMailbox, senderFacts } from '../../reader/sender';
+import { useReaderTheme } from '../../reader/theme';
 import {
   UnsubscribeUnavailableError, type UnsubscribeSource, unavailableUnsubscribeSource, unsubscribeOffer,
 } from '../../reader/unsubscribe';
@@ -36,6 +42,7 @@ import {
   BodyOfflineError, BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, cachedBody, fetchBody,
 } from '../../store/mailbox';
 import type { RemoteEnvelope } from './mailSearch';
+import { messageDate, useToday } from './rowDate';
 import { toolItems } from './MailActions';
 import type { MessageTool, MessageTools, ReaderPanel } from './messageTools';
 import { AttachmentList } from './Attachments';
@@ -64,6 +71,10 @@ type RemoteStep =
   | { readonly step: 'loaded'; readonly images: Readonly<Record<number, string>>; readonly failed: number }
   | { readonly step: 'offline'; readonly images: Readonly<Record<number, string>> }
   | { readonly step: 'unavailable' };
+
+const REMOTE_TEXT = {
+  blocked: 'mail.reader.remoteBlocked', loading: 'mail.reader.remoteLoading', offline: 'mail.reader.remoteOffline', unavailable: 'mail.reader.remoteUnavailable',
+} as const;
 
 type UnsubscribeStep = 'idle' | 'confirm' | 'sending' | 'done' | 'failed' | 'unavailable';
 const UNSUBSCRIBE_TEXT = {
@@ -97,12 +108,38 @@ function MessageMenu({ tools }: { tools: MessageTools }) {
   );
 }
 
-function useDateText(iso: string): string {
+function useDateText(iso: string) {
   const locale = useLocale();
-  return useMemo(() => {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(d);
-  }, [iso, locale]);
+  const t = useT();
+  const today = useToday();
+  return messageDate(iso, today, locale, t);
+}
+
+/** The mailbox that holds the message. */
+export interface ReaderAccount {
+  /** Its name, and its place among the mailboxes: its colour. */
+  label: string;
+  index: number;
+  /** Its own address once known: only this one is called "you", never one that looks like it. */
+  address?: string | undefined;
+}
+
+const sameAddress = (a: string, b: string | undefined) => b !== undefined && a !== '' && a.toLowerCase() === b.toLowerCase();
+
+/** How a sender or recipient is called: "you" for the mailbox itself, else the name, else the address. */
+function calledBy(raw: string, account: ReaderAccount | undefined, you: string): string {
+  const { name, address } = parseMailbox(raw);
+  return sameAddress(address, account?.address) ? you : name || address;
+}
+
+/** Up to three recipients by name; of more, the first two and the number of the others. */
+function recipientText(participants: readonly Participant[], account: ReaderAccount | undefined, t: Translate, locale: string): string | null {
+  const you = t('mail.reader.you');
+  const names = participants.filter((p) => p.role === 'to').map((p) => calledBy(p.address, account, you)).filter((n) => n !== '');
+  if (names.length === 0) return null;
+  const sorted = [...names.filter((n) => n === you).slice(0, 1), ...names.filter((n) => n !== you)];
+  return t('mail.reader.to', { recipients: sorted.length <= 3 ? new Intl.ListFormat(locale, { type: 'conjunction' }).format(sorted)
+    : t('mail.reader.others', { names: sorted.slice(0, 2).join(', '), count: sorted.length - 2 }) });
 }
 
 export interface MessageCardProps {
@@ -131,6 +168,8 @@ export interface MessageCardProps {
   onHeadersNeeded?(): void;
   /** P21.12: the message source from the backend; omitted = unavailable. */
   readSource?: BodySource['source'];
+  /** P22.04: the mailbox of the message; omitted = neither named nor called "you". */
+  account?: ReaderAccount | undefined;
   /** P22.04: a bar shows what the message offers; null = nothing (now). Omitted = the head of the message has the menu. */
   onTools?(tools: MessageTools | null): void;
 }
@@ -182,13 +221,14 @@ const SOURCE_NOTE = {
 /** The source as escaped text in the sandboxed frame, or why it is not there. */
 function SourceView({ source, onRetry, sanitizer }: { source: SourceStep; onRetry(): void; sanitizer?: MailSanitizer }) {
   const t = useT();
+  const theme = useReaderTheme();
   const text = source.step === 'ready' ? source.text : null;
   const frame = useMemo(() => (text === null ? null : { kind: 'text' as const, content: text }), [text]);
   if (frame) {
     return (
       <div className="reader-source" data-source="ready">
         {source.step === 'ready' && source.cut ? <p className="reader-note" role="note">{t('mail.reader.sourceCut')}</p> : null}
-        <ReaderFrame body={frame} title={t('mail.reader.sourceTitle')} {...(sanitizer ? { sanitizer } : {})} />
+        <ReaderFrame body={frame} title={t('mail.reader.sourceTitle')} theme={theme} {...(sanitizer ? { sanitizer } : {})} />
       </div>
     );
   }
@@ -197,7 +237,7 @@ function SourceView({ source, onRetry, sanitizer }: { source: SourceStep; onRetr
     <div data-source={step}>
       <p className="reader-panel-empty" role={step === 'loading' ? 'status' : 'alert'} {...(step === 'unavailable' ? { 'data-panel-empty': 'source' } : {})}>{t(SOURCE_NOTE[step])}</p>
       {step === 'offline' || step === 'failed' ? (
-        <button type="button" data-action="source-retry" onClick={onRetry}>{t('mail.reader.retry')}</button>
+        <button type="button" className="btn btn-link" data-action="source-retry" onClick={onRetry}>{t('mail.reader.retry')}</button>
       ) : null}
     </div>
   );
@@ -317,10 +357,12 @@ function useMessageTools(messageId: string | null, unsubscribe: boolean, panel: 
 export function MessageCard({
   message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
   remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true, attachmentFiles,
-  headersLoading = false, onHeadersNeeded, readSource, onTools,
+  headersLoading = false, onHeadersNeeded, readSource, onTools, account,
 }: MessageCardProps) {
   const t = useT();
+  const locale = useLocale();
   const when = useDateText(message.receivedAt);
+  const theme = useReaderTheme();
   const facts = senderFacts(message.envelope?.sender ?? '', participants);
   const shownName = facts.name || facts.address || t('mail.message.noSender');
   const body = state.step === 'ready' ? state.body : null;
@@ -342,6 +384,7 @@ export function MessageCard({
     goToPanel.current = false;
     panelBox.current?.focus();
   }, [panel]);
+  const to = recipientText(participants, account, t, locale);
   const canLeave = offer.kind === 'one-click' && (unsub.step === 'idle' || unsub.step === 'confirm' || unsub.step === 'failed');
   const tools = useMessageTools(body === null ? null : message.messageId, canLeave, panel, (tool) => {
     if (tool === 'unsubscribe') {
@@ -357,32 +400,43 @@ export function MessageCard({
   return (
     <section className="reader-message" data-message-id={message.messageId} data-reader={state.step}>
       <header className="reader-head">
-        <p className="reader-from">
-          {t('mail.reader.from', { sender: shownName })}
-          {facts.name && facts.address ? <> <span className="reader-address" data-sender-address={facts.address}>{facts.address}</span></> : null}
-        </p>
-        {when ? <time className="reader-date" dateTime={message.receivedAt}>{when}</time> : null}
-        {facts.nameLooksLikeOtherAddress ? (
-          <p className="reader-warning" role="note" data-warning="name-address">{t('mail.reader.nameMismatch', { address: facts.address })}</p>
-        ) : null}
-        {facts.replyTo.length > 0 ? (
-          <p className="reader-warning" role="note" data-warning="reply-to">{t('mail.reader.replyTo', { addresses: facts.replyTo.join(', ') })}</p>
-        ) : null}
+        <Avatar name={shownName} />
+        <div className="reader-who">
+          <p className="reader-from">
+            <b dir="auto">{shownName}</b>
+            {facts.name && facts.address ? <> <span className="reader-address" data-sender-address={facts.address}>{facts.address}</span></> : null}
+          </p>
+          {to !== null || account ? (
+            <p className="reader-to">
+              {to === null ? null : <span dir="auto">{to}</span>}
+              {account ? <span className="reader-account"><AccountDot index={account.index} />{account.label}</span> : null}
+            </p>
+          ) : null}
+        </div>
+        {when ? <time className="reader-date" dateTime={message.receivedAt} title={when.full}>{when.short}</time> : null}
         {tools && !onTools ? <MessageMenu tools={tools} /> : null}
       </header>
-      {message.envelope?.attachments?.length ? (
-        <AttachmentList attachments={message.envelope.attachments} at={{ accountId: message.accountId, messageId: message.messageId }}
-          {...(attachmentFiles ? { services: attachmentFiles } : {})} />
+      {facts.nameLooksLikeOtherAddress || facts.replyTo.length > 0 ? (
+        // a different address for replies alone is common (newsletters): it is said, but it is no warning
+        <Notice role="note" {...(facts.nameLooksLikeOtherAddress ? { tone: 'warning' as const } : {})}>
+          {facts.nameLooksLikeOtherAddress ? (
+            <>
+              <p><b>{t('mail.reader.spoofTitle')}</b></p>
+              <p data-warning="name-address">{t('mail.reader.nameMismatch', { address: facts.address })}</p>
+            </>
+          ) : null}
+          {facts.replyTo.length > 0 ? <p data-warning="reply-to">{t('mail.reader.replyTo', { addresses: facts.replyTo.join(', ') })}</p> : null}
+        </Notice>
       ) : null}
       {state.step === 'skeleton' && (
-        <div className="reader-skeleton" role="status" aria-label={t('mail.reader.loading')}>
+        <div className="reader-skeleton skeleton" role="status" aria-label={t('mail.reader.loading')}>
           <span className="skeleton-line" />
           <span className="skeleton-line" />
           <span className="skeleton-line" />
         </div>
       )}
       {body && offer.kind === 'withheld' ? (
-        <p className="reader-note" role="note" data-unsubscribe="withheld">{t('mail.reader.unsubscribeWithheld')}</p>
+        <div data-unsubscribe="withheld"><Notice role="note" icon={shieldAlert}>{t('mail.reader.unsubscribeWithheld')}</Notice></div>
       ) : null}
       {body && offer.kind === 'one-click' && unsub.step === 'confirm' ? (
         <Dialog title={t('mail.reader.unsubscribeTitle', { sender: shownName })} onClose={() => unsub.setStep('idle')} actions={(
@@ -408,60 +462,60 @@ export function MessageCard({
         </div>
       ) : null}
       {state.step === 'ready' && state.simplified ? (
-        <p className="reader-note" role="note" data-simplified="true">{t('mail.reader.simplified')}</p>
+        <div data-simplified="true"><Notice role="note">{t('mail.reader.simplified')}</Notice></div>
       ) : null}
       {body && indices.length > 0 ? (
         <div className="reader-remote" ref={remoteBox} tabIndex={-1} data-remote={remote.step} data-remote-count={indices.length}>
-          {remote.step === 'blocked' ? <p role="note">{t('mail.reader.remoteBlocked')}</p> : null}
-          {remote.step === 'offline' ? <p role="alert">{t('mail.reader.remoteOffline')}</p> : null}
-          {remote.step === 'blocked' || remote.step === 'offline' ? (
-            <button type="button" data-action="load-remote" onClick={() => {
-              // The button leaves: the focus stays with the notice that replaces it.
-              remoteBox.current?.focus();
-              load();
-            }}>{t('mail.reader.loadRemote')}</button>
-          ) : null}
-          {remote.step === 'loading' ? <p role="status">{t('mail.reader.remoteLoading')}</p> : null}
-          {remote.step === 'loaded' ? (
-            <p role="status">{t(remote.failed > 0 ? 'mail.reader.remotePartial' : 'mail.reader.remoteLoaded')}</p>
-          ) : null}
-          {remote.step === 'unavailable' ? <p role="alert">{t('mail.reader.remoteUnavailable')}</p> : null}
+          <Notice icon={remote.step === 'loaded' ? image : imageOff} role={remote.step === 'blocked' ? 'note' : remote.step === 'offline' || remote.step === 'unavailable' ? 'alert' : 'status'}
+            {...(remote.step === 'blocked' || remote.step === 'offline' ? { action: (
+              <button type="button" className="btn btn-link" data-action="load-remote" onClick={() => {
+                // The button leaves: the focus stays with the notice that replaces it.
+                remoteBox.current?.focus();
+                load();
+              }}>{t('mail.reader.loadRemote')}</button>
+            ) } : {})}>
+            {t(remote.step === 'loaded' ? (remote.failed > 0 ? 'mail.reader.remotePartial' : 'mail.reader.remoteLoaded') : REMOTE_TEXT[remote.step])}
+          </Notice>
         </div>
       ) : null}
       {body && split ? (
         <>
           {panel !== 'none' ? (
             <div className="reader-panel" ref={panelBox} tabIndex={-1} role="group" aria-label={t(panel === 'headers' ? 'mail.reader.details' : 'mail.reader.sourceTitle')} data-panel={panel}>
-              {panel === 'headers' ? <MessageDetails message={message} participants={participants} when={when} body={body} loading={headersLoading} />
+              {panel === 'headers' ? <MessageDetails message={message} participants={participants} when={when?.full ?? ''} body={body} loading={headersLoading} />
                 : <SourceView source={source} onRetry={loadSource} {...(sanitizer ? { sanitizer } : {})} />}
             </div>
           ) : null}
-          <ReaderFrame body={split.main} title={t('mail.reader.frameTitle')} {...san} />
+          <div className="reader-body" data-kind={split.main.kind}><ReaderFrame body={split.main} title={t('mail.reader.frameTitle')} theme={theme} {...san} /></div>
           {split.quoted ? (
             <div className="reader-quoted" data-quoted={quotedOpen ? 'open' : 'collapsed'}>
-              <button type="button" data-action="quoted" aria-expanded={quotedOpen} onClick={onToggleQuoted}>
-                {t(quotedOpen ? 'mail.reader.hideQuoted' : 'mail.reader.showQuoted')}
+              <button type="button" className="btn btn-secondary" data-action="quoted" aria-expanded={quotedOpen} onClick={onToggleQuoted}>
+                <Icon of={ellipsis} />{t(quotedOpen ? 'mail.reader.hideQuoted' : 'mail.reader.showQuoted')}
               </button>
-              {quotedOpen ? <ReaderFrame body={split.quoted} title={t('mail.reader.quotedTitle')} {...san} /> : null}
+              {quotedOpen ? <div className="reader-body" data-kind={split.quoted.kind}><ReaderFrame body={split.quoted} title={t('mail.reader.quotedTitle')} theme={theme} {...san} /></div> : null}
             </div>
           ) : null}
         </>
       ) : null}
       {state.step === 'error' && (
-        <div role="alert">
-          <p>{t(`mail.reader.${state.reason}`)}</p>
-          {onRetry ? <button type="button" onClick={onRetry}>{t('mail.reader.retry')}</button> : null}
-        </div>
+        <Notice tone="danger" {...(onRetry ? { action: <button type="button" className="btn btn-link" data-action="body-retry" onClick={onRetry}>{t('mail.reader.retry')}</button> } : {})}>
+          {t(`mail.reader.${state.reason}`)}
+        </Notice>
       )}
+      {message.envelope?.attachments?.length ? (
+        <AttachmentList attachments={message.envelope.attachments} at={{ accountId: message.accountId, messageId: message.messageId }}
+          {...(attachmentFiles ? { services: attachmentFiles } : {})} />
+      ) : null}
     </section>
   );
 }
 
-function CollapsedMessage({ message, onExpand }: { message: StoredMessage; onExpand?(): void }) {
+function CollapsedMessage({ message, account, onExpand }: { message: StoredMessage; account?: ReaderAccount | undefined; onExpand?(): void }) {
   const t = useT();
+  const locale = useLocale();
   const when = useDateText(message.receivedAt);
-  const facts = senderFacts(message.envelope?.sender ?? '');
-  const name = facts.name || facts.address || t('mail.message.noSender');
+  const you = t('mail.reader.you');
+  const name = calledBy(message.envelope?.sender ?? '', account, `${you.slice(0, 1).toLocaleUpperCase(locale)}${you.slice(1)}`) || t('mail.message.noSender');
   const hint = useId();
   // P12.08 (WCAG 2.5.3 label in name): the accessible name is the visible sender/date/snippet, so voice control can
   // say what is seen; the action ("show the message from …") is the description.
@@ -469,13 +523,23 @@ function CollapsedMessage({ message, onExpand }: { message: StoredMessage; onExp
     <>
       <button type="button" className="reader-collapsed" data-action="expand" data-message-id={message.messageId} aria-expanded={false}
         aria-describedby={hint} onClick={onExpand}>
-        <span className="reader-collapsed-sender">{name}</span>
-        {when ? <time dateTime={message.receivedAt}>{when}</time> : null}
-        <span className="reader-collapsed-snippet">{message.envelope?.snippet ?? ''}</span>
+        <Avatar name={name} small />
+        <span className="reader-collapsed-sender" dir="auto">{name}</span>{' '}
+        <span className="reader-collapsed-snippet" dir="auto">{message.envelope?.snippet ?? ''}</span>{' '}
+        {when ? <time dateTime={message.receivedAt} title={when.full}>{when.short}</time> : null}
       </button>
       <span id={hint} className="visually-hidden">{t('mail.reader.expand', { sender: name })}</span>
     </>
   );
+}
+
+/** Up to this many messages a conversation shows a row for each; of more, the first and the last two. */
+const ALL_ROWS = 4;
+
+/** The messages behind one button: not the first, the last two, the opened one or one the user expanded. */
+export function foldedMessages(thread: readonly StoredMessage[], openedId: string, expanded?: ReadonlySet<string>): ReadonlySet<string> {
+  if (thread.length <= ALL_ROWS) return new Set();
+  return new Set(thread.slice(1, -2).map((m) => m.messageId).filter((id) => id !== openedId && !expanded?.has(id)));
 }
 
 export interface MessageReaderViewProps extends Omit<MessageCardProps, 'message'> {
@@ -496,26 +560,44 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
   const subject = message.envelope?.subject || t('mail.message.noSubject');
   const opened = <MessageCard message={message} {...card} />;
   const list = thread && thread.length > 1 ? thread : null;
+  const [unfolded, setUnfolded] = useState(false);
+  const rows = useRef<HTMLOListElement>(null);
+  const folded = list && !unfolded ? foldedMessages(list, message.messageId, expanded) : null;
+  const firstFolded = list?.find((m) => folded?.has(m.messageId))?.messageId;
+  const unfold = () => {
+    flushSync(() => setUnfolded(true));
+    // the button is gone: the first message that came for it has the focus
+    [...(rows.current?.querySelectorAll<HTMLElement>('.reader-collapsed') ?? [])].find((b) => b.dataset['messageId'] === firstFolded)?.focus();
+  };
   return (
     <article className="reader" aria-labelledby="reader-subject" data-reader={card.state.step}>
-      <h2 id="reader-subject" tabIndex={-1}>{subject}</h2>
+      <h2 id="reader-subject" tabIndex={-1} dir="auto">{subject}</h2>
       {onArchive ? (
         <div className="reader-actions">
           <button type="button" className="btn btn-secondary" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>
         </div>
       ) : null}
       {list ? (
-        <ol className="reader-thread" aria-label={t('mail.reader.thread', { count: String(list.length) })} data-thread-size={list.length}>
-          {list.map((m) => (
-            <li key={m.messageId} data-message-id={m.messageId}
-              data-expanded={m.messageId === message.messageId || expanded?.has(m.messageId) ? 'true' : 'false'}>
-              {m.messageId === message.messageId
-                ? opened
-                : expanded?.has(m.messageId) && renderExpanded
-                  ? renderExpanded(m)
-                  : <CollapsedMessage message={m} {...(onExpand ? { onExpand: () => onExpand(m.messageId) } : {})} />}
-            </li>
-          ))}
+        <ol ref={rows} className="reader-thread" aria-label={t('mail.reader.thread', { count: String(list.length) })} data-thread-size={list.length}>
+          {list.map((m) => {
+            if (folded?.has(m.messageId)) {
+              return m.messageId === firstFolded ? (
+                <li key="more">
+                  <button type="button" className="reader-more-messages" data-action="more-messages" onClick={unfold}>{t('mail.reader.moreMessages', { count: folded.size })}</button>
+                </li>
+              ) : null;
+            }
+            return (
+              <li key={m.messageId} data-message-id={m.messageId}
+                data-expanded={m.messageId === message.messageId || expanded?.has(m.messageId) ? 'true' : 'false'}>
+                {m.messageId === message.messageId
+                  ? opened
+                  : expanded?.has(m.messageId) && renderExpanded
+                    ? renderExpanded(m)
+                    : <CollapsedMessage message={m} account={card.account} {...(onExpand ? { onExpand: () => onExpand(m.messageId) } : {})} />}
+              </li>
+            );
+          })}
         </ol>
       ) : opened}
     </article>
@@ -604,6 +686,8 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
 
 interface LoadedProps {
   message: StoredMessage;
+  /** P22.04: the mailbox of the message. */
+  account?: ReaderAccount | undefined;
   store: MailStoreCaller;
   bodySource: BodySource;
   sanitizer?: MailSanitizer;
@@ -622,11 +706,11 @@ const junkProps = (m: StoredMessage, junk: ReadonlySet<string> | null | undefine
   junk && !m.remoteOnly ? { inJunk: m.folderIds.some((f) => junk.has(f)), riskKnown: true } : { inJunk: false, riskKnown: false };
 
 /** An expanded thread message other than the opened one. */
-function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders, attachmentFiles }: LoadedProps) {
+function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders, attachmentFiles, account }: LoadedProps) {
   const { state, participants, retry, details } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
-  return <MessageCard message={message} state={state} participants={participants} {...details} onRetry={retry} quotedOpen={quotedOpen}
+  return <MessageCard message={message} account={account} state={state} participants={participants} {...details} onRetry={retry} quotedOpen={quotedOpen}
     onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})}
     {...(remoteContent ? { remoteContent } : {})} {...junkProps(message, junkFolders)} {...(attachmentFiles ? { attachmentFiles } : {})} />;
 }
@@ -637,7 +721,7 @@ export interface MessageReaderProps extends LoadedProps {
   onTools?(tools: MessageTools | null): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools, account }: MessageReaderProps) {
   const { state, participants, retry, details } = useMessage(message, store, bodySource, readEnvelope);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
@@ -668,10 +752,10 @@ export function MessageReader({ message, store, bodySource, sanitizer, remoteCon
   const rc = { ...(remoteContent ? { remoteContent } : {}), ...(attachmentFiles ? { attachmentFiles } : {}) };
   const junk = junkFolders?.account === message.accountId ? junkFolders.ids : null;
   return (
-    <MessageReaderView message={message} state={state} participants={participants} {...details} onRetry={retry}
+    <MessageReaderView message={message} account={account} state={state} participants={participants} {...details} onRetry={retry}
       quotedOpen={quotedOpen} onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel}
       thread={thread} expanded={expanded} onExpand={(id) => setExpanded((s) => new Set(s).add(id))}
-      renderExpanded={(m) => <ThreadMessage message={m} store={store} bodySource={bodySource} junkFolders={junk} {...san} {...rc} />}
+      renderExpanded={(m) => <ThreadMessage message={m} account={account} store={store} bodySource={bodySource} junkFolders={junk} {...san} {...rc} />}
       {...junkProps(message, junk)} {...san} {...rc} {...(onArchive ? { onArchive } : {})} {...(onTools ? { onTools } : {})} />
   );
 }

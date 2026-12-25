@@ -1,0 +1,79 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P22.04b — a conversation and who is in it (docs/development/live-mvp/p22-design.md). Expected:
+//   * four messages: a row for each; nine: the first, a button for six, the last two; the button shows all of them and the first
+//     of those has the focus; the opened message is never behind the button;
+//   * the mailbox's own address is "you", and only that one: an alias or a look-alike is called by its name;
+//   * up to three recipients are named; of more, two and the number of the others.
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MessageReaderView, type MessageReaderViewProps } from '../src/features/mail/MessageReader';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import type { Locale } from '../src/i18n';
+import { pendingImportance } from '../src/store/importance';
+import type { StoredMessage } from '../src/store/localStore';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let root: Root | undefined;
+let host: HTMLElement;
+afterEach(() => {
+  act(() => root?.unmount());
+  host.remove();
+});
+
+const ACCOUNT = { label: 'deniz@example.org', index: 1, address: 'deniz@example.org' };
+const message = (n: number, sender = 'Baran <baran@example.com>'): StoredMessage => ({
+  messageId: `m${n}`, accountId: 'a', threadId: 't', receivedAt: `2026-12-0${n}T08:00:00Z`, size: 1, revision: 1, folderIds: [], pending: false,
+  importance: pendingImportance(), flags: { seen: true, flagged: false, answered: false, draft: false }, envelope: { sender, subject: 'Zemin planı', snippet: `Not ${n}` },
+});
+const thread = (n: number) => Array.from({ length: n }, (_, i) => message(i + 1));
+
+async function render(props: Partial<MessageReaderViewProps> & { message: StoredMessage }, locale: Locale = 'en') {
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  await act(async () => root?.render(<I18nProvider locale={locale}><MessageReaderView state={{ step: 'skeleton' }} account={ACCOUNT} {...props} /></I18nProvider>));
+}
+const rows = () => [...host.querySelectorAll<HTMLElement>('.reader-thread > li')].map((li) => li.dataset['messageId'] ?? li.textContent);
+
+describe('a long conversation (P22.04)', () => {
+  it('four messages: all of them', async () => {
+    await render({ message: message(4), thread: thread(4) });
+    expect(rows()).toEqual(['m1', 'm2', 'm3', 'm4']);
+  });
+
+  it('nine: the first, a button for six, the last two; the button shows them and passes the focus on', async () => {
+    await render({ message: message(9), thread: thread(9) });
+    expect(rows()).toEqual(['m1', 'Show 6 more messages', 'm8', 'm9']);
+    await act(async () => host.querySelector<HTMLElement>('[data-action="more-messages"]')?.click());
+    expect(rows()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']);
+    expect((document.activeElement as HTMLElement).dataset).toMatchObject({ action: 'expand', messageId: 'm2' });
+  });
+
+  it('the opened message and an expanded one stay where they are', async () => {
+    await render({ message: message(4), thread: thread(9), expanded: new Set(['m6']), renderExpanded: (m) => <p>{m.messageId}</p> }, 'tr');
+    expect(rows()).toEqual(['m1', '4 ileti daha göster', 'm4', 'm6', 'm8', 'm9']);
+  });
+});
+
+describe('who is in it (P22.04)', () => {
+  const to = (...addresses: string[]) => addresses.map((address) => ({ role: 'to' as const, address }));
+  const line = () => host.querySelector('.reader-to > span')?.textContent;
+
+  it('the own address is "you", first; an alias look-alike keeps its name', async () => {
+    const list = [message(1, 'Deniz <DENIZ@example.org>'), message(2, 'Deniz Öz <deniz+ek@example.org>'), message(3, 'deniz@example.org.evil.example'), message(4)];
+    await render({ message: message(4), thread: list, participants: to('Baran Tekin <baran@example.com>', 'Deniz <deniz@example.org>', 'Deniz <deniz+ek@example.org>') });
+    expect([...host.querySelectorAll('.reader-collapsed-sender')].map((x) => x.textContent)).toEqual(['You', 'Deniz Öz', 'deniz@example.org.evil.example']);
+    expect(line()).toBe('To: you, Baran Tekin, and Deniz');
+    expect(host.querySelector('.reader-account')?.textContent).toBe('deniz@example.org');
+    expect(host.querySelector('.reader-account .account-dot')?.getAttribute('data-dot')).toBe('2');
+  });
+
+  it('Turkish; more than three are counted; nobody is "you" while the address is unknown', async () => {
+    await render({ message: message(1), participants: to('a@example.com', 'Selin <s@example.com>', 'deniz@example.org', 'b@example.com', '') }, 'tr');
+    expect(line()).toBe('Kime: siz, a@example.com ve 2 kişi');
+    act(() => root?.unmount());
+    await render({ message: message(1), participants: to('deniz@example.org'), account: { label: 'Gmail', index: 0 } });
+    expect(line()).toBe('To: deniz@example.org');
+  });
+});

@@ -4,24 +4,9 @@
 // Every selector is inside :where(), so it has no weight and any new class wins; the lines are therefore in the order of
 // the weight they had, which keeps the old result among themselves.
 export const legacyCss = `
-:where(.workspace-reader) { padding-inline: var(--density-row-padding-x); }
+:where(.workspace-reader > .composer) { padding-inline: var(--density-row-padding-x); }
 :where(.recipient-field) { position: relative; display: inline-block; max-inline-size: 100%; }
 :where(.recipient-suggestions) { position: absolute; z-index: 1; inset-block-start: 100%; inset-inline-start: 0; min-inline-size: 100%; max-inline-size: 80vw; margin: 0; padding: 0; list-style: none; background: var(--color-surface-raised); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
-:where(.reader-thread) { list-style: none; margin: 0; padding: 0; display: grid; row-gap: var(--space-2); }
-:where(.reader-message, .reader-collapsed) { border-block-end: 1px solid var(--color-border); padding-block: var(--space-2); }
-:where(.reader-collapsed) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-2); inline-size: 100%; border-inline: 0; border-block-start: 0; background: transparent; text-align: start; cursor: pointer; }
-:where(.reader-collapsed-snippet) { grid-column: 1 / -1; color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:where(.reader-address, .reader-date) { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
-:where(.reader-warning) { font-size: var(--font-size-sm); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); border: 1px solid var(--color-accent-text); color: var(--color-accent-text); }
-:where(.reader-tools, .reader-quoted) { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: var(--space-2); }
-:where(.reader-frame) { inline-size: 100%; border: 0; }
-:where(.reader-remote, .reader-unsubscribe) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block: var(--space-2); font-size: var(--font-size-sm); }
-:where(.reader-note) { margin: 0; }
-:where(.reader-note) { font-size: var(--font-size-sm); color: var(--color-text-muted); }
-:where(.reader-details) { margin-block: 0 var(--space-2); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
-:where(.reader-headers-title) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
-:where(.reader-headers) { font-size: var(--font-size-xs); max-block-size: 40vh; overflow: auto; overflow-wrap: anywhere; }
-:where(.reader-header) { display: grid; grid-template-columns: minmax(6rem, 30%) minmax(0, 1fr); column-gap: var(--space-2); }
 :where(.attachments, .explorer, .contact-history) { display: grid; row-gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); }
 :where(.attachments-title) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 :where(.attachment-list, .contact-list, .contact-messages) { display: grid; row-gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
@@ -49,9 +34,7 @@ export const legacyCss = `
 :where(.box-matches-title) { padding-inline: var(--density-row-padding-x); }
 :where(.box-preview) { display: grid; row-gap: var(--space-2); border-block-start: 1px solid var(--color-border); }
 :where(.box-clarify) { margin-inline: var(--density-row-padding-x); padding: var(--space-2); border: 1px solid var(--color-warning); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
-:where(.workspace-reader button:not([class^="btn"])) { font: inherit; color: inherit; min-block-size: var(--density-control); }
-:where(.reader-remote p, .reader-unsubscribe p) { margin: 0; }
-:where(.reader-header dd) { margin: 0; }
+:where(:is(.composer, .ai-panel) button:not([class^="btn"])) { font: inherit; color: inherit; min-block-size: var(--density-control); }
 :where(.contact-history h4) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 :where(.attachment-confirm p) { margin: 0; font-size: var(--font-size-sm); }
 :where(.explorer-form label) { display: flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-sm); }
@@ -66,5 +49,5 @@ export const legacyCss = `
 :where(.box-item[draggable="true"]) { cursor: grab; }
 :where(.explorer-form input[type="search"]) { flex: 1 1 12rem; min-inline-size: 0; min-block-size: var(--density-control); font: inherit; }
 :where(.box-open[aria-current="true"] .box-name) { color: var(--color-accent-text); }
-:where(.workspace-reader button:not([class^="btn"], .menu-item)) { padding-block: 0; padding-inline: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); white-space: nowrap; cursor: pointer; }
+:where(:is(.composer, .ai-panel) button:not([class^="btn"], .menu-item)) { padding-block: 0; padding-inline: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); white-space: nowrap; cursor: pointer; }
 `;

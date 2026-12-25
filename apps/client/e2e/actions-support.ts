@@ -194,7 +194,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await page.locator('.inbox-row[data-message-id="a1"]').click();
   const card = page.locator('.reader-message[data-message-id="a1"]');
   await expect(card).toHaveAttribute('data-reader', 'ready');
-  await expect(page.frameLocator('.reader-message[data-message-id="a1"] > iframe.reader-frame').locator('body')).toContainText('Cached body of a1');
+  await expect(page.frameLocator('.reader-message[data-message-id="a1"] > .reader-body > iframe.reader-frame').locator('body')).toContainText('Cached body of a1');
   await expect(page.locator('.inbox-row[data-message-id="a1"]')).toHaveAttribute('data-unread', 'false');
   await expect.poll(() => outbox(page)).toEqual([['set_read', 'acc-a', ['a1'], true, 'QUEUED']]);
   expect(await h(page, (x) => x.bodyCalls())).toEqual([]);
@@ -205,7 +205,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await page.locator('.inbox-row[data-message-id="a3"]').click();
   await expect(page.locator('.reader-message[data-message-id="a3"] .reader-skeleton')).toBeAttached();
   await expect(page.locator('.reader-message[data-message-id="a3"]')).toHaveAttribute('data-reader', 'ready');
-  await expect(page.frameLocator('.reader-message[data-message-id="a3"] > iframe.reader-frame').locator('body')).toContainText('Fetched body of a3');
+  await expect(page.frameLocator('.reader-message[data-message-id="a3"] > .reader-body > iframe.reader-frame').locator('body')).toContainText('Fetched body of a3');
   expect(await h(page, (x) => x.bodyCalls())).toContain('a3');
   await page.waitForTimeout(1500);
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-unread', 'true');

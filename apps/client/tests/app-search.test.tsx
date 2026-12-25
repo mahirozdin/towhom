@@ -167,7 +167,7 @@ describe('search in the shipped app (P21.03)', () => {
     await app.find('fatura');
     await app.open(OLD);
     await app.press('[data-action="reply"]');
-    await app.shown('[role="alert"][data-answer="failed"]');
+    await app.shown('[data-answer="failed"] [role="alert"]');
     expect(app.has('.composer')).toBe(false);
     app.envelopes.fails = false;
     await app.press('[data-action="reply"]');
@@ -210,7 +210,7 @@ describe('search in the shipped app (P21.03)', () => {
     app.net.online = false;
     await app.press(row(OLD));
     await app.shown('.reader-message[data-reader="error"]');
-    expect(app.el.querySelector('.reader-message [role="alert"] p')?.textContent)
+    expect(app.el.querySelector('.reader-message [role="alert"] > div')?.textContent)
       .toBe('The text of this message is not on this device. Opening it needs a connection.');
     app.net.online = true;
     await app.press('.reader-message [role="alert"] button');

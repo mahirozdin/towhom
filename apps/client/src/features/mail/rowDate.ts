@@ -48,6 +48,14 @@ export function rowDate(iso: string, today: string, locale: Locale, t: Translate
   return { short, full: f.full.format(at) };
 }
 
+/** The date over a message: the row's, with the time of day (P22.04). */
+export function messageDate(iso: string, today: string, locale: Locale, t: Translate): { short: string; full: string } | null {
+  const date = rowDate(iso, today, locale, t);
+  if (!date) return null;
+  const at = new Date(iso);
+  return dayOf(at) === today ? date : { ...date, short: `${date.short} ${formatsFor(locale, today).time.format(at)}` };
+}
+
 const HOUR_MS = 3_600_000;
 
 /** The day it is on this device. A sleeping device stops its timers, so it looks at the clock every hour at the latest. */

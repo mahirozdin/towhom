@@ -8,7 +8,7 @@
 // shortcuts work there too. The mail cannot send one itself: it has no scripts.
 import { useMemo, useRef } from 'react';
 import { platform } from '../platform';
-import { READER_SANDBOX, externalLinkTarget, readerDocument } from './frame';
+import { READER_SANDBOX, type ReaderTheme, externalLinkTarget, readerDocument } from './frame';
 import { type MailSanitizer, type Sanitized, mailSanitizer } from './sanitize';
 
 export interface ReaderBody {
@@ -24,9 +24,11 @@ export interface ReaderFrameProps {
   /** Remote images the user loaded through the backend proxy, by placeholder index (P11.04). */
   remoteImages?: Readonly<Record<number, string>>;
   onSanitized?(result: Sanitized): void;
+  /** The look of a text body (P22.04); an HTML body never takes it. */
+  theme?: ReaderTheme;
 }
 
-export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized }: ReaderFrameProps) {
+export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized, theme }: ReaderFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null);
   const result = useMemo(
     () => (sanitizer ?? mailSanitizer()).sanitize(body.content, {
@@ -59,7 +61,7 @@ export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized 
       title={title}
       sandbox={READER_SANDBOX}
       referrerPolicy="no-referrer"
-      srcDoc={readerDocument(result.html)}
+      srcDoc={readerDocument(result.html, body.kind === 'text' ? theme : undefined)}
       data-reader-mode={result.mode}
       data-remote-blocked={result.counts.remoteBlocked}
       data-remote-loaded={result.counts.remoteLoaded}

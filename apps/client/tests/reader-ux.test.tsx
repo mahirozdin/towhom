@@ -141,7 +141,11 @@ describe('reader view', () => {
   it('shows the real address, the spoofing notice and Reply-To, in English and Turkish', () => {
     const participants = [{ role: 'reply_to' as const, address: 'pay@evil.example' }];
     const en = view({ participants });
-    expect(en.querySelector('.reader-from')?.textContent).toBe('From: support@bank.example x@evil.example');
+    expect(en.querySelector('.reader-from')?.textContent).toBe('support@bank.example x@evil.example');
+    const [warning, ...others] = en.querySelectorAll('.reader-message .notice');
+    expect([warning?.getAttribute('data-tone'), others.length]).toEqual(['warning', 0]);
+    expect(warning?.textContent).toContain('The sender may not be who they appear to be.');
+    expect(warning?.previousElementSibling?.className).toBe('reader-head'); // before everything the sender wrote
     expect(en.querySelector('[data-sender-address]')?.textContent).toBe('x@evil.example');
     expect(en.querySelector('[data-warning="name-address"]')?.textContent).toContain('This message came from x@evil.example');
     expect(en.querySelector('[data-warning="reply-to"]')?.textContent).toBe('Replies go to pay@evil.example, not to the sender.');
@@ -150,6 +154,10 @@ describe('reader view', () => {
     expect(tr.querySelector('[data-warning="name-address"]')?.textContent).toContain('x@evil.example adresinden geldi');
     const plain = view({ message: stored('m9', 1, 'Ayşe <ayse@example.com>') });
     expect(plain.querySelectorAll('[data-warning]')).toHaveLength(0);
+    // replies to another address alone (a newsletter): said, but nobody is called an impostor
+    const letter = view({ message: stored('m9', 1, 'Ayşe <ayse@example.com>'), participants });
+    expect(letter.querySelector('[data-warning="reply-to"]')?.closest('.notice')?.getAttribute('data-tone')).toBe('neutral');
+    expect(letter.body.textContent).not.toContain('may not be who');
   });
 
   it('renders the new part in the sandboxed frame and keeps the quote collapsed in its own frame', () => {

@@ -239,6 +239,12 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '.workspace-reader .mail-actions [data-action="archive"]');
     await sent(app, 'POST', /^\/v1\/actions$/, before);
   } },
+  // the mailbox of the message, with its own address: its mail is to "you" (P22.04)
+  account: { async probe(app) {
+    await tap(app, row(TASK));
+    await app.until(() => app.el.querySelector('.reader-to')?.textContent === 'To: youme@example.org');
+    expect(app.el.querySelector('.reader-to')?.textContent).toBe('To: youme@example.org');
+  } },
   // what the open message offers is in the bar over it (P22.04)
   onTools: { async probe(app) {
     await tap(app, row(TASK));

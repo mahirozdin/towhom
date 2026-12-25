@@ -58,10 +58,11 @@
 import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
+import { Notice } from '../../design/controls/Notice';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
 import { arrowLeft } from '../../design/icons/entry';
-import { listFilter, menu, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
+import { forward, listFilter, mail, menu, reply, replyAll, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
@@ -355,7 +356,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** P22.04: what the open message offers in the bar over it. The bar follows a render later: it never delays the text. */
   const [tools, setTools] = useState<MessageTools | null>(null);
   const takeTools = useCallback((next: MessageTools | null) => startTransition(() => setTools(next)), []);
-  const [stage, setStage] = useState<PaneStage>('list');
+  const [chosenStage, setStage] = useState<PaneStage>('list');
+  // one pane shows no empty reader (P22.04)
+  const stage = layout === 'one' && chosenStage === 'reader' && !open && !composing ? 'list' : chosenStage;
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [metaKey, setMetaKey] = useState(0);
@@ -890,6 +893,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   });
   const rowNames = useMemo(() => rowAccounts(accounts ?? [], labels), [accounts, labels]);
   const account = useCallback((id: string) => rowNames.get(id), [rowNames]);
+  /** The same for the reader, with the mailbox's own address: only that one is "you". */
+  const readerAccounts = useMemo(() => new Map([...rowNames].map(([id, a]) => [id, { label: a.label, index: a.index, address: addresses?.get(id) }])), [rowNames, addresses]);
   const fromServer = useCallback((m: StoredMessage) => (found?.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null), [found, t]);
   const toggleSelected = useCallback((m: StoredMessage) => setSelected((prev) => {
     const next = new Set(prev);
@@ -1229,6 +1234,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     <IconButton icon={menu} data-action="toggle-sidebar" label={panes.sidebar ? t('mail.workspace.hideSidebar') : t('mail.workspace.showSidebar')}
       aria-expanded={panes.sidebar} onClick={() => (layout === 'three' ? setCollapsed((c) => !c) : setDrawer((d) => !d))} />
   );
+  const openKeys = cmd.keysOf('nav.open');
+  const stepKeys = [cmd.keysOf('nav.next'), cmd.keysOf('nav.previous')].filter((k) => k !== undefined).join(' / ');
+  /** The keys that lead to a message, as they are set now; a command without one is not named. */
+  const emptyHint = stepKeys !== '' && openKeys !== undefined ? t('mail.reader.emptyHint', { keys: stepKeys, open: openKeys })
+    : stepKeys !== '' ? t('mail.reader.emptyHint.move', { keys: stepKeys })
+      : openKeys !== undefined ? t('mail.reader.emptyHint.open', { open: openKeys }) : null;
   /** The place of the open message in the list on screen. */
   const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
   /** Lists over every mailbox name the mailbox of a row when there are several. */
@@ -1407,25 +1418,31 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               }} />
           ) : open ? (
             <>
-              {open.remoteOnly ? <p className="reader-note" role="note" data-remote-only="true">{t('mail.search.remoteOnly')}</p> : null}
-              <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
-                <button type="button" data-action="reply" onClick={() => answer(open, 'reply')}>{t('mail.compose.reply')}</button>
-                <button type="button" data-action="reply-all" onClick={() => answer(open, 'replyAll')}>{t('mail.compose.replyAll')}</button>
-                <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
+              <div key={open.messageId} className="reader-scroll" role="region" aria-labelledby="reader-subject" tabIndex={0}>
+                {open.remoteOnly ? <div className="reader-remote-only" data-remote-only="true"><Notice role="note">{t('mail.search.remoteOnly')}</Notice></div> : null}
+                <Reader message={open} account={readerAccounts.get(open.accountId)} store={store} bodySource={bodySource} readEnvelope={readEnvelope} onTools={takeTools}
+                  {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
+                {ai && !open.remoteOnly ? (
+                  <MessageAi source={ai} store={store} message={open} onReplyDraft={(body) => {
+                    const subject = open.envelope?.subject ?? '';
+                    paneTurn.current++;
+                    startComposing({ accountId: open.accountId, initial: { subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`, body } });
+                  }} />
+                ) : null}
               </div>
-              {unanswered === open.messageId ? <p role="alert" data-answer="failed">{t('mail.search.remoteUnread')}</p> : null}
-              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource} readEnvelope={readEnvelope} onTools={takeTools}
-                {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
-              {ai && !open.remoteOnly ? (
-                <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
-                  const subject = open.envelope?.subject ?? '';
-                  paneTurn.current++;
-                  startComposing({ accountId: open.accountId, initial: { subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`, body } });
-                }} />
-              ) : null}
+              {unanswered === open.messageId ? <div className="reader-answer" data-answer="failed"><Notice tone="danger">{t('mail.search.remoteUnread')}</Notice></div> : null}
+              <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
+                <button type="button" className="btn btn-primary" data-action="reply" onClick={() => answer(open, 'reply')}><Icon of={reply} />{t('mail.compose.reply')}</button>
+                <button type="button" className="btn btn-secondary" data-action="reply-all" onClick={() => answer(open, 'replyAll')}><Icon of={replyAll} />{t('mail.compose.replyAll')}</button>
+                <button type="button" className="btn btn-secondary" data-action="forward" onClick={() => answer(open, 'forward')}><Icon of={forward} />{t('mail.compose.forward')}</button>
+              </div>
             </>
           ) : (
-            <p className="pane-empty">{t('mail.reader.none')}</p>
+            <div className="pane-empty">
+              <Icon of={mail} />
+              <h2>{t('mail.reader.none')}</h2>
+              {emptyHint === null ? null : <p>{emptyHint}</p>}
+            </div>
           )}
         </section>
       ) : null}

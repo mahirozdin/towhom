@@ -8,14 +8,16 @@ export interface NoticeProps {
   /** Default: a sign that fits the tone. */
   icon?: IconShape;
   children: ReactNode;
+  /** Default: `alert` for a danger, else `status`; `note` for what is there from the start. */
+  role?: 'alert' | 'status' | 'note';
   /** One button at most. */
   action?: ReactNode;
 }
 
 /** A notice inside the page. The tone never stands alone: there is always an icon and a text. */
-export function Notice({ tone = 'neutral', icon = tone === 'warning' ? triangleAlert : circleAlert, children, action }: NoticeProps) {
+export function Notice({ tone = 'neutral', icon = tone === 'warning' ? triangleAlert : circleAlert, role = tone === 'danger' ? 'alert' : 'status', children, action }: NoticeProps) {
   return (
-    <div className="notice" data-tone={tone} role={tone === 'danger' ? 'alert' : 'status'}>
+    <div className="notice" data-tone={tone} role={role}>
       <Icon of={icon} />
       <div>{children}</div>
       {action}
