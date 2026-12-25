@@ -18,6 +18,7 @@
 // P21.03: `search`: the server search and the headers of a result this device does not hold.
 // P21.05: `drafts`: the composer saves by itself, on this device and through the backend's draft endpoints.
 // P21.09: `arrivals`: a clicked new-mail notification opens its message; Settings gets this device's switch for them.
+// P22.02: `shell`: the screens; Settings has the device list and the approval queue.
 // P21.10: `commands`: the palette and the shortcuts, written and read for this surface's keyboard.
 import { useMemo } from 'react';
 import type { ApiClient } from '../generated/api';
@@ -34,6 +35,7 @@ import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
 import { createSenderAliasSource } from '../features/settings/senderAliases';
 import { createAccountDisconnector, createTelemetryConsentSource } from '../features/settings/settings';
+import type { Shell } from '../features/shell/shell';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
 import { type ServerIdentity, offers } from '../session/handshake';
@@ -54,6 +56,8 @@ import { createTaskCorrector } from '../sync/taskCorrection';
 installStyles('mail', mailCss);
 
 export interface MailAreaProps {
+  /** Which screen shows, and the ways to another one (P22.02). */
+  shell: Shell;
   /** The session's backend client. */
   api: ApiClient;
   /** The organization the session's store was opened for (`GET /v1/me`). */
@@ -92,7 +96,7 @@ export interface MailAreaProps {
 }
 
 /** The session's part of Settings (P12.13); the area builds the backend sources itself. */
-export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkServer' | 'onChanged' | 'saveFile'> {
+export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkServer' | 'onChanged' | 'saveFile' | 'security' | 'approvals'> {
   /** This device's ID (the push registration is per device). */
   deviceId: string;
   /** A "public computer" session: never subscribes to push (P12.07). */
@@ -101,7 +105,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ api, organizationId, store, features, refreshKey, hints, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, onVisible, health, arrivals, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
@@ -164,5 +168,5 @@ export function MailArea({ api, organizationId, store, features, refreshKey, hin
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail]);
-  return <SignedInMail store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

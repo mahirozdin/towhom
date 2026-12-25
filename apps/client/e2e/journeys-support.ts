@@ -130,6 +130,13 @@ export class ProductBackend {
     if (method === 'GET' && path === '/v1/reminders') return reply(200, { reminders: [] });
     if (method === 'GET' && path === '/v1/sends/scheduled') return reply(200, { sends: [] });
     if (method === 'GET' && path === '/v1/me/working-hours') return reply(200, { enabled: false, days: [], inside_now: true, revision: 0 });
+    // P22.02: the way out is in Settings, which reads its lists when it opens
+    if (method === 'GET' && path === '/v1/me/notification-previews') return reply(200, { granted: false, allowed_by_policy: true });
+    if (method === 'GET' && path === '/v1/ai/byok-keys') return reply(200, { keys: [] });
+    if (method === 'GET' && path === '/v1/models') return reply(200, { revision: 1, models: [] });
+    if (method === 'GET' && path === '/v1/agent-grants') return reply(200, { grants: [] });
+    if (method === 'GET' && path === '/v1/webhooks') return reply(200, { webhooks: [] });
+    if (method === 'GET' && path === '/v1/telemetry/consent') return reply(200, { opted_in: false });
     this.misses.push(`${method} ${path}`);
     return reply(404, err('not_found'));
   };
@@ -172,15 +179,13 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   expect(q.get('code_challenge_method')).toBe('S256');
   expect(q.get('redirect_uri')).toBe(surface.redirectUri(page));
 
-  // signed in: the code was redeemed once with the verifier; this device is listed
+  // signed in: the code was redeemed once with the verifier; without a mailbox onboarding is the one screen (P22.02)
   const signedIn = page.locator('[data-session="signed-in"]');
   await expect(signedIn).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('#signed-in-title')).toHaveAttribute('data-instance-official', 'true');
   expect(fake.tokenBodies).toHaveLength(1);
   expect(fake.tokenBodies[0]).toMatchObject({ grant_type: 'authorization_code', code: CODE, redirect_uri: surface.redirectUri(page) });
   expect(fake.tokenBodies[0]?.['code_verifier']?.length ?? 0).toBeGreaterThanOrEqual(43);
-  await expect(page.locator('[data-security="sessions"] li[data-current="true"]')).toBeVisible();
-
   // onboarding step 3: iCloud with an app password, sent once with the session's token
   await expect(signedIn).toContainText('Step 3 of 6');
   await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click();
@@ -198,18 +203,24 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(signedIn).toContainText('Step 6 of 6');
   await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
-  await expect(page.locator('[data-onboarding="done"]')).toBeVisible();
+  await expect(page.locator('.onboarding')).toHaveCount(0);
   expect(fake.connects).toHaveLength(1);
   // P8 review r1: the mail runtimes learn the connected mailbox from the account list and start syncing it.
   await expect.poll(() => fake.hits.includes(`GET /v1/accounts/${CONNECTED}/snapshot`), { timeout: 45_000 }).toBe(true);
 
-  // P20.02: with the store open and nothing unsent the sign-out asks nothing. Playwright's WebKit has no OPFS in this
-  // context, so its store never opens and the app asks, because it cannot count what would be lost.
+  // P20.02: with the store open and nothing unsent the sign-out asks nothing; its button is in Settings, beside this device
+  // in the device list. Playwright's WebKit has no OPFS in this
+  // context, so its store never opens: the mail cannot show, the way out comes while the app is still opening, and the app
+  // asks, because it cannot count what would be lost.
   const counts = page.context().browser()?.browserType().name() !== 'webkit';
-  if (counts) await expect(page.getByRole('navigation', { name: 'Mail sections' })).toBeVisible({ timeout: 45_000 });
+  if (counts) {
+    await expect(signedIn).toHaveAttribute('data-screen', 'mail', { timeout: 45_000 });
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.locator('[data-security="sessions"] li[data-current="true"]')).toBeVisible();
+  }
 
   // sign-out revokes the session at the backend and returns to the sign-in screen
-  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.locator('[data-action="sign-out"]').click();
   if (!counts) await page.getByRole('button', { name: 'Sign out and delete', exact: true }).click();
   await expect(page.locator('section.signin')).toBeVisible();
   await expect(signedIn).toHaveCount(0);

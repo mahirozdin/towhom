@@ -4,8 +4,6 @@
 // Every selector is inside :where(), so it has no weight and any new class wins; the lines are therefore in the order of
 // the weight they had, which keeps the old result among themselves.
 export const legacyCss = `
-:where(.workspace) { display: grid; box-sizing: border-box; block-size: 100vh; gap: var(--density-pane-gap); padding: var(--density-pane-gap); background: var(--color-bg); color: var(--color-text); }
-:where(.workspace-pane) { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; overflow: auto; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 :where(.inbox-why) { font-size: var(--font-size-sm); margin-inline: var(--space-2); }
 :where(.pane-header) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); border-block-end: 1px solid var(--color-border); }
 :where(.pane-title) { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
@@ -104,7 +102,7 @@ export const legacyCss = `
 :where(.box-matches-title) { padding-inline: var(--density-row-padding-x); }
 :where(.box-preview) { display: grid; row-gap: var(--space-2); border-block-start: 1px solid var(--color-border); }
 :where(.box-clarify) { margin-inline: var(--density-row-padding-x); padding: var(--space-2); border: 1px solid var(--color-warning); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
-:where(.workspace-pane button) { font: inherit; color: inherit; min-block-size: var(--density-control); }
+:where(.workspace-pane button:not([class^="btn"])) { font: inherit; color: inherit; min-block-size: var(--density-control); }
 :where(.unified-filter select, .mail-search-filters select) { min-inline-size: 0; max-inline-size: 100%; }
 :where(.draft-list > li) { display: flex; align-items: center; block-size: 64px; }
 :where(.reader-remote p, .reader-unsubscribe p) { margin: 0; }
@@ -125,9 +123,6 @@ export const legacyCss = `
 :where(.box-form input, .box-form textarea) { font: inherit; min-block-size: var(--density-control); }
 :where(.box-clarify p, .box-clarify ul) { margin: 0 0 var(--space-2); }
 :where(.settings nav a) { display: inline-block; min-block-size: var(--density-control); }
-:where(.workspace[data-layout="three"]) { grid-template-columns: minmax(12rem, 16rem) minmax(18rem, 28rem) minmax(0, 1fr); }
-:where(.workspace[data-layout="two"]) { grid-template-columns: minmax(15rem, 22rem) minmax(0, 1fr); }
-:where(.workspace[data-layout="one"]) { grid-template-columns: minmax(0, 1fr); }
 :where(.workspace-pane > .inbox) { flex: 1 1 auto; min-block-size: 0; }
 :where(.pane-kind[data-kind="view"]) { color: var(--color-accent-text); }
 :where(.tree-item[aria-current="page"]) { background: var(--color-surface-raised); border-inline-start-color: var(--color-accent); }
@@ -141,11 +136,10 @@ export const legacyCss = `
 :where(.mail-search-row input[type="search"]) { flex: 1 1 12rem; min-inline-size: 0; min-block-size: var(--density-control); font: inherit; }
 :where(.mail-search-filters label.mail-search-check) { display: flex; align-items: center; gap: var(--space-1); }
 :where(.explorer-form input[type="search"]) { flex: 1 1 12rem; min-inline-size: 0; min-block-size: var(--density-control); font: inherit; }
-:where(.workspace[data-layout="three"][data-sidebar="closed"]) { grid-template-columns: minmax(18rem, 28rem) minmax(0, 1fr); }
 :where(.tree-item[data-kind="view"] .tree-name) { font-style: italic; }
 :where(.inbox-row[data-unread="true"] .inbox-sender) { font-weight: var(--font-weight-semibold); }
 :where(.inbox-row[data-flagged="true"] .inbox-subject) { grid-column: 1 / 3; }
 :where(.sync-health[data-level="offline"] .sync-health-level, .sync-health[data-level="server_unavailable"] .sync-health-level, .sync-health[data-level="signed_out"] .sync-health-level, .sync-health[data-level="provider_outage"] .sync-health-level, .sync-health[data-level="attention"] .sync-health-level) { color: var(--color-danger); }
 :where(.box-open[aria-current="true"] .box-name) { color: var(--color-accent-text); }
-:where(.workspace-pane button:not(.tree-item):not(.inbox-row)) { padding-block: 0; padding-inline: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); white-space: nowrap; cursor: pointer; }
+:where(.workspace-pane button:not(.tree-item, .inbox-row, [class^="btn"], .menu-item)) { padding-block: 0; padding-inline: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); white-space: nowrap; cursor: pointer; }
 `;

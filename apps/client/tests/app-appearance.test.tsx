@@ -60,7 +60,7 @@ describe('stored appearance in the real app (P22.01a)', () => {
     await act(async () => saveAppearance(localStorage, { locale: 'tr' }));
     await app.settle();
     expect(document.documentElement.lang).toBe('tr');
-    expect(app.button('Oturumu kapat')).toBeDefined();
+    expect(app.button('Yeni ileti')).toBeDefined();
     expect(app.el.querySelector('.inbox-row')).toBe(row);
     expect({ calls: lifecycle(), me: app.seen.filter((s) => s.path === '/v1/me').length, snapshots: app.seen.filter((s) => s.path.includes('/snapshot')).length }).toEqual(before);
   });

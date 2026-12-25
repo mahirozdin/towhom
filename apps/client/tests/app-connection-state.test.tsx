@@ -331,7 +331,7 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
 
   it('Settings follows the state while it is open; a degraded mailbox is still tried', async () => {
     const { s, tab } = await start();
-    await tab.click('Settings');
+    await tab.openSettings();
     await settle();
     const row = () => tab.el.querySelector(`li[data-account-id="${ACC}"]`);
     expect(row()?.getAttribute('data-state')).toBe('connected');

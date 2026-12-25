@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P12.13 acceptance — Settings mounted in the signed-in app shell (ADR-0020, ADR-0022). Expected behaviour (TODO
 // P12.13, docs/product/ux.md UX-12, contracts/openapi.yaml):
-//   * once the session's store is open, the "Mail sections" switch has a Settings entry that opens the Settings
+//   * once the session's store is open, the foot of the sidebar opens the Settings
 //     screen with every delivered section: server, mailboxes (the store's mailbox with Disconnect), offline mail,
 //     notifications (the backend's preview consent), AI, agent access, privacy, your data and the plan; every
 //     source asks the session's server in the organization the store was opened for (`X-Organization-Id`);
@@ -26,6 +26,7 @@ import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
+import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -202,7 +203,7 @@ async function mount(app: React.ReactElement) {
   const until = async (done: () => boolean) => {
     for (let i = 0; i < 60 && !done(); i++) await act(() => new Promise((res) => setTimeout(res, 50)));
   };
-  return { el, q, button, click, press, type, submit, until, settle: () => act(settle) };
+  return { el, q, button, click, press, type, submit, until, ...ways(el), settle: () => act(settle) };
 }
 
 /** Signs in through the browser round trip (optionally as a public computer) and returns the app on the callback. */
@@ -228,8 +229,7 @@ async function signedIn(
 /** Signs in, waits for the mail area and opens Settings. */
 async function openSettings(store: MailRuntimeStore, seen: Seen[], opts: Parameters<typeof signedIn>[2] = {}) {
   const b = await signedIn(store, seen, opts);
-  await b.until(() => b.button('Settings') !== undefined);
-  await b.click('Settings');
+  await b.openSettings();
   await b.until(() => b.el.querySelector('.settings [data-section="mailboxes"] li') !== null
     && b.el.querySelector('#plan-panel-title') !== null);
   await b.settle();
@@ -237,14 +237,14 @@ async function openSettings(store: MailRuntimeStore, seen: Seen[], opts: Paramet
 }
 
 // P12.21 added the Sender addresses section after the mailboxes.
-const SECTIONS = ['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data'];
+const SECTIONS = ['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'devices', 'approvals', 'developer', 'privacy', 'data'];
 
 describe('the signed-in app opens Settings with the production sources (P12.13)', { timeout: 30_000 }, () => {
   it('reaches every delivered section; every source asks the session server in the store organization', async () => {
     const dev = await storeDevice();
     const seen: Seen[] = [];
     const b = await openSettings(dev.store, seen);
-    expect(b.button('Settings')?.getAttribute('aria-pressed')).toBe('true');
+    expect([...b.el.querySelectorAll('[data-screen]')].map((x) => x.getAttribute('data-screen'))).toEqual(['settings']);
     expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('settings');
     expect(b.q('#settings-title').textContent).toBe('Settings');
     const shown = [...b.el.querySelectorAll('.settings [data-section]')].map((s) => s.getAttribute('data-section'));
@@ -260,7 +260,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
       expect(hits.every((s) => s.org === ORG), p).toBe(true);
     }
     // Back to Mail: the workspace is still there.
-    await b.click('Mail');
+    await b.backToMail();
     await b.until(() => (b.el.textContent ?? '').includes('Action Required'));
     expect(b.el.querySelector('.settings')).toBeNull();
   });

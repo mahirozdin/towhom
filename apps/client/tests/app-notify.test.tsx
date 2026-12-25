@@ -180,7 +180,7 @@ describe('when nothing is announced (P21.09b)', () => {
     focused = true;
     await app.arrives(mail('m-2'));
     expect(app.titles()).toEqual([]);
-    await app.click('Settings');
+    await app.openSettings();
     app.box.deliver(mail('m-3'));
     await app.sync();
     await app.until(() => app.shown.length > 0);
@@ -234,7 +234,7 @@ describe('what it says and does (P21.09b)', () => {
   it('the click brings the window forward and opens that message, also from Settings', async () => {
     const app = await start();
     await app.arrives(mail('m-2'));
-    await app.click('Settings');
+    await app.openSettings();
     await act(async () => app.shown[0]?.onclick?.());
     await app.until(() => app.has('.reader-message[data-message-id="m-2"]'));
     expect(app.has('.reader-message[data-message-id="m-2"]')).toBe(true);
@@ -242,8 +242,8 @@ describe('what it says and does (P21.09b)', () => {
     expect(app.el.querySelector('.workspace')?.contains(document.activeElement)).toBe(true);
     // once: another visit to Mail does not open it again
     await app.press('.tree-item[data-view="all"]');
-    await app.click('Settings');
-    await app.click('Mail');
+    await app.openSettings();
+    await app.backToMail();
     await app.settle();
     expect(app.has('.reader-message')).toBe(false);
   }, TIMEOUT);
@@ -261,6 +261,7 @@ describe('what it says and does (P21.09b)', () => {
 describe('onboarding (P21.09b)', () => {
   it('"Turn on notifications" says when it works, asks, and switches it on', async () => {
     const app = await start({ on: false, permission: 'default' });
+    await app.addAccount();
     await app.click('Gmail');
     await app.type('#gmail-email', 'ayse@gmail.com');
     await app.submit('#gmail-email');
@@ -284,7 +285,7 @@ describe('the switch in Settings (P21.09b)', () => {
 
   it('its click asks for the permission; then new mail is announced; off is off', async () => {
     const app = await start({ on: false, permission: 'default' });
-    await app.click('Settings');
+    await app.openSettings();
     await app.until(() => app.has(`${box}:not(:disabled)`));
     expect(app.state.asked).toBe(0);
     expect(text(app)).toContain('New mail is not announced while ToWhom is closed.');
@@ -306,7 +307,7 @@ describe('the switch in Settings (P21.09b)', () => {
 
   it('a refused permission leaves it off and says so', async () => {
     const app = await start({ on: false, permission: 'default', answer: 'denied' });
-    await app.click('Settings');
+    await app.openSettings();
     await app.until(() => app.has(`${box}:not(:disabled)`));
     await app.press(box);
     await app.settle();
@@ -317,7 +318,7 @@ describe('the switch in Settings (P21.09b)', () => {
 
   it('is not offered by a server that sorts mail', async () => {
     const app = await start({ features: ['classification'] });
-    await app.click('Settings');
+    await app.openSettings();
     await app.until(() => app.has('[data-push-mode]'));
     await app.settle();
     expect(app.has(box)).toBe(false);

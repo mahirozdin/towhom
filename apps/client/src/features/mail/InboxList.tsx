@@ -4,6 +4,7 @@
 // P11.01: the Unified Inbox adds the mailbox of each row, its importance state and a per-row control beside the row
 // button ("Why important?"); the plain per-account list passes none of them.
 // P21.08: when rows arrive or leave above, the first visible row stays where it is (virtualList.ts).
+// P22.02: behind another screen the list stays in the page; its place is written back when it shows again.
 // P11.06: an optional selection checkbox per row and a "Starred" marker on flagged rows.
 import { type ReactNode, type UIEvent, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
@@ -48,6 +49,10 @@ export function InboxList({
   const box = useRef<HTMLDivElement>(null);
   /** The rows last shown and where the list stood then. */
   const held = useRef({ items: state.items, top: 0 });
+  // Shown again: a browser may have dropped the place of a list it did not show. Before the effect that reads it.
+  useLayoutEffect(() => {
+    if (box.current && box.current.scrollTop !== held.current.top) box.current.scrollTop = held.current.top;
+  }, []);
   useLayoutEffect(() => {
     const before = held.current;
     if (before.items === state.items) return;

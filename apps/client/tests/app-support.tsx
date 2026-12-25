@@ -308,6 +308,40 @@ export function cleanUpApps() {
   afterEach(unmount);
 }
 
+/** How the user gets from one screen to another (P22.02). */
+export function ways(el: HTMLElement) {
+  const press = (selector: string) => act(async () => {
+    const x = el.querySelector<HTMLElement>(selector);
+    if (!x) throw new Error(`no ${selector} in ${el.innerHTML.slice(0, 600)}`);
+    x.click();
+  });
+  const appears = async (selector: string, ms = 3000) => {
+    for (const end = Date.now() + ms; Date.now() < end && !el.querySelector(selector);) await act(() => new Promise((res) => setTimeout(res, 50)));
+  };
+  const openSettings = async () => {
+    await appears('[data-action="settings"]');
+    await press('[data-action="settings"]');
+    await appears('.settings');
+  };
+  return {
+    openSettings,
+    backToMail: () => press('[data-action="settings-back"]'),
+    /** Onboarding for one more mailbox. */
+    async addAccount() {
+      await openSettings();
+      await press('[data-action="add-account"]');
+      await appears('.onboarding');
+    },
+    /** In the head of onboarding, in Settings, or after 10 s while the app cannot open. */
+    async signOut() {
+      const out = '[data-action="sign-out"]';
+      await appears(`${out}, [data-action="settings"]`, 12_000);
+      if (!el.querySelector(out)) await openSettings();
+      await press(out);
+    },
+  };
+}
+
 export async function mount(app: React.ReactElement) {
   host = document.createElement('div');
   document.body.append(host);
@@ -337,7 +371,7 @@ export async function mount(app: React.ReactElement) {
     if (!x) throw new Error(`no ${selector}`);
     x.click();
   });
-  return { el, button, click, until, type, submit, press, settle: () => act(settle) };
+  return { el, button, click, until, type, submit, press, ...ways(el), settle: () => act(settle) };
 }
 
 export interface SignInOptions {
@@ -373,14 +407,17 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   return mount(<Shown adapter={back.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
 }
 
-/** Signs in on a fresh device and waits for the mail area. */
+/** A screen of the signed-in app is there: the mail with its workspace, or onboarding. */
+export const SCREEN = '[data-screen="mail"] .workspace, [data-screen="onboarding"] .onboarding';
+
+/** Signs in on a fresh device and waits for its first screen. */
 export async function openApp(net: Net, o: SignInOptions = {}) {
   const device = await storeDevice();
   const store = o.store ? o.store(device) : device;
   const seen: Seen[] = [];
   const c = connectivity();
   const b = await signedIn(store, seen, net, c, o);
-  await b.until(() => b.el.querySelector('nav.mail-sections') !== null);
+  await b.until(() => b.el.querySelector(SCREEN) !== null);
   /** The accounts of the mail tree, in order. */
   const tree = () => [...b.el.querySelectorAll('[data-section="mailbox"]')].map((x) => x.getAttribute('data-account'));
   return { ...b, store, seen, net, c, tree };

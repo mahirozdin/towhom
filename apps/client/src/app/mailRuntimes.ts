@@ -102,6 +102,11 @@ export interface MailRuntimesOptions {
   onProfile?(organizationId: string | null): void;
   /** P21.02: the runtimes of the session, whenever a mailbox got one or lost it (the sync health view). */
   onRuntimes?(runtimes: readonly MailRuntime[]): void;
+  /**
+   * P22.02: how many mailboxes the session has: at once when the store holds some, else once the backend answered. Also
+   * told when the store cannot open, so that a mailbox can be connected there.
+   */
+  onAccounts?(count: number): void;
   /** The previous session's `closed` on the same store: this one opens the store only after it settled. */
   after?: Promise<unknown>;
 }
@@ -327,7 +332,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   };
 
   /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
-  const scan = async (org: string): Promise<void> => {
+  const scan = async (org: string, answered: boolean): Promise<void> => {
     const accounts = await o.store.call('listAccounts');
     if (stopped) return;
     stopRuntimes(runtimes.filter((rt) => !accounts.some((a) => a.accountId === rt.health.accountId)));
@@ -356,6 +361,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     }
     setRuntimes([...runtimes, ...added]);
     for (const rt of added) void rt.start();
+    if (accounts.length > 0 || answered) o.onAccounts?.(accounts.length);
     if (announced !== org) {
       announced = org;
       o.onProfile?.(org);
@@ -370,7 +376,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       // Restored session: the cached mail first, whatever the network does.
       await openStore(organizationId);
       if (stopped) return true;
-      await scan(organizationId);
+      await scan(organizationId, false);
       settle(runtimes);
     }
     if (!verified) {
@@ -392,15 +398,22 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     }
     const org = organizationId as string;
     if (stopped) return true;
-    await openStore(org);
+    const list = () => o.api.listAccounts({ organizationId: org }).catch(() => null);
+    try {
+      await openStore(org);
+    } catch (e) {
+      const known = stopped ? null : await list();
+      if (known && !stopped) o.onAccounts?.(known.accounts.filter((a) => a.connection_state !== 'disabled').length);
+      throw e;
+    }
     if (stopped) return true;
-    const listed = await o.api.listAccounts({ organizationId: org }).catch(() => null);
+    const listed = await list();
     if (stopped) return true;
     // Revision-guarded: a summary older than what the change feed already stored changes nothing. A failed list says
     // nothing about the stored accounts.
     if (listed && await o.store.call('applyAccountList', listed.accounts)) onChange();
     if (stopped) return true;
-    await scan(org);
+    await scan(org, listed !== null);
     return true;
   };
 

@@ -266,8 +266,8 @@ describe('responsive layouts (three / two / one pane)', () => {
     expect(visiblePanes('three', 'reader', false)).toEqual({ sidebar: false, list: true, reader: true });
   });
 
-  it('two panes adapt: the open sidebar pairs with the list, otherwise list and reader', () => {
-    expect(visiblePanes('two', 'list', true)).toEqual({ sidebar: true, list: true, reader: false });
+  it('two panes keep list and reader; the open sidebar lies over both (P22.02)', () => {
+    expect(visiblePanes('two', 'list', true)).toEqual({ sidebar: true, list: true, reader: true });
     expect(visiblePanes('two', 'reader', false)).toEqual({ sidebar: false, list: true, reader: true });
   });
 

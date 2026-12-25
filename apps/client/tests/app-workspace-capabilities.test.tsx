@@ -27,12 +27,13 @@ cleanUpApps();
 
 type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width'>;
 type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'>;
-/** What the mail area shows beside the workspace; `settings` is SETTINGS below. */
-type AreaCapability = Exclude<keyof SignedInMailProps, keyof MailWorkspaceProps | 'settings'>;
+/** What the mail area shows beside the workspace; `settings` is SETTINGS below, `shell` is in app-shell-screens.test.tsx. */
+type AreaCapability = Exclude<keyof SignedInMailProps, keyof MailWorkspaceProps | 'settings' | 'shell'>;
 /** Settings without its data and the session's own callbacks (src/app/App.tsx; app-settings.test.tsx covers those). */
 type SettingsCapability = Exclude<
   keyof SettingsProps,
-  'store' | 'refreshKey' | 'labels' | 'now' | 'server' | 'checkServer' | 'onSwitchServer' | 'onChanged' | 'saveFile' | 'onAccountDeleted'
+  'store' | 'refreshKey' | 'labels' | 'now' | 'server' | 'checkServer' | 'onSwitchServer' | 'onChanged' | 'saveFile' | 'onAccountDeleted' | 'onBack' | 'onSignOut'
+  | 'onAddAccount' // the ways between the screens: app-shell-screens.test.tsx
 >;
 
 type World = MountedApp & { box: ReturnType<typeof mailbox> };
@@ -182,8 +183,12 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-section="library"] [data-library="boxes"]');
     await sent(app, 'GET', /^\/v1\/smart-boxes$/);
   } },
+  onSettings: { async probe(app) {
+    await tap(app, '[data-action="settings"]');
+    await need(app, '.settings');
+  } },
   smartBoxes: { async probe(app) {
-    await app.click('Custom boxes');
+    await tap(app, '[data-library="boxes"]');
     await sent(app, 'GET', /^\/v1\/smart-boxes$/);
   } },
   senders: { async probe(app) {
@@ -295,6 +300,12 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
 
 const asks = (method: string, path: RegExp): Probe => ({ probe: async (app) => void (await sent(app, method, path)) });
 
+/** A list of the member, not of an organization. */
+const ofMember = (path: string): Probe => ({ async probe(app) {
+  await app.until(() => app.seen.some((s) => s.method === 'GET' && s.path === path));
+  expect(app.seen.some((s) => s.method === 'GET' && s.path === path), path).toBe(true);
+} });
+
 /** Probed one after the other on one open Settings screen. */
 const SETTINGS: Record<SettingsCapability, Probe> = {
   surface: { probe: (app) => need(app, '[data-push-mode]') },
@@ -305,6 +316,8 @@ const SETTINGS: Record<SettingsCapability, Probe> = {
   developer: asks('GET', /^\/v1\/agent-grants/),
   telemetry: asks('GET', /^\/v1\/telemetry\/consent$/),
   plan: asks('GET', /^\/v1\/entitlements$/),
+  security: ofMember('/v1/sessions'),
+  approvals: ofMember('/v1/approvals'),
   push: { async probe(app) {
     await tap(app, '[data-push-device] button');
     await sent(app, 'PUT', /^\/v1\/devices\/[^/]+\/push$/);
@@ -370,7 +383,7 @@ describe('every capability is wired in the real app (P21.01)', () => {
       },
     }, { features: [], push: { web_push: true, mobile: 'none', vapid_public_key: btoa(`\u0004${'k'.repeat(64)}`).replace(/=+$/, '') } });
     app.seen.length = 0;
-    await app.click('Settings');
+    await app.openSettings();
     const failed: string[] = [];
     for (const [name, { probe }] of Object.entries(SETTINGS)) {
       await probe(app).catch((e: unknown) => failed.push(`settings.${name}: ${(e as Error).message}`));

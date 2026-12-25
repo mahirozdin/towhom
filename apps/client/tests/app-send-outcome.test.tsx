@@ -167,7 +167,7 @@ async function again(app: Started & { store: MailRuntimeStore }): Promise<Starte
   await unmount();
   const c = connectivity();
   const b = await signedIn(app.store, app.seen, app.net, c);
-  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null);
   return hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.server);
 }
 
@@ -188,7 +188,7 @@ describe('after Send (P21.06)', () => {
     await app.shown('.outgoing [data-send="held"]');
     expect(app.text('.outgoing [data-part="countdown"]')).toMatch(/^[1-5] s left to undo\.$/);
     expect(app.text('.outgoing')).toContain('Keep this tab open');
-    await app.click('Settings');
+    await app.openSettings();
     await app.shown('.outgoing [data-send="held"]');
     await app.tap('.outgoing [data-action="undo-send"]');
     await app.shown('.composer');
@@ -332,11 +332,11 @@ describe('after Send (P21.06)', () => {
     app.server.refuse = () => refused(400, 'bad_request');
     await app.send('Çıkmadan önce');
     await app.shown(FAILED);
-    await app.click('Sign out');
+    await app.signOut();
     await app.shown('[data-question="sign-out"] [data-unsent="sends"]');
     await app.press('[data-action="sign-out-cancel"]');
     expect(await app.drafts()).toMatchObject([{ status: 'failed' }]);
-    await app.click('Settings');
+    await app.openSettings();
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[role="alertdialog"] [data-unsent="sends"]');
   }, TIMEOUT);
@@ -394,8 +394,8 @@ describe('a send scheduled for later (P21.06)', () => {
     const app = await schedule('Parola değişti');
     app.server.becomes('cancelled', 'credentials_revoked');
     // the list is read again whenever the mail area is shown
-    await app.click('Settings');
-    await app.click('Mail');
+    await app.openSettings();
+    await app.backToMail();
     await app.shown(FAILED);
     expect(app.text(`${FAILED} [role="alert"]`)).toContain('refused the sign-in');
   }, TIMEOUT);

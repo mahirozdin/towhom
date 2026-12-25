@@ -26,6 +26,8 @@
 //   - plan: the plan and credit panel (P15.06).
 // P21.11 (ADR-0030): a server that does not sort mail, or has no AI, is said so once each. Without AI only what the member
 // gave earlier is here: an AI consent to withdraw, a key to remove.
+// P22.02: the signed-in devices with the app lock, and the approval queue, are here and nowhere else; the menu leads back to
+// the mail and signs out, and the mailboxes offer "Add account".
 // Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
 import { type FormEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
@@ -44,6 +46,10 @@ import type { DeveloperSource } from '../developer/developerSettings';
 import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { PlanPanel } from '../plan/PlanPanel';
+import { Icon } from '../../design/Icon';
+import { arrowLeft } from '../../design/icons/entry';
+import { ApprovalQueue, type ApprovalQueueProps } from '../approvals/ApprovalQueue';
+import { DeviceSecurity, type DeviceSecurityProps } from '../security/DeviceSecurity';
 import type { PlanSource } from '../plan/planPanel';
 import { errorMessage } from '../signin/SignInScreen';
 import type { PlatformCapabilities } from '../../platform/adapter';
@@ -104,6 +110,15 @@ export interface SettingsProps {
   refreshKey?: number;
   /** Called after Settings changed the local store (a mailbox removed, a scope saved). */
   onChanged?(): void;
+  /** The signed-in devices and the app lock (P12.07); omitted = no such section. */
+  security?: DeviceSecurityProps | undefined;
+  /** Agent send requests that wait for the member (P14.03, I-08); omitted = no such section. */
+  approvals?: ApprovalQueueProps | undefined;
+  /** Back to the mail (P22.02). */
+  onBack?(): void;
+  onSignOut?(): void;
+  /** Connects one more mailbox. */
+  onAddAccount?(): void;
 }
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -151,6 +166,8 @@ export function Settings(props: SettingsProps) {
     { id: 'offline', title: 'settings.offline.title' },
     { id: 'notifications', title: 'settings.notifications.title' },
     { id: 'ai', title: 'settings.ai.title' },
+    ...(props.security ? [{ id: 'devices', title: 'security.title' as MessageKey }] : []),
+    ...(props.approvals ? [{ id: 'approvals', title: 'approvals.title' as MessageKey }] : []),
     ...(props.developer ? [{ id: 'developer', title: 'settings.developer.title' as MessageKey }] : []),
     { id: 'privacy', title: 'settings.privacy.title' },
     ...(props.accountData ? [{ id: 'data', title: 'settings.data.title' as MessageKey }] : []),
@@ -158,12 +175,16 @@ export function Settings(props: SettingsProps) {
 
   return (
     <div className="settings" aria-labelledby="settings-title">
-      <h1 id="settings-title">{t('settings.title')}</h1>
+      {props.onBack ? (
+        <button type="button" className="btn btn-quiet" data-action="settings-back" onClick={props.onBack}><Icon of={arrowLeft} />{t('shell.backToMail')}</button>
+      ) : null}
+      <h1 id="settings-title" tabIndex={-1}>{t('settings.title')}</h1>
       <nav aria-label={t('settings.nav')}>
         <ul>
           {sections.map((s) => <li key={s.id}><a href={`#settings-${s.id}`}>{t(s.title)}</a></li>)}
           {props.plan ? <li><a href="#plan-panel-title">{t('plan.title')}</a></li> : null}
         </ul>
+        {props.onSignOut ? <button type="button" className="btn btn-secondary" data-action="sign-out" onClick={props.onSignOut}>{t('session.signOut')}</button> : null}
       </nav>
       <Section id="server" title={t('settings.server.title')}>
         <ServerSettings server={props.server} checkServer={props.checkServer} onSwitchServer={props.onSwitchServer} />
@@ -174,6 +195,7 @@ export function Settings(props: SettingsProps) {
         {accounts ? (
           <MailboxSettings store={store} accounts={accounts} label={label} disconnect={props.disconnect} onChanged={changed} />
         ) : null}
+        {props.onAddAccount ? <button type="button" className="btn btn-secondary" data-action="add-account" onClick={props.onAddAccount}>{t('settings.addAccount')}</button> : null}
       </Section>
       {props.senders ? (
         <Section id="senders" title={t('settings.senders.title')}>
@@ -196,6 +218,8 @@ export function Settings(props: SettingsProps) {
       <Section id="ai" title={t('settings.ai.title')}>
         {ai ? <AiSettings source={props.ai} byok={props.byok} /> : <AiNotOffered source={props.ai} byok={props.byok} />}
       </Section>
+      {props.security ? <div id="settings-devices" data-section="devices"><DeviceSecurity {...props.security} /></div> : null}
+      {props.approvals ? <div id="settings-approvals" data-section="approvals"><ApprovalQueue {...props.approvals} /></div> : null}
       {props.developer ? (
         <Section id="developer" title={t('settings.developer.title')}>
           <p>{t('settings.developer.intro')}</p>

@@ -116,7 +116,7 @@ async function again(app: { store: MailRuntimeStore; net: Net; seen: Seen[]; ser
   await unmount();
   const c = connectivity();
   const b = await signedIn(app.store, app.seen, app.net, c);
-  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null);
   const next = hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.server);
   await next.all();
   return next;
@@ -232,9 +232,11 @@ describe('the last save on leaving (P21.05a)', () => {
   it('signing out right after the last key asks first', async () => {
     const app = await start();
     await app.compose({ body: 'Daha bitmedi' });
-    await app.click('Sign out');
+    await app.signOut();
     await app.shown('[data-question="sign-out"] [data-unsent="drafts"]');
     await app.press('[data-action="sign-out-cancel"]');
+    await app.backToMail();
+    await app.shown('.composer');
     expect(app.value('#composer-body')).toBe('Daha bitmedi');
   }, TIMEOUT);
 });
@@ -466,7 +468,7 @@ describe('deleting a draft (P21.05c)', () => {
     const app = await withDrafts('bekleyen');
     await remove(app, 'bekleyen');
     await app.until(() => listed(app).length === 0);
-    await app.click('Sign out');
+    await app.signOut();
     await app.shown('[data-question="sign-out"]');
     expect(app.has('[data-unsent="drafts"]')).toBe(false);
     expect(app.el.querySelector('[data-unsent="actions"]')?.textContent).toBe('Mail actions not done yet: 1');
@@ -477,7 +479,7 @@ describe('disconnecting a mailbox (P21.05b)', () => {
   it('names the drafts and queued mails that go with it; Cancel keeps them', async () => {
     const app = await start();
     await app.compose({ body: 'Kesilmeden önce' });
-    await app.click('Settings');
+    await app.openSettings();
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[role="alertdialog"] [data-unsent="drafts"]');
     expect(app.el.querySelector('[role="alertdialog"] [data-unsent="drafts"]')?.textContent).toBe('Drafts: 1');
@@ -489,7 +491,7 @@ describe('disconnecting a mailbox (P21.05b)', () => {
 
   it('names nothing when nothing would go', async () => {
     const app = await start();
-    await app.click('Settings');
+    await app.openSettings();
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[data-action="mailbox-disconnect-confirm"]:not(:disabled)');
     expect(app.has('[role="alertdialog"] [data-unsent]')).toBe(false);

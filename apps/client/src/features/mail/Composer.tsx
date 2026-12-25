@@ -56,7 +56,7 @@
 // P20.14: a send is of the draft as it was when Send was pressed, which is what the review lists: the fields are
 // read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
 // send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
-import { type ClipboardEvent, type FormEvent, type MutableRefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
@@ -501,7 +501,18 @@ export function ComposerView({
   );
 }
 
+/** What the workspace asks a composer before it closes it for another screen (P22.02). */
+export interface ComposerHandle {
+  /** The user changed something: then it is a draft, unless that one is gone. */
+  changed(): boolean;
+  /** The chosen time of "Send later"; it is not part of the draft. */
+  sendAt(): Date | null;
+}
+
 export interface ComposerProps {
+  handle?: RefObject<ComposerHandle | null>;
+  /** The send time chosen before the composer was closed for another screen (P22.02). */
+  sendAt?: Date | null;
   store: MailStoreCaller;
   accountId: string;
   /** Re-open an existing draft or pending send. */
@@ -595,7 +606,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 export function Composer({
   store, accountId: givenAccount, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
-  richEditor, senders, mailboxes, onMoved, onDiscarded,
+  richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
@@ -696,7 +707,8 @@ export function Composer({
   const [now, setNow] = useState(() => Date.now());
   const queuedDraft = useRef<LocalDraft | null>(draft?.status === 'pending_send' ? draft : null);
   const [status, setStatus] = useState<ComposerStatus>(() => startStatus(draft));
-  const [sendAt, setSendAt] = useState<Date | null>(null);
+  const [sendAt, setSendAt] = useState<Date | null>(startSendAt);
+  useImperativeHandle(handle, () => ({ changed: () => changes.current > 0, sendAt: () => sendAt }), [sendAt]);
   const clock = schedule?.now ?? (() => new Date());
   // P12.19: a reopened draft keeps its attachments; a new forward starts with every original attachment kept.
   const originalFiles = reply?.mode === 'forward' && !draft ? reply.original.attachments ?? [] : [];

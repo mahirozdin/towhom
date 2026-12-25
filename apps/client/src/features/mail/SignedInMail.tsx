@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The signed-in app's mail area (P10.14, P10 review r1): once the session's local store is open (the mail runtimes,
-// src/app/mailRuntimes.ts) the signed-in view shows a section switch between
-//   - Mail: the mail workspace (P11.02) with the Screener (P10.06, `screener`) and the action views (P10.07,
-//     `actionViews`: Action Required, Awaiting Reply, Possibly missed with their one-action correction);
-//   - Custom boxes: the smart boxes screen (P10.05, UX-07), also opened from the mail tree's Library group (P10.11);
-//   - Settings (P12.13, ADR-0020): the Settings screen (UX-12) over the same store, with the production sources the
-//     app hands in (`settings`); without them there is no Settings entry.
-// P21.06: above the sections the outgoing bar says what becomes of a send, in every section.
+// src/app/mailRuntimes.ts) the signed-in view hands two of its screens to it (P22.02, `shell`):
+//   - mail: the mail workspace (P11.02) with the Screener (P10.06, `screener`) and the action views (P10.07,
+//     `actionViews`: Action Required, Awaiting Reply, Possibly missed with their one-action correction); in its place the
+//     custom boxes (P10.05, UX-07) while they are open from the mail tree's Library group (P10.11);
+//   - settings (P12.13, ADR-0020): the Settings screen (UX-12) over the same store, with the production sources the app
+//     hands in (`settings`), the device list and the approval queue; without them there is no way to Settings.
+// Behind another screen the workspace stays with its state (React `<Activity>`): the open message, the ticks, the search and
+// the rows are there on the way back, while its effects are off, so no key, timer or request of it runs. Only the composer
+// is closed before (MailWorkspace `leaveTo`).
+// P21.06: on every screen the outgoing bar says what becomes of a send.
 // The app builds the production sources over the session's backend client, acting in the organization the store was
 // opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
-import { useCallback, useMemo, useState } from 'react';
+import { Activity, useCallback, useEffect, useMemo, useState } from 'react';
+import { Icon } from '../../design/Icon';
+import { arrowLeft } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
 import type { WorkspaceCommands } from '../commands/useWorkspaceCommands';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
@@ -20,6 +25,7 @@ import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
 import { Settings, type SettingsProps } from '../settings/Settings';
+import type { Shell } from '../shell/shell';
 import type { SenderChoices } from '../settings/senderAliases';
 import type { AttachmentServices } from './attachmentFiles';
 import { mailboxLabels } from './ImportantInbox';
@@ -29,6 +35,8 @@ import { OutgoingBar } from './OutgoingBar';
 import { MailWorkspace, type MailWorkspaceProps, type WorkspaceActions, type WorkspaceActionViews, type WorkspaceArrivals, type WorkspaceHealth, type WorkspaceScreener, type WorkspaceSearch } from './MailWorkspace';
 
 export interface SignedInMailProps {
+  /** Which screen shows, and the ways to another one (P22.02). */
+  shell: Shell;
   /** The session's open local store. */
   store: MailStoreCaller;
   /** Message bodies through the backend (`createBodySource`). */
@@ -73,20 +81,24 @@ export interface SignedInMailProps {
   settings?: Omit<SettingsProps, 'store' | 'labels'>;
 }
 
-type Section = 'mail' | 'boxes' | 'settings';
-
 /** P10.11: the mail tree's Library group: Drafts (P21.05, shown by the workspace) and the Custom boxes section. */
 const LIBRARY = ['drafts', 'boxes'] as const;
 const WITHOUT_BOXES = ['drafts'] as const;
 
-export function SignedInMail({ store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
+export function SignedInMail({ shell, store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, settings }: SignedInMailProps) {
   const t = useT();
-  const [section, setSection] = useState<Section>('mail');
+  const { screen, show, signOut, lockChanged } = shell;
+  const [boxesOpen, setBoxesOpen] = useState(false);
+  const section = screen === 'mail' && boxesOpen ? 'boxes' : screen;
+  const showMail = useCallback(() => {
+    setBoxesOpen(false);
+    show('mail');
+  }, [show]);
   const [draftId, setDraftId] = useState<string | null>(null);
   const openInMail = useCallback((id: string) => {
     setDraftId(id);
-    setSection('mail');
-  }, []);
+    showMail();
+  }, [showMail]);
   // Without a decision model only boxes from before are here, to be deleted; the section stays until the user leaves it.
   const remaining = useRemainingBoxes(smartBoxes, !classification, refreshKey);
   const hasBoxes = classification || (remaining.boxes?.length ?? 0) > 0;
@@ -94,25 +106,30 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
   const [asked, setAsked] = useState(wanted);
   if (wanted !== asked) {
     setAsked(wanted);
-    if (wanted) setSection('mail');
+    if (wanted) setBoxesOpen(false);
   }
+  useEffect(() => {
+    if (wanted) show('mail');
+  }, [wanted, show]);
   // P21.12: a mailbox has the same name in every section
   const { accounts, addresses } = useMailboxAddresses(store, senders, refreshKey);
   const labels = useMemo(() => mailboxLabels(accounts, t, addresses), [accounts, t, addresses]);
   const reopen = useMemo(() => ({ draftId, done: () => setDraftId(null) }), [draftId]);
+  const openBoxes = useCallback(() => setBoxesOpen(true), []);
+  const library = useMemo(() => ({ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: openBoxes }), [hasBoxes, openBoxes]);
+  const openSettings = useCallback(() => show('settings'), [show]);
+  const devices = settings?.security;
+  const security = useMemo(() => devices && ({ ...devices, onLockChanged: lockChanged }), [devices, lockChanged]);
+  // The screen that comes gets the focus; the workspace takes it back itself.
+  useEffect(() => {
+    if (section === 'settings') {
+      if (!document.activeElement?.closest('.settings')) document.getElementById('settings-title')?.focus();
+    }
+    else if (section === 'boxes') document.querySelector<HTMLElement>('[data-action="boxes-back"]')?.focus();
+  }, [section]);
   return (
     <div className="signed-in-mail" data-mail-section={section}>
-      <nav className="mail-sections" aria-label={t('session.nav.label')}>
-        <button type="button" aria-pressed={section === 'mail'} onClick={() => setSection('mail')}>{t('session.nav.mail')}</button>
-        {hasBoxes || section === 'boxes' ? (
-          <button type="button" aria-pressed={section === 'boxes'} onClick={() => setSection('boxes')}>{t('session.nav.boxes')}</button>
-        ) : null}
-        {settings ? (
-          <button type="button" aria-pressed={section === 'settings'} onClick={() => setSection('settings')}>{t('session.nav.settings')}</button>
-        ) : null}
-      </nav>
-      <OutgoingBar store={store} onOpen={openInMail} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />
-      {section === 'mail' ? (
+      <Activity mode={section === 'mail' ? 'visible' : 'hidden'}>
         <MailWorkspace
           store={store}
           bodySource={bodySource}
@@ -122,7 +139,8 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
           screener={screener}
           classification={classification}
           {...(actionViews ? { actionViews } : {})}
-          library={{ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: () => setSection('boxes') }}
+          library={library}
+          {...(settings ? { onSettings: openSettings } : {})}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
           addresses={addresses}
@@ -137,13 +155,24 @@ export function SignedInMail({ store, bodySource, classification, listAttachment
           {...(health ? { health } : {})}
           {...(search ? { search } : {})}
         />
-      ) : section === 'settings' && settings ? (
-        <Settings store={store} labels={labels} {...settings} {...(refreshKey === undefined ? {} : { refreshKey })} />
-      ) : !classification ? (
-        <RemainingBoxes {...remaining} />
-      ) : (
-        <SmartBoxes source={smartBoxes} store={store} />
-      )}
+      </Activity>
+      {section === 'settings' && settings ? (
+        <div className="settings-screen">
+          <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
+            onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
+        </div>
+      ) : null}
+      {section === 'boxes' ? (
+        <div className="boxes-screen">
+          <header className="screen-head">
+            <button type="button" className="btn btn-quiet" data-action="boxes-back" onClick={showMail}><Icon of={arrowLeft} />{t('shell.backToMail')}</button>
+          </header>
+          {classification ? <SmartBoxes source={smartBoxes} store={store} /> : <RemainingBoxes {...remaining} />}
+        </div>
+      ) : null}
+      <div className="shell-notices">
+        <OutgoingBar store={store} onOpen={openInMail} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />
+      </div>
     </div>
   );
 }

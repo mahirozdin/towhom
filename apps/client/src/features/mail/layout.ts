@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Responsive pane layout of the mail workspace (P11.02; docs/product/ux.md design system): one component tree,
 //   - three panes (sidebar, message list, reader) from 1024 px, the sidebar collapsible;
-//   - two adaptive panes from 640 px: the open sidebar pairs with the list, otherwise list + reader;
+//   - two panes from 640 px, list and reader; the sidebar is a drawer over both (P22.02);
 //   - one pane below 640 px: a navigation stack (mailboxes → list → reader) driven by buttons, so nothing needs a
 //     gesture.
 export type PaneLayout = 'three' | 'two' | 'one';
@@ -24,7 +24,6 @@ export interface VisiblePanes {
 }
 
 export function visiblePanes(layout: PaneLayout, stage: PaneStage, sidebarOpen: boolean): VisiblePanes {
-  if (layout === 'three') return { sidebar: sidebarOpen, list: true, reader: true };
-  if (layout === 'two') return sidebarOpen ? { sidebar: true, list: true, reader: false } : { sidebar: false, list: true, reader: true };
+  if (layout !== 'one') return { sidebar: sidebarOpen, list: true, reader: true };
   return { sidebar: stage === 'nav', list: stage === 'list', reader: stage === 'reader' };
 }

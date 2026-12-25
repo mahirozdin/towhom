@@ -143,6 +143,7 @@ describe('what is stored (P20.03a)', () => {
   it('a public computer leaves neither record nor key; a reload ends at the sign-in form', async () => {
     const backend = new Backend();
     const tab = await device.signIn(backend, { publicComputer: true });
+    await tab.openSettings();
     expect(tab.has('[data-security="public-computer"]')).toBe(true);
     await tab.unmount();
     expect(device.idb.rows(RECORDS).size).toBe(0);
@@ -161,6 +162,7 @@ describe('what is stored (P20.03a)', () => {
     const state = await device.leaveToSignIn(start, true);
     if (rows) device.idb.dbs.set(RECORDS, rows);
     const tab = await device.open(backend, { path: `/auth/callback?code=twc_2&state=${encodeURIComponent(state)}` });
+    await tab.openSettings();
     expect(tab.has('[data-security="public-computer"]')).toBe(true);
     expect(device.idb.rows(RECORDS).size).toBe(0);
   });
@@ -275,7 +277,7 @@ describe('the record ends with the session (P20.03a)', () => {
   it('a sign-out deletes it', async () => {
     const backend = new Backend();
     const tab = await device.signIn(backend);
-    await tab.click('Sign out');
+    await tab.signOut();
     await settle();
     expect(tab.has(FORM)).toBe(true);
     expect(tab.log).toContain('wipe');

@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-25 — P22.01, P22.00
+> Last updated: 2026-12-25 — P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -396,7 +396,7 @@ neither place is added here first, in both languages; the implementer does not i
 
 | Key | English | Turkish |
 |---|---|---|
-| `shell.openSettings` / `shell.backToMail` | Settings / Back to mail | Ayarlar / Postaya dön |
+| `shell.openSettings` / `shell.backToMail` / `shell.backToSettings` | Settings / Back to mail / Back to Settings | Ayarlar / Postaya dön / Ayarlara dön |
 | `shell.opening.slow` | This takes longer than usual. | Bu her zamankinden uzun sürüyor. |
 | `mail.bar.label`, `.boxes`, `.search` | Bottom bar, Boxes, Search | Alt çubuk, Kutular, Ara |
 | `mail.tree.accounts` | Accounts | Hesaplar |

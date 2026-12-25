@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P10.14 (P10 review r1, P10-R1-3): Smart Boxes, the Screener and the P10.07 action views have a shipped entry point.
 // Expected behaviour (TODO P10.14, docs/product/ux.md UX-07/UX-08/UX-10): after a product sign-in, once the session's
-// local store is open (the mail runtimes, P8.33), the signed-in app shows a "Mail sections" switch:
-//   * Mail: the mail workspace with the Screener switch and the Action Required / Awaiting Reply / Possibly missed
+// local store is open (the mail runtimes, P8.33), the signed-in app shows the mail screen (P22.02):
+//   * the mail workspace with the Screener switch and the Action Required / Awaiting Reply / Possibly missed
 //     views in the sidebar;
-//   * Custom boxes: the smart boxes screen, whose requests go to the session's server in the organization the store
+//   * Custom boxes, opened from the mail tree: the smart boxes screen, whose requests go to the session's server in the organization the store
 //     was opened for (`X-Organization-Id` from `GET /v1/me`);
 //   * before the store is open (no connection yet) there is no mail area, and sign-out removes it;
 //   * P12.10: the mail workspace has the reminders panel over the session's server (same organization), and says
@@ -29,17 +29,15 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     await b.settle();
     expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
     // No connection yet: the store is not open, so there is no mail area.
-    expect(b.el.querySelector('nav[aria-label="Mail sections"]')).toBeNull();
+    expect(b.el.querySelector('[data-screen="mail"] .workspace')).toBeNull();
 
     net.online = true;
     await act(async () => c.online());
     await b.settle();
     await b.settle();
     // The mail area is its own chunk: wait for it to load (bounded).
-    await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null && (b.el.textContent ?? '').includes('Action Required'));
-    const nav = b.el.querySelector('nav[aria-label="Mail sections"]');
-    expect(nav).not.toBeNull();
-    expect(b.button('Mail')?.getAttribute('aria-pressed')).toBe('true');
+    await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null && (b.el.textContent ?? '').includes('Action Required'));
+    expect(b.el.querySelector('[data-screen="mail"] .workspace')).not.toBeNull();
 
     // Mail: the workspace with the Screener switch and the action views in the sidebar.
     const text = b.el.textContent ?? '';
@@ -61,45 +59,33 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
 
     // Custom boxes: the smart boxes screen, asking the session's server in the store's organization.
     expect(seen.some((s) => s.path === '/v1/smart-boxes')).toBe(false);
-    await b.click('Custom boxes');
+    await b.press('[data-section="library"] [data-library="boxes"]');
     await b.until(() => (b.el.textContent ?? '').includes('You have no custom boxes yet.'));
-    expect(b.button('Custom boxes')?.getAttribute('aria-pressed')).toBe('true');
+    expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('boxes');
     expect(b.el.querySelector('#smart-boxes-title')).not.toBeNull();
     expect(b.el.textContent).toContain('You have no custom boxes yet.');
     const lists = seen.filter((s) => s.path === '/v1/smart-boxes' && s.method === 'GET');
     expect(lists.length).toBeGreaterThan(0);
     expect(lists.every((s) => s.org === ORG)).toBe(true);
 
-    // Back to Mail; P10.11: the tree's Library group opens Custom boxes too.
-    await b.click('Mail');
+    // Back to the mail, then sign-out: the mail area goes away with the session.
+    await b.press('[data-action="boxes-back"]');
     await b.settle();
-    expect(b.el.textContent).toContain('Action Required');
-    await b.until(() => b.el.querySelector('[data-section="library"] [data-library="boxes"]') !== null);
-    await act(async () => (b.el.querySelector('[data-library="boxes"]') as HTMLButtonElement).click());
-    await b.until(() => b.el.querySelector('#smart-boxes-title') !== null);
-    expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('boxes');
-
-    // Back to Mail, then sign-out: the mail area goes away with the session.
-    await b.click('Mail');
+    expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('mail');
+    expect(b.el.querySelector('#smart-boxes-title')).toBeNull();
+    await b.signOut();
     await b.settle();
-    expect(b.el.textContent).toContain('Action Required');
-    await b.click('Sign out');
-    await b.settle();
-    expect(b.el.querySelector('nav[aria-label="Mail sections"]')).toBeNull();
+    expect(b.el.querySelector('[data-screen="mail"] .workspace')).toBeNull();
   });
 });
 
 describe('the mail tree follows the account list by itself (P20.05b)', () => {
-  // No test here waits for the 30 s tick, and none switches the section before it looks at the tree.
-  const NONE = 'No active mailbox yet';
-
+  // No test here waits for the 30 s tick, and none opens another screen before it looks at the tree.
   const open = (accounts: string[]) => openApp({ online: true, accounts });
 
-  it('a mailbox connected in onboarding appears without a section switch or a tick', async () => {
+  it('a mailbox connected in onboarding is there when the mail opens, without a tick', async () => {
     const b = await open([]);
-    await b.until(() => (b.el.textContent ?? '').includes(NONE));
-    expect(b.el.textContent).toContain(NONE);
-
+    expect(b.el.querySelector('[data-screen="onboarding"]')).not.toBeNull();
     await b.click('Gmail');
     await b.type('#gmail-email', 'ayse@gmail.com');
     await b.submit('#gmail-email');
@@ -110,10 +96,13 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     await b.type('#gmail-secret', 'abcd efgh ijkl mnop');
     const before = b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length;
     await b.submit('#gmail-secret');
+    await b.until(() => (b.el.textContent ?? '').includes('Step 4 of 5'));
+    await b.settle();
+    expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);
+    await b.click('Continue to your inbox');
+    await b.click('Finish');
     await b.until(() => b.tree().includes(ACC2));
-    expect(b.el.textContent).toContain('Step 4 of 5');
     expect(b.tree()).toEqual([ACC2]);
-    expect(b.el.textContent).not.toContain(NONE);
     expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);
   });
 
@@ -148,7 +137,7 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
   it('a mailbox disconnected in Settings asks for the account list at once', async () => {
     const b = await open([ACC, ACC2]);
     await b.until(() => b.tree().length === 2);
-    await b.click('Settings');
+    await b.openSettings();
     await b.until(() => b.el.querySelector(`[data-account-id="${ACC}"]`) !== null);
     await b.press(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     b.seen.length = 0;
@@ -156,7 +145,7 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     await b.until(() => b.seen.some((s) => s.path === '/v1/accounts' && s.method === 'GET'));
     expect(b.seen.some((s) => s.path === '/v1/accounts' && s.method === 'GET')).toBe(true);
     await b.settle();
-    await b.click('Mail');
+    await b.backToMail();
     await b.until(() => b.tree().length === 1);
     expect(b.tree()).toEqual([ACC2]);
   });

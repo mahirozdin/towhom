@@ -16,6 +16,7 @@ import type { LocalProfile } from '../src/store/profile';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { FakeBackend } from './sync-support';
+import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 
 export const PAGE = 'https://app.towhom.example';
@@ -275,6 +276,8 @@ export interface Tab {
   text(): string;
   has(selector: string): boolean;
   click(text: string): Promise<void>;
+  openSettings(): Promise<void>;
+  signOut(): Promise<void>;
   type(selector: string, value: string): Promise<void>;
   submit(selector: string): Promise<void>;
   online(): Promise<void>;
@@ -427,6 +430,7 @@ export class Device {
         if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
         b.click();
       }),
+      ...ways(el),
       type: (selector, value) => act(async () => {
         const input = find<HTMLInputElement | HTMLTextAreaElement>(selector);
         const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;

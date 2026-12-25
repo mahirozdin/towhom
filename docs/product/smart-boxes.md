@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-25 — P21.11
+> Last updated: 2026-12-25 — P22.02, P21.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -103,8 +103,8 @@ Thresholds and launch languages are decided by gate G-06 ([implementation plan](
 - **Code:** views in `apps/client/src/store/importance.ts` (`inboxWhere`), screen parts in
   `apps/client/src/features/mail/ActionViews.tsx` inside `MailWorkspace` (prop `actionViews`, shown when a corrector
   is wired), the request in `apps/client/src/sync/taskCorrection.ts`, the store side `LocalStore.recordPriority`.
-  Counts per action view in the tree come from `boxCounts` (P10.11, [box groups](#as-built-p1011)). In the shipped app (P10.14) the signed-in view's
-  mail area (`apps/client/src/features/mail/SignedInMail.tsx`) mounts the workspace with the corrector and the
+  Counts per action view in the tree come from `boxCounts` (P10.11, [box groups](#as-built-p1011)). In the shipped app (P10.14) the
+  mail screen (`apps/client/src/features/mail/SignedInMail.tsx`) mounts the workspace with the corrector and the
   Screener decider once the session's store is open (test `apps/client/tests/app-signed-in-mail.test.tsx`).
 - **Tests:** `apps/client/tests/action-views.test.ts`, `apps/client/tests/action-views-ui.test.tsx`,
   `apps/client/e2e/action-views.spec.ts`; backend `decision-engine/tests/overrides.rs`, `server-api/tests/overrides.rs`.

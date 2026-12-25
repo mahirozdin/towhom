@@ -138,7 +138,7 @@ async function again(app: App) {
   await unmount();
   const c = connectivity();
   const b = await signedIn(app.store, app.seen, app.net, c);
-  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null);
   const next = hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.world);
   await next.all();
   return next;
@@ -366,7 +366,7 @@ describe('the name recipients see (P21.07b)', () => {
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('birinci@example.org');
     await app.tap(row('m-1'));
-    await app.click('Settings');
+    await app.openSettings();
     const box = `.settings-senders-account[data-account="${ACC}"]`;
     const field = `${box} input[name="sender-name"]`;
     await app.shown(field);
@@ -377,18 +377,18 @@ describe('the name recipients see (P21.07b)', () => {
     await app.submit(field);
     await app.settle();
     expect(app.asked('PUT', new RegExp(`^/v1/accounts/${ACC}/sender-name$`)).map((s) => s.body)).toEqual([{ name: 'Ayşe Yılmaz' }]);
-    await app.click('Mail');
+    await app.backToMail();
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('Ayşe Yılmaz <birinci@example.org>');
 
-    await app.click('Settings');
+    await app.openSettings();
     await app.shown(field);
     expect(app.value(field)).toBe('Ayşe Yılmaz');
     await app.type(field, '');
     await app.submit(field);
     await app.settle();
     expect(app.world.names.size).toBe(0);
-    await app.click('Mail');
+    await app.backToMail();
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('birinci@example.org');
   }, TIMEOUT);

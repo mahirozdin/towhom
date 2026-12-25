@@ -131,7 +131,7 @@ describe('live channel in the real app (P21.09a)', () => {
 
   it('signing out closes the socket and nothing connects again', async () => {
     const app = await start();
-    await app.click('Sign out');
+    await app.signOut();
     await app.settle();
     expect(app.live.last.state).toBe('closed');
     const n = app.live.sockets.length;

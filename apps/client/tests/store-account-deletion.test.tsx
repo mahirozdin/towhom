@@ -26,6 +26,7 @@ import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
+import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -189,7 +190,7 @@ async function mount(app: React.ReactElement) {
   const until = async (done: () => boolean) => {
     for (let i = 0; i < 60 && !done(); i++) await act(() => new Promise((res) => setTimeout(res, 50)));
   };
-  return { el, button, click, press, until, settle: () => act(settle) };
+  return { el, button, click, press, until, ...ways(el), settle: () => act(settle) };
 }
 
 describe('the official mobile apps reach account deletion in Settings (S-04)', { timeout: 30_000 }, () => {
@@ -207,8 +208,7 @@ describe('the official mobile apps reach account deletion in Settings (S-04)', {
       expect(authorize.searchParams.get('redirect_uri')).toBe(CAPACITOR_AUTH_REDIRECT_URI);
       const state = authorize.searchParams.get('state') ?? '';
       await act(async () => m.openUrl(`${CAPACITOR_AUTH_REDIRECT_URI}?code=twc_one-time&state=${encodeURIComponent(state)}`));
-      await a.until(() => a.button('Settings') !== undefined);
-      await a.click('Settings');
+      await a.openSettings();
       await a.until(() => a.el.querySelector('.settings [data-section="data"] [data-action="data-delete"]') !== null);
       const data = a.el.querySelector('.settings [data-section="data"]');
       expect(data?.textContent).toContain('Delete your account');

@@ -161,7 +161,7 @@ test('web: the official web client signs in with the bootstrap code, connects St
   // P21.11: this server has no decision model and no AI provider, so the introduction of All Inbox is the last step
   await expect(signedIn).toContainText('Step 5 of 5');
   await page.getByRole('button', { name: 'Finish', exact: true }).click();
-  await expect(page.locator('[data-onboarding="done"]')).toBeVisible();
+  await expect(signedIn).toHaveAttribute('data-screen', 'mail', { timeout: 60_000 });
 
   await withCalls(calls, () => readAndSend(page, 'web', 1));
   expect(errors).toEqual([]);

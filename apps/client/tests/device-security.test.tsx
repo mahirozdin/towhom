@@ -33,6 +33,8 @@ import { DEVICE_ID_KEY } from '../src/session/productSession';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
+import { ACC, ORG, storeDevice, ways } from './app-support';
+import { account } from './store-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -426,7 +428,8 @@ const SERVER = 'https://mail.example.org';
 
 interface Seen { url: string; method: string; auth: string | null }
 
-function backend(seen: Seen[]): typeof fetch {
+/** `mailbox`: the member has one, so the app shows the mail and Settings instead of onboarding. */
+function backend(seen: Seen[], mailbox = false): typeof fetch {
   const caps = {
     instance: { name: 'Example Mail', official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
@@ -450,6 +453,9 @@ function backend(seen: Seen[]): typeof fetch {
     }
     if (url === `${SERVER}/v1/sessions` && method === 'GET') return json({ sessions: [HERE, PHONE] });
     if (url === `${SERVER}/v1/sessions/current` && method === 'DELETE') return json({ session_id: HERE.session_id, current: true });
+    if (mailbox && url === `${SERVER}/v1/me`) return json({ user_id: 'u-1', locale: 'en', organization_id: ORG, organizations: [] });
+    if (mailbox && url === `${SERVER}/v1/accounts`) return json({ accounts: [account(ACC)] });
+    if (mailbox) return new Response('{}', { status: 404 });
     if (url.startsWith(`${SERVER}/v1/accounts`) || url.startsWith(`${SERVER}/v1/`)) return json({ accounts: [] });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
@@ -480,7 +486,7 @@ async function mountApp(node: React.ReactElement) {
     await act(async () => b.click());
     await settle();
   };
-  return { el, settle, click };
+  return { el, settle, click, ...ways(el) };
 }
 
 describe('device security in the shipped app', () => {
@@ -508,16 +514,20 @@ describe('device security in the shipped app', () => {
     root = undefined;
 
     const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
-    const b = await mountApp(<App adapter={back.adapter} fetch={backend(seen)} />);
+    const store = await storeDevice();
+    const b = await mountApp(<App adapter={back.adapter} fetch={backend(seen, true)} localStore={() => store} />);
     await b.settle();
     expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
     expect(sessionStorage.getItem(PUBLIC_COMPUTER_KEY)).toBeNull();
+    await b.openSettings();
+    await b.settle();
     expect(b.el.querySelector('[data-security="public-computer"]')).not.toBeNull();
     expect(b.el.querySelector('[data-security="app-lock"]')?.getAttribute('data-lock')).toBe('unavailable');
     expect(b.el.querySelectorAll('li[data-session-id]')).toHaveLength(2);
     expect(Object.keys(localStorage).filter((k) => k.startsWith('towhom.appLock.'))).toEqual([]);
 
-    await b.click('Sign out');
+    await b.signOut();
+    await b.settle();
     const revoke = seen.filter((s) => s.method === 'DELETE');
     expect(revoke).toEqual([{ url: `${SERVER}/v1/sessions/current`, method: 'DELETE', auth: 'Bearer twa_access' }]);
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
@@ -610,7 +620,9 @@ describe('device security in the shipped app', () => {
     const state = authorize.searchParams.get('state') ?? '';
     await act(async () => root?.unmount());
     root = undefined;
-    const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen)} />);
+    const store = await storeDevice();
+    const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen, true)} localStore={() => store} />);
+    await b.openSettings();
     await b.settle();
     expect(b.el.querySelector('[data-security="public-computer"]')).toBeNull();
     expect(b.el.querySelector('[data-security="app-lock"]')?.getAttribute('data-lock')).toBe('off');

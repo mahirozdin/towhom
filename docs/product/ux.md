@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-25 — P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-25 — P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -257,8 +257,8 @@ the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests
 **Sender addresses** also has one field per mailbox, "Name shown to recipients" (P21.07): empty until the user writes a name (nothing is
 guessed from the address), with a preview of what recipients see.
 Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). **Mounted (P12.13):** once the
-session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the signed-in app's "Mail sections"
-switch has a Settings entry (`features/mail/SignedInMail.tsx`); `src/app/mailArea.tsx` passes every production source
+session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the foot of the
+mail's sidebar opens Settings (`features/mail/SignedInMail.tsx`, P22.02); `src/app/mailArea.tsx` passes every production source
 in the store's organization (Disconnect, preview consent and the push switch, AI, BYOK, agent access, your data,
 plan) and `src/app/App.tsx` the session's parts: the server check (verified, not remembered), the switch (address
 remembered, sign-out here, sign-in there), a refresh after a store change and the sign-out after an account
@@ -384,11 +384,25 @@ on another device reach this one with the classification sync (P10.10), also whe
 action" / "No reply needed" (a `task_correction` override, [ADR-0024](../adr/0024-task-correction-override.md)); the
 message leaves only that view and stays in Important. Semantics: [smart boxes — action views](smart-boxes.md#action-views-and-safety-net-p1007-ux-08).
 
-**Entry point in the shipped app (P10.14):** once the session's local store is open, the signed-in view shows a
-"Mail sections" switch (`apps/client/src/features/mail/SignedInMail.tsx`; its production sources in
-`apps/client/src/app/mailArea.tsx`, loaded as its own chunk): **Mail** is the workspace with the Screener (UX-10) and
-the action views (UX-08), **Custom boxes** the smart boxes screen (UX-07); the sources act in the store's
-organization. Before the store opens and after sign-out the area is not shown.
+**Screens of the signed-in app (P22.02):** one at a time, each filling the window: **onboarding**, **mail** or **settings**
+(`section.signed-in[data-screen]`, `apps/client/src/features/signin/SignedInView.tsx`).
+
+- **Which one:** a mailbox on this device opens the mail, also offline. Without one the app says "Opening ToWhom…" until the
+  server's account list answered, then shows onboarding; after 10 s it says that this takes long and offers "Sign out".
+  That decides only the first screen: onboarding stays until it is finished or left, although its new mailbox is stored on
+  the device long before. Finished, it comes back only through "Add account" in Settings, or when the last mailbox is
+  removed.
+- **Mail** is the workspace with the Screener (UX-10) and the action views (UX-08); **Custom boxes** (UX-07) open in its
+  place from the mailbox tree. **Settings** opens from the foot of the sidebar and holds the device list, the app lock, the
+  approval queue (UX-16) and "Sign out"; onboarding without a mailbox has "Sign out" in its head.
+- **Back to mail** finds everything where it was: the open message, ticks, search and the row of the list, with the focus
+  on what had it. While another screen shows, no key, timer or request of the mail runs. A composer is saved and closed
+  before, and opens again with its text, its focused field and a chosen send time; one that nobody typed in opens again
+  without leaving a draft, and a draft sent or deleted meanwhile does not come back. Images that were still loading are
+  offered again; an unsubscribe on its way ends as done or failed after its one request.
+- Code: `apps/client/src/features/mail/SignedInMail.tsx`, its production sources in `apps/client/src/app/mailArea.tsx`
+  (own chunk), acting in the store's organization. Tests: `apps/client/tests/app-shell-screens.test.tsx`,
+  `apps/client/e2e/shell.spec.ts`.
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
@@ -398,8 +412,9 @@ from **Mailboxes**: one section per active mailbox under its label and connectio
 trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
-its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px two adaptive panes (sidebar +
-list while choosing, list + reader otherwise), < 640 px a one-pane stack with Back buttons and focus moved to the
+its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px list and reader with the
+sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
+it and gives the focus back), < 640 px a one-pane stack with Back buttons and focus moved to the
 incoming pane. Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
 extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`).
 Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,

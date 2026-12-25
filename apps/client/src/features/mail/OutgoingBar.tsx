@@ -6,6 +6,7 @@
 // a reload too. A send scheduled for later belongs to the Scheduled view until its time. "Sent" says that the provider
 // accepted the message, never that anybody received it.
 import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { restFocus } from '../../design/controls/layer';
 import { secondsLeft } from '../../composer/undoSend';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import { useT } from '../../i18n/I18nProvider';
@@ -123,7 +124,8 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen }: OutgoingBarProp
     if (!last || last.isConnected) return;
     focused.current = null;
     if (document.activeElement !== null && document.activeElement !== document.body) return;
-    (section.current ?? document.querySelector<HTMLElement>('.mail-sections [aria-pressed="true"]'))?.focus();
+    if (section.current) section.current.focus();
+    else restFocus();
   });
 
   const reopen = async (method: 'cancelSend' | 'reopenSend', d: LocalDraft) => {

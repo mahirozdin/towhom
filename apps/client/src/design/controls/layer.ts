@@ -6,6 +6,12 @@ const isLost = () => document.activeElement === null || document.activeElement =
 const canTake = (el: HTMLElement | null): el is HTMLElement =>
   el !== null && el.isConnected && !el.matches(':disabled') && el.closest('[hidden],[inert]') === null;
 
+/** The heading of what the user sees: where the focus goes when what had it is gone (one screen at a time, P22.02). */
+export function restFocus(): void {
+  const at = document.querySelector('[data-screen="settings"]') ? '#settings-title' : '#workspace-list-title, #workspace-reader-back';
+  document.querySelector<HTMLElement>(at)?.focus();
+}
+
 /**
  * When the layer goes away its opener gets the focus again (without `opener`: what had it when the layer came). An opener
  * that went away too, such as a button in a row that was just archived, leaves it to the heading of the message list. A
@@ -23,7 +29,7 @@ export function useFocusReturn(layer: RefObject<HTMLElement | null>, opener?: Re
       queueMicrotask(() => {
         if (!isLost()) return;
         if (canTake(before)) before.focus();
-        if (isLost()) document.querySelector<HTMLElement>('#workspace-list-title')?.focus();
+        if (isLost()) restFocus();
       });
     };
   }, [layer, opener]);

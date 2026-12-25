@@ -8,7 +8,7 @@
 //     identity; a Gmail folder called "Important" is a provider folder, not the Important view;
 //   * All Inbox = every provider-inbox message of the active mailboxes; a folder lists what the provider holds there;
 //   * the list header says what kind of list it is and, for a folder, which mailbox;
-//   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two adaptive panes, < 640 px a one-pane stack with
+//   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two panes with the sidebar as a drawer (P22.02), < 640 px a one-pane stack with
 //     Back buttons; resizing switches layout live;
 //   * new mail above a scrolled list moves nothing on screen; at the top it is visible (P21.08);
 //   * visual regression (Chromium baselines): workspace-visual.spec.ts;
@@ -110,7 +110,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'two panes adapt: sidebar + list while choosing, list + reader while reading',
+    name: 'two panes: the sidebar is a drawer over list and reader',
     run: async (page, url) => {
       await page.setViewportSize({ width: 800, height: 700 });
       const errors = await open(page, url(''));
@@ -119,10 +119,14 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
       await expect(page.locator('.mail-detail')).toBeVisible();
       await page.locator('[data-action="toggle-sidebar"]').click();
+      await expect(ws).toHaveAttribute('data-drawer', 'open');
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
-      await expect(page.locator('.mail-detail')).toHaveCount(0);
+      await expect(page.locator('.mail-list')).toHaveAttribute('inert', '');
+      await expect(page.locator('.mail-detail')).toHaveAttribute('inert', '');
+      await expect(page.locator('.tree-item[data-view="important"]')).toBeFocused();
       await page.locator('.tree-item[data-folder-id="a-user"]').click();
       await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
+      await expect(page.locator('[data-action="toggle-sidebar"]')).toBeFocused();
       await expect.poll(() => rowIds(page)).toEqual(['a7']);
       await page.locator('.inbox-row[data-message-id="a7"]').click();
       await expect(page.locator('#reader-subject')).toHaveText('Sprint planı');

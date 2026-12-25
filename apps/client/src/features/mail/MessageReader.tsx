@@ -9,6 +9,8 @@
 // one-click unsubscribe (offered only for the full header pair, never for suspected spam/phishing, after a confirm
 // step; reader/unsubscribe.ts). Links already open only on click, in the system browser (ReaderFrame). P21.12: Details lists who,
 // when, the reported checks and every header field as text, and asks for the source only on a click. P11.08 lists the
+// P22.02: behind another screen the reader keeps its state while its effects end: images that were loading are offered
+// again, a source that was loading is asked for again, and an unsubscribe on its way still gets its answer.
 // message's attachments from its metadata (Attachments.tsx): sandboxed preview and save on click, never auto-open.
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
@@ -115,7 +117,7 @@ type SourceStep =
 function useSource(message: StoredMessage, given: string | undefined, read: BodySource['source']) {
   const [state, setState] = useState<{ id: string; source: SourceStep } | null>(null);
   const ctrl = useRef<AbortController | null>(null);
-  useEffect(() => () => ctrl.current?.abort(), []);
+  const cut = useRef(false);
   const id = message.messageId;
   const source: SourceStep = given !== undefined ? { step: 'ready', text: given, cut: false }
     : state?.id === id ? state.source : { step: read ? 'loading' : 'unavailable' };
@@ -130,6 +132,20 @@ function useSource(message: StoredMessage, given: string | undefined, read: Body
       (e: unknown) => set({ step: e instanceof BodyUnavailableError ? 'unavailable' : e instanceof BodyOfflineError ? 'offline' : 'failed' }),
     );
   };
+  const latest = useRef({ loading: false, load });
+  useEffect(() => {
+    latest.current = { loading: state?.id === id && state.source.step === 'loading', load };
+  });
+  useEffect(() => {
+    if (cut.current) latest.current.load();
+    cut.current = false;
+    return () => {
+      ctrl.current?.abort();
+      if (!latest.current.loading) return;
+      cut.current = true;
+      setState(null);
+    };
+  }, []);
   return { source, load };
 }
 
@@ -217,7 +233,14 @@ function useRemoteImages(message: StoredMessage, indices: readonly number[], sou
   // The state belongs to one message: another message opened in the same card starts blocked again.
   const [state, setState] = useState<{ id: string; step: RemoteStep } | null>(null);
   const ctrl = useRef<AbortController | null>(null);
-  useEffect(() => () => ctrl.current?.abort(), []);
+  useEffect(() => () => {
+    ctrl.current?.abort();
+    setState((s) => {
+      if (s?.step.step !== 'loading') return s;
+      const { images } = s.step;
+      return { ...s, step: Object.keys(images).length > 0 ? { step: 'offline', images } : { step: 'blocked' } };
+    });
+  }, []);
   const id = message.messageId;
   const remote: RemoteStep = state?.id === id ? state.step : { step: 'blocked' };
   const load = () => {
@@ -239,10 +262,10 @@ function useRemoteImages(message: StoredMessage, indices: readonly number[], sou
   return { remote, load };
 }
 
+/** Never aborted when the card goes: the request may have reached the server, so its answer counts. */
 function useUnsubscribe(message: StoredMessage, source: UnsubscribeSource) {
   const [step, setStep] = useState<UnsubscribeStep>('idle');
   const ctrl = useRef<AbortController | null>(null);
-  useEffect(() => () => ctrl.current?.abort(), []);
   const send = () => {
     ctrl.current?.abort();
     const c = (ctrl.current = new AbortController());

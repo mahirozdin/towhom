@@ -73,7 +73,7 @@ describe('mailboxes are named by address (P21.12a)', () => {
     expect(app.el.querySelector('.inbox-row[data-message-id="m-1"]')?.textContent).toContain(OWN[ACC]);
     await app.press('[data-action="search-filters"]');
     expect(texts(app, 'select[name="accountId"] option')).toEqual(['All mailboxes', ...both]);
-    await app.click('Settings');
+    await app.openSettings();
     await app.until(() => app.el.querySelector('#settings-mailboxes li') !== null);
     await app.settle();
     const mailboxes = app.el.querySelector('#settings-mailboxes')?.textContent;
