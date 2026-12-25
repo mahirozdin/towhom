@@ -5,7 +5,10 @@
 //     promises sorting or AI, and Settings says once each that this server has neither;
 //   - what the user already has stays reachable: a custom box can be deleted, an AI consent withdrawn, a key removed;
 //   - a missing or unknown flag is "not offered"; with the flags the documented screens are back.
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountDeletionInfo } from '../src/features/settings/AccountDeletionInfo';
+import { I18nProvider } from '../src/i18n/I18nProvider';
 import { ACC, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net, type Route } from './app-support';
 import { folder } from './store-support';
 
@@ -204,6 +207,12 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     expect(app.el.querySelector('[data-onboarding="done"]')).not.toBeNull();
     expect(aiRequests(app)).toEqual([]);
   }, TIMEOUT);
+
+  it.each([['en', PROMISES], ['tr', PROMISES_TR]] as const)('the public account-deletion page promises no sorting (%s)', (locale, words) => {
+    const page = renderToStaticMarkup(<I18nProvider locale={locale}><AccountDeletionInfo /></I18nProvider>);
+    expect([...words.filter((w) => page.includes(w)), ...(page.match(SORTING) ?? [])]).toEqual([]);
+    expect(page).toContain(locale === 'en' ? 'such as sender and subject' : 'gönderen ve konu gibi');
+  });
 
   it.each([['en', PROMISES], ['tr', PROMISES_TR]] as const)('the password note says what the server keeps, not that it sorts (%s)', async (language, words) => {
     const net: Net = { online: true, routes: [] };

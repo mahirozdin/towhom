@@ -1071,7 +1071,7 @@
   "accountDeletion.step.delete": "Hesabımı sil'i seçin ve onaylayın.",
   "accountDeletion.apps": "iPhone, iPad ve Android'deki ToWhom uygulamasında aynı adımlar Ayarlar'da, Verileriniz bölümündedir.",
   "accountDeletion.whatTitle": "Neler silinir",
-  "accountDeletion.what": "ToWhom profiliniz, posta kutularınızla bağlantılarınız, ToWhom'un postalarınızı sıralamak için sakladığı posta bilgileri, ayarlarınız, kutularınız, kurallarınız ve hatırlatıcılarınız, anahtarlarınız ve oturum açık cihazlarınız.",
+  "accountDeletion.what": "ToWhom profiliniz, posta kutularınızla bağlantılarınız, ToWhom'un sakladığı gönderen ve konu gibi posta bilgileri, ayarlarınız, kutularınız, kurallarınız ve hatırlatıcılarınız, anahtarlarınız ve oturum açık cihazlarınız.",
   "settings.privacy.title": "Gizlilik",
   "settings.privacy.remoteImages": "E-postalardaki uzak görseller, bir ileti için siz yükleyene kadar engelli kalır.",
   "settings.privacy.noTraining": "E-postalarınız hiçbir zaman ortak bir modeli eğitmek için kullanılmaz.",

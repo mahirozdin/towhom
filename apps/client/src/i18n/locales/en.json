@@ -1071,7 +1071,7 @@
   "accountDeletion.step.delete": "Choose Delete my account and confirm.",
   "accountDeletion.apps": "In the ToWhom app on iPhone, iPad and Android the same steps are in Settings, under Your data.",
   "accountDeletion.whatTitle": "What is deleted",
-  "accountDeletion.what": "Your ToWhom profile, the connections to your mailboxes, the mail details ToWhom keeps to sort your mail, your settings, boxes, rules and reminders, your keys and your signed-in devices.",
+  "accountDeletion.what": "Your ToWhom profile, the connections to your mailboxes, the mail details ToWhom keeps, such as sender and subject, your settings, boxes, rules and reminders, your keys and your signed-in devices.",
   "settings.privacy.title": "Privacy",
   "settings.privacy.remoteImages": "Remote images in mail stay blocked until you load them for a message.",
   "settings.privacy.noTraining": "Your mail is never used to train a shared model.",
