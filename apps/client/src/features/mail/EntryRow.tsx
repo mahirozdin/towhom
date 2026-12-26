@@ -6,6 +6,8 @@ import type { ReactNode } from 'react';
 import { useSyncExternalStore } from 'react';
 import { currentAppearance, rowHeight, subscribeAppearance } from '../../design/appearance';
 import { Avatar } from '../../design/controls/Avatar';
+import { Icon } from '../../design/Icon';
+import { mail } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { type RowAccount, RowAccountName } from './rowAccount';
 import { rowDate, useToday } from './rowDate';
@@ -13,6 +15,8 @@ import { rowDate, useToday } from './rowDate';
 export interface EntryRowProps {
   /** Who: the recipients or the sender. */
   name: string;
+  /** `name` is a text in the place of a person: it gets a sign, not initials (P22.18). */
+  nobody?: boolean;
   /** Omitted = the device does not know it. */
   subject?: string | undefined;
   /** The third line. */
@@ -35,7 +39,7 @@ export interface EntryRowProps {
   children?: ReactNode;
 }
 
-export function EntryRow({ name, subject, line, state = false, date, account, current = false, onOpen, className, itemClassName, below = false, data, children }: EntryRowProps) {
+export function EntryRow({ name, nobody = false, subject, line, state = false, date, account, current = false, onOpen, className, itemClassName, below = false, data, children }: EntryRowProps) {
   const t = useT();
   const locale = useLocale();
   const today = useToday();
@@ -44,7 +48,7 @@ export function EntryRow({ name, subject, line, state = false, date, account, cu
   const classes = ['inbox-row', className].filter(Boolean).join(' ');
   const cells = (
     <>
-      {compact ? null : <span className="inbox-avatar"><Avatar name={name} /></span>}
+      {compact ? null : <span className="inbox-avatar">{nobody ? <span className="avatar avatar-nobody" aria-hidden="true"><Icon of={mail} /></span> : <Avatar name={name} />}</span>}
       <span className="inbox-sender" dir="auto" title={name}>{name}</span>
       {subject === undefined ? null : <span className="inbox-subject" dir="auto" title={subject}>{subject}</span>}
       {line && (state || !compact) ? <span className={state ? 'inbox-snippet inbox-state' : 'inbox-snippet'}>{line}</span> : null}

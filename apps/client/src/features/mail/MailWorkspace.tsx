@@ -780,7 +780,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const composeFrom = compose.accountId ?? sendFrom;
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
-  const answers = compose.reply !== undefined && compose.reply.mode !== 'forward';
+  const composedAs = compose.reply?.mode ?? compose.draft?.answers;
+  const answers = composedAs !== undefined && composedAs !== 'forward';
   const openDraft = (draftId: string, failure?: FailedSend) => {
     const turn = ++paneTurn.current;
     if (draftId === composedId) {
@@ -795,7 +796,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         setDraftTurn((n) => n + 1);
         return;
       }
-      startComposing({ draftId, accountId: draft.accountId, draft, failure, from: stage });
+      // an answer stands under its message, when that is the open one (P22.18)
+      const under = (draft.answers === 'reply' || draft.answers === 'replyAll') && open?.messageId === draft.originalMessageId;
+      startComposing({ draftId, accountId: draft.accountId, draft, failure, under, from: stage });
       go('reader');
     }, () => undefined);
   };
@@ -882,7 +885,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     awaited.current = null;
     const field = focusField.current;
     focusField.current = null;
-    const el = (field && document.getElementById(field.id)) ?? document.getElementById(answers ? 'composer-body' : 'composer-to');
+    let el = (field && document.getElementById(field.id)) ?? document.getElementById(answers ? 'composer-body' : 'composer-to');
+    if (!el) { // the rich editor is on its way: until then no key is a command
+      composer.current?.focusText();
+      el = document.getElementById('composer-to');
+    }
     el?.focus();
     if (field?.start != null && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.setSelectionRange(field.start, field.end);
   }, [composedId, answers]);

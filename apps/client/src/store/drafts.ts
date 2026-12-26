@@ -94,6 +94,8 @@ export interface DraftInput {
    * `original_message_id` (threading headers). Absent = a new conversation.
    */
   originalMessageId?: string;
+  /** P22.18: how it answers that message, so that the composer opens it again in the same form. Stays on this device. */
+  answers?: 'reply' | 'replyAll' | 'forward';
   /**
    * P12.19: the draft's attachments in order. Absent = the draft never had any (an older draft, or none attached): its
    * saves leave the provider copy's parts as they are; present (also empty) = exactly these.
@@ -379,7 +381,7 @@ export function checkDraft(d: DraftInput): DraftInput {
   return {
     draftId: d.draftId, accountId: d.accountId, ...(from ? { from } : {}), to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body,
     ...(html !== undefined ? { html, ...(Object.keys(inline).length ? { inline } : {}) } : {}),
-    ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}),
+    ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}), ...(d.answers ? { answers: d.answers } : {}),
     ...(d.attachments !== undefined ? { attachments: checkAttachments(d.attachments) } : {}),
     ...(d.raw ? { raw: { to: d.raw.to, cc: d.raw.cc, bcc: d.raw.bcc } } : {}),
   };

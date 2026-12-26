@@ -88,6 +88,8 @@ export const composerCss = `
 .btn-split > .menu-layer > .btn { padding-inline: var(--space-2); border-start-start-radius: 0; border-end-start-radius: 0; }
 .btn-single { display: contents; }
 .composer-format { display: inline-flex; }
+.composer-format .btn-icon[aria-pressed="true"] { background: var(--color-selected); color: var(--color-accent-text); }
+.composer-format .btn-icon[aria-pressed="true"] .icon { fill: none; stroke: currentColor; }
 .composer-review { display: flex; flex-direction: column; flex: 0 1 auto; gap: 0.75rem; min-block-size: 0; padding: 1rem var(--edge); border-block-start: 1px solid var(--color-border); background: var(--color-surface); }
 .composer-review h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .composer-review-body { display: grid; flex: 0 1 auto; gap: 0.75rem; min-block-size: 0; overflow: auto; }
@@ -103,7 +105,9 @@ export const composerCss = `
   /* the subject has a line of its own: it is never cut away */
   .composer-about { order: 1; flex: 1 1 100%; max-inline-size: none; margin-inline: 0 0.625rem; padding-block-end: 0.375rem; }
 }
-.workspace[data-layout="one"] .composer-head { min-block-size: 3.5rem; padding-inline: 0.25rem 0.5rem; border-block-end: 1px solid var(--color-border); }
+.workspace[data-layout="one"] .composer-head { min-block-size: 3.5rem; padding-block: 0.25rem; padding-inline: 0.25rem 0.5rem; border-block-end: 1px solid var(--color-border); }
+/* a phone shows the check mark alone: with its words Send would go to a second row (P22.18) */
+.workspace[data-layout="one"] .composer-hint { flex: none; gap: 1rem; inline-size: 1rem; margin-inline-start: 0.5rem; overflow: hidden; }
 .workspace[data-layout="one"] :is(.composer-body, .composer-rich-root, .composer-row :is(input, select)) { font-size: max(1rem, var(--font-size-reading)); }
 .workspace[data-layout="one"] .composer-actions { padding: 0.25rem 0.5rem max(0.25rem, env(safe-area-inset-bottom)); }
 `;

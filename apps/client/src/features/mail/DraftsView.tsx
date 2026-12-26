@@ -74,8 +74,9 @@ export function DraftList({ drafts, currentId, account, onOpen, onDelete }: Draf
     <EntryList list="drafts" className="draft-list">
       {drafts.map((d) => {
         const subject = d.subject || t('mail.message.noSubject');
+        const to = draftRecipients(d);
         return (
-          <EntryRow key={d.draftId} data={{ 'data-draft-id': d.draftId }} className="draft-row" name={draftRecipients(d) || t('mail.drafts.noRecipient')} subject={subject}
+          <EntryRow key={d.draftId} data={{ 'data-draft-id': d.draftId }} className="draft-row" name={to || t('mail.drafts.noRecipient')} nobody={to === ''} subject={subject}
             line={t('mail.drafts.changed', { time: time.format(Date.parse(d.updatedAt)) })} date={d.updatedAt} account={account?.(d.accountId)}
             current={d.draftId === currentId} onOpen={() => onOpen(d.draftId)}>
             <IconButton icon={trash2} data-action="delete-draft" label={t('mail.drafts.deleteNamed', { subject })} tooltip="end" onClick={() => onDelete(d)} />

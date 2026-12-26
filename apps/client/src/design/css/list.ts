@@ -45,6 +45,7 @@ export const listCss = `
 .reminders > .reminder-error { padding: 0 1.25rem 0.5rem; }
 .inbox-row:focus-visible { outline-offset: -2px; }
 .inbox-avatar { grid-area: 1 / 1 / 4 / 2; align-self: center; }
+.avatar-nobody { background: var(--color-current); color: var(--color-text-muted); }
 .inbox-sender { grid-area: 1 / 2; font-size: var(--font-size-base); line-height: ${line(1.25)}; }
 .inbox-meta { grid-area: 1 / 3; display: flex; align-items: center; justify-content: flex-end; gap: 0.375rem; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .inbox-meta > span { display: inline-flex; }

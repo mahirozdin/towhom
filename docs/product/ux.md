@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -348,7 +348,7 @@ with "Back to editing" (nothing queued). What is sent is the draft as it was whe
 read-only from then on, and a change that still arrives (a file that was being read, an AI text applied or undone) stops
 the send and returns to editing; if Send is pressed again while the first one still saves, only the later one counts. So
 nobody gets the message who was not in the review (P20.14; locked by `apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
-(store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
+(store `ownAddresses`) and the addresses it may send from (P22.18); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
 device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in Settings, Reading and writing); the queued draft
 stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back; the window starts once the message is
 stored, however long a large file takes ([sync.md](../architecture/sync.md#drafts), P22.16), and the hold survives closing
@@ -713,7 +713,8 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
   opened; this holds for a search, for the lists that are not received mail (`EntryList.tsx`) and on the way back from
   Settings. Choosing the box that is shown already also keeps its place; another box starts at its top.
 - **The bar under the list** leads to the boxes, the search and a new message. It takes its room from the list and covers no row.
-- **Composer:** alone on the screen. Close and Send are in its head, the send times in its bar, so the keyboard hides neither. It
+- **Composer:** alone on the screen. Close and Send are in its head, the send times in its bar, so the keyboard hides neither. The
+  save state is a check mark there, with its words for screen readers and as a tooltip, so Send never moves (P22.18). It
   has no smaller or larger size. Close keeps the draft and goes back to where the composer was opened. When a window
   shrinks, a minimized draft is saved and closed, and an open composer fills the screen.
 - **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
@@ -793,11 +794,22 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
 - **While the message is stored after Send (P22.16)** the button says "Sending…" ("Scheduling…" for a chosen time), and after half a
   second a notice says that the message is saved first and that the time to undo starts after that. The held message then shows
   among the outgoing sends at once, without waiting for the store to read its drafts again.
+- **Daily use (P22.18).**
+  - Reply all leaves out every address the mailbox sends from, also when the server names them after it opened. Recipients the user
+    changed, and a message that is being sent, stay as they are.
+  - Those addresses also say which organization the mailbox belongs to, so the review names outside recipients from the first message
+    on, not only once sent mail is on this device.
+  - An answer keeps its form with its draft: after Undo, or opened from Drafts, it has its title, its subject beside it and the focus in
+    its text, and stands under its message when that one is open. Its quoted text is then part of its text. A Reply all that was
+    closed and opened again is not previewed as one before it is sent, only for outside recipients and a visible mass list.
+  - The head of a forwarded message has the date in the language and form of the reader, as the quoted reply has.
+  - A file that is added scrolls into view; the focus stays. A refused Send keeps the focus.
+  - Bold, italic and the lists show what is on where the cursor is, the More menu says it of the others; pressed again they are off.
 - **Send times** stand in the menu beside Send with their real times. A choice sends nothing: the button becomes "Schedule", and a
   notice says that it is not scheduled yet and which button does it, with "Send now instead".
 - The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the
   action bar; the focus goes to the heading of the review.
-- Tests: `apps/client/tests/{app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
+- Tests: `apps/client/tests/{composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
 - Rich compose: sanitized paste, signature separation, inline images by CID, Unicode, provider-specific size limits, drafts auto-saved to the provider where possible, Reply-All preview, external-domain warning, BCC leak prevention. (Composer library: [ADR-0004](../adr/0004-composer-library.md), gate G-04.)
 
 ### Follow-up

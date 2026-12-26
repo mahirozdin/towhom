@@ -141,6 +141,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await app.settle();
     const before = app.seen.length;
     await tap(app, '.composer button[type="submit"]');
+    await tap(app, '[data-action="confirm-send"]'); // outside the organization of the mailbox's address (P22.18)
     // the next run by itself is 30 s away
     await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/changes`), before);
   } },
@@ -311,6 +312,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await app.type('#composer-body', 'Geri gelsin');
     await app.settle();
     await tap(app, '.composer button[type="submit"]');
+    await tap(app, '[data-action="confirm-send"]'); // outside the organization of the mailbox's address (P22.18)
     await tap(app, '.outgoing [data-action="undo-send"]');
     await need(app, '.composer[data-composer="editing"]');
     expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Geri gelsin');

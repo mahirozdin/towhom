@@ -8,7 +8,7 @@ import { type MutableRefObject, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { PasteResult } from '../../composer/paste';
-import type { RichEditor as Editor, RichEditorOptions } from '../../composer/lexicalEditor';
+import type { ActiveFormat, RichEditor as Editor, RichEditorOptions } from '../../composer/lexicalEditor';
 
 export type LexicalModule = typeof import('../../composer/lexicalEditor');
 
@@ -25,9 +25,9 @@ export interface RichEditorHandle {
 }
 
 export type EditorState = 'loading' | 'ready' | 'failed';
-export type RichFormat = 'bold' | 'italic' | 'underline' | 'bullets' | 'numbers' | 'quote';
-/** A format asked for while the text was plain, with the selection in it. */
-export interface PendingFormat { format: RichFormat; start: number; end: number }
+export type RichFormat = ActiveFormat;
+/** What waits for the editor: the focus with this selection, and the format asked for while the text was plain. */
+export interface PendingFormat { format?: RichFormat; start: number; end: number }
 
 export interface RichEditorProps {
   /** The document to show; a new `version` replaces the editor's document (reopen, switch to rich, AI apply). */
@@ -39,6 +39,8 @@ export interface RichEditorProps {
   onInline(parts: Record<string, string>, report: PasteResult): void;
   /** Told whether the editor is there: the buttons that act on it stand in the composer's bar. */
   onState?(state: EditorState): void;
+  /** The formats of the selection, when they changed. */
+  onActive?(on: ReadonlySet<RichFormat>): void;
   /** Applied as soon as the editor is there. */
   pending?: MutableRefObject<PendingFormat | null>;
   handleRef?: MutableRefObject<RichEditorHandle | null>;
@@ -53,19 +55,21 @@ export const RICH_LABEL: Readonly<Record<RichFormat, MessageKey>> = {
 };
 const RUN: Readonly<Record<RichFormat, (e: Editor) => void>> = {
   bold: (e) => e.format('bold'), italic: (e) => e.format('italic'), underline: (e) => e.format('underline'),
-  bullets: (e) => e.list('bullet'), numbers: (e) => e.list('number'), quote: (e) => e.block('quote'),
+  // pressed again they are off, as the others
+  bullets: (e) => e.list(e.active().has('bullets') ? null : 'bullet'), numbers: (e) => e.list(e.active().has('numbers') ? null : 'number'),
+  quote: (e) => e.block(e.active().has('quote') ? 'paragraph' : 'quote'),
 };
 
-export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onInline, onState, pending, handleRef, load = loadLexical, options }: RichEditorProps) {
+export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onInline, onState, onActive, pending, handleRef, load = loadLexical, options }: RichEditorProps) {
   const t = useT();
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor | null>(null);
   const [state, setState] = useState<EditorState>('loading');
   // Callbacks and the inline parts change with every render; the mounted editor reads the latest through refs.
-  const live = useRef({ onChange, onInline, onState, inline });
+  const live = useRef({ onChange, onInline, onState, onActive, inline });
   const docRef = useRef(doc);
   useEffect(() => {
-    live.current = { onChange, onInline, onState, inline };
+    live.current = { onChange, onInline, onState, onActive, inline };
     docRef.current = doc;
   });
   const shown = useRef<number | null>(null);
@@ -80,6 +84,7 @@ export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onIn
       const ed = m.mountRichEditor(el, {
         inline: () => ({ ...live.current.inline, ...pasted.current }),
         onChange: (html) => live.current.onChange(html),
+        onActive: (on) => live.current.onActive?.(on),
         onInline: (parts, report) => {
           pasted.current = { ...pasted.current, ...parts };
           live.current.onInline(parts, report);
@@ -98,7 +103,7 @@ export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onIn
         pending.current = null;
         ed.select(first.start, first.end);
         ed.focus();
-        RUN[first.format](ed);
+        if (first.format) RUN[first.format](ed);
       }
     }, () => {
       if (cancelled) return;

@@ -21,7 +21,7 @@ const original = (over: Partial<ReplyContext['original']> = {}): ReplyContext['o
 });
 const LABELS: QuoteLabels = {
   attribution: 'On 12 Dec 2026, Can Yılmaz wrote:', forwarded: '---------- Forwarded message ----------',
-  from: 'From', date: 'Date', subject: 'Subject', to: 'To', cc: 'Cc',
+  from: 'From', date: 'Date', subject: 'Subject', to: 'To', cc: 'Cc', when: '12 Dec 2026, 12:30',
 };
 
 describe('subjects', () => {
@@ -72,7 +72,7 @@ describe('quoted history', () => {
     expect(quotedHistory({ mode: 'forward', original: original({ subject: 'Re: Teklif', text: 'Fiyat ekte.\r\n' }) }, LABELS)).toBe([
       '---------- Forwarded message ----------',
       'From: Can Yılmaz',
-      'Date: 2026-12-12T09:30:00Z',
+      'Date: 12 Dec 2026, 12:30',
       'Subject: Teklif',
       `To: ${ME}, deniz@acme.com.tr`,
       'Cc: ece@partner.com',

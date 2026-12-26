@@ -163,12 +163,14 @@ function ScheduledRows({ sends, waiting, load, store, account, onCancelSend, onC
   /** Who and what, when this device has the draft. */
   const about = (draftId: string) => {
     const d = drafts.get(draftId);
-    return d ? { name: draftRecipients(d) || t('mail.drafts.noRecipient'), subject: d.subject || t('mail.message.noSubject') } : { name: t('reminders.scheduled.message') };
+    if (!d) return { name: t('reminders.scheduled.message'), nobody: true };
+    const to = draftRecipients(d);
+    return { name: to || t('mail.drafts.noRecipient'), nobody: to === '', subject: d.subject || t('mail.message.noSubject') };
   };
   return (
     <Rows name="scheduled" load={load} onRetry={onRetry} count={sends.length + waiting.length} empty={t('reminders.scheduled.empty')}>
       {waiting.map((w) => (
-        <EntryRow key={`local-${w.draftId}`} itemClassName="reminder-item" data={{ 'data-draft-id': w.draftId, 'data-status': 'waiting_for_sync' }} {...about(w.draftId)}
+        <EntryRow key={`local-${w.draftId}`} below itemClassName="reminder-item" data={{ 'data-draft-id': w.draftId, 'data-status': 'waiting_for_sync' }} {...about(w.draftId)}
           state line={<span className="reminder-state">{t('reminders.scheduled.waiting', { time: time(w.sendAt) })}</span>} account={account?.(w.accountId)}>
           <button type="button" className="btn btn-quiet" data-action="cancel-waiting-send" aria-label={named(t('reminders.scheduled.cancel'), time(w.sendAt))}
             onClick={() => onCancelWaiting(w.draftId)}>{t('reminders.scheduled.cancel')}</button>
@@ -178,7 +180,7 @@ function ScheduledRows({ sends, waiting, load, store, account, onCancelSend, onC
         const status = scheduledStatus(s);
         const reason = reasonKey(s.resultCode);
         return (
-          <EntryRow key={s.operationId} itemClassName="reminder-item" data={{ 'data-operation-id': s.operationId, 'data-status': status }} {...about(s.draftId)} account={account?.(s.accountId)} state
+          <EntryRow key={s.operationId} below itemClassName="reminder-item" data={{ 'data-operation-id': s.operationId, 'data-status': status }} {...about(s.draftId)} account={account?.(s.accountId)} state
             line={(
               <>
                 <span className="reminder-state">{t(`reminders.scheduled.${status}`, { time: time(s.sendAt) })}</span>

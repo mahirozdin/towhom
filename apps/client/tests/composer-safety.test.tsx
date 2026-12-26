@@ -150,7 +150,8 @@ describe('Undo Send', () => {
     const idle = button()?.textContent;
     expect(idle).not.toBe(busy);
     await ui.send();
-    expect([button()?.textContent, button()?.disabled]).toEqual([busy, true]);
+    // not `disabled`: that would take the focus from it (P22.18)
+    expect([button()?.textContent, button()?.getAttribute('aria-disabled'), button()?.disabled]).toEqual([busy, 'true', false]);
     const said = () => ui.el.querySelector('.composer-notices[aria-live="polite"] [data-part="sending"]')?.textContent ?? null;
     expect(said()).toBeNull(); // a quick save needs no words
     await act(() => new Promise((r) => setTimeout(r, 600)));
