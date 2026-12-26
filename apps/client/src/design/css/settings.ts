@@ -43,7 +43,7 @@ export const settingsCss = `
 .settings-row-hint { max-inline-size: 60ch; font-size: var(--font-size-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
 .settings-row-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; min-inline-size: 0; max-inline-size: 100%; }
 .settings-row-control > .input { inline-size: 14rem; }
-.settings-row-control > .input[type="time"] { inline-size: 8.5rem; }
+.settings-row-control > .input[type="time"] { inline-size: calc(8.5rem * max(1, var(--text-scale))); max-inline-size: 100%; }
 .settings-row-control > .mailbox-reconnect { padding: 0; }
 .settings-row-after { flex: 1 1 100%; min-inline-size: 0; }
 .settings-row-after:not(:has(*)), .settings-row-after:has(> [role="status"]:empty:only-child) { display: none; }

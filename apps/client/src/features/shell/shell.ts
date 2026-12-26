@@ -8,6 +8,8 @@ export interface Shell {
   /** The screen the user sees now. */
   screen: ShellScreen;
   show(screen: 'mail' | 'settings'): void;
+  /** Another number: "Continue to your inbox" was pressed, so the mail shows its inbox and not where it stood (P22.19). */
+  inbox?: number;
   /** Opens onboarding to connect one more mailbox; absent = this session cannot. */
   addAccount?(): void;
   signOut(): void;

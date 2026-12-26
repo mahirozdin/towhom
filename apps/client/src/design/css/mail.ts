@@ -6,8 +6,9 @@ import { listCss } from './list';
 import { narrowCss } from './narrow';
 import { readerCss } from './reader';
 import { searchCss } from './search';
+import { secretCss } from './secret';
 import { settingsCss } from './settings';
 import { sidebarCss } from './sidebar';
 import { workspaceCss } from './workspace';
 
-export const mailCss = [workspaceCss, sidebarCss, listCss, searchCss, settingsCss, readerCss, composerCss, extrasCss, narrowCss].join('\n');
+export const mailCss = [workspaceCss, sidebarCss, listCss, searchCss, settingsCss, secretCss, readerCss, composerCss, extrasCss, narrowCss].join('\n');

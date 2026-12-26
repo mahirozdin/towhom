@@ -6,11 +6,12 @@
 // except the password, so the way back and forth loses nothing.
 import { type ChangeEvent, type FormEvent, useRef, useState } from 'react';
 import { Icon } from '../../design/Icon';
-import { Field, FieldError } from '../../design/controls/Field';
+import { Field, FieldError, refuseForm } from '../../design/controls/Field';
 import { loaderCircle } from '../../design/icons/entry';
 import type { AccountDiscovery, AccountServers, MailProtocol } from '../../generated/api';
 import { useT } from '../../i18n/I18nProvider';
-import { type Busy, ConnectButton, Problem, Screen, SecretField, StorageNote } from './Screen';
+import { type Busy, ConnectButton, Problem, Screen, StorageNote } from './Screen';
+import { SecretField } from './SecretField';
 import { EmailField, looksLikeAddress } from './guides';
 import { type DiscoveryProblem, type OnboardingApi, discoverServers, discoveryProblem } from './mailboxConnect';
 import { type FormError, type FormField, type ServerForm, blankForm, formFromDiscovery, serversOf } from './otherServers';
@@ -47,10 +48,11 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
   // address the user has since changed and is dropped (P12.22), so old servers never receive the new password.
   const lookup = useRef(0);
 
-  const lookUp = async (ev: FormEvent) => {
+  const lookUp = async (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
+    const formElement = ev.currentTarget;
     const address = email.trim();
-    if (!looksLikeAddress(address)) return put({ result: 'invalid' });
+    if (!looksLikeAddress(address)) return refuseForm(formElement, () => put({ result: 'invalid' }));
     const known = presetForAddress(address);
     if (known) return onPreset(known, address);
     // The form is still the one for this address, looked up or typed: it comes back as it was.
@@ -72,20 +74,21 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
     } catch (e) {
       if (ticket !== lookup.current) return;
       const p = discoveryProblem(e);
-      if (p === 'address') return put({ result: 'invalid' });
+      if (p === 'address') return refuseForm(formElement, () => put({ result: 'invalid' }));
       manual(p);
     }
   };
 
-  const submit = (ev: FormEvent) => {
+  const submit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
     if (busy.kind === 'busy') return;
     onQuiet();
+    const refuse = (why: typeof error) => refuseForm(ev.currentTarget, () => setError(why));
     const r = serversOf(form);
-    if (!r.ok) return setError({ field: r.field, error: r.error });
+    if (!r.ok) return refuse({ field: r.field, error: r.error });
     const s = secret.trim();
-    if (!s) return setError({ field: 'secret', error: 'secret' });
-    if (found?.confirm && !confirmed) return setError({ field: 'confirm', error: 'confirm' });
+    if (!s) return refuse({ field: 'secret', error: 'secret' });
+    if (found?.confirm && !confirmed) return refuse({ field: 'confirm', error: 'confirm' });
     setError(null);
     setSecret('');
     onSubmit(email.trim(), s, r.protocol, r.servers);
@@ -117,12 +120,16 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
     onState((s) => ({ ...s, form: { ...s.form, [k]: value }, formOf: s.email.trim() }));
     setError(null);
   };
-  const wrong = (field: FormField) => (error?.field === field ? t(`onboarding.other.error.${error.error as FormError}`) : null);
   const text = (id: string, k: FormField, label: string, mode: 'url' | 'numeric') => (
-    <Field id={id} label={label} error={wrong(k)}>
-      {(input) => <input {...input} className="input" type="text" inputMode={mode} autoCapitalize="off" spellCheck={false} value={form[k]} onChange={set(k)} />}
+    <Field id={id} label={label}>
+      {(input) => <input {...input} {...(error?.field === k ? { 'aria-invalid': true, 'aria-describedby': `${id}-error` } : {})} className="input" type="text" inputMode={mode} autoCapitalize="off" spellCheck={false} value={form[k]} onChange={set(k)} />}
     </Field>
   );
+  /** Under the whole row: the column of a port is too narrow for a sentence (P22.19). */
+  const reason = (ids: Partial<Record<FormField, string>>) => {
+    const id = error && ids[error.field as FormField];
+    return id ? <FieldError id={`${id}-error`}>{t(`onboarding.other.error.${error.error as FormError}`)}</FieldError> : null;
+  };
   const security = (id: string, k: 'imapSecurity' | 'smtpSecurity') => (
     <Field id={id} label={t('onboarding.other.security')}>
       {(input) => (
@@ -150,7 +157,6 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
       ) : null}
       <form onSubmit={submit} className="onboarding-form" noValidate>
         <div className="panel">
-          <Problem busy={busy} />
           <EmailField id="other-email" value={email} readOnly />
           <Field id="other-protocol" label={t('onboarding.other.protocol')}>
             {(input) => (
@@ -169,6 +175,7 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
                   {text('other-imap-port', 'imapPort', t('onboarding.other.port'), 'numeric')}
                   {security('other-imap-security', 'imapSecurity')}
                 </div>
+                {reason({ imapHost: 'other-imap-host', imapPort: 'other-imap-port' })}
               </fieldset>
               <fieldset>
                 <legend className="field-legend">{t('onboarding.other.outgoing')}</legend>
@@ -177,6 +184,7 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
                   {text('other-smtp-port', 'smtpPort', t('onboarding.other.port'), 'numeric')}
                   {security('other-smtp-security', 'smtpSecurity')}
                 </div>
+                {reason({ smtpHost: 'other-smtp-host', smtpPort: 'other-smtp-port' })}
               </fieldset>
             </>
           ) : (
@@ -186,11 +194,13 @@ export function OtherGuide({ api, state, onState, busy, onQuiet, onPreset, onSub
                 {text('other-jmap-host', 'jmapHost', t('onboarding.other.host'), 'url')}
                 {text('other-jmap-port', 'jmapPort', t('onboarding.other.portOptional'), 'numeric')}
               </div>
+              {reason({ jmapHost: 'other-jmap-host', jmapPort: 'other-jmap-port' })}
             </fieldset>
           )}
         </div>
         <StorageNote preset="other" />
         <div className="panel">
+          <Problem busy={busy} />
           <SecretField id="other-secret" label={t('onboarding.password.label')} error={error?.field === 'secret' ? t('onboarding.password.error.secret') : null}
             value={secret} onChange={(v) => { setSecret(v); setError(null); }} busy={busy} />
           {found?.confirm ? (

@@ -25,7 +25,7 @@ import { folder } from './store-support';
 
 cleanUpApps();
 
-type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width'>;
+type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width' | 'inboxTurn'>; // the way back from onboarding: app-phone.test.tsx
 type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'>;
 /** What the mail area shows beside the workspace; `settings` is SETTINGS below, `shell` is in app-shell-screens.test.tsx. */
 type AreaCapability = Exclude<keyof SignedInMailProps, keyof MailWorkspaceProps | 'settings' | 'shell'>;
@@ -35,6 +35,7 @@ type SettingsCapability = Exclude<
   'store' | 'refreshKey' | 'labels' | 'now' | 'server' | 'checkServer' | 'onSwitchServer' | 'onChanged' | 'saveFile' | 'onAccountDeleted' | 'onBack' | 'onSignOut'
   | 'onAddAccount' // the ways between the screens: app-shell-screens.test.tsx
   | 'page' | 'onPage'
+  | 'signatures' | 'onSignatures' // a text kept while Settings is closed: app-shell-screens.test.tsx
 >;
 
 type World = MountedApp & { box: ReturnType<typeof mailbox> };

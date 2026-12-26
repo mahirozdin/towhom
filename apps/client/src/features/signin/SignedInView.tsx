@@ -88,6 +88,8 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
   const [flow, setFlow] = useState<'first' | 'add' | null>(null);
   /** It was finished, but the account is not on this device yet. */
   const [finished, setFinished] = useState(false);
+  /** How often the member went on to the inbox from there. */
+  const [inbox, setInbox] = useState(0);
   if (accounts === 0 && flow === null && !finished) setFlow('first');
   if (accounts !== null && accounts > 0 && finished) setFinished(false);
   /** Settings or "Add account" was opened although the account list had not answered. */
@@ -107,7 +109,7 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
   }), []);
   const canAdd = onboarding !== undefined;
   const shell = useMemo<Shell | null>(() => (screen === null ? null
-    : { screen, show, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, canAdd, addAccount, onSignOut, lockChanged]);
+    : { screen, show, inbox, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, inbox, canAdd, addAccount, onSignOut, lockChanged]);
   const opening = <Opening onSignOut={onSignOut} />;
   const openAnyway = (go: () => void) => () => {
     setWaited(true);
@@ -136,6 +138,7 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
                     setFlow(null);
                     setPlace('mail');
                     setFinished(true);
+                    setInbox((n) => n + 1);
                   }} />
               </Suspense>
             ) : (

@@ -297,6 +297,24 @@ describe('Settings and back (P22.02a)', () => {
     expect(app.has('.settings')).toBe(false);
   }, TIMEOUT);
 
+  it('a typed signature waits while the mail or onboarding is on screen (P22.19)', async () => {
+    const app = await start(world());
+    const field = () => app.el.querySelector<HTMLTextAreaElement>('#settings-signature:not([readonly])');
+    await app.toSettings('signature');
+    await app.shown('#settings-signature:not([readonly])');
+    await app.type('#settings-signature', 'Ayşe Yılmaz');
+    await app.toMail();
+    await app.toSettings();
+    await app.shown('#settings-signature:not([readonly])');
+    expect(field()?.value).toBe('Ayşe Yılmaz');
+    await app.press('[data-settings-page="accounts"]');
+    await app.press('[data-action="add-account"]');
+    await app.tap('[data-action="onboarding-back"]');
+    await app.press('[data-settings-page="signature"]');
+    await app.shown('#settings-signature:not([readonly])');
+    expect(field()?.value).toBe('Ayşe Yılmaz');
+  }, TIMEOUT);
+
   it('devices and approvals are in Settings and nowhere else', async () => {
     const app = await start(world());
     expect(app.has('[data-security], [data-approvals]')).toBe(false);

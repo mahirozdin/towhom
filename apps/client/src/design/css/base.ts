@@ -60,7 +60,7 @@ select.input { appearance: none; padding-inline-end: 2.25rem; background: var(--
 [dir="rtl"] select.input { background-position: left 0.75rem center; }
 .input-with-button { display: flex; gap: var(--space-2); }
 .field-hint { font-size: var(--font-size-sm); color: var(--color-text-muted); }
-.field-error { display: flex; gap: 0.375rem; font-size: var(--font-size-sm); color: var(--color-danger); }
+.field-error { display: flex; scroll-margin-block: 1rem; gap: 0.375rem; font-size: var(--font-size-sm); color: var(--color-danger); }
 .field-error .icon { inline-size: 1rem; block-size: 1rem; margin-block-start: 1px; }
 .checkbox, .radio { appearance: none; inline-size: 1.25rem; block-size: 1.25rem; flex: none; margin: 0; border: 1.5px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-bg); cursor: pointer; }
 .checkbox:checked { border-color: var(--color-accent); background: var(--color-accent) var(--check) center / 0.875rem no-repeat; }

@@ -13,6 +13,7 @@
 // P16 review r1: keeping the origin and saving the address is one commit, run one at a time per store. A commit
 // that started (the latest check at that moment) always saves once the surface kept its origin, even when a newer
 // check began meanwhile; a newer passing check commits after it. So the saved address is always the last one kept.
+import type { BackendAdmission } from '../platform/adapter';
 import { createBackendClient } from '../sync/network';
 import { type ServerIdentity, handshake } from './handshake';
 import { type ServerAddressStore, endpointFor, officialBackendAddress, parseServerAddress } from './serverAddress';
@@ -39,6 +40,14 @@ export class ServerNotRemembered extends Error {
   }
 }
 
+/** This page never reaches the chosen server (P22.19): a browser page whose policy does not name it. Nothing was sent. */
+export class ServerElsewhere extends Error {
+  constructor() {
+    super('this page cannot reach another server');
+    this.name = 'ServerElsewhere';
+  }
+}
+
 /** Tells the surface the server to keep (PlatformAdapter.rememberBackend); a failure is a ServerNotRemembered. */
 export async function keepBackend(remembered: ((origin: string | null) => Promise<void>) | undefined, origin: string | null) {
   if (!remembered) return;
@@ -49,7 +58,7 @@ export async function keepBackend(remembered: ((origin: string | null) => Promis
   }
 }
 
-export type AdmitBackend = (origin: string | null) => Promise<'ready' | 'reload'>;
+export type AdmitBackend = (origin: string | null) => Promise<BackendAdmission>;
 
 export interface ConnectDeps {
   store: ServerAddressStore;
@@ -83,7 +92,7 @@ function serialCommit(store: ServerAddressStore, commit: () => Promise<void>): P
 
 /**
  * Verifies the typed address (empty = official) and remembers it. Throws ServerAddressError, HandshakeError,
- * PageReloadRequired or ServerNotRemembered.
+ * PageReloadRequired, ServerElsewhere or ServerNotRemembered.
  */
 export async function connectToServer(input: string, deps: ConnectDeps): Promise<ServerIdentity> {
   const remember = deps.remember ?? true;
@@ -94,9 +103,9 @@ export async function connectToServer(input: string, deps: ConnectDeps): Promise
     const address = parseServerAddress(input);
     const endpoint = endpointFor(address, deps.pageOrigin, deps.official ?? officialBackendAddress());
     const origin = address.kind === 'custom' ? endpoint.origin : null;
-    if (deps.admit && (await deps.admit(origin)) === 'reload') {
-      throw new PageReloadRequired();
-    }
+    const admission = await deps.admit?.(origin);
+    if (admission === 'reload') throw new PageReloadRequired();
+    if (admission === 'elsewhere') throw new ServerElsewhere();
     const client = createBackendClient(endpoint, deps.fetch ? { fetch: deps.fetch } : {});
     const server = await handshake(address, endpoint, client, deps.signal);
     const latest = () => latestCheck.get(deps.store) === check && deps.store.isLatestCheck(token);

@@ -211,6 +211,33 @@ describe('the composer on a phone (P22.08a)', () => {
   }, TIMEOUT);
 });
 
+describe('one more mailbox from Settings (P22.19)', () => {
+  it.each([390, 800])('"Continue to your inbox" shows the inbox, not the boxes, at %i px', async (width) => {
+    const app = await start({ width });
+    const selection = () => app.el.querySelector<HTMLElement>('.workspace')?.dataset['selection'];
+    const inbox = selection();
+    const boxes = width === 390 ? '.list-bar [data-action="boxes"]' : '[data-action="toggle-sidebar"]';
+    await app.tap(boxes);
+    await app.tap('[data-library="drafts"]');
+    await app.tap(boxes);
+    await app.tap('[data-action="settings"]');
+    if (width === 390) await app.tap('[data-settings-page="accounts"]');
+    await app.tap('[data-action="add-account"]');
+    await app.tap('[data-preset="icloud"]');
+    await app.type('#password-email', 'ali@icloud.com');
+    await app.type('#password-secret', 'abcd-efgh');
+    await app.submit('#password-secret');
+    await app.tap('[data-action="open-inbox"]');
+    await app.shown('[data-screen="mail"]');
+    await app.shown('.mail-list');
+    await app.settle();
+    expect(app.has('.drawer-scrim')).toBe(false);
+    if (width === 390) expect(app.stage()).toBe('list');
+    expect(selection()).toBe(inbox);
+    expect(app.at().id).toBe('workspace-list-title');
+  }, TIMEOUT);
+});
+
 describe('Settings on a phone (P22.08a)', () => {
   it('the pages first, then one of them, and back to where it was in the list', async () => {
     const app = await start();

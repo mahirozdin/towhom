@@ -266,6 +266,7 @@ describe('Mailboxes and disconnect', () => {
     expect(r.text('[data-section="mailboxes"] [role="status"]')).toBe('Gmail (iş) is disconnected.');
     expect(r.el.querySelector('.settings-mailboxes [data-account-id="acc-a"]')).toBeNull();
     expect(onChanged).toHaveBeenCalled();
+    expect(document.activeElement?.id).toBe('settings-title'); // P22.19: its row is gone
   });
 
   it.each([
@@ -387,6 +388,27 @@ describe('Signature and reading (P22.07)', () => {
     expect(await store.getSetting('compose.signature.acc-b')).toBe('Örnek Ltd.');
     expect(r.text('.settings-signature [role="status"]')).toBe('Signature saved.');
     expect(save(r).disabled).toBe(true);
+  });
+
+  it('P22.19: a typed signature is still there after another page, also when Settings was closed; a saved one is not kept twice', async () => {
+    const store = await seededStore();
+    let kept: Readonly<Record<string, string>> = {};
+    const onSignatures = (change: (s: typeof kept) => typeof kept) => { kept = change(kept); };
+    const r = await render(store, { page: 'signature', onSignatures });
+    const field = () => must(r.el.querySelector<HTMLTextAreaElement>('#settings-signature'));
+    await change(r, '#settings-signature', 'Ayşe Yılmaz');
+    await r.click('[data-settings-page="reading"]');
+    await r.click('[data-settings-page="signature"]');
+    expect(field().value).toBe('Ayşe Yılmaz');
+    expect(save(r).disabled).toBe(false);
+    expect(kept).toEqual({ 'acc-a': 'Ayşe Yılmaz' });
+    act(() => root?.unmount());
+    host?.remove();
+    const again = await render(store, { page: 'signature', signatures: kept, onSignatures });
+    expect(must(again.el.querySelector<HTMLTextAreaElement>('#settings-signature')).value).toBe('Ayşe Yılmaz');
+    await submit(must(again.el.querySelector<HTMLFormElement>('form.settings-signature')));
+    expect(await store.getSetting('compose.signature.acc-a')).toBe('Ayşe Yılmaz');
+    expect(kept).toEqual({});
   });
 
   it('a choice this device cannot keep goes back and says why', async () => {

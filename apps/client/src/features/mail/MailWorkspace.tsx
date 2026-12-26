@@ -180,6 +180,8 @@ export interface MailWorkspaceProps {
   notices?: MailNotices;
   /** P22.02: opens Settings, another screen; omitted = no way there. */
   onSettings?(): void;
+  /** P22.19: another number = show the inbox ("Continue to your inbox"); the first one says nothing. */
+  inboxTurn?: number;
   /** P22.07: agent requests that wait for the member's approval, on the way to Settings; 0 or null = nothing to say. */
   waiting?: number | null;
 }
@@ -316,7 +318,7 @@ function composerField(): ComposerField | null {
   return { id: el.id, start: text?.selectionStart ?? null, end: text?.selectionEnd ?? null };
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting, inboxTurn }: MailWorkspaceProps) {
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
@@ -843,6 +845,25 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       }, () => undefined);
     };
   });
+  // P22.19: "Continue to your inbox" after one more mailbox. Before the way back below, so that a composer still opens again.
+  const inboxSeen = useRef(inboxTurn);
+  const inboxFocus = useRef(false);
+  useEffect(() => {
+    if (!inboxFocus.current || !listHeading.current) return;
+    inboxFocus.current = false;
+    listHeading.current.focus();
+  });
+  const takeInbox = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    takeInbox.current = () => {
+      if (inboxSeen.current === inboxTurn) return;
+      inboxSeen.current = inboxTurn;
+      setFilter(null);
+      select(start);
+      inboxFocus.current = true;
+    };
+  });
+  useEffect(() => takeInbox.current(), [inboxTurn]);
   // The effects run again when the workspace is on screen again.
   useEffect(() => {
     const from = away.current;

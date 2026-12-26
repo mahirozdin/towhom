@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -71,7 +71,7 @@ one-time [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-co
 includes the server a self-hosted web client comes from, whose name is then kept like an address. On a server known before the field is
 behind "I have a setup code". "Change" opens the address with "Connect"; a failed check opens it too, with the reason under the field
 (not HTTPS, invalid, credentials or query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API
-version) and the typed address kept. An address changed meanwhile drops the answer to the earlier one, so no browser opens for it.
+version, or, in a browser, a server that only a page of its own can reach, P22.19) and the typed address kept. An address changed meanwhile drops the answer to the earlier one, so no browser opens for it.
 No password field exists here. The lock screen, the consent page, the account deletion page and the tab a mailbox sign-in ended in use the
 same page. In code: `features/signin/SignInScreen.tsx`, `AuthPage.tsx`; locked by `apps/client/tests/sign-in-screen.test.tsx`,
 `sign-in.test.tsx`, `sign-in-stale.test.tsx` and, with axe at 1280, 390 and 360 px, `e2e/a11y.spec.ts`.
@@ -101,7 +101,12 @@ goes to step 3 with an empty form while the first one keeps syncing; Back there 
 not mentioned (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** only with the `classification`
 flag step 4 links to the introduction (Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
 consent only on an explicit click). Locked by
-`apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
+`apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). **What happened is said where the
+user looks (P22.19):** the reason of a refusal stands in the panel of the password, directly above it; an empty or wrong field takes the focus and
+comes into view with its reason; the reason of a wrong host or port stands under its whole row; every screen opens at its top. "I finished signing
+in" says when Microsoft has not confirmed yet, or why the server could not be asked. Step 4 of a mailbox that was refused or is turned off says that
+it could not be connected and promises no mail. "Continue to your inbox" shows the inbox also when one more mailbox was added from Settings, on
+every width; "Back to Settings" leads to where the member was (`e2e/first-sign-in.spec.ts`). In the browsers and
 Electron the shipped app runs steps 1–4 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
 P12.09); devices are MV-03; MV-02 usability is still owner-run.
 
@@ -274,13 +279,14 @@ and no section is on two pages. "Sign out" is at the end of the menu.
   may only read the mailbox changes this device alone); "Name shown to recipients" (P21.07: empty until the user writes a name,
   with a preview) and the sender addresses; and Disconnect, confirmed in a dialog that names waiting drafts and mails: `DELETE
   /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key), then its copy on this device is purged (also on
-  `not_found`); step-up, missing permission and other errors keep it and say why. A mailbox whose provider refused the sign-in
+  `not_found`) and the focus goes to the heading of the page; step-up, missing permission and other errors keep it and say why. A mailbox whose provider refused the sign-in
   offers **Reconnect** (P20.13, below) in a dialog, in the list and on its page.
 - **Appearance and language** (`AppearanceSettings.tsx`): theme (system, light, dark), list (comfortable, compact), text size
   and language. A choice applies in the same frame and stays after a reload and a sign-out; on a public computer it is not
   kept. Text that is open (a draft, a search), the open message and the place in the list stay.
 - **Reading and writing** (`ReadingSettings.tsx`): when a message counts as read, the Screener switch, the undo delay, and the
   shortcut dialog. **Signature** (`SignatureSettings.tsx`): one per mailbox, kept on this device and cleaned as in the composer.
+  What was typed and not saved is still there after another page, the mail or onboarding, until the app is closed (P22.19).
 - **Notifications** (`NotificationSettings.tsx`): how they reach this device, then one switch per capability with its limit:
   new mail while ToWhom is open (a server that does not sort mail; P21.09), background push where it is available (its state is
   the browser's subscription; P10.13), and sender and subject only with the member's `notification_previews` opt-in (default
@@ -612,8 +618,8 @@ a connection both say they need one and a later click tries again.
 
 **Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
 `features/mailboxes/ReconnectMailbox.tsx`, over the mail list with the mailbox's name (the tree marks the mailbox), in Settings → Accounts (there in a dialog, P22.07) and in onboarding
-step 4, while the state is `auth_required`: one password field with the preset's app-password help (a Microsoft mailbox
-gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
+step 4, while the state is `auth_required`: the password field of onboarding (`SecretField.tsx`, P22.19: it takes the focus when the form opens
+and after a refusal) with the preset's app-password help (a Microsoft mailbox gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
 submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that
 password too, the form is back. Without a recent sign-in the backend answers `step_up_required`: **Sign in again** saves the
 open composers and starts a sign-in that asks the identity provider to authenticate now (`prompt=login`) without ending the

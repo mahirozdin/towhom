@@ -4,13 +4,14 @@
 // the backend vault, and is gone from the page with that request.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../../design/Icon';
-import { Field } from '../../design/controls/Field';
+import { Field, refuseForm } from '../../design/controls/Field';
 import { Notice } from '../../design/controls/Notice';
 import { check, chevronRight, copy, externalLink, shieldCheck } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ConnectMailboxProps } from './ConnectMailbox';
-import { ConnectButton, Problem, Screen, SecretField, StorageNote, type Busy } from './Screen';
+import { ConnectButton, Problem, Screen, StorageNote, type Busy } from './Screen';
+import { SecretField } from './SecretField';
 import { type GmailState, answersOf, initialGmail, stepGmail } from './gmailFlow';
 import { type MailboxCallback, connectMailbox, connectProblem, connectionState, startMailboxSignIn } from './mailboxConnect';
 import { type PresetOption, presetForAddress } from './presets';
@@ -81,7 +82,7 @@ export function GmailGuide({ preset, email, onEmail, busy, onQuiet, onSubmit, on
   const t = useT();
   const [s, setS] = useState<GmailState>(initialGmail);
   const [secret, setSecret] = useState('');
-  const act = (e: Parameters<typeof stepGmail>[1]) => {
+  const act = (e: Parameters<typeof stepGmail>[1], form?: HTMLFormElement) => {
     const next = stepGmail(s, e);
     if (next.screen === 'ready' && next.secret) {
       setS({ ...s, error: null });
@@ -91,12 +92,13 @@ export function GmailGuide({ preset, email, onEmail, busy, onQuiet, onSubmit, on
     }
     if (next.screen !== s.screen) setSecret('');
     onQuiet();
-    setS(next);
+    if (form && next.error) refuseForm(form, () => setS(next));
+    else setS(next);
   };
-  const submit = (ev: FormEvent) => {
+  const submit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
     if (busy.kind === 'busy') return;
-    act(s.screen === 'email' ? { type: 'email', value: email } : { type: 'submit', value: secret });
+    act(s.screen === 'email' ? { type: 'email', value: email } : { type: 'submit', value: secret }, ev.currentTarget);
   };
   const back = { go: () => (s.history.length > 0 ? act({ type: 'back' }) : onBack()) };
   const { screen } = s;
@@ -178,13 +180,14 @@ export function PasswordGuide({ preset, email, onEmail, busy, onQuiet, onSubmit,
   const [secret, setSecret] = useState('');
   const [error, setError] = useState<'address' | 'secret' | null>(null);
   const app = preset.method === 'app_password';
-  const submit = (ev: FormEvent) => {
+  const submit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
     if (busy.kind === 'busy') return;
+    const refuse = (why: typeof error) => refuseForm(ev.currentTarget, () => setError(why));
     const s = secret.trim();
     onQuiet();
-    if (!looksLikeAddress(email)) return setError('address');
-    if (!s) return setError('secret');
+    if (!looksLikeAddress(email)) return refuse('address');
+    if (!s) return refuse('secret');
     setError(null);
     setSecret('');
     onSubmit(email, app ? s.replace(/\s+/g, '') : s);
@@ -233,32 +236,48 @@ export function MicrosoftGuide({ preset, email, onEmail, waiting, onWaiting, onB
   }, [onConnected, preset.key, email]);
 
   const [seen, setSeen] = useState<MailboxCallback | null>(null);
+  /** Whether the server says that the mailbox is connected; it goes on by itself when it is. */
   const check = useCallback(async (id: string) => {
-    try {
-      if ((await connectionState(api, id)) !== 'auth_required') connected(id);
-    } catch {
-      // Keep waiting; the user can check again.
-    }
+    const there = (await connectionState(api, id)) !== 'auth_required';
+    if (there) connected(id);
+    return there;
   }, [api, connected]);
+  // The check by itself says nothing: it runs again soon.
+  const look = useCallback((id: string) => void check(id).catch(() => undefined), [check]);
 
   useEffect(() => {
     if (!accountId) return;
-    const timer = setInterval(() => void check(accountId), pollMs);
+    const timer = setInterval(() => look(accountId), pollMs);
     return () => clearInterval(timer);
-  }, [accountId, pollMs, check]);
+  }, [accountId, pollMs, look]);
 
   // A redirect for this account: success is confirmed by the server's state; an error is shown until the next try.
   const fresh = callback && accountId && callback.accountId === accountId && callback !== seen ? callback : null;
   useEffect(() => {
-    if (fresh && !fresh.error && accountId) void check(accountId);
-  }, [fresh, accountId, check]);
+    if (fresh && !fresh.error && accountId) look(accountId);
+  }, [fresh, accountId, look]);
   const shown: Busy = fresh?.error && busy.kind !== 'busy' ? { kind: 'error', problem: fresh.error } : busy;
   const working = shown.kind === 'busy';
 
-  const signIn = async (ev: FormEvent) => {
+  /** "I finished signing in" was pressed, and Microsoft has not confirmed it (P22.19). */
+  const [notYet, setNotYet] = useState(false);
+  const press = useRef(0);
+  const finished = async (id: string) => {
+    const mine = ++press.current;
+    setNotYet(false);
+    setBusy({ kind: 'idle' });
+    const answer = await check(id).then((there): Busy | null => (there ? { kind: 'idle' } : null), (e: unknown): Busy => ({ kind: 'error', problem: connectProblem(e) }));
+    if (mine !== press.current) return;
+    if (answer) setBusy(answer);
+    else setNotYet(true);
+  };
+
+  const signIn = async (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
     if (working) return;
-    if (!looksLikeAddress(email)) return setInvalid(true);
+    if (!looksLikeAddress(email)) return refuseForm(ev.currentTarget, () => setInvalid(true));
+    press.current++;
+    setNotYet(false);
     setInvalid(false);
     setSeen(callback ?? null);
     setBusy({ kind: 'busy' });
@@ -288,11 +307,12 @@ export function MicrosoftGuide({ preset, email, onEmail, waiting, onWaiting, onB
         <Problem busy={shown} />
         <EmailField id="ms-email" value={email} onChange={onEmail} readOnly={accountId !== null || working} error={invalid ? t('onboarding.password.error.address') : null} />
         <div className="page-actions">
-          {accountId ? <button type="button" className="btn btn-primary" onClick={() => void check(accountId)}>{t('onboarding.microsoft.check')}</button> : null}
+          {accountId ? <button type="button" className="btn btn-primary" onClick={() => void finished(accountId)}>{t('onboarding.microsoft.check')}</button> : null}
           <button type="submit" className={accountId ? 'btn btn-link' : 'btn btn-primary'} aria-disabled={working}>
             {t(accountId ? 'onboarding.microsoft.again' : 'onboarding.microsoft.signIn')}
           </button>
         </div>
+        <p role="status" className="field-hint">{accountId && notYet && shown.kind !== 'error' ? t('onboarding.microsoft.notYet') : null}</p>
       </form>
     </Screen>
   );

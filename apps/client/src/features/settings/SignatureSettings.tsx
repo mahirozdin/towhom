@@ -7,13 +7,22 @@ import { useT } from '../../i18n/I18nProvider';
 import type { MailboxAccount } from '../../store/importance';
 import type { MailStoreCaller } from '../../store/mailbox';
 
-export function SignatureSettings({ store, accounts, label }: { store: MailStoreCaller; accounts: readonly MailboxAccount[]; label(id: string): string }) {
+/** What was typed and not saved yet, by account. */
+export type TypedSignatures = Readonly<Record<string, string>>;
+
+export function SignatureSettings({ store, accounts, label, typed, onTyped }: {
+  store: MailStoreCaller;
+  accounts: readonly MailboxAccount[];
+  label(id: string): string;
+  /** Kept by the host: it stays while another account or another page is looked at (P22.19). */
+  typed: TypedSignatures;
+  onTyped(change: (s: TypedSignatures) => TypedSignatures): void;
+}) {
   const t = useT();
   const [chosen, setChosen] = useState<string | null>(null);
   const accountId = accounts.some((a) => a.accountId === chosen) ? chosen : accounts[0]?.accountId ?? null;
-  /** What is stored, by account; what is typed stays while another account is looked at. */
+  /** What is stored, by account. */
   const [stored, setStored] = useState<Readonly<Record<string, string>>>({});
-  const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
   const [outcome, setOutcome] = useState<'saving' | 'saved' | 'failed' | null>(null);
   useEffect(() => {
     if (accountId === null) return undefined;
@@ -33,7 +42,7 @@ export function SignatureSettings({ store, accounts, label }: { store: MailStore
       setOutcome('saving');
       store.call('setSetting', signatureSetting(accountId), clean).then(() => {
         setStored((s) => ({ ...s, [accountId]: clean }));
-        setTyped((s) => Object.fromEntries(Object.entries(s).filter(([id]) => id !== accountId)));
+        onTyped((s) => Object.fromEntries(Object.entries(s).filter(([id, v]) => id !== accountId || v !== text)));
         setOutcome('saved');
       }, () => setOutcome('failed'));
     }}>
@@ -52,7 +61,7 @@ export function SignatureSettings({ store, accounts, label }: { store: MailStore
           <textarea {...input} className="input" rows={5} dir="auto" maxLength={MAX_SIGNATURE_CHARS} value={text} readOnly={saved === undefined || outcome === 'saving'}
             onChange={(e) => {
               const v = e.currentTarget.value;
-              setTyped((s) => ({ ...s, [accountId]: v }));
+              onTyped((s) => ({ ...s, [accountId]: v }));
               setOutcome(null);
             }} />
         )}

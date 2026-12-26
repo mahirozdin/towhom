@@ -68,9 +68,11 @@ export function FirstInbox({ api, mailbox, pollMs = 3000, more, onOpen, onAnothe
   }, [api, mailbox.accountId, pollMs, renewals]); // a renewal drops an answer still on its way
 
   const works = state === 'connected' || state === 'arriving';
+  /** Nothing comes from this mailbox before the member does something. */
+  const stopped = state === 'auth_required' || state === 'disabled';
   const pct = backfill ? coveragePercent(backfill) : null;
   return (
-    <Screen step={4} title={t(works ? 'onboarding.done.title' : 'onboarding.first.title')} lead={t('onboarding.first.body')} screen="first-inbox" data={{ 'data-step': 'first-inbox' }}>
+    <Screen step={4} title={t(works ? 'onboarding.done.title' : stopped ? 'onboarding.first.stopped' : 'onboarding.first.title')} lead={stopped ? null : t('onboarding.first.body')} screen="first-inbox" data={{ 'data-step': 'first-inbox' }}>
       <div className="page-actions">
         <OpenInbox onOpen={onOpen} />
         <button type="button" className="btn btn-link" data-action="connect-another" onClick={onAnother}>{t('onboarding.done.another')}</button>

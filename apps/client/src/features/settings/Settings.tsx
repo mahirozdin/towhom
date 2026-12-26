@@ -40,7 +40,7 @@ import { NotificationSettings, type PushSwitch } from './NotificationSettings';
 import { AiNotOffered, AiSettings, TelemetrySettings } from './PrivacySettings';
 import { type ReadingOptions, ReadingSettings } from './ReadingSettings';
 import { ServerSettings } from './ServerSettings';
-import { SignatureSettings } from './SignatureSettings';
+import { SignatureSettings, type TypedSignatures } from './SignatureSettings';
 import { paneLayout } from '../mail/layout';
 import { useWidth } from '../mail/useWidth';
 import type { AccountDataSource, ByokSource } from './accountData';
@@ -129,6 +129,9 @@ export interface SettingsProps {
   /** The page to open (default: the accounts), and the one the user chose. */
   page?: SettingsPage;
   onPage?(page: SettingsPage): void;
+  /** Signatures typed and not saved when Settings was left, and told of every change (P22.19); omitted = they go with Settings. */
+  signatures?: TypedSignatures;
+  onSignatures?(change: (s: TypedSignatures) => TypedSignatures): void;
   /** Agent requests that wait for the member; null = not known. */
   waiting?: number | null;
   /** Told how many wait whenever the queue was read or decided. */
@@ -151,6 +154,7 @@ export function Settings(props: SettingsProps) {
   const [chosen, setChosen] = useState<SettingsPage>(props.page ?? 'accounts');
   const [account, setAccount] = useState<string | null>(null);
   const [turn, setTurn] = useState(0);
+  const [signatures, setSignatures] = useState<TypedSignatures>(props.signatures ?? {});
   // P22.08: a phone shows the list of pages first, then one page alone
   const phone = paneLayout(useWidth()) === 'one';
   const [stage, setStage] = useState<'nav' | 'section'>('nav');
@@ -233,7 +237,10 @@ export function Settings(props: SettingsProps) {
               history={props.history} senders={props.senders} onAddAccount={props.onAddAccount} now={props.now} onChanged={changed} />
           ) : page === 'appearance' ? <AppearanceSettings storage={props.appearance ?? null} />
             : page === 'reading' ? <ReadingSettings store={store} {...(props.reading ?? ONLY_UNDO)} onChanged={onChanged} />
-              : page === 'signature' ? (data ? <SignatureSettings store={store} accounts={accounts} label={label} /> : null)
+              : page === 'signature' ? (data ? <SignatureSettings store={store} accounts={accounts} label={label} typed={signatures} onTyped={(change) => {
+                setSignatures(change);
+                props.onSignatures?.(change);
+              }} /> : null)
                 : page === 'notifications' ? <NotificationSettings server={props.server} surface={props.surface} previews={props.notifications} push={props.push} newMail={props.newMail} hours={props.hours} />
                   : page === 'privacy' ? <PrivacyPage {...props} />
                     : page === 'devices' ? (props.security ? <div data-section="devices"><DeviceSecurity {...props.security} /></div> : null)

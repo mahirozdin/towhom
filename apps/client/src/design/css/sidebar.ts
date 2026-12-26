@@ -24,7 +24,9 @@ export const sidebarCss = `
 
 .mailbox-reconnect { display: grid; justify-items: start; gap: 0.5rem; padding: 0.25rem 0.75rem 0.5rem 2.375rem; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 [dir="rtl"] .mailbox-reconnect { padding-inline: 2.375rem 0.75rem; }
-.list-notice .mailbox-reconnect { padding: 0; }
+:is(.list-notice, .dialog) .mailbox-reconnect { padding: 0; }
+.dialog .mailbox-reconnect, .dialog .mailbox-reconnect form { gap: 1rem; font-size: inherit; }
+.mailbox-reconnect .field { inline-size: 100%; }
 .mailbox-reconnect form { display: grid; justify-items: start; gap: 0.5rem; inline-size: 100%; }
 .mailbox-reconnect [role="alert"] { color: var(--color-danger); }
 
