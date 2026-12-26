@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-25 — P20.19, P20.18, P20.17, P20.15
+> Last updated: 2026-12-26 — P20.27, P20.19, P20.18, P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -184,13 +184,14 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   DPoP is a follow-up), and a copied browser profile carries record and key; the sign-in screen says so. Between tabs only a
   random tab ID and the mailbox-connect redirect URL (no token, no code) are exchanged, on a same-origin channel. Tests:
   `apps/client/tests/session-record.test.tsx`, `apps/client/tests/session-tabs.test.tsx`.
-- **Known limits (review of 2026-12-24, no task):**
+- **Known limits, no task ([security reviews of P20](review-p20.md)):**
   - The session record is bound to the server's TLS origin, not to an installation ID.
   - A tab takeover during a refresh recovers with the stored key, for 300 s.
   - The Message-ID of a mail shows when Send was pressed.
   - Each API process may try a refused mailbox password once per 5 minutes.
   - The vault commits before the account row; a retry heals a failure in between.
   - A changed JMAP account ID is not compared.
+  - The app lock does not hide the sender and subject in a new-mail notification, if the user turned those on.
 - **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
   reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
   provider's token endpoint and JWKS only over HTTPS with verified certificates, and returns to the client's exact

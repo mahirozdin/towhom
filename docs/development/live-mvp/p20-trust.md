@@ -1,6 +1,6 @@
 # P20 — Trust: task specifications
 
-> Last updated: 2026-12-24 — P20.06
+> Last updated: 2026-12-26 — P20.27
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); [ADR-0029](../../adr/0029-product-session-persists-sealed.md), [ADR-0031](../../adr/0031-gmail-one-message-one-row.md), [ADR-0032](../../adr/0032-envelopes-two-steps-and-user-work-first.md), [ADR-0033](../../adr/0033-mailbox-credential-renewal.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P20.01–P20.13
 
 P20 has one goal: nothing the user wrote or received is lost, and the screen tells the truth. It adds no feature.
@@ -986,7 +986,7 @@ Message-ID shows when Send was pressed; each API process may try a refused passw
 ## Phase gate
 
 P20 is done when every part above is merged with its red-then-green tests, K2 and `verify:smoke` pass, and the review has no open blocker or major finding.
-The security review looks separately at P20.02a (retry window), P20.03a (record), P20.04 (double send) and P20.13b (credential). Live proof on Gmail is
+The security review looks separately at P20.02a (retry window), P20.03a (record), P20.04 (double send) and P20.13b (credential); its result: [security reviews of P20](../../security/review-p20.md). Live proof on Gmail is
 P23.02, not this phase; until then say "tested against a scripted server", not "works with Gmail".
 
 ## Open points

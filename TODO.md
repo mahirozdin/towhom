@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.27 (faz review) |
+| P20 | IN_PROGRESS | Live MVP: trust | — |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.13 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -669,7 +669,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.24 — Undo after a lost answer moves the mail back.** A `RETRY_WAIT` action already sent once is only dropped locally, yet reported as undone (`apps/client/src/store/localStore.ts:1133`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.25 — Undo of an action refused with 429 queues no move.** The client takes a refusal that recorded nothing for a lost answer; on JMAP the move back strips other folders (`apps/client/src/store/outboxApply.ts:509`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.26 — Undo while the first request is under way keeps the other folders.** A 429 that then answers that request leaves the queued move back, which on JMAP strips the message's other folders (`apps/client/src/store/localStore.ts:1142`). Kaynak: P20 faz review. Kritik yol.
-- [ ] **P20.27 — The separate security reviews of the phase are recorded.** The acceptance criterion names P20.02a, P20.03a, P20.04 and P20.13b; the repository records no result that meets it. Input: the checked findings in the git-ignored `.ceo/research/2026-12-24/security-p20-verified.md`; read again what changed since. Kaynak: P20 faz review.
+- [x] **P20.27 — The separate security reviews of the phase are recorded.** The acceptance criterion names P20.02a, P20.03a, P20.04 and P20.13b; the repository records no result that meets it. Input: the checked findings in the git-ignored `.ceo/research/2026-12-24/security-p20-verified.md`; read again what changed since. Kaynak: P20 faz review.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
