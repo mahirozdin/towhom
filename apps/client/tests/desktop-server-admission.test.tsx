@@ -198,11 +198,14 @@ async function mount(adapter: PlatformAdapter, fetchFn: typeof fetch, reload: ()
   const settle = () => act(async () => {
     for (let i = 0; i < 20; i++) await new Promise((res) => setTimeout(res, 0));
   });
-  const type = (value: string) => act(async () => {
+  const type = async (value: string) => {
+    await act(async () => el.querySelector<HTMLElement>('[data-action="server-change"]')?.click());
+    await act(async () => {
     const input = el.querySelector('#signin-server-address') as HTMLInputElement;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+    });
+  };
   const click = (text: string) => act(async () => {
     const b = [...el.querySelectorAll('button')].find((x) => x.textContent === text);
     if (!b) throw new Error(`no button "${text}"`);
@@ -240,7 +243,8 @@ describe('the desktop app on a server address the user enters', () => {
     state.loaded = state.admitted;
     const b = await mount(desktop(state), fetchFn, reload);
     await b.settle();
-    expect((b.el.querySelector('#signin-server-address') as HTMLInputElement).value).toBe(`${SERVER}/api`);
+    expect(b.el.querySelector('.signin-server')?.textContent).toContain(new URL(SERVER).host);
+    expect(b.el.querySelector('#signin-server-address')).toBeNull();
     expect(b.el.textContent).toContain('Selfhost Mail');
     expect(b.el.querySelector('[data-instance-official="false"]')).not.toBeNull();
     expect(seen).toContain(`${SERVER}/api/v1/capabilities`);

@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-18 — P17.02
+> Last updated: 2026-12-26 — P22.07, P17.02
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -131,7 +131,7 @@ Code: `apps/shell-capacitor` (`scripts/native.cjs`, `src/privacy.cjs`), packaged
 - **Android permissions (S-12):** allowlist INTERNET, POST_NOTIFICATIONS and the Firebase Messaging set
   (ACCESS_NETWORK_STATE, WAKE_LOCK, `c2dm.permission.RECEIVE`, the app-scoped dynamic-receiver permission); checked on
   the app manifest at every generation and on the merged manifest after a Gradle build.
-- **Account deletion (S-04):** the official iOS and Android apps reach Settings → Your data → Delete my account
+- **Account deletion (S-04):** the official iOS and Android apps reach Settings → Privacy and data → Delete my account
   (`DELETE /v1/me`, step-up protected, P12.11) like every surface; the web client answers the public link
   `/delete-account` without a session (what deleting does, the ADR-0015 retention rule and the steps, above the
   sign-in). The Play listing's URL is `accountDeletionUrl(<official web origin>)` from `src/privacy.cjs` (origin waits

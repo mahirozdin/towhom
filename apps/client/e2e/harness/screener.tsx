@@ -10,6 +10,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, ChangeClassificationOverrideOptions, FolderMeta, MessageMeta, MessagePriority } from '../../src/generated/api';
@@ -79,6 +80,8 @@ Object.assign(globalThis, {
     folder: (folderId: string) => store.call('listMessages', { accountId: 'acc-a', folderId }),
     requests: () => requests.map((r) => ({ messageId: r.messageId, kind: r.body.kind, idempotencyKey: r.idempotencyKey })),
     screener: () => store.call('getScreener'),
+    /** The switch, which is in Settings (P22.03). */
+    turn: (on: boolean) => store.call('setScreener', on).then(() => refresh?.()),
   },
 });
 

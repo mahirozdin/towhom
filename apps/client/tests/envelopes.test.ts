@@ -13,8 +13,10 @@
 //     unknown and nothing says "no attachments". Then `preview`, one request at a time, the rows on screen first, then
 //     newest first: snippet, attachments, search. The step a message has survives a reload; an older backend that
 //     ignores `parts` still fills both at once; 429 and 503 pause the lane;
+//   * P21.18: while headers are missing only rows on screen get a preview, and batches in quick succession refresh the
+//     list once;
 //   * a failing envelope request never fails the sync run, and no run waits for the envelopes (P20.05, ADR-0032).
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type EnvelopeList, type GetMessageEnvelopesOptions, type MessageEnvelope as WireEnvelope } from '../src/generated/api';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
@@ -201,6 +203,13 @@ describe('EnvelopeFiller', () => {
     expect(steps(b.calls)).toEqual(['headers:50', 'headers:50', 'headers:50', 'headers:50', 'preview:1', 'headers:50', 'headers:10']);
   });
 
+  it('rows far from the screen get no preview while headers are missing (P21.18)', async () => {
+    const s = await store(260);
+    const b = backend((id) => ayse(id));
+    await new EnvelopeFiller({ api: b.api, store: s, accountId: ACC, maxRequests: 7 }).fill();
+    expect(steps(b.calls)).toEqual(['headers:50', 'headers:50', 'headers:50', 'headers:50', 'headers:50', 'headers:10', 'preview:10']);
+  });
+
   it('new mail gets its headers before the next preview request', async () => {
     const s = await store(15);
     const b = backend((id) => ayse(id));
@@ -275,17 +284,18 @@ describe('EnvelopeFiller', () => {
 });
 
 describe('MailRuntime', () => {
+  afterEach(() => vi.useRealTimers());
   const NEVER = { setInterval: () => 0, clearInterval: () => undefined };
   const caller = (s: LocalStore): RuntimeStoreCaller =>
     ({ call: (method: string, ...args: unknown[]) => (s as unknown as Record<string, (...a: unknown[]) => unknown>)[method]?.(...args) }) as never;
 
-  async function setup() {
+  async function setup(count = 2) {
     const s = await LocalStore.open({ db: await memDb(), profile: P, keyStore: new MemoryKeyStore() });
     const fake = new FakeBackend(ACC, rng(7));
     await s.upsertAccount(fake.account);
     const inbox = fake.addFolder('Gelen Kutusu', 'inbox');
     const now = Date.now();
-    const ms = [0, 1].map((i) => fake.createMessage(now - (i + 1) * 60_000, [inbox.folder_id]));
+    const ms = Array.from({ length: count }, (_, i) => fake.createMessage(now - (i + 1) * 60_000, [inbox.folder_id]));
     const b = backend((id) => ayse(id));
     const api = {
       getAccountSnapshot: fake.getAccountSnapshot.bind(fake), getAccountChanges: fake.getAccountChanges.bind(fake),
@@ -311,6 +321,49 @@ describe('MailRuntime', () => {
     const m = await s.getMessage(id);
     expect(m?.envelope?.subject).toBe('Yenileme özeti');
     expect(m?.envelope?.sender).toBe('"Ayşe Yılmaz" <ayse@ornek.com.tr>');
+  });
+
+  it('batches in quick succession refresh the list once, and a stopped runtime not at all (P21.18)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // the window of 200 ms does not pass by itself
+    const { s, b, ms, api } = await setup(40);
+    const oldest = ms[39]?.message_id ?? '';
+    const real = api.getMessageEnvelopes;
+    let stopping = false;
+    api.getMessageEnvelopes = async (o) => {
+      if (stopping && o.body.parts === 'preview') rt.stop();
+      return real(o);
+    };
+    const reads: Promise<unknown>[] = [];
+    const onChange = vi.fn(() => void reads.push(s.getMessage(oldest).then((m) => m?.envelope?.snippet)));
+    const rt: MailRuntime = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER, onChange });
+    await rt.kick();
+    onChange.mockClear();
+    reads.length = 0;
+    await rt.fillEnded();
+    vi.advanceTimersByTime(1000);
+    expect(b.calls.length).toBeGreaterThanOrEqual(5);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(await Promise.all(reads)).toEqual([ayse(oldest).snippet]); // nothing stored after it stays unseen
+
+    await s.upsertMessages(ACC, [message('late', new Date().toISOString(), [])]);
+    stopping = true;
+    rt.showing(['late']);
+    await rt.fillEnded();
+    vi.advanceTimersByTime(1000);
+    expect((await s.getMessage('late'))?.envelope?.subject).toBe('Yenileme özeti');
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('a batch is shown while the next request still waits for its answer (P21.18)', async () => {
+    const { s, api } = await setup();
+    const real = api.getMessageEnvelopes;
+    api.getMessageEnvelopes = (o) => (o.body.parts === 'preview' ? new Promise(() => undefined) : real(o));
+    const onChange = vi.fn();
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER, onChange });
+    await rt.kick();
+    onChange.mockClear();
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1), 3000);
+    rt.stop();
   });
 
   it('showing() fetches the previews of the rows on screen without waiting for a run', async () => {

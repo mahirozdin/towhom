@@ -20,7 +20,8 @@ const mail = (id: string, minute: number, folders = ['f-inbox']): Mail => ({
   subject: `Konu ${id}`, snippet: 'Merhaba', seen: true,
 });
 const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
-const level = (l: string) => `.sync-health[data-level="${l}"]`;
+/** In the foot of the sidebar; over the list there is a notice only while something is wrong (P22.03). */
+const level = (l: string) => `[data-sync-foot][data-level="${l}"]`;
 
 async function start(o: SignInOptions = {}) {
   const net: Net = { online: true, accounts: [ACC] };
@@ -54,7 +55,7 @@ describe('sync health in the shipped app (P21.02c)', () => {
     await app.archive('m-b');
     await app.shown(level('offline'));
     await app.until(() => app.has('.sync-health-waiting'));
-    expect(app.text('.sync-health-waiting')).toBe('1 changes waiting to be sent.');
+    expect(app.text('.sync-health-waiting')).toBe('Changes waiting to be sent: 1.');
     expect(app.has(row('m-b'))).toBe(false);
 
     await act(() => new Promise((res) => setTimeout(res, 1_100))); // the pause before the next try

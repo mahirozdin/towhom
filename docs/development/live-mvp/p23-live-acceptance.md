@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-24 — P20.00
+> Last updated: 2026-12-25 — P21.18, P21.17
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -315,7 +315,7 @@ the local server. Times are recorded, and are pass criteria only where a value i
 | 10 | D | Enter the server address, sign in through the system browser | The mailbox connected in step 9 is there; nothing has to be connected again | None |
 | 11 | W, D | **Stop step.** Before opening anything, set mark-on-open to "manual" and read it back | The setting shows "manual", also after a reload or restart | A setting on this device |
 | 12 | W, D | Look at the first screen | All Inboxes is open; rows have sender name, subject and date; the account is shown by its address; the state is connected; no "[Gmail]/…", no empty "Important", no button that does nothing | None |
-| 13 | W | Wait for the end of the first sync, compare totals | Messages in ToWhom = different messages in Gmail (All Mail + Trash + Spam), one row per message; 0 notifications during the first sync | None |
+| 13 | W | Wait for the end of the first sync, compare totals | Messages in ToWhom = different messages in Gmail (All Mail + Trash + Spam), one row per message; 0 notifications during the first sync; in the first two minutes at most 5 requests each to `/v1/reminders`, `/v1/sends/scheduled` and `/v1/me/working-hours`; the time to the last sender name and to the last preview is recorded (open acceptance of P21.18) | None |
 
 **Part 3 — live account: read and find** (tagged messages only)
 
@@ -350,7 +350,7 @@ the local server. Times are recorded, and are pass criteria only where a value i
 |---|---|---|---|---|
 | 26 | W, D | Go offline, archive A, send one tagged mail to the peer, reload or restart while offline, go online. At the end move A back to the inbox, so the next surface has something to archive | Signed in and readable offline; waiting work is shown; afterwards archived once and sent once; at the end the provider shows A in the inbox again | A moves and returns; one mail to the peer |
 | 27 | W | Stop the ToWhom `api` for 2 minutes with a draft open, start it again | Still signed in; draft and mail are there; the state returns to connected without help | None |
-| 28 | W, D | Scroll down; the peer sends one tagged mail | The mail appears without a reload within 60 s of sending [PROPOSED] (server to screen ≤ 5 s [TARGET], recorded); the scroll position stays; one notification, a click opens the mail | One incoming tagged mail |
+| 28 | W, D | Scroll down; the peer sends one tagged mail | The mail appears without a reload within 60 s of sending [PROPOSED] (server to screen ≤ 5 s [TARGET], recorded); the scroll position stays; one notification, a click opens the mail. On W the peer then sends five more, at least 20 s apart: each is on the screen within 15 s of sending [TARGET], every time recorded (open acceptance of P21.17) | One incoming tagged mail per surface, five more on W |
 
 **Part 7 — live account: settings and leaving**
 

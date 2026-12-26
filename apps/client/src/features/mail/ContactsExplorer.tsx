@@ -63,20 +63,20 @@ function ContactHistory({ contact, store, services, labels, refreshKey, onOpenMe
   };
   const name = contact.name || t('mail.contacts.noName');
   return (
-    <section className="contact-history" aria-labelledby="contact-history-title" data-contact-id={contact.contactId}>
-      <button type="button" data-action="contact-back" onClick={onBack}>{t('mail.contacts.back')}</button>
-      <h3 id="contact-history-title" className="pane-title" dir="auto">{name}</h3>
+    <section className="explorer contact-history" aria-labelledby="contact-history-title" data-contact-id={contact.contactId}>
+      <button type="button" className="btn btn-link" data-action="contact-back" onClick={onBack}>{t('mail.contacts.back')}</button>
+      <h3 id="contact-history-title" dir="auto">{name}</h3>
       <p className="contact-address" dir="ltr">{contact.address}</p>
       <p className="explorer-note">{t('mail.contacts.counts', { sent: String(contact.sent), received: String(contact.received) })}</p>
       <h4>{t('mail.contacts.history')}</h4>
-      <ol className="contact-messages" data-count={state.items.length}>
+      <ol className="contact-items contact-messages" data-count={state.items.length}>
         {state.items.map(({ message: m, roles }) => (
           <li key={m.messageId} data-message-id={m.messageId} data-roles={roles.join(' ')}>
-            <button type="button" data-action="contact-open-message" onClick={() => onOpenMessage?.(m)} disabled={!onOpenMessage}>
-              <span className="contact-roles">{roles.map((r) => t(`mail.contacts.role.${r}`)).join(', ')}</span>
-              <span className="contact-subject" dir="auto">{m.envelope?.subject || t('mail.message.noSubject')}</span>
+            <button type="button" className="contact-item" data-action="contact-open-message" onClick={() => onOpenMessage?.(m)} disabled={!onOpenMessage}>
+              <span className="explorer-note contact-roles">{roles.map((r) => t(`mail.contacts.role.${r}`)).join(', ')}</span>
+              <span className="contact-name" dir="auto">{m.envelope?.subject || t('mail.message.noSubject')}</span>
               <time dateTime={m.receivedAt}>{day(m.receivedAt)}</time>
-              {labels && labels.size > 1 ? <span className="contact-mailbox">{labels.get(m.accountId) ?? m.accountId}</span> : null}
+              {labels && labels.size > 1 ? <span className="explorer-note">{labels.get(m.accountId) ?? m.accountId}</span> : null}
             </button>
           </li>
         ))}
@@ -84,7 +84,7 @@ function ContactHistory({ contact, store, services, labels, refreshKey, onOpenMe
       {state.loading ? <p role="status">{t('mail.attachments.loading')}</p> : null}
       {state.failed ? <p role="alert">{t('mail.contacts.failed')}</p> : null}
       {!state.loading && state.hasMore ? (
-        <button type="button" data-action="contact-more" onClick={more}>{t('mail.contacts.more')}</button>
+        <button type="button" className="btn btn-secondary" data-action="contact-more" onClick={more}>{t('mail.contacts.more')}</button>
       ) : null}
       <h4>{t('mail.contacts.files')}</h4>
       <AttachmentExplorer store={store} compact scope={{ contactId: contact.contactId }} {...(services ? { services } : {})}
@@ -121,25 +121,25 @@ export function ContactsExplorer({ store, services, labels, refreshKey, onOpenMe
     ...(onOpenMessage ? { onOpenMessage } : {}) };
   return (
     <section className="explorer contacts-explorer" aria-labelledby="contacts-title" data-state={state.step}>
-      <h2 id="contacts-title" className="pane-title">{t('mail.contacts.title')}</h2>
+      <h2 id="contacts-title">{t('mail.contacts.title')}</h2>
       <p className="explorer-note">{t('mail.contacts.note')}</p>
       <form className="explorer-form" role="search" aria-label={t('mail.contacts.label')} onSubmit={submit}>
-        <input type="search" name="contact-text" aria-label={t('mail.contacts.search')} placeholder={t('mail.contacts.placeholder')}
+        <input type="search" className="input" name="contact-text" aria-label={t('mail.contacts.search')} placeholder={t('mail.contacts.placeholder')}
           value={text} dir="auto" onChange={(e) => setText(e.currentTarget.value)} />
-        <button type="submit" data-action="contact-search">{t('mail.contacts.submit')}</button>
+        <button type="submit" className="btn btn-secondary" data-action="contact-search">{t('mail.contacts.submit')}</button>
       </form>
       {chosen ? <ContactHistory contact={chosen} store={store} onBack={() => setChosen(null)} {...extra} /> : (
         <>
           {state.step === 'failed' ? <p role="alert">{t('mail.contacts.failed')}</p> : null}
-          {state.step === 'ready' && state.contacts.length === 0 ? <p className="explorer-empty" role="status">{t('mail.contacts.empty')}</p> : null}
+          {state.step === 'ready' && state.contacts.length === 0 ? <p className="explorer-note explorer-empty" role="status">{t('mail.contacts.empty')}</p> : null}
           {state.step === 'ready' && state.contacts.length > 0 ? (
-            <ul className="contact-list" data-count={state.contacts.length}>
+            <ul className="contact-items contact-list" data-count={state.contacts.length}>
               {state.contacts.map((c) => (
                 <li key={c.contactId} data-contact-id={c.contactId} data-address={c.address}>
-                  <button type="button" data-action="contact-open" onClick={() => setChosen(c)}>
+                  <button type="button" className="contact-item" data-action="contact-open" onClick={() => setChosen(c)}>
                     <span className="contact-name" dir="auto">{c.name || t('mail.contacts.noName')}</span>
                     <span className="contact-address" dir="ltr">{c.address}</span>
-                    <span className="contact-summary">{t('mail.contacts.summary', { messages: String(c.messages), last: day(c.lastAt) })}</span>
+                    <span className="explorer-note contact-summary">{t('mail.contacts.summary', { messages: String(c.messages), last: day(c.lastAt) })}</span>
                   </button>
                 </li>
               ))}

@@ -11,6 +11,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SmartBoxes } from '../../src/features/boxes/SmartBoxes';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import { ApiError, type AccountSummary, type FolderMeta, type MessageMeta, type SmartBox, type SmartBoxPreview } from '../../src/generated/api';

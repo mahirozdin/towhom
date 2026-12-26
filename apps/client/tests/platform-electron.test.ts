@@ -13,7 +13,7 @@ import {
   ShellKeyStore,
   type ShellBridge,
 } from '../src/platform/electron';
-import type { WebScope } from '../src/platform/web';
+import { type WebScope, createWebAdapter } from '../src/platform/web';
 import { seal, unseal } from '../src/store/crypto';
 import { RemoteKeyStore, serveKeyStore, type KeyPort } from '../src/store/keyChannel';
 import { MemoryKeyStore } from '../src/store/keyStore';
@@ -222,5 +222,17 @@ describe('the store Worker uses the surface key store over its channel', () => {
       port1.close();
       port2.close();
     }
+  });
+});
+
+describe('copyText (P22.06)', () => {
+  it('writes to the clipboard of the page; without one, or when it is refused, says so', async () => {
+    const written: string[] = [];
+    const web = (navigator: WebScope['navigator']) => createWebAdapter({ navigator });
+    expect(await web({ clipboard: { writeText: async (t) => void written.push(t) } }).copyText('Merhaba')).toBe(true);
+    expect(written).toEqual(['Merhaba']);
+    expect(await web({ clipboard: { writeText: () => Promise.reject(new Error('denied')) } }).copyText('x')).toBe(false);
+    expect(await web({}).copyText('x')).toBe(false);
+    expect(await createWebAdapter({}).copyText('x')).toBe(false);
   });
 });

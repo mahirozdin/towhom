@@ -8,7 +8,7 @@
 //     the reader CSP (no scripts, no network; `previewDocument`);
 //   - **save**, handed to the platform as a download (`application/octet-stream`, the cleaned file name): the app never
 //     opens or runs a file. Executables need an extra confirmation in the UI and are never previewed.
-import { READER_SANDBOX, readerDocument } from '../../reader/frame';
+import { READER_SANDBOX, type ReaderTheme, readerDocument } from '../../reader/frame';
 import type { SaveOutcome } from '../../platform/adapter';
 import { displayFilename, previewKind, type AttachmentMeta } from '../../store/attachments';
 
@@ -121,10 +121,10 @@ export function buildPreview(meta: Pick<AttachmentMeta, 'filename' | 'mimeType'>
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** The sandboxed frame document of a preview (reader CSP: images only from data:, no script, no network). */
-export function previewDocument(p: Extract<Preview, { kind: 'image' | 'text' }>, alt: string): string {
-  return readerDocument(p.kind === 'image'
-    ? `<img alt="${escapeHtml(alt)}" src="${p.dataUrl}">`
-    : `<pre style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 ui-monospace,monospace" dir="auto">${escapeHtml(p.text)}</pre>`);
+export function previewDocument(p: Extract<Preview, { kind: 'image' | 'text' }>, alt: string, theme?: ReaderTheme): string {
+  if (p.kind === 'image') return readerDocument(`<img alt="${escapeHtml(alt)}" src="${p.dataUrl}">`);
+  const font = theme ? 'font-family:ui-monospace,monospace' : 'font:13px/1.5 ui-monospace,monospace';
+  return readerDocument(`<pre style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere;${font}" dir="auto">${escapeHtml(p.text)}</pre>`, theme);
 }
 
 /** The name a file is saved under: the cleaned display name, or a neutral one when nothing usable is left. */

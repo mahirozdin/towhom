@@ -63,8 +63,7 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   await first.locator('#composer-to').fill('ayse.yilmaz@example.com.tr');
   await first.locator('#composer-subject').fill('Teklif: çğıöşü — 東京');
   await first.locator('#composer-body').fill('Merhaba,\nçevrimdışı yazıldı.');
-  // P12.02 Undo Send: the send is held for the chosen window (shortest, 5 s) before it is queued for the dispatcher
-  await first.locator('#composer-undo').selectOption('5');
+  // P12.02 Undo Send: the send is held for the stored window (here 5 s) before it is queued for the dispatcher
   await first.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'holding');
   await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'queued', { timeout: 15_000 });

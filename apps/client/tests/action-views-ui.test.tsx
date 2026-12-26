@@ -131,8 +131,8 @@ describe('action views — workspace (UX-08)', () => {
   it('lists, filters by date, marks uncertain rows and corrects in one action; the message stays in Important', async () => {
     const correct = vi.fn<TaskCorrector>(async () => ({ decision: 'important', reasons: ['deadline'] }));
     const w = await mount(correct);
-    expect([...w.el.querySelectorAll('[data-section="views"] .tree-item .tree-name')].map((e) => e.textContent))
-      .toEqual(['Important', 'Needs review', 'Action Required', 'Awaiting Reply', 'Possibly missed', 'All Inbox']);
+    expect([...w.el.querySelectorAll('[data-section="focus"] .tree-item .tree-name')].map((e) => e.textContent))
+      .toEqual(['Important', 'Needs review', 'Action Required', 'Awaiting Reply', 'Possibly missed']);
     await w.click('.tree-item[data-view="action_required"]');
     expect(w.q('#workspace-list-title').textContent).toBe('Action Required');
     expect(w.correctable()).toEqual(['a1', 'a2', 'a5']);

@@ -4,10 +4,14 @@
 // with reduced motion and reduced transparency. Values come from §3.1 and WCAG 2.2 (1.4.3, 1.4.6, 1.4.11, 2.5.8).
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_COLORS,
+  AVATAR_COLORS,
   CONTRASTS,
   DENSITIES,
+  type Palette,
   THEMES,
   applyAppearance,
+  avatarColors,
   buildStylesheet,
   contrastRatio,
   palettes,
@@ -52,21 +56,39 @@ describe('palettes: themes × system contrast', () => {
       const p = palettes[t][c];
       const textMin = c === 'more' ? AAA_TEXT : AA_TEXT;
       describe(`${t}/${c}`, () => {
-        it(`text roles reach ${textMin}:1 on every background`, () => {
-          for (const bg of [p.bg, p.surface, p.surfaceRaised]) {
-            for (const fg of [p.text, p.textMuted, p.accentText, p.success, p.warning, p.danger]) {
-              expect(contrastRatio(fg, bg), `${fg} on ${bg}`).toBeGreaterThanOrEqual(textMin);
-            }
+        // P22.01: every ground a text or a control can stand on
+        const grounds = (['bg', 'app', 'surface', 'surfaceRaised', 'hover', 'current', 'selected'] as const).map((k) => [k, p[k]] as const);
+        const onEvery = (names: readonly (keyof Palette)[], min: number) => {
+          for (const [ground, bg] of grounds) {
+            for (const n of names) expect(contrastRatio(p[n], bg), `${n} on ${ground}`).toBeGreaterThanOrEqual(min);
           }
-          expect(contrastRatio(p.onAccent, p.accent)).toBeGreaterThanOrEqual(textMin);
+        };
+
+        it(`text roles reach ${textMin}:1 on all seven grounds`, () => {
+          onEvery(['text', 'textMuted', 'accentText', 'info', 'success', 'warning', 'danger'], textMin);
         });
 
-        it('focus ring and controls reach 3:1 against the background (non-text contrast)', () => {
-          for (const bg of [p.bg, p.surface]) {
-            expect(contrastRatio(p.focusRing, bg)).toBeGreaterThanOrEqual(NON_TEXT);
-            expect(contrastRatio(p.accent, bg)).toBeGreaterThanOrEqual(NON_TEXT);
+        it(`text on a coloured ground reaches ${textMin}:1`, () => {
+          const pairs: [keyof Palette, keyof Palette][] = [
+            ['onAccent', 'accent'], ['onAccent', 'accentHover'], ['warning', 'warningSoft'], ['danger', 'dangerSoft'],
+            ['text', 'warningSoft'], ['text', 'dangerSoft'], ['onToast', 'toast'], ['toastAction', 'toast'],
+          ];
+          for (const [fg, bg] of pairs) expect(contrastRatio(p[fg], p[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(textMin);
+        });
+
+        it('focus ring, control edges, the star and account dots reach 3:1 on all seven grounds (non-text contrast)', () => {
+          onEvery(['focusRing', 'borderStrong', 'star'], NON_TEXT);
+          for (const bg of [p.bg, p.surface]) expect(contrastRatio(p.accent, bg)).toBeGreaterThanOrEqual(NON_TEXT);
+          if (c === 'more') onEvery(['border'], NON_TEXT);
+          expect(ACCOUNT_COLORS[t]).toHaveLength(6);
+          for (const [ground, bg] of grounds) {
+            for (const dot of ACCOUNT_COLORS[t]) expect(contrastRatio(dot, bg), `${dot} on ${ground}`).toBeGreaterThanOrEqual(NON_TEXT);
           }
-          if (c === 'more') expect(contrastRatio(p.border, p.bg)).toBeGreaterThanOrEqual(NON_TEXT);
+        });
+
+        it(`avatar letters reach ${textMin}:1 on their ground`, () => {
+          expect(AVATAR_COLORS[t]).toHaveLength(6);
+          for (const { ground, letters } of avatarColors(t, c)) expect(contrastRatio(letters, ground), `${letters} on ${ground}`).toBeGreaterThanOrEqual(textMin);
         });
       });
     }
@@ -104,6 +126,7 @@ describe('scales', () => {
     expect(sizes).toEqual([...sizes].sort((a, b) => a - b));
     expect(tokens.fontSize.md).toBeGreaterThanOrEqual(14);
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(12);
+    expect(Object.keys(tokens.fontSize)).toEqual(['xs', 'sm', 'base', 'md', 'reading', 'lg', 'xl', '2xl', '3xl']);
   });
 
   it('density: compact is smaller than comfortable and both stay on the grid', () => {
@@ -114,7 +137,7 @@ describe('scales', () => {
       expect(compact[k] % 4, `${k}`).toBe(0);
       expect(comfortable[k] % 4, `${k}`).toBe(0);
     }
-    expect(compact.listRow).toBeLessThan(comfortable.listRow);
+    expect([comfortable.listRow, compact.listRow]).toEqual([76, 48]);
   });
 
   it('touch targets stay large on coarse pointers whatever the density', () => {
@@ -200,6 +223,18 @@ describe('stylesheet', () => {
 
   it('scales type with rem and the user text scale', () => {
     expect(css).toMatch(/--font-size-md: calc\(0\.9375rem \* var\(--text-scale\)\);/);
+  });
+
+  it('the check mark, the edge of the mail frame, the scrim and the shadow are part of every palette block (P22.01, K2, K3)', () => {
+    const blocks = css.split(/\n\s*color-scheme: /).slice(1).map((b) => b.slice(0, b.indexOf('}')));
+    expect(blocks).toHaveLength(17); // the default and four per palette
+    for (const b of blocks) {
+      const check = /--check: url\("([^"]+)"\)/.exec(b)?.[1] ?? '';
+      const onAccent = /--color-on-accent: (#\w+);/.exec(b)?.[1] ?? 'none';
+      expect(decodeURIComponent(check)).toContain(`stroke='${onAccent}'`);
+      expect(b).toContain(`--frame-line: ${b.startsWith('dark') ? 'transparent' : 'var(--color-border)'};`);
+      for (const name of ['--color-scrim', '--shadow-pop', '--chevron', '--account-6', '--tint-6', '--on-tint-6']) expect(b).toContain(`${name}: `);
+    }
   });
 
   it('matches the snapshot', () => {

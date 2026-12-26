@@ -3234,6 +3234,7 @@ dependencies = [
  "service",
  "sqlx",
  "storage",
+ "tenancy",
  "tokio",
  "tokio-rustls",
  "x509-parser",

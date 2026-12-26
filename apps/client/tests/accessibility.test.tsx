@@ -72,6 +72,8 @@ const SAME_IN_TURKISH = new Set([
   'onboarding.other.protocol.jmap', 'onboarding.other.security.implicit_tls', 'onboarding.other.security.starttls',
   // P12.19: a size with its unit symbol.
   'mail.compose.attachments.size',
+  // P22.07: a language by its own name; "Normal" is the Turkish word too.
+  'settings.language.en', 'settings.language.tr', 'settings.textSize.normal',
 ]);
 
 describe('Turkish catalogue is complete', () => {
@@ -140,7 +142,11 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
     for (const state of states) {
       it(`sign-in (${state.step}, ${locale})`, async () => {
         const el = await mount(
-          <SignInView state={state} address="mail.example.org" onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} />, locale);
+            <SignInView state={state} address="mail.example.org" onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}}
+              onPublicComputerChange={() => {}} onSetupCodeChange={() => {}} notice={state.step === 'idle' ? 'signin.expired.body' : undefined} />, locale);
+        expect(await serious(el)).toEqual([]);
+        await act(async () => root?.render(<I18nProvider locale={locale}>
+          <SignInView state={state} address="mail.example.org" editing onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} /></I18nProvider>));
         expect(await serious(el)).toEqual([]);
       });
     }
@@ -148,33 +154,31 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
     it(`onboarding provider step (${locale})`, async () => {
       const pending = () => new Promise<never>(() => {});
       const api = Object.fromEntries(
-        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'setBackfillPlan', 'getAiConsent', 'setAiConsent', 'getEntitlements']
+        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'getAiConsent', 'setAiConsent', 'getEntitlements']
           .map((k) => [k, vi.fn(pending)]),
       ) as unknown as OnboardingApi;
       const el = await mount(
-        <Onboarding api={api} classification ai openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
-          notificationsAvailable enableNotifications={vi.fn(async () => true)} onFinish={vi.fn()} />, locale);
+        <Onboarding api={api} classification ai openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback"
+          onFinish={vi.fn()} />, locale);
       expect(el.querySelectorAll('button').length).toBeGreaterThan(1);
       expect(await serious(el)).toEqual([]);
     });
 
-    it(`a server without a decision model: the introduction and the boxes from before (P21.11, ${locale})`, async () => {
+    it(`the introduction, and the boxes from before a server without a decision model (P21.11, ${locale})`, async () => {
       const box = { id: 'b-1', name: 'Faturalar', version: 1, status: 'active' as const, labels: [], definition: {} };
       const el = await mount(
         <>
-          <InboxIntro classification={false} last onContinue={vi.fn()} />
+          <InboxIntro back={{ go: vi.fn() }} onOpen={vi.fn()} />
           <RemainingBoxes boxes={[box, { ...box, id: 'b-2', name: 'Okul' }]} remove={vi.fn(async () => undefined)} />
         </>, locale);
-      expect(el.querySelectorAll('button')).toHaveLength(3);
+      expect(el.querySelectorAll('button')).toHaveLength(4);
       expect(await serious(el)).toEqual([]);
     });
 
     it(`workspace with the command palette open (${locale})`, async () => {
       const el = await mount(
         <MailWorkspace classification store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
-      const open = el.querySelector<HTMLElement>('[data-action="palette"]');
-      expect(open).not.toBeNull();
-      await act(async () => open?.click());
+      await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true })));
       await settle();
       expect(el.querySelector('[role="dialog"].command-palette')).not.toBeNull();
       expect(await serious(el)).toEqual([]);
@@ -217,10 +221,18 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
             }) as never),
             credits: vi.fn(async () => ({ available: 0, reserved: 0 })),
           }} />, locale);
-      expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')))
-        .toEqual(['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
-      expect(el.querySelector('[data-section="mailboxes"] li')).not.toBeNull();
-      expect(el.querySelector('#plan-panel-title')).not.toBeNull();
+      const seen: (string | null)[] = [];
+      for (const page of [...el.querySelectorAll<HTMLElement>('[data-settings-page]')]) {
+        await act(async () => page.click());
+        await settle();
+        seen.push(...[...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')));
+        expect(await serious(el), page.dataset['settingsPage']).toEqual([]);
+      }
+      expect(seen).toEqual(['mailboxes', 'appearance', 'reading', 'signature', 'notifications', 'privacy', 'ai', 'data', 'developer', 'server']);
+      await act(async () => el.querySelector<HTMLElement>('[data-settings-page="accounts"]')?.click());
+      await act(async () => el.querySelector<HTMLElement>('[data-action="account-manage"]')?.click());
+      await settle();
+      expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section'))).toEqual(['mailboxes', 'offline', 'senders']);
       expect(await serious(el)).toEqual([]);
     });
   }

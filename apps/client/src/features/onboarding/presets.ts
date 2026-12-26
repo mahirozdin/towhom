@@ -31,7 +31,10 @@ export interface PresetOption {
   readonly passwordPage?: string;
 }
 
-/** The picker, in display order; "Other" last. Thundermail is reached through "Other" (address domain). */
+/** Also what a preset this client does not know is treated as: an address and a password. */
+const OTHER: PresetOption = { key: 'other', guide: 'other', protocol: 'imap', method: 'password' };
+
+/** The picker, in display order; "Other" last. */
 export const PICKER: readonly PresetOption[] = [
   { key: 'gmail', guide: 'gmail', protocol: 'imap', method: 'app_password', passwordPage: 'https://myaccount.google.com/apppasswords' },
   { key: 'google_workspace', guide: 'gmail', protocol: 'imap', method: 'app_password', passwordPage: 'https://myaccount.google.com/apppasswords' },
@@ -40,13 +43,12 @@ export const PICKER: readonly PresetOption[] = [
   { key: 'icloud', guide: 'app_password', protocol: 'imap', method: 'app_password', passwordPage: 'https://account.apple.com' },
   { key: 'yahoo', guide: 'app_password', protocol: 'imap', method: 'app_password', passwordPage: 'https://login.yahoo.com/account/security' },
   { key: 'fastmail', guide: 'app_password', protocol: 'imap', method: 'app_password' },
-  { key: 'other', guide: 'other', protocol: 'imap', method: 'password' },
+  { key: 'thundermail', guide: 'app_password', protocol: 'jmap', method: 'password' },
+  OTHER,
 ];
 
-const THUNDERMAIL: PresetOption = { key: 'thundermail', guide: 'app_password', protocol: 'jmap', method: 'password' };
-
 export function presetOption(key: PresetKey): PresetOption {
-  return key === 'thundermail' ? THUNDERMAIL : (PICKER.find((p) => p.key === key) ?? THUNDERMAIL);
+  return PICKER.find((p) => p.key === key) ?? OTHER;
 }
 
 // Address domains that select a preset directly: the backend's `Preset::domains` (provider-presets/src/preset.rs).

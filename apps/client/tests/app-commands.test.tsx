@@ -6,12 +6,17 @@
 //   * a Gmail user triages with the usual keys, also on a Turkish Q keyboard (/ = Shift+7, # = AltGr+3, ? = Shift+*);
 //   * U closes the message and asks nothing of the server; the next key goes on from that row;
 //   * Z undoes the last action once, also after its notice closed, and never an older one;
+//     pressed before the action is saved it takes that action back once it is saved (P22.12);
 //   * a key typed in a field is text; Reply puts the focus where the user writes, so the next letter is text too;
 //   * Mod+Enter is the Send button: the review of a Reply all still asks;
 //   * a browser on a Mac uses Cmd.
+// P22.02c: V moves to a folder found by typing, Ctrl+, opens Settings, the palette goes to Drafts and searches the mail for
+// a text that is no command.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACC, cleanUpApps, mailbox, openApp, type Mail, type Net, type SignInOptions } from './app-support';
+import type { MailRuntimeStore } from '../src/app/mailRuntimes';
+import type { FolderMeta } from '../src/generated/api';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, type SignInOptions } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -26,10 +31,14 @@ const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
 const reading = (id: string) => `.reader-message[data-message-id="${id}"]`;
 const PALETTE = '.command-palette';
 
-async function start(o: { mails?: Mail[] } & SignInOptions = {}) {
+async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boolean } & SignInOptions = {}) {
   const net: Net = { online: true };
   const mails = o.mails ?? [mail('m-a', 30), mail('m-b', 20), mail('m-c', 10)];
-  mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash')], mails });
+  const box = mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash'), ...(o.folders ?? [])], mails });
+  if (o.second) {
+    net.accounts = [ACC, ACC2];
+    mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox'), folder('g-work', 'İş')], mails: [mail('n-a', 5, { folders: ['g-inbox'] })] });
+  }
   net.routes?.push(
     { method: 'GET', path: /\/stream-grant\?/, answer: () => ({ grant: 'g', url: '/unused', expires_at: '2099-01-01T00:00:00Z' }) },
     { method: 'GET', path: /\/body\?/, answer: () => ({ kind: 'html', content: '<p>Merhaba</p>', simplified: false, remote_images: 0, inline: [] }) },
@@ -60,9 +69,47 @@ async function start(o: { mails?: Mail[] } & SignInOptions = {}) {
   const focus = (selector: string) => act(async () => app.el.querySelector<HTMLElement>(selector)?.focus());
   const field = () => document.activeElement?.id;
   const options = () => [...app.el.querySelectorAll<HTMLElement>(`${PALETTE} [role="option"]`)];
-  return Object.assign(app, { has, shown, key, asked, requests, focus, field, options });
+  return Object.assign(app, { box, has, shown, key, asked, requests, focus, field, options });
 }
 const SHIFT = { shiftKey: true };
+
+/** A device that saves mail actions only when told to: each waits while `on`, until `release`; `fail` refuses it then. */
+function slowSave() {
+  const held: (() => void)[] = [];
+  const gate = {
+    on: false,
+    fail: false,
+    /** Runs between a save and its answer. */
+    saved: undefined as (() => Promise<void>) | undefined,
+    waiting: () => held.length,
+    release: () => act(async () => {
+      gate.on = false;
+      for (const go of held.splice(0)) go();
+    }),
+    store: (store: MailRuntimeStore): MailRuntimeStore => {
+      const call = store.call.bind(store) as (...a: unknown[]) => Promise<unknown>;
+      return new Proxy(store, {
+        get(target, key) {
+          if (key === 'call') {
+            return async (method: string, ...args: unknown[]) => {
+              if (method === 'enqueueAction' && gate.on) {
+                await new Promise<void>((go) => held.push(go));
+                if (gate.fail) throw new Error('disk full');
+                const answer = await call(method, ...args);
+                await gate.saved?.();
+                return answer;
+              }
+              return call(method, ...args);
+            };
+          }
+          const v = Reflect.get(target, key) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+        },
+      });
+    },
+  };
+  return gate;
+}
 
 describe('Gmail keys in the shipped app (P21.10)', () => {
   it('J, O, U: opens, goes back to the list on that row, asks the server for nothing, and J goes on from there', async () => {
@@ -165,6 +212,135 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     expect(app.has(row('m-a'))).toBe(false);
   }, TIMEOUT);
 
+  it('Z before the action is saved takes it back once it is saved, once, and not the action before it (P22.12)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.key('e');
+    await app.requests(1);
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(reading('m-b'));
+    save.on = true;
+    await app.key('e');
+    expect(save.waiting()).toBe(1);
+    expect(await app.key('z')).toBe(true);
+    expect(app.el.querySelector('.mail-notice')?.getAttribute('data-notice')).toBe('undoing');
+    expect(await app.key('z')).toBe(false);
+    await save.release();
+    await app.shown('.mail-notice[data-notice="undone"]');
+    await app.shown(row('m-b'));
+    await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-inbox');
+    await app.settle();
+    expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-archive']);
+    expect(app.has(row('m-a'))).toBe(false);
+    expect(await app.key('z')).toBe(false);
+  }, TIMEOUT);
+
+  it('Undo on the notice before the action is saved still holds when another action follows at once (P22.12)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    save.on = true;
+    await app.key('e');
+    await app.press('.mail-notice[data-notice="saving"] [data-action="undo"]');
+    await app.shown(reading('m-b'));
+    await app.key('s');
+    expect(save.waiting()).toBe(2);
+    await save.release();
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(row('m-a'));
+    await app.until(() => app.box.feed.messages.get('m-a')?.folder_ids[0] === 'f-inbox' && app.box.feed.messages.get('m-b')?.flags.flagged === true);
+    await app.settle();
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-inbox']);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(true);
+    // the star is the last action now, and Z still takes it back
+    expect(await app.key('z')).toBe(true);
+    await app.until(() => app.box.feed.messages.get('m-b')?.flags.flagged === false);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(false);
+  }, TIMEOUT);
+
+  it('Z before an action that then cannot be saved: the notice says so and nothing older is undone (P22.12)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.key('e');
+    await app.requests(1);
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(reading('m-b'));
+    save.on = true;
+    save.fail = true;
+    await app.key('e');
+    await app.key('z');
+    await save.release();
+    await app.shown('.mail-notice[data-notice="done"][data-partial="true"]');
+    await app.shown(row('m-b'));
+    expect(app.has('[data-action="undo"]')).toBe(false);
+    expect(await app.key('z')).toBe(false);
+    await app.requests(1);
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-archive']);
+  }, TIMEOUT);
+
+  it('Undo on a notice takes back what that notice says, also while the notice of a newer action is on its way (P22-R0-1)', async () => {
+    const app = await start();
+    await app.key('j');
+    await app.key('e');
+    await app.requests(1);
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(reading('m-b'));
+    await act(async () => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true, cancelable: true }));
+      app.el.querySelector<HTMLElement>('.mail-notice[data-notice="done"] [data-action="undo"]')?.click();
+    });
+    await app.until(() => app.box.feed.messages.get('m-a')?.folder_ids[0] === 'f-inbox' && app.box.feed.messages.get('m-b')?.flags.flagged === true);
+    await app.settle();
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-inbox']);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(true);
+    await app.shown(row('m-a'));
+    // the star is still the last action: Z takes it back, once
+    expect(await app.key('z')).toBe(true);
+    await app.until(() => app.box.feed.messages.get('m-b')?.flags.flagged === false);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(false);
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-inbox']);
+    expect(await app.key('z')).toBe(false);
+  }, TIMEOUT);
+
+  it('an action after an early Z on the same message is the last word, also when the first one was sent meanwhile (P22-R0-2)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = true;
+    // the first save reaches the server before the page hears that it is saved
+    save.saved = async () => {
+      save.saved = undefined;
+      app.c.online();
+      for (let i = 0; i < 100 && app.box.feed.messages.get('m-a')?.flags.seen !== false; i++) await new Promise((res) => setTimeout(res, 20));
+    };
+    await app.key('U', SHIFT);
+    expect(await app.key('z')).toBe(true);
+    await app.key('U', SHIFT);
+    await save.release();
+    await app.requests(3);
+    expect(app.asked().map((a) => [a.action, a.value])).toEqual([['set_read', false], ['set_read', true], ['set_read', false]]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+    await app.shown('.mail-notice[data-notice="done"]');
+  }, TIMEOUT);
+
+  it('an early Z of an action that has not left yet drops it: nothing is sent and reversed (P22-R0-2)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = true;
+    await app.key('U', SHIFT);
+    await app.key('z');
+    await app.key('U', SHIFT);
+    await save.release();
+    expect(await app.requests(1)).toEqual([{ action: 'set_read', message_ids: ['m-a'], value: false }]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+  }, TIMEOUT);
+
   it('Z after a deleted draft brings the draft back, not the mail archived before it', async () => {
     const app = await start();
     await app.key('j');
@@ -172,7 +348,7 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await app.requests(1);
     await app.key('c');
     await app.type('#composer-body', 'Yarım kalan');
-    await app.press('[data-section="library"] [data-library="drafts"]');
+    await app.press('[data-section="views"] [data-library="drafts"]');
     await app.shown('[data-action="delete-draft"]');
     await app.press('[data-action="delete-draft"]');
     await app.shown('.mail-notice[data-notice="draft"]');
@@ -189,10 +365,17 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await app.shown('.composer');
     await app.until(() => app.field() === 'composer-body');
     expect(app.field()).toBe('composer-body');
-    expect(app.el.querySelector<HTMLInputElement>('#composer-to')?.value).toContain('ayse@example.com');
+    expect(app.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toContain('ayse@example.com');
     expect(await app.key('e')).toBe(false);
     expect(app.asked()).toEqual([]);
-    // outside a field no key acts on the message behind the composer
+    expect(app.has('.composer[data-frame="reply"]')).toBe(true);
+  }, TIMEOUT);
+
+  it('outside a field no key acts on the message behind a composer that covers it', async () => {
+    const app = await start();
+    await app.key('j');
+    await app.key('c');
+    await app.shown('.composer');
     await app.focus('.composer [data-action="send"]');
     await app.key('e');
     await app.key('#', { code: 'Digit3', ...SHIFT });
@@ -299,11 +482,134 @@ describe('the command palette in the shipped app (P21.10)', () => {
 
   it('the open message has a button for U', async () => {
     const app = await start();
-    expect(app.has('[data-action="close-reader"]')).toBe(false);
+    expect(app.has('.reader-bar')).toBe(false);
     await app.key('j');
     await app.shown(reading('m-a'));
-    await app.press('[data-action="close-reader"]');
+    await app.onOpen('close-reader');
     await app.shown('.reader-message', false);
     expect(document.activeElement).toBe(app.el.querySelector(row('m-a')));
+  }, TIMEOUT);
+});
+
+describe('Move to a folder (P22.02c)', () => {
+  const OWN = [folder('f-offers', 'Teklifler'), folder('f-bills', 'Faturalar'), folder('f-istanbul', 'İstanbul')];
+  const MENU = '.menu-search';
+  const names = (app: { el: HTMLElement }) => [...app.el.querySelectorAll<HTMLElement>(`${MENU} [data-folder-target]`)].map((x) => x.dataset['folderTarget']);
+
+  it('V, "te", Enter moves the open message; the current folder is not offered, the others stand by role and name', async () => {
+    const app = await start({ folders: OWN });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    expect(app.has('select[data-action="move"]')).toBe(false);
+    await app.key('v');
+    await app.shown(MENU);
+    expect(names(app)).toEqual(['f-archive', 'f-trash', 'f-bills', 'f-istanbul', 'f-offers']);
+    expect(document.activeElement?.closest(MENU)).not.toBeNull();
+    // while it is open its field has the keys
+    await app.key('e');
+    expect(app.asked()).toEqual([]);
+    await app.type(`${MENU} input`, 'ISTAN');
+    expect(names(app)).toEqual(['f-istanbul']);
+    await app.type(`${MENU} input`, 'zzz');
+    expect(app.el.querySelector('.menu-empty')?.textContent).toBe('No folder with this name.');
+    await app.type(`${MENU} input`, 'te');
+    await app.key('Enter', { code: 'Enter' });
+    expect(app.has(MENU)).toBe(false);
+    expect(await app.requests(1)).toEqual([{ action: 'move', message_ids: ['m-a'], target_folder_id: 'f-offers' }]);
+    expect(document.activeElement).not.toBe(document.body);
+  }, TIMEOUT);
+
+  it('Escape closes the menu, the focus is back on its button', async () => {
+    const app = await start({ folders: OWN });
+    await app.key('j');
+    await app.press('.workspace-reader [data-action="move"]');
+    await app.shown(MENU);
+    await app.key('Escape', { code: 'Escape' });
+    expect(app.has(MENU)).toBe(false);
+    expect((document.activeElement as HTMLElement).dataset['action']).toBe('move');
+    expect(app.asked()).toEqual([]);
+  }, TIMEOUT);
+
+  it('moves two ticked messages, by key and from the palette', async () => {
+    const app = await start({ folders: OWN, mails: [mail('m-a', 40), mail('m-b', 30), mail('m-c', 20), mail('m-d', 10)] });
+    const tick = async (...ids: string[]) => {
+      for (const id of ids) await app.press(`[data-select="${id}"]`);
+    };
+    await tick('m-a', 'm-b');
+    await app.key('v');
+    await app.shown(`.mail-list ${MENU}`);
+    await app.type(`${MENU} input`, 'fatura');
+    await app.key('Enter', { code: 'Enter' });
+    await app.requests(1);
+    await tick('m-c', 'm-d');
+    await app.key('k', { ctrlKey: true });
+    await app.press(`${PALETTE} [data-command="mail.move"]`);
+    await app.shown(`.mail-list ${MENU}`);
+    expect(document.activeElement?.closest(MENU)).not.toBeNull();
+    await app.press('[data-folder-target="f-offers"]');
+    expect(await app.requests(2)).toEqual([
+      { action: 'move', message_ids: ['m-a', 'm-b'], target_folder_id: 'f-bills' },
+      { action: 'move', message_ids: ['m-c', 'm-d'], target_folder_id: 'f-offers' },
+    ]);
+  }, TIMEOUT);
+
+  it('messages of two mailboxes have no Move', async () => {
+    const app = await start({ folders: OWN, second: true });
+    await app.shown(row('n-a'));
+    await app.press('[data-select="m-a"]');
+    await app.press('[data-select="n-a"]');
+    expect(app.has('.mail-list [data-action="move"]')).toBe(false);
+    expect(await app.key('v')).toBe(false);
+    await app.key('k', { ctrlKey: true });
+    await app.shown(PALETTE);
+    expect(app.has(`${PALETTE} [data-command="mail.archive"]`)).toBe(true);
+    expect(app.has(`${PALETTE} [data-command="mail.move"]`)).toBe(false);
+  }, TIMEOUT);
+});
+
+describe('the palette of the shell (P22.02c)', () => {
+  it('groups what it offers, and goes to Drafts and to Settings; Ctrl+, does too, out of a field', async () => {
+    const app = await start();
+    await app.key('j');
+    await app.key('k', { ctrlKey: true });
+    await app.shown(PALETTE);
+    const groups = [...app.el.querySelectorAll(`${PALETTE} [role="listbox"] [role="group"]`)];
+    expect(groups.map((g) => document.getElementById(g.getAttribute('aria-labelledby') ?? '')?.textContent)).toEqual(['On the open message', 'Go to', 'Other']);
+    expect(groups[0]?.querySelector('[data-command="mail.archive"]')).not.toBeNull();
+    expect(groups[1]?.querySelector('[data-command="settings.open"]')).not.toBeNull();
+    await app.press(`${PALETTE} [data-command="nav.drafts"]`);
+    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe('Drafts');
+    await app.focus('[data-action="compose"]');
+    await app.press('[data-action="compose"]');
+    await app.until(() => app.field() === 'composer-to');
+    expect(await app.key(',', { code: 'Comma', ctrlKey: true })).toBe(true);
+    await app.shown('[data-screen="settings"]');
+  }, TIMEOUT);
+
+  it('a text that is no command is searched in the mail', async () => {
+    const app = await start({ mails: [mail('m-a', 30, { subject: 'Kuzey duvarı' }), mail('m-b', 20)] });
+    await app.key('k', { ctrlKey: true });
+    await app.type(`${PALETTE} input`, 'kuzey');
+    expect(app.el.querySelector(`${PALETTE} [role="status"]`)?.textContent).toBe('No matching command.');
+    expect(app.options().map((o) => o.textContent)).toEqual([expect.stringContaining('Search mail for "kuzey"')]);
+    await app.key('Enter', { code: 'Enter' });
+    await app.shown('.workspace[data-search="active"]');
+    await app.shown(row('m-b'), false);
+    expect(app.has(row('m-a'))).toBe(true);
+    expect(app.el.querySelector<HTMLInputElement>('#mail-search-text')?.value).toBe('kuzey');
+    await app.key('k', { ctrlKey: true });
+    await app.type(`${PALETTE} input`, '***');
+    expect(app.options()).toEqual([]);
+  }, TIMEOUT);
+
+  it('the shortcuts stand in three groups', async () => {
+    const app = await start();
+    await app.key('?', { code: 'Slash', ...SHIFT });
+    await app.shown('.shortcut-settings');
+    expect([...app.el.querySelectorAll('.shortcut-settings th[scope="rowgroup"]')].map((x) => x.textContent)).toEqual(['Navigation', 'Writing', 'Message']);
+    expect(app.el.querySelector('[data-shortcut="mail.move"]')?.getAttribute('data-keys')).toBe('V');
+    expect(app.el.querySelector('[data-shortcut="settings.open"]')?.getAttribute('data-keys')).toBe('Mod+,');
+    await app.key('Escape', { code: 'Escape' });
+    await app.shown('.shortcut-settings', false);
   }, TIMEOUT);
 });

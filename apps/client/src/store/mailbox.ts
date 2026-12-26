@@ -133,12 +133,10 @@ export class MessagePager {
         if (gen !== this.generation) return this.latest();
         const seen = new Set(this.state.items.map((m) => m.messageId));
         const fresh = page.filter((m) => !seen.has(m.messageId));
-        return this.set({ items: [...this.state.items, ...fresh], hasMore: page.length >= this.pageSize, loading: false, error: false });
+        return this.end({ items: [...this.state.items, ...fresh], hasMore: page.length >= this.pageSize, loading: false, error: false });
       },
-      () => (gen !== this.generation ? this.latest() : this.set({ ...this.state, loading: false, error: true })),
-    ).finally(() => {
-      if (gen === this.generation) this.inflight = null;
-    });
+      () => (gen !== this.generation ? this.latest() : this.end({ ...this.state, loading: false, error: true })),
+    );
     this.inflight = run;
     return run;
   }
@@ -158,11 +156,9 @@ export class MessagePager {
     }
     this.set({ ...this.state, loading: true, error: false });
     const run = this.reread(held, gen).then(
-      (read) => (gen !== this.generation ? this.latest() : this.set({ ...read, loading: false, error: false })),
-      () => (gen !== this.generation ? this.latest() : this.set({ ...this.state, loading: false, error: true })),
-    ).finally(() => {
-      if (gen === this.generation) this.inflight = null;
-    });
+      (read) => (gen !== this.generation ? this.latest() : this.end({ ...read, loading: false, error: false })),
+      () => (gen !== this.generation ? this.latest() : this.end({ ...this.state, loading: false, error: true })),
+    );
     this.inflight = run;
     return run;
   }
@@ -189,6 +185,12 @@ export class MessagePager {
       hasMore = page.length >= limit;
     }
     return { items: [...rows.values()], hasMore };
+  }
+
+  /** The newest read is over. It is so before anyone hears of it: a list at its end asks for the next page right then. */
+  private end(s: PagerState): PagerState {
+    this.inflight = null;
+    return this.set(s);
   }
 
   private set(s: PagerState): PagerState {

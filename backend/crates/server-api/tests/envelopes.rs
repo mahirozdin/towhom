@@ -385,6 +385,42 @@ async fn malformed_requests_and_provider_failures() {
     assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
 }
 
+/// P21.18: the `503` of a provider failure leaves one log line with the kind of the failure, and nothing of the mail.
+#[tokio::test]
+async fn a_provider_failure_behind_a_503_is_logged_once_with_its_kind() {
+    use domain::error::ProviderErrorKind::{RateLimited, Transient};
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", reply());
+    let app = app_with(&f, &mail);
+    for (parts, kind) in [
+        (wire::EnvelopeParts::Headers, RateLimited),
+        (wire::EnvelopeParts::Preview, RateLimited),
+        (wire::EnvelopeParts::Preview, Transient),
+    ] {
+        if parts == wire::EnvelopeParts::Headers {
+            mail.refuse_next_headers(ORG_A, ACCT_A, kind);
+        } else {
+            mail.refuse_next_fetch(ORG_A, ACCT_A, kind);
+        }
+        log::start_capture();
+        let r = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &step(&[MSG_A[0]], parts)).await;
+        let lines = log::finish_capture();
+        assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+        assert_eq!(
+            lines,
+            [format!(
+                r#"{{"level":"warn","event":"provider.unavailable","error_code":"{kind}"}}"#
+            )]
+        );
+    }
+    // An answer without a failure logs nothing.
+    log::start_capture();
+    let r = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &ids(&[MSG_A[0]])).await;
+    assert_eq!(log::finish_capture(), Vec::<String>::new());
+    assert_eq!(r.list().envelopes.len(), 1);
+}
+
 /// Issues a REST agent grant of U_OWNER_A on ACCT_A with `scopes`; returns its token.
 async fn agent(app: &Router, key: &str, scopes: &[&str]) -> String {
     let r = call(

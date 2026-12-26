@@ -4,7 +4,12 @@
 // the user types: every word of the query must occur in the label or a keyword, compared without case and accents and
 // with Turkish dotted/dotless i folded together ("arsiv" finds "Arşivle", "İMPORTANT" finds "Important"). A label that
 // starts with the query ranks first, then a word that starts with it, then any other match; ties keep the list order.
+import { filterByText, foldText } from '../../i18n/match';
 import type { CommandId } from './shortcuts';
+
+/** Where an entry stands (P22.02): it acts on the open message (or the ticked ones), it goes somewhere, or neither. */
+export type PaletteGroup = 'message' | 'go' | 'other';
+const GROUPS: readonly PaletteGroup[] = ['message', 'go', 'other'];
 
 export interface PaletteCommand {
   /** Unique per entry (a command id, or `account:<id>` for one entry per mailbox). */
@@ -17,27 +22,20 @@ export interface PaletteCommand {
   run(): void;
 }
 
-/** Lowercase, accents removed, ı/İ folded to i: the form both the query and the labels are compared in. */
-export function foldText(s: string): string {
-  return s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[ıİI]/g, 'i').toLowerCase().replace(/\s+/g, ' ').trim();
+export function groupOf(c: PaletteCommand): PaletteGroup {
+  if (c.command === undefined) return 'go'; // a mailbox
+  if (c.command === 'mail.undo') return 'other';
+  if (c.command.startsWith('mail.')) return 'message';
+  return /^(nav|filter|settings)\./.test(c.command) ? 'go' : 'other';
 }
 
-function rank(label: string, words: readonly string[], query: string): number {
-  if (label.startsWith(query)) return 0;
-  if (words.some((w) => w.startsWith(query))) return 1;
-  return 2;
+/**
+ * The entries in their groups, each in the order given. While the user types (then the order is the closeness of the match)
+ * the group of the best match comes first, so Enter always runs it.
+ */
+export function groupCommands(commands: readonly PaletteCommand[], typing: boolean): { group: PaletteGroup; commands: PaletteCommand[] }[] {
+  const order = typing ? [...new Set(commands.map(groupOf))] : GROUPS;
+  return order.map((group) => ({ group, commands: commands.filter((c) => groupOf(c) === group) })).filter((g) => g.commands.length > 0);
 }
 
-export function filterCommands<T extends PaletteCommand>(commands: readonly T[], query: string): T[] {
-  const q = foldText(query);
-  if (q === '') return [...commands];
-  const terms = q.split(' ');
-  const hits: { c: T; r: number; i: number }[] = [];
-  commands.forEach((c, i) => {
-    const label = foldText(c.label);
-    const hay = [label, ...(c.keywords ?? []).map(foldText)].join(' ');
-    if (!terms.every((t) => hay.includes(t))) return;
-    hits.push({ c, r: rank(label, hay.split(' '), q), i });
-  });
-  return hits.sort((a, b) => a.r - b.r || a.i - b.i).map((h) => h.c);
-}
+export { filterByText as filterCommands, foldText };

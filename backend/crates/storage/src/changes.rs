@@ -20,11 +20,14 @@
 //! * **Live wake-up**: each append notifies [`NOTIFY_CHANNEL`] with `<organization>:<account>:<seq>` (IDs only).
 //!   PostgreSQL delivers it on commit and drops it on rollback; `events::live` turns it into `WS /v1/live`
 //!   invalidations.
+//! * **Watched** ([`watch`], [`watched`], P21.17): the head row also says until when somebody has the app open on the
+//!   account. API processes with a live subscription move it ahead, the sync worker reads it.
 //!
 //! Signed, tenant-bound cursors are built over these sequence numbers by `events::cursor`; this module never sees
 //! a cursor string. Row-level security keeps every head and change inside its organization (I-09).
 
 use std::fmt;
+use std::time::Duration;
 
 use domain::id::{MailboxAccountId, OrganizationId, Uuid};
 use domain::log::{Value, is_code};
@@ -352,6 +355,43 @@ pub async fn head(
         last_seq: row.get::<Option<i64>, _>(0).unwrap_or(0),
         floor_seq: row.get::<Option<i64>, _>(1).unwrap_or(0),
     })
+}
+
+/// Says that somebody has the app open on `account` for `lifetime` from now (P21.17), in the caller's tenant
+/// transaction. It never shortens what another API process said.
+pub async fn watch(
+    conn: &mut PgConnection,
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    lifetime: Duration,
+) -> Result<(), ChangeError> {
+    sqlx::query(
+        "INSERT INTO change_feed_heads (organization_id, mailbox_account_id, watched_until)
+         VALUES ($1::uuid, $2::uuid, now() + make_interval(secs => $3))
+         ON CONFLICT (mailbox_account_id) DO UPDATE
+            SET watched_until = GREATEST(change_feed_heads.watched_until, EXCLUDED.watched_until)",
+    )
+    .bind(organization.to_string())
+    .bind(account.to_string())
+    .bind(lifetime.as_secs_f64())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether somebody has the app open on `account` ([`watch`]), by the database's clock.
+pub async fn watched(
+    conn: &mut PgConnection,
+    account: MailboxAccountId,
+) -> Result<bool, ChangeError> {
+    let watched: Option<bool> = sqlx::query_scalar(
+        "SELECT coalesce(watched_until > now(), false) FROM change_feed_heads
+          WHERE mailbox_account_id = $1::uuid",
+    )
+    .bind(account.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(watched.unwrap_or(false))
 }
 
 /// Up to `limit` changes of `account` after position `after_seq`, in the caller's tenant transaction on `conn`.

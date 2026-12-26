@@ -4,7 +4,7 @@
 // request that carried the session: method, path, headers, JSON body) and puts mail behind the sync endpoints with
 // `mailbox()`. Nothing here hands a prop to a component below <App/>: what a test sees is what the app wires itself.
 // The test file sets `// @vitest-environment jsdom` and calls `cleanUpApps()` once.
-import { StrictMode, act } from 'react';
+import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { App } from '../src/app/App';
@@ -20,6 +20,7 @@ import { MemoryKeyStore } from '../src/store/keyStore';
 import type { WebSocketCtor } from '../src/sync/network';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { account, memDb, message, wrapDb } from './store-support';
+import { type Step, cleanUpStep, endSteps, idleTurns, startSteps, step } from './act-support';
 import { FakeBackend } from './sync-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -280,19 +281,17 @@ export function notifications(permission: string, answer = 'granted') {
     }
   }
   const web = createWebAdapter({ Notification: FakeNotification, focus: () => void state.focus++ } as unknown as WebScope);
-  return { shown, state, adapter: { capabilities: { ...surface('/').adapter.capabilities, notifications: true }, notify: web.notify } };
+  return { shown, state, adapter: { capabilities: { ...surface('/').adapter.capabilities, notifications: true }, notify: web.notify, notificationsDenied: () => state.permission === 'denied' } };
 }
 
-export const settle = async () => {
-  for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
-};
+export const settle = () => idleTurns(50);
 
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
 /** Closes the app (the page goes away). */
-export async function unmount() {
-  if (root) await act(async () => root?.unmount());
+export async function unmount(by: Step = step) {
+  if (root) await by(() => root?.unmount());
   host?.remove();
   root = undefined;
   host = undefined;
@@ -301,11 +300,73 @@ export async function unmount() {
 /** Registers the hooks every test over the app needs: a remembered server before it, no app left after it. */
 export function cleanUpApps() {
   beforeEach(() => {
+    startSteps();
     localStorage.clear();
     sessionStorage.clear();
     new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));
   });
-  afterEach(unmount);
+  afterEach(async () => {
+    await endSteps();
+    await unmount(cleanUpStep);
+  });
+}
+
+/** How the user gets from one screen to another (P22.02). */
+export function ways(el: HTMLElement) {
+  const press = (selector: string) => step(async () => {
+    const x = el.querySelector<HTMLElement>(selector);
+    if (!x) throw new Error(`no ${selector} in ${el.innerHTML.slice(0, 600)}`);
+    x.click();
+  });
+  const appears = async (selector: string, ms = 3000) => {
+    for (const end = Date.now() + ms; Date.now() < end && !el.querySelector(selector);) await step(() => new Promise((res) => setTimeout(res, 50)));
+  };
+  /** Settings, at its first page or at the one asked for (P22.07). */
+  const openSettings = async (page?: string) => {
+    await appears('[data-action="settings"]');
+    await press('[data-action="settings"]');
+    await appears('.settings');
+    if (page !== undefined) await press(`[data-settings-page="${page}"]`);
+  };
+  return {
+    openSettings,
+    /** The search in place of the list head (P22.03). */
+    openSearch: () => press('[data-action="search-open"]'),
+    /** An action on the ticked rows, in the bulk bar or in its More menu (P22.03). */
+    async onTicked(action: string) {
+      const at = `.mail-list .mail-actions [data-action="${action}"]`;
+      if (!el.querySelector(at)) await press('.mail-list .mail-actions [data-action="more"]');
+      await press(at);
+    },
+    /** An action on the open message: in the bar over it, or in its More menu (P22.04). */
+    async onOpen(action: string) {
+      const at = `.reader-bar [data-action="${action}"]`;
+      if (!el.querySelector(at)) await press('.reader-bar [data-action="more"]');
+      await press(at);
+    },
+    /** One mailbox in Settings › Accounts (P22.07). */
+    async manageAccount(id: string) {
+      const way = `[data-account-id="${id}"] [data-action="account-manage"]`;
+      if (!el.querySelector('.settings')) await openSettings();
+      await appears(way);
+      await press(way);
+    },
+    backToMail: () => press('[data-action="settings-back"]'),
+    /** Onboarding for one more mailbox. */
+    async addAccount() {
+      await openSettings();
+      await appears('[data-action="add-account"]'); // once the mailboxes were read
+      await press('[data-action="add-account"]');
+      await appears('.onboarding');
+    },
+    /** In the head of onboarding, in Settings, or after 10 s while the app cannot open. */
+    async signOut() {
+      const out = '[data-action="sign-out"]';
+      await appears(`${out}, [data-action="settings"]`, 12_000);
+      if (!el.querySelector(out)) await openSettings();
+      await press(out);
+    },
+  };
 }
 
 export async function mount(app: React.ReactElement) {
@@ -313,31 +374,32 @@ export async function mount(app: React.ReactElement) {
   document.body.append(host);
   const r = createRoot(host);
   root = r;
-  await act(async () => r.render(<StrictMode>{app}</StrictMode>));
+  await step(async () => r.render(<StrictMode>{app}</StrictMode>));
   const el = host;
-  const button = (text: string) => [...el.querySelectorAll('button')].find((x) => x.textContent?.trim() === text);
-  const click = (text: string) => act(async () => {
+  /** A button by its text; the card of a provider by the provider's name. */
+  const button = (text: string) => [...el.querySelectorAll('button')].find((x) => (x.querySelector('.preset-text b') ?? x).textContent?.trim() === text);
+  const click = (text: string) => step(async () => {
     const b = button(text);
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
     b.click();
   });
   /** Lets the app run until `done` holds (at most 3 s): the lazily loaded mail chunk takes real time. */
   const until = async (done: () => boolean) => {
-    for (let i = 0; i < 60 && !done(); i++) await act(() => new Promise((res) => setTimeout(res, 50)));
+    for (let i = 0; i < 60 && !done(); i++) await step(() => new Promise((res) => setTimeout(res, 50)));
   };
-  const type = (selector: string, value: string) => act(async () => {
+  const type = (selector: string, value: string) => step(async () => {
     const input = el.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement;
     const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  const submit = (selector: string) => act(async () => (el.querySelector(selector) as HTMLInputElement).form?.requestSubmit());
-  const press = (selector: string) => act(async () => {
+  const submit = (selector: string) => step(async () => (el.querySelector(selector) as HTMLInputElement).form?.requestSubmit());
+  const press = (selector: string) => step(async () => {
     const x = el.querySelector<HTMLElement>(selector);
     if (!x) throw new Error(`no ${selector}`);
     x.click();
   });
-  return { el, button, click, until, type, submit, press, settle: () => act(settle) };
+  return { el, button, click, until, type, submit, press, ...ways(el), settle: () => step(settle) };
 }
 
 export interface SignInOptions {
@@ -361,8 +423,6 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   const live = o.webSocket ? { webSocket: o.webSocket } : {};
   const start = surface('/', o.adapter);
   const a = await mount(<Shown adapter={start.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
-  await a.click('Connect');
-  await a.settle();
   if (o.publicComputer) await a.press('input[data-signin="public-computer"]');
   await a.click('Continue in your browser');
   await a.settle();
@@ -373,14 +433,17 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   return mount(<Shown adapter={back.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
 }
 
-/** Signs in on a fresh device and waits for the mail area. */
+/** A screen of the signed-in app is there: the mail with its workspace, or onboarding. */
+export const SCREEN = '[data-screen="mail"] .workspace, [data-screen="onboarding"] .onboarding';
+
+/** Signs in on a fresh device and waits for its first screen. */
 export async function openApp(net: Net, o: SignInOptions = {}) {
   const device = await storeDevice();
   const store = o.store ? o.store(device) : device;
   const seen: Seen[] = [];
   const c = connectivity();
   const b = await signedIn(store, seen, net, c, o);
-  await b.until(() => b.el.querySelector('nav.mail-sections') !== null);
+  await b.until(() => b.el.querySelector(SCREEN) !== null);
   /** The accounts of the mail tree, in order. */
   const tree = () => [...b.el.querySelectorAll('[data-section="mailbox"]')].map((x) => x.getAttribute('data-account'));
   return { ...b, store, seen, net, c, tree };

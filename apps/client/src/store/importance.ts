@@ -121,11 +121,12 @@ export function isKnownReason(code: string): code is KnownReason {
 
 /**
  * Important and the review surface (UX-01); All Inbox = every provider-inbox message, any decision (UX-02); the
+ * Starred and Sent over every mailbox (P22.03), whatever provider folder a starred message is in; the
  * Screener (first-time senders waiting for allow/deny) and Screened out (denied senders), P10.06 / UX-10; Action
  * Required, Awaiting Reply and the "possibly missed" safety net, P10.07 / UX-08.
  */
 export type InboxView =
-  | 'important' | 'review' | 'all' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed'
+  | 'important' | 'review' | 'all' | 'starred' | 'sent' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed'
   | CategoryView;
 
 /**
@@ -213,6 +214,19 @@ export const ACTIVE_ACCOUNT = `EXISTS (SELECT 1 FROM accounts a WHERE a.account_
 export const IN_PROVIDER_INBOX = `(CASE WHEN o.has_locations = 1
   THEN EXISTS (SELECT 1 FROM overlay_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'inbox')
   ELSE EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'inbox') END)`;
+const IN_ROLE = (table: 'overlay_locations' | 'message_locations', roles: string) =>
+  `EXISTS (SELECT 1 FROM ${table} l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role IN (${roles}))`;
+// Starred and Sent are a few messages among many: the set in the first line is read once, and the walk over the newest-first
+// index asks nothing else of a message outside it (100 among 100,000, P22.03). The second part decides.
+/** In a provider folder of role `sent`, pending moves included. */
+export const IN_SENT = `m.id IN (SELECT l.message FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE f.role = 'sent'
+    UNION SELECT l.message FROM overlay_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE f.role = 'sent')
+  AND (CASE WHEN o.has_locations = 1 THEN ${IN_ROLE('overlay_locations', "'sent'")} ELSE ${IN_ROLE('message_locations', "'sent'")} END)`;
+/** Starred, in a folder, and in neither Spam nor Trash, pending changes included. */
+export const IS_STARRED = `m.id IN (SELECT id FROM messages WHERE flagged = 1 UNION SELECT message FROM message_overlay WHERE flagged = 1)
+  AND (coalesce(o.flagged, m.flagged) = 1 AND (CASE WHEN o.has_locations = 1
+  THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id) AND NOT ${IN_ROLE('overlay_locations', "'junk', 'trash'")}
+  ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id) AND NOT ${IN_ROLE('message_locations', "'junk', 'trash'")} END))`;
 // The unary + keeps SQLite off the decision index (half the rows are Important): the view walks the newest-first
 // received_at index and stops at the page size instead of sorting every Important message (P11.11).
 export const IS_IMPORTANT = `+c.decision = 'important'`;
@@ -231,7 +245,7 @@ export const IN_CATEGORY = (c: SmartCategory) => `instr(c.categories, '"${c}"') 
 export function inboxWhere(
   q: Pick<InboxQuery, 'accountId' | 'before' | 'since'>, view: InboxView | null, screenerSince: string | null = null, now: Date = new Date(),
 ): { where: string; bind: SqlValue[] } {
-  const parts = [ACTIVE_ACCOUNT, IN_PROVIDER_INBOX];
+  const parts = view === 'starred' ? [IS_STARRED, ACTIVE_ACCOUNT] : view === 'sent' ? [IN_SENT, ACTIVE_ACCOUNT] : [ACTIVE_ACCOUNT, IN_PROVIDER_INBOX];
   const bind: SqlValue[] = [];
   if (view === 'important') parts.push(IS_IMPORTANT);
   if (view === 'review') parts.push(IS_REVIEW);
@@ -245,7 +259,7 @@ export function inboxWhere(
       parts.push(SCREENER_WAITING);
       bind.push(...screenerWaitingBind(screenerSince));
     } else parts.push(SCREENER_DENIED);
-  } else if (view !== null && screenerSince !== null) {
+  } else if (view !== null && view !== 'sent' && screenerSince !== null) { // the Screener is about received mail
     parts.push(`NOT ${SCREENER_WAITING}`, `NOT ${SCREENER_DENIED}`);
     bind.push(...screenerWaitingBind(screenerSince));
   }

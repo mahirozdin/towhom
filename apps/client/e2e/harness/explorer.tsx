@@ -15,6 +15,7 @@ import {
   AttachmentUnavailableError, downloadSaver, type AttachmentRef, type AttachmentServices,
 } from '../../src/features/mail/attachmentFiles';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';

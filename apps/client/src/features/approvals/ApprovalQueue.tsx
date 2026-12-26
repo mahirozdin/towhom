@@ -5,13 +5,16 @@
 // request cannot be approved (the backend refuses; the panel says so and offers Deny). Decided, expired and used
 // approvals stay listed with their state. Logic: approvalQueue.ts.
 import { useEffect, useState } from 'react';
+import { Badge } from '../../design/controls/Notice';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { Approval, ApprovalPreview, ApprovalVerdict } from '../../generated/api';
-import { type ApprovalProblem, type ApprovalsSource, approvalProblem, isDecidable, shownStatus } from './approvalQueue';
+import { type ApprovalProblem, type ApprovalsSource, approvalProblem, isDecidable, shownStatus, waitingCount } from './approvalQueue';
 
 export interface ApprovalQueueProps {
   approvals: ApprovalsSource;
+  /** Told how many wait whenever the list was read or one was decided (P22.07). */
+  onWaiting?(count: number): void;
   /** Clock (tests). */
   now?: () => number;
 }
@@ -27,7 +30,7 @@ function Preview({ p }: { p: ApprovalPreview }) {
   const t = useT();
   const list = (a: string[]) => (a.length ? a.join(', ') : t('approvals.preview.none'));
   return (
-    <dl data-approvals="preview">
+    <dl className="settings-facts" data-approvals="preview">
       <dt>{t('approvals.preview.from')}</dt>
       <dd>{p.from}</dd>
       <dt>{t('approvals.preview.to')}</dt>
@@ -44,7 +47,7 @@ function Preview({ p }: { p: ApprovalPreview }) {
       <dd data-field="subject">{p.content.subject}</dd>
       <dt>{t('approvals.preview.body')}</dt>
       <dd>
-        <pre data-field="body" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{p.content.body_text}</pre>
+        <pre className="approval-body" data-field="body">{p.content.body_text}</pre>
       </dd>
     </dl>
   );
@@ -90,33 +93,39 @@ function Row({ a, approvals, now, onDecided }: {
 
   const titleId = `approval-${a.approval_id}`;
   return (
-    <li data-approval-id={a.approval_id} data-status={status} aria-labelledby={titleId}>
-      <span id={titleId}>{t('approvals.item.send', { agent: a.requester_name })}</span>
-      <span data-approvals="status"> {t(`approvals.status.${status}` as MessageKey)}</span>
-      {decidable && <span> {t('approvals.item.expires', { time: when(a.expires_at) })}</span>}
-      {decidable && !open && (
-        <button type="button" onClick={() => { setPreview(null); setProblem(null); setOpen(true); }}>
-          {t('approvals.review')}
-        </button>
-      )}
-      {open && (
-        <div role="group" aria-label={t('approvals.preview.title')}>
-          <h4>{t('approvals.preview.title')}</h4>
-          <p>{t('approvals.preview.note')}</p>
-          {preview ? <Preview p={preview} /> : !problem && <p>{t('approvals.preview.loading')}</p>}
-          {problem && <p role="alert" data-approvals="problem">{t(PROBLEM[problem])}</p>}
-          <button type="button" disabled={busy || !preview} onClick={() => decide('approve')}>
-            {t('approvals.approve')}
+    <li className="approval" data-approval-id={a.approval_id} data-status={status} aria-labelledby={titleId}>
+      <div className="approval-head">
+        <div>
+          <b id={titleId}>{t('approvals.item.send', { agent: a.requester_name })}</b>
+          {decidable && <p className="settings-row-hint">{t('approvals.item.expires', { time: when(a.expires_at) })}</p>}
+        </div>
+        <span data-approvals="status"><Badge tone={decidable ? 'warning' : 'neutral'}>{t(`approvals.status.${status}` as MessageKey)}</Badge></span>
+        {decidable && !open && (
+          <button type="button" className="btn btn-secondary" onClick={() => { setPreview(null); setProblem(null); setOpen(true); }}>
+            {t('approvals.review')}
           </button>
-          <button type="button" disabled={busy} onClick={() => decide('deny')}>{t('approvals.deny')}</button>
-          <button type="button" disabled={busy} onClick={() => setOpen(false)}>{t('approvals.close')}</button>
+        )}
+      </div>
+      {open && (
+        <div className="approval-preview" role="group" aria-label={t('approvals.preview.title')}>
+          <h3>{t('approvals.preview.title')}</h3>
+          <p className="settings-row-hint">{t('approvals.preview.note')}</p>
+          {preview ? <Preview p={preview} /> : !problem && <p>{t('approvals.preview.loading')}</p>}
+          {problem && <p role="alert" className="settings-problem" data-approvals="problem">{t(PROBLEM[problem])}</p>}
+          <div className="dialog-actions">
+            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => setOpen(false)}>{t('approvals.close')}</button>
+            <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => decide('deny')}>{t('approvals.deny')}</button>
+            <button type="button" className="btn btn-primary" disabled={busy || !preview} onClick={() => decide('approve')}>
+              {t('approvals.approve')}
+            </button>
+          </div>
         </div>
       )}
     </li>
   );
 }
 
-export function ApprovalQueue({ approvals, now = Date.now }: ApprovalQueueProps) {
+export function ApprovalQueue({ approvals, onWaiting, now = Date.now }: ApprovalQueueProps) {
   const t = useT();
   const [list, setList] = useState<Approval[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -130,16 +139,23 @@ export function ApprovalQueue({ approvals, now = Date.now }: ApprovalQueueProps)
     return () => ctrl.abort();
   }, [approvals, round]);
 
-  const pending = list?.filter((a) => isDecidable(a, now())).length ?? 0;
+  const pending = list === null ? null : waitingCount(list, now());
+  useEffect(() => {
+    if (pending !== null) onWaiting?.(pending);
+  }, [pending, onWaiting]);
   return (
-    <section className="approval-queue" aria-labelledby="approval-queue-title" data-approvals="queue">
-      <h2 id="approval-queue-title">{t('approvals.title')}</h2>
-      <p>{t('approvals.body')}</p>
-      <button type="button" onClick={() => setRound((r) => r + 1)}>{t('approvals.refresh')}</button>
+    <section className="approval-queue settings-group" aria-labelledby="approval-queue-title" data-approvals="queue">
+      <div className="settings-group-head">
+        <h2 id="approval-queue-title">{t('approvals.title')}</h2>
+        {pending ? <span aria-hidden="true" data-waiting={pending}><Badge tone="warning">{pending}</Badge></span> : null}
+        <span className="spacer" />
+        <button type="button" className="btn btn-link" onClick={() => setRound((r) => r + 1)}>{t('approvals.refresh')}</button>
+      </div>
+      <p className="settings-text">{t('approvals.body')}</p>
       {failed ? (
         <p role="status" data-approvals="load-failed">
           {t('approvals.loadFailed')}{' '}
-          <button type="button" onClick={() => setRound((r) => r + 1)}>{t('approvals.retry')}</button>
+          <button type="button" className="btn btn-link" onClick={() => setRound((r) => r + 1)}>{t('approvals.retry')}</button>
         </p>
       ) : list === null ? (
         <p>{t('approvals.loading')}</p>
@@ -147,8 +163,8 @@ export function ApprovalQueue({ approvals, now = Date.now }: ApprovalQueueProps)
         <p data-approvals="empty">{t('approvals.empty')}</p>
       ) : (
         <>
-          <p role="status">{t('approvals.pendingCount', { count: pending })}</p>
-          <ul aria-label={t('approvals.title')}>
+          <p role="status" className="visually-hidden">{t('approvals.pendingCount', { count: pending ?? 0 })}</p>
+          <ul className="approvals" aria-label={t('approvals.title')}>
             {list.map((a) => (
               <Row
                 key={a.approval_id}

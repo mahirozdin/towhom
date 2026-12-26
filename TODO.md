@@ -33,9 +33,9 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.24 (faz review) |
-| P21 | IN_PROGRESS | Live MVP: wiring | P21.16 (faz review), P21.17, P21.18 (second live run) |
-| P22 | NOT_STARTED | Live MVP: design, direction B | P22.01 |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) |
+| P21 | DONE | Live MVP: wiring | — |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.13, P22.14 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -666,7 +666,10 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.21 — A partly failed delete is never shown as undone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.22 — The first tab reopens when the asking tab is gone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.23 — A move outside Gmail is not shown as a label change.** Kaynak: P20 faz review. Kritik yol.
-- [ ] **P20.24 — Undo after a lost answer moves the mail back.** A `RETRY_WAIT` action already sent once is only dropped locally, yet reported as undone (`apps/client/src/store/localStore.ts:1133`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.24 — Undo after a lost answer moves the mail back.** A `RETRY_WAIT` action already sent once is only dropped locally, yet reported as undone (`apps/client/src/store/localStore.ts:1133`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.25 — Undo of an action refused with 429 queues no move.** The client takes a refusal that recorded nothing for a lost answer; on JMAP the move back strips other folders (`apps/client/src/store/outboxApply.ts:509`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.26 — Undo while the first request is under way keeps the other folders.** A 429 that then answers that request leaves the queued move back, which on JMAP strips the message's other folders (`apps/client/src/store/localStore.ts:1142`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.27 — The separate security reviews of the phase are recorded.** The acceptance criterion names P20.02a, P20.03a, P20.04 and P20.13b; the repository records no result that meets it. Kaynak: P20 faz review.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
@@ -688,70 +691,32 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 
 ## P21 — Wiring: what is built works in the shipped app
 
-- **ID:** P21
-- **Durum:** IN_PROGRESS
-- **Bağımlılık:** P20
-- **Amaç:** Every built capability works in the real app, and a gate test keeps it so.
-- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0030](docs/adr/0030-start-view-without-decision-model.md), [ADR-0034](docs/adr/0034-client-caches-sanitized-html.md)
-
-### Alt işler
-Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wiring.md).
-- [x] **P21.01 — Gate test over the real App.** [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
-- [x] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures).
-- [x] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens).
-- [x] ⛓P21.01 **P21.04 — Attachments and remote images.** [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images).
-- [x] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost).
-- [x] ⛓P21.02,P21.05 **P21.06 — Send outcome.** [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome).
-- [x] ⛓P21.05 **P21.07 — The right sender.** [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender).
-- [x] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place).
-- [x] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced).
-- [x] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
-- [x] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
-- [x] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe).
-- [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.**
-- [x] **P21.14 — Message details show authentication results only from a trusted server.**
-- [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.**
-- [ ] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
-- [ ] **P21.17 — New mail is found within seconds while the app is open.** [Spec](docs/development/live-mvp/p21-wiring.md#p2117--new-mail-is-found-within-seconds-while-the-app-is-open). Kritik yol.
-- [ ] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Kritik yol.
-
-### Kabul kriterleri
-- The registry of P21.01 has no `notWired` entry except `ai`.
-- EN + TR texts, keyboard use and one axe case for every new screen.
-
-### Doğrulama
-```bash
-npm run i18n:check && npm run contracts:check
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`apps/client/src/{app,features,sync,store}`, `contracts/openapi.yaml`.
-
-### Riskler
-Wired actions touch real mail → live runs set mark-on-open to manual first.
-
-### Handoff
-P22 dresses behaviour that already works.
+- **Durum:** DONE · 18 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p21)
 
 ## P22 — Design: direction B
 
 - **ID:** P22
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P21
 - **Amaç:** Every screen follows the owner-chosen direction B ("airy and warm"), light and dark, desktop and phone.
 - **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [UX](docs/product/ux.md)
 
 ### Alt işler
 Full specification per task: [p22-design.md](docs/development/live-mvp/p22-design.md).
-- [ ] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
-- [ ] ⛓P22.01 **P22.02 — App shell, one screen at a time.** Mail, Settings and onboarding each fill the screen alone; finished onboarding never returns. [Spec](docs/development/live-mvp/p22-design.md#p2202--app-shell-one-screen-at-a-time).
-- [ ] ⛓P22.02 **P22.03 — List and sidebar.** Date, attachment mark and account dot; airy rows by default, dense as an option. [Spec](docs/development/live-mvp/p22-design.md#p2203--list-and-sidebar).
-- [ ] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
-- [ ] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
-- [ ] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
-- [ ] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Also text size and default sender; choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
-- [ ] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** No sideways scrolling at 360 px. [Spec](docs/development/live-mvp/p22-design.md#p2208--phone-width-and-empty-loading-error-offline-states).
+- [x] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
+- [x] ⛓P22.01 **P22.02 — App shell, one screen at a time.** Mail, Settings and onboarding each fill the screen alone; finished onboarding never returns. [Spec](docs/development/live-mvp/p22-design.md#p2202--app-shell-one-screen-at-a-time).
+- [x] ⛓P22.02 **P22.03 — List and sidebar.** Date, attachment mark and account dot; airy rows by default, dense as an option. [Spec](docs/development/live-mvp/p22-design.md#p2203--list-and-sidebar).
+- [x] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
+- [x] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
+- [x] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
+- [x] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Also text size and default sender; choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
+- [x] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** No sideways scrolling at 360 px. [Spec](docs/development/live-mvp/p22-design.md#p2208--phone-width-and-empty-loading-error-offline-states).
+- [x] **P22.09 — The merge gate is green on a busy machine.** Kritik yol. `wiring.rs:5374` and 16 vitest cases fail only under load. Causes: `leaveToSignIn` (`apps/client/tests/session-support.tsx`) presses before the lazy sign-in screen is there; the 1.5 s calm of the worker test runs out: prove "waits meanwhile" with a long calm, "asks again" with a short one. No product change, no longer time-outs only. Kaynak: P22 faz review.
+- [x] **P22.10 — A first search that fails says "no results".** `apps/client/src/features/mail/InboxList.tsx:147` returns the empty state before the error check, so Retry is out of reach. Kaynak: P22 faz review.
+- [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** With `--bypass-lock` (`infra/smoke/run.sh:195`) the second server invalidates the shared cache, and the first can answer 504. Kaynak: P22 faz review.
+- [x] **P22.12 — Undo pressed right after an action is not lost.** `Z` (or Undo) before the action is saved and the list read again does nothing (`apps/client/src/features/shell/useMailNotices.ts`, `undoable` is set in `settled`); it must take that action back once it is saved, and never the one before it.
+- [ ] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** `apps/client/src/features/shell/useMailNotices.ts:140`: 101 messages marked unread, two parts sent, Undo while the list read is late, one message marked unread again during the undo: it ends read (major). Kaynak: P22 faz review.
+- [ ] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** `apps/client/src/features/shell/useMailNotices.ts:99`: X unread, `Z` before it is saved, X and Y unread, then Y read: Y is saved first and ends unread (major). Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.

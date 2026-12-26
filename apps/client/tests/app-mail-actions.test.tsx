@@ -11,12 +11,14 @@
 //   * "When I open a message": nothing is marked before the stored choice is known, and nothing when it cannot be read;
 //     an opening marks at most once, and never after the user marked the message unread.
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
+import { ApiError } from '../src/generated/api';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net, type SignInOptions } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+afterEach(() => vi.restoreAllMocks());
 
 const TIMEOUT = 30_000;
 /** Longer than the 3 s delay of "Mark it as read after 3 seconds". */
@@ -65,18 +67,19 @@ async function start(o: { mails?: Mail[]; two?: boolean } & SignInOptions = {}) 
     await app.until(() => notice() === text);
     expect(notice()).toBe(text);
   };
+  /** Without a network the browser says so (`navigator.onLine`); `net.online` alone is a server out of reach. */
   const go = (online: boolean) => act(async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
     net.online = online;
     if (online) app.c.online();
   });
-  const choose = (selector: string, value: string) => act(async () => {
-    const s = app.el.querySelector<HTMLSelectElement>(selector);
-    if (!s) throw new Error(`no ${selector}`);
-    s.value = value;
-    s.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  /** Moves through the folder menu of a bar. */
+  const moveTo = async (bar: string, folderId: string) => {
+    await app.press(`${bar} [data-action="move"]`);
+    await app.press(`[data-folder-target="${folderId}"]`);
+  };
   const wait = (ms: number) => act(() => new Promise((res) => setTimeout(res, ms)));
-  return Object.assign(app, { box, has, shown, asked, requests, notice, says, go, choose, wait });
+  return Object.assign(app, { box, has, shown, asked, requests, notice, says, go, moveTo, wait });
 }
 
 /** The store of the app with one method replaced. */
@@ -118,7 +121,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.press(`${IN_READER} [data-action="unread"]`);
     await app.requests(2);
     await openMail(app, 'm-b');
-    await app.choose(`${IN_READER} select[data-action="move"]`, 'f-user');
+    await app.moveTo(IN_READER, 'f-user');
     await app.requests(3);
     await openMail(app, 'm-c');
     await app.press(`${IN_READER} [data-action="trash"]`);
@@ -145,7 +148,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.shown('[data-select="n-a"]');
     await app.press('[data-select="m-c"]');
     await app.press('[data-select="n-a"]');
-    await app.press(`${IN_LIST} [data-action="star"]`);
+    await app.onTicked('star');
     await app.requests(3);
     const starred = app.seen.filter((s) => s.path === '/v1/actions').slice(1).map((s) => s.body as Record<string, unknown>);
     expect(starred.map((b) => [b.account_id, b.message_ids]).sort()).toEqual([[ACC, ['m-c']], [ACC2, ['n-a']]]);
@@ -183,6 +186,45 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.go(true);
     await app.settle();
     expect(app.asked()).toEqual([]);
+  }, TIMEOUT);
+
+  it('Undo after a request whose answer was lost sends the message back, and is not called "Undone" (P20.24)', async () => {
+    const app = await start();
+    await openMail(app, 'm-b');
+    app.box.feed.actionFaults = { dropAfter: 1 };
+    await app.press(`${IN_READER} [data-action="trash"]`);
+    await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-trash');
+    app.box.feed.actionFaults = {};
+    await app.shown('[data-action="undo"]');
+    await app.press('[data-action="undo"]');
+    await app.says('1 message is being moved back.');
+    await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-inbox');
+    expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
+    await app.shown(row('m-b'));
+  }, TIMEOUT);
+
+  it('Undo of an archive the server refused with 429 sends nothing more and is "Undone" (P20.25)', async () => {
+    const app = await start();
+    await openMail(app, 'm-b');
+    const refuse = vi.spyOn(app.box.feed, 'createAction').mockRejectedValue(new ApiError({
+      status: 429, code: 'rate_limited', message: 'Try again later', retryable: true, requestId: undefined, retryAfterSeconds: 1,
+    }));
+    await app.press(`${IN_READER} [data-action="archive"]`);
+    await app.until(() => refuse.mock.calls.length > 0);
+    await app.settle();
+    await app.shown('[data-action="undo"]');
+    await app.press('[data-action="undo"]');
+    await app.says('Undone');
+    await app.shown(row('m-b'));
+    const tries = refuse.mock.calls.length;
+    refuse.mockRestore();
+    const sent = app.asked().length;
+    await app.wait(1_300);
+    await app.go(true);
+    await app.settle();
+    expect(tries).toBe(1);
+    expect(app.asked()).toHaveLength(sent);
+    expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
   }, TIMEOUT);
 
   it('Undo of a sent archive moves the message back to the inbox', async () => {

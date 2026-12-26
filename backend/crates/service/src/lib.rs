@@ -567,6 +567,18 @@ impl Service {
             .map_err(|_| ServiceError::Internal("live_listener"))
     }
 
+    /// Tells the sync worker, through the database, which accounts somebody has open in this process
+    /// (`events::live::announce_watched`, P21.17). The composition root runs it beside the listener; it never ends.
+    pub async fn run_live_watch(&self) -> std::convert::Infallible {
+        events::live::announce_watched(
+            &self.pool,
+            self.hub.clone(),
+            events::live::WATCH_REFRESH,
+            events::live::WATCH_LIFETIME,
+        )
+        .await
+    }
+
     /// The live hub (for the composition root and tests).
     pub fn live_hub(&self) -> Arc<LiveHub> {
         self.hub.clone()

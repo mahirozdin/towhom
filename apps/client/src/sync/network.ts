@@ -69,11 +69,27 @@ function underBase(url: URL, base: string): boolean {
 }
 
 /**
+ * The request never left the device, so the backend cannot have done what it asks (P20.24). Every other failure
+ * without an answer leaves that open. Not an ApiError: no server answered, and the request may be repeated later.
+ */
+export class NotSentError extends Error {
+  constructor(why = 'the device is offline') {
+    super(`${why}: the request was not sent`);
+    this.name = 'NotSentError';
+  }
+}
+
+/** Whether the device has no network at all, so that a request to `url` that fails now never left it. */
+const cannotSend = (url: URL): boolean =>
+  typeof navigator !== 'undefined' && navigator.onLine === false && !isLoopbackHost(url.hostname);
+
+/**
  * A fetch bound to the backend: a request whose URL (resolved against the backend) leaves the backend origin or
  * its path prefix rejects with NetworkBoundaryError and the underlying fetch is never called. Redirects are never
  * followed (`redirect: 'error'`, P6 review r1): Fetch would re-send a 307/308 with the original body — a refresh
  * token, a code and its PKCE verifier — to whatever origin the answer names, past the URL check above. The API
- * never redirects a fetch; a redirect fails like an unreachable backend.
+ * never redirects a fetch; a redirect fails like an unreachable backend. A request that fails and was started without
+ * a network is a NotSentError; one whose connection drops on the way is not.
  */
 export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch): typeof fetch {
   const inner = fetchFn ?? globalThis.fetch.bind(globalThis);
@@ -88,7 +104,9 @@ export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch):
     if (!underBase(url, endpoint.httpBase)) {
       return Promise.reject(new NetworkBoundaryError(url.href, endpoint.origin, 'not the backend'));
     }
-    return inner(input, { ...init, redirect: 'error' });
+    const offline = cannotSend(url);
+    const answer = inner(input, { ...init, redirect: 'error' });
+    return offline ? answer.catch((e: unknown) => { throw e instanceof TypeError ? new NotSentError() : e; }) : answer;
   };
 }
 
@@ -96,9 +114,9 @@ export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch):
  * The session has no usable access token now (its refresh is waiting for the connection or the server), so the
  * request was not sent. Not an ApiError: no server answered, and the request may be repeated later (P20.01).
  */
-export class SessionUnavailableError extends Error {
+export class SessionUnavailableError extends NotSentError {
   constructor() {
-    super('no access token available: the request was not sent');
+    super('no access token available');
     this.name = 'SessionUnavailableError';
   }
 }

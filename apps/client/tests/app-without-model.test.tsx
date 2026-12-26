@@ -49,13 +49,20 @@ const promised = (app: MountedApp, words = PROMISES) => [
 ];
 const aiRequests = (app: MountedApp) => app.seen.filter((s) => /^\/v1\/(ai\/|models)/.test(s.path));
 
-async function openSettings(app: MountedApp) {
-  await app.press('.mail-sections button:last-child');
-  await app.until(() => app.el.querySelector('#plan-panel-title') !== null);
-  await app.settle();
+/** Every page of Settings in turn; returns the texts of all of them. */
+async function allSettings(app: MountedApp): Promise<string> {
+  await app.openSettings();
+  const texts: string[] = [];
+  for (const page of [...app.el.querySelectorAll('[data-settings-page]')].map((x) => x.getAttribute('data-settings-page'))) {
+    await app.press(`[data-settings-page="${page}"]`);
+    await app.settle();
+    if (page === 'server') await app.until(() => app.el.querySelector('#plan-panel-title') !== null);
+    texts.push(app.el.querySelector('.settings-content')?.textContent ?? '');
+  }
+  return texts.join('\n');
 }
 
-/** Connects a second mailbox and goes on to the step after "first inbox". */
+/** Connects a second mailbox, in the onboarding that is open; the next step is "first inbox". */
 async function toIntro(app: MountedApp) {
   await app.click('iCloud Mail');
   await app.type('#password-email', 'ayse@icloud.com');
@@ -80,21 +87,24 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     const app = await open();
     expect(title(app)).toBe('All Inbox');
     expect(app.el.querySelector('.inbox-row[data-message-id="m-1"]')).not.toBeNull();
-    expect(views(app)).toEqual(['all']);
+    expect(views(app)).toEqual(['all', 'starred', 'sent']);
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
     expect(promised(app)).toEqual([]);
-    // the views that depend on the user stay
-    await app.press('#screener-enabled');
-    await app.until(() => views(app).length > 1);
-    expect(views(app)).toEqual(['all', 'screener', 'screened_out']);
     expect(aiRequests(app)).toEqual([]);
+    // the views that depend on the user stay
+    await app.openSettings('reading');
+    await app.settle();
+    await app.press('#screener-enabled');
+    await app.backToMail();
+    await app.until(() => views(app).length > 3);
+    expect(views(app)).toEqual(['all', 'starred', 'sent', 'screener', 'screened_out']);
   }, TIMEOUT);
 
   it('shows no result a model gave earlier', async () => {
     const app = await open({}, undefined, [mail('m-1', {
       classification: { decision: 'needs_review', reasons: ['action_required'], provenance: 'model', score: 0.4, model_version: 'old', message_revision: 1, categories: ['finance'] },
     })]);
-    expect(views(app)).toEqual(['all']);
+    expect(views(app)).toEqual(['all', 'starred', 'sent']);
     expect(app.el.querySelector('[data-section="smart"]')).toBeNull();
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
   }, TIMEOUT);
@@ -115,10 +125,13 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
 
   it('Settings says once each that sorting is off and AI is not offered, and offers neither', async () => {
     const app = await open({ routes: [entitlements, credits, consent(false)] });
-    await openSettings(app);
-    expect(text(app).split('Automatic sorting is off on this server. All your mail is in All Inbox.')).toHaveLength(2);
-    expect(text(app).split('This server does not offer AI.')).toHaveLength(2);
+    const said = await allSettings(app);
+    expect(said.split('Automatic sorting is off on this server. All your mail is in All Inbox.')).toHaveLength(2);
+    expect(said.split('This server does not offer AI.')).toHaveLength(2);
+    expect(said.replace(SORTING_OFF, '').match(SORTING)).toBeNull();
     expect(promised(app)).toEqual([]);
+    await app.press('[data-settings-page="privacy"]');
+    await app.settle();
     expect(app.el.querySelector('.settings-byok')).toBeNull();
     expect(app.el.querySelector('#settings-ai button')).toBeNull();
     // one look for something to withdraw, nothing else
@@ -136,7 +149,8 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
         return { provider: 'own', revoked: true };
       } },
     ] });
-    await openSettings(app);
+    await app.openSettings('privacy');
+    await app.settle();
     expect(app.el.querySelector('#settings-ai form')).toBeNull();
     expect(app.el.querySelector('[data-action="ai-allow"]')).toBeNull();
     await app.press('[data-action="ai-withdraw"]');
@@ -174,9 +188,9 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     await app.press('[data-box-id="b-2"] [data-action="box-delete"]');
     await app.settle();
     expect(listed()).toEqual([]);
-    await app.click('Mail');
+    await app.press('[data-action="boxes-back"]');
+    await app.settle();
     expect(app.el.querySelector('[data-library="boxes"]')).toBeNull();
-    expect(app.button('Custom boxes')).toBeUndefined();
   }, TIMEOUT);
 
   it('a box that could not be deleted stays, and the user is told', async () => {
@@ -192,19 +206,19 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     expect(app.el.querySelector('[data-box-notice="failed"]')).not.toBeNull();
   }, TIMEOUT);
 
-  it('onboarding introduces All Inbox and ends there: five steps, no AI', async () => {
+  it('onboarding ends at the first sync: no introduction, no AI', async () => {
     const app = await open();
-    expect(text(app)).toContain('Step 3 of 5');
+    await app.addAccount();
+    app.seen.length = 0; // Settings looked for an earlier consent
+    expect(text(app)).toContain('Step 3 of 4');
     await toIntro(app);
-    expect(text(app)).toContain('Step 4 of 5');
+    expect(text(app)).toContain('Step 4 of 4');
     expect(text(app)).toContain('Your newest mail appears first. Older mail arrives while you work.');
     expect(promised(app)).toEqual([]);
+    expect(app.el.querySelector('[data-action="onboarding-intro"], [data-action="onboarding-ai"]')).toBeNull();
     await app.click('Continue to your inbox');
-    expect(text(app)).toContain('Step 5 of 5');
-    expect(text(app)).toContain('All Inbox shows every message. ToWhom moves nothing at your provider unless you do.');
-    expect(promised(app)).toEqual([]);
-    await app.click('Finish');
-    expect(app.el.querySelector('[data-onboarding="done"]')).not.toBeNull();
+    expect(app.el.querySelector('.onboarding')).toBeNull();
+    expect(app.el.querySelector('[data-screen="mail"]')).not.toBeNull();
     expect(aiRequests(app)).toEqual([]);
   }, TIMEOUT);
 
@@ -219,6 +233,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     mailbox(net, ACC, { folders: [folder(INBOX, 'INBOX', 'inbox')], mails: [mail('m-1')] });
     const app = await openApp(net, { language });
     await app.until(() => app.el.querySelector('.inbox-row') !== null);
+    await app.addAccount();
     await app.click('iCloud Mail');
     expect(app.el.querySelector('[data-note="credential"]')?.textContent).toContain(
       language === 'en' ? 'message details such as sender and subject, not the message text' : 'gönderen ve konu gibi ileti bilgilerini tutar, ileti metnini tutmaz',
@@ -233,17 +248,18 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     await app.until(() => app.el.querySelector('.inbox-row') !== null);
     expect(title(app)).toBe('Tüm Gelen Kutusu');
     expect(promised(app, PROMISES_TR)).toEqual([]);
-    await openSettings(app);
-    expect(text(app)).toContain("Bu sunucuda otomatik ayırma kapalı. Bütün postanız Tüm Gelen Kutusu'nda.");
-    expect(text(app)).toContain('Bu sunucu yapay zekâ sunmuyor.');
+    const said = await allSettings(app);
+    expect(said).toContain("Bu sunucuda otomatik ayırma kapalı. Bütün postanız Tüm Gelen Kutusu'nda.");
+    expect(said).toContain('Bu sunucu yapay zekâ sunmuyor.');
     expect(promised(app, PROMISES_TR)).toEqual([]);
   }, TIMEOUT);
 
   it.each([['missing', null], ['unknown', ['Classification', 'ai2', 'smart_boxes']]])('a %s feature list counts as off', async (_name, features) => {
     const app = await open({ features });
     expect(title(app)).toBe('All Inbox');
-    expect(views(app)).toEqual(['all']);
-    expect(text(app)).toContain('Step 3 of 5');
+    expect(views(app)).toEqual(['all', 'starred', 'sent']);
+    await app.addAccount();
+    expect(text(app)).toContain('Step 3 of 4');
   }, TIMEOUT);
 });
 
@@ -255,19 +271,21 @@ describe('a server that offers both (P21.11)', () => {
       { method: 'GET', path: '/v1/ai/byok-keys', answer: () => ({ keys: [] }) },
     ] });
     expect(title(app)).toBe('Important');
-    expect(views(app)).toEqual(['important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed', 'all']);
-    expect(app.button('Custom boxes')).toBeDefined();
-    expect(text(app)).toContain('Step 3 of 6');
+    expect(views(app)).toEqual(['all', 'starred', 'sent', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
+    expect(app.el.querySelector('[data-library="boxes"]')).not.toBeNull();
+    await app.addAccount();
+    expect(text(app)).toContain('Step 3 of 4');
     await toIntro(app);
-    await app.click('Continue to your inbox');
+    await app.press('[data-action="onboarding-intro"]');
     expect(text(app)).toContain('Mark a sender as always important');
-    await app.click('Continue');
-    expect(text(app)).toContain('Step 6 of 6');
+    await app.press('[data-action="onboarding-back"]');
+    await app.press('[data-action="onboarding-ai"]');
     expect(text(app)).toContain('AI features (optional)');
-    await openSettings(app);
-    expect(text(app)).not.toContain('Automatic sorting is off');
-    expect(text(app)).not.toContain('This server does not offer AI.');
-    expect(app.el.querySelector('.settings-byok-add')).not.toBeNull();
+    await app.press('[data-step="ai"] [data-action="open-inbox"]');
+    const said = await allSettings(app);
+    expect(said).not.toContain('Automatic sorting is off');
+    expect(said).not.toContain('This server does not offer AI.');
+    expect(said).toContain('Add a key');
     expect(app.el.querySelector('[data-credits]')).not.toBeNull();
     expect(app.el.querySelector('[data-limit="custom_boxes"]')).not.toBeNull();
   }, TIMEOUT);
@@ -275,10 +293,10 @@ describe('a server that offers both (P21.11)', () => {
   it('each flag stands alone: AI without sorting does not mention Important', async () => {
     const app = await open({ features: ['ai'], routes: [entitlements, credits, consent(false)] });
     expect(title(app)).toBe('All Inbox');
+    await app.addAccount();
     await toIntro(app);
-    await app.click('Continue to your inbox');
-    expect(text(app)).toContain('Step 5 of 6');
-    await app.click('Continue');
+    expect(app.el.querySelector('[data-action="onboarding-intro"]')).toBeNull();
+    await app.press('[data-action="onboarding-ai"]');
     expect(text(app)).toContain('AI features (optional)');
     expect(text(app)).not.toContain('Important');
   }, TIMEOUT);

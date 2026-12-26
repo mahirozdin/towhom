@@ -7,9 +7,13 @@
 // P21.07: one name per mailbox, shown to recipients with every address that has none of its own; empty until the member
 // writes one, with a preview of what recipients see.
 import { type FormEvent, useEffect, useId, useState } from 'react';
+import { IconButton } from '../../design/controls/IconButton';
+import { Badge } from '../../design/controls/Notice';
+import { trash2 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { SenderAddress } from '../../generated/api';
+import { Row } from './parts';
 import { type SenderAliasSource, type SenderList, type SenderProblem, senderProblem, senderText } from './senderAliases';
 
 export interface SenderAliasesProps {
@@ -22,7 +26,7 @@ export function SenderAliases({ source, accounts }: SenderAliasesProps) {
   const t = useT();
   return (
     <div className="settings-senders">
-      <p>{t('settings.senders.intro')}</p>
+      <p className="settings-text">{t('settings.senders.intro')}</p>
       {accounts.map((a) => <SenderAccount key={a.accountId} source={source} accountId={a.accountId} label={a.label} />)}
     </div>
   );
@@ -98,32 +102,29 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
   const ownAddress = load.step === 'ready' ? load.list.addresses.find((a) => a.source === 'account') : undefined;
   return (
     <section className="settings-senders-account" data-account={accountId} aria-labelledby={`${ids}-title`}>
-      <h3 id={`${ids}-title`}>{label}</h3>
+      <h3 id={`${ids}-title`} className="visually-hidden">{label}</h3>
       {load.step === 'loading' ? <p>{t('settings.senders.loading')}</p> : null}
-      {load.step === 'failed' ? <p role="alert">{t('settings.senders.loadFailed')}</p> : null}
+      {load.step === 'failed' ? <p role="alert" className="settings-problem">{t('settings.senders.loadFailed')}</p> : null}
       {load.step === 'ready' ? (
         <>
-          <ul className="settings-senders-list">
+          <ul className="settings-senders-list settings-rows">
             {load.list.addresses.map((s) => (
               <li key={s.alias_id ?? `${s.source}-${s.address}`} data-sender={s.source} data-status={s.status}>
-                <span dir="ltr">{s.address}</span>{s.name ? <> <span>{s.name}</span></> : null}{' '}
-                <span>{t(SOURCE[s.source])}</span>{' '}
-                <span data-sender-status={s.status}>{t(STATUS[s.status])}</span>
-                {s.source === 'declared' && s.alias_id ? (
-                  <>
-                    {' '}
-                    {s.status !== 'verified' ? (
-                      <button type="button" data-action="sender-verify" disabled={busy !== null}
-                        aria-label={t('settings.senders.verifyLabel', { address: s.address })} onClick={() => verify(s)}>
-                        {busy === `verify-${s.alias_id}` ? t('settings.senders.verifying') : t('settings.senders.verify')}
-                      </button>
-                    ) : null}{' '}
-                    <button type="button" data-action="sender-remove" disabled={busy !== null}
-                      aria-label={t('settings.senders.removeLabel', { address: s.address })} onClick={() => remove(s)}>
-                      {t('settings.senders.remove')}
-                    </button>
-                  </>
-                ) : null}
+                <Row title={<><span dir="ltr">{s.address}</span>{s.name ? <> <span className="muted">{s.name}</span></> : null}</>} hint={t(SOURCE[s.source])}>
+                  <span data-sender-status={s.status}><Badge tone={s.status === 'verified' ? 'success' : s.status === 'failed' ? 'danger' : 'warning'}>{t(STATUS[s.status])}</Badge></span>
+                  {s.source === 'declared' && s.alias_id ? (
+                    <>
+                      {s.status !== 'verified' ? (
+                        <button type="button" className="btn btn-secondary" data-action="sender-verify" disabled={busy !== null}
+                          aria-label={t('settings.senders.verifyLabel', { address: s.address })} onClick={() => verify(s)}>
+                          {busy === `verify-${s.alias_id}` ? t('settings.senders.verifying') : t('settings.senders.verify')}
+                        </button>
+                      ) : null}
+                      <IconButton icon={trash2} tooltip="end" data-action="sender-remove" disabled={busy !== null}
+                        label={t('settings.senders.removeLabel', { address: s.address })} onClick={() => remove(s)} />
+                    </>
+                  ) : null}
+                </Row>
               </li>
             ))}
           </ul>
@@ -134,22 +135,23 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
             }, 'bad_name')} />
           ) : null}
           {load.list.declarable ? (
-            <form className="settings-senders-add" onSubmit={add} aria-labelledby={`${ids}-add`}>
-              <h4 id={`${ids}-add`}>{t('settings.senders.add')}</h4>
+            <form className="settings-senders-add field" onSubmit={add} aria-label={t('settings.senders.add')}>
               <label htmlFor={`${ids}-address`}>{t('settings.senders.address')}</label>
-              <input id={`${ids}-address`} name="sender-alias" type="email" autoComplete="off" spellCheck={false} dir="ltr"
+              <div className="input-with-button">
+              <input id={`${ids}-address`} className="input" name="sender-alias" type="email" autoComplete="off" spellCheck={false} dir="ltr"
                 value={address} onChange={(e) => setAddress(e.target.value)} />
-              <button type="submit" data-action="sender-add" disabled={busy !== null || address.trim() === ''}>
+              <button type="submit" className="btn btn-secondary" data-action="sender-add" disabled={busy !== null || address.trim() === ''}>
                 {t('settings.senders.save')}
               </button>
+              </div>
             </form>
-          ) : <p>{t('settings.senders.providerManaged')}</p>}
+          ) : <p className="settings-text">{t('settings.senders.providerManaged')}</p>}
         </>
       ) : null}
       <div role="status" aria-live="polite">
         {notice ? <p data-sender-notice={notice.kind}>{t(`settings.senders.notice.${notice.kind}`, { address: notice.address })}</p> : null}
       </div>
-      {problem ? <p role="alert" data-sender-problem={problem}>{t(`settings.senders.problem.${problem}`)}</p> : null}
+      {problem ? <p role="alert" className="settings-problem" data-sender-problem={problem}>{t(`settings.senders.problem.${problem}`)}</p> : null}
     </section>
   );
 }
@@ -165,15 +167,17 @@ function SenderName({ own, busy, onSave }: { own: SenderAddress; busy: boolean; 
   const clean = name.trim();
   const shown = senderText({ address: own.address, ...(clean ? { name: clean } : {}) });
   return (
-    <form className="settings-senders-name" onSubmit={(e) => {
+    <form className="settings-senders-name field" onSubmit={(e) => {
       e.preventDefault();
       onSave(clean);
     }}>
       <label htmlFor={`${ids}-name`}>{t('settings.senders.name')}</label>
-      <input id={`${ids}-name`} name="sender-name" type="text" autoComplete="name" dir="auto" maxLength={MAX_NAME}
+      <div className="input-with-button">
+      <input id={`${ids}-name`} className="input" name="sender-name" type="text" autoComplete="name" dir="auto" maxLength={MAX_NAME}
         aria-describedby={`${ids}-preview`} value={name} onChange={(e) => setName(e.target.value)} />
-      <p id={`${ids}-preview`} data-part="sender-preview">{t('settings.senders.name.preview', { sender: shown })}</p>
-      <button type="submit" data-action="sender-name" disabled={busy || clean === (own.name ?? '')}>{t('settings.senders.name.save')}</button>
+      <button type="submit" className="btn btn-secondary" data-action="sender-name" disabled={busy || clean === (own.name ?? '')}>{t('settings.senders.name.save')}</button>
+      </div>
+      <p id={`${ids}-preview`} className="field-hint" data-part="sender-preview">{t('settings.senders.name.preview', { sender: shown })}</p>
     </form>
   );
 }

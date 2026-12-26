@@ -616,7 +616,6 @@ describe('the app keeps the request across the sign-in', { timeout: 30_000 }, ()
     const navigate = vi.fn();
     const m = shell();
     const b = await mountApp(<App adapter={m.adapter} fetch={backend(seen)} navigate={navigate} />);
-    await b.click('Connect');
     await b.click('Continue in your browser');
     const state = new URL(must(m.opened[0], 'authorize URL')).searchParams.get('state') ?? '';
     await act(async () => m.openUrl(`${CAPACITOR_AUTH_REDIRECT_URI}?code=twc_one-time&state=${encodeURIComponent(state)}`));

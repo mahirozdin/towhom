@@ -495,13 +495,40 @@ describe('user work never waits for the envelope fill (P20.05a)', () => {
     x.asked[0]?.answer();
     await until(() => x.asked.length === 2);
     expect(x.asked[1]?.ids).toEqual([late]);
-    expect(x.onChange).toHaveBeenCalledTimes(1); // the stored answer is shown before the next one is there
+    await until(() => x.onChange.mock.calls.length === 1); // the stored answer is shown before the next one is there (P21.18: merged, so a moment later)
     expect((await x.client.call('getMessage', x.asked[0]?.ids[0] ?? ''))?.envelope?.subject).toBe('Toplantı');
     x.asked[1]?.answer();
     await until(() => x.onChange.mock.calls.length === 2);
     await turns();
     expect(x.asked).toHaveLength(2);
     x.rt.stop();
+  });
+
+  it('hints at sends and at the return of the connection, never at a run or a fill alone (P21.18)', async () => {
+    const x = await setup();
+    const hints: string[] = [];
+    let down = false;
+    const rt = new MailRuntime({
+      api: { ...x.api, getAccountChanges: (o) => (down ? Promise.reject(new TypeError('Failed to fetch')) : x.api.getAccountChanges(o)) },
+      store: x.client as unknown as RuntimeStoreCaller, accountId: ACC, onHint: (h) => hints.push(h),
+      timers: { setInterval: () => 1, clearInterval: () => undefined },
+    });
+    await rt.kick();
+    x.b.createMessage(T0 + 600_000, [x.inbox.folder_id]); // an old message, listed late: no new mail
+    await rt.kick();
+    expect(hints).toEqual([]);
+    down = true;
+    await rt.kick();
+    await rt.kick();
+    expect(hints).toEqual([]);
+    down = false;
+    await rt.kick();
+    await rt.kick();
+    expect(hints).toEqual(['online']);
+    await x.queue();
+    await rt.kick();
+    expect(hints).toEqual(['online', 'sends']);
+    rt.stop();
   });
 
   it('a throttled fill waits at least Retry-After; the run stays online and sends go on', async () => {

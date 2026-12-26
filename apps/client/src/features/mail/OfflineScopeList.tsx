@@ -6,13 +6,15 @@ import { useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { OFFLINE_SCOPES, isNarrower, type MailboxScope, type OfflineScope, type ScopeChange } from '../../store/offlineScope';
-import { formatSize } from './Attachments';
+import { formatSize } from './formatSize';
 
 type ScopeStep =
   | { step: 'idle' }
   | { step: 'confirm'; change: ScopeChange }
   | { step: 'done'; change: ScopeChange }
-  | { step: 'failed' };
+  | { step: 'asking' }
+  | { step: 'failed' }
+  | { step: 'refused' };
 
 export interface OfflineScopeListProps {
   store: MailStoreCaller;
@@ -20,11 +22,15 @@ export interface OfflineScopeListProps {
   /** The mailbox's name for an account ID. */
   label(accountId: string): string;
   now?: () => Date;
+  /** What the window means, under its name (Settings). */
+  hint?: string;
+  /** P22.07: asks the server for the mail of a wider window before it is saved; what it refuses changes nothing here. */
+  onWider?(accountId: string, scope: OfflineScope): Promise<unknown>;
   /** Called after a scope was saved (the caller reloads). */
   onChanged?(): void;
 }
 
-export function OfflineScopeList({ store, scopes, label, now = () => new Date(), onChanged }: OfflineScopeListProps) {
+export function OfflineScopeList({ store, scopes, label, now = () => new Date(), hint, onWider, onChanged }: OfflineScopeListProps) {
   const t = useT();
   const locale = useLocale();
   const [scopeStep, setScopeStep] = useState<Readonly<Record<string, ScopeStep>>>({});
@@ -35,6 +41,14 @@ export function OfflineScopeList({ store, scopes, label, now = () => new Date(),
         const change = await store.call('previewOfflineScope', s.accountId, next, now().toISOString());
         if (change.purgedBodies > 0) {
           setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'confirm', change } }));
+          return;
+        }
+      } else if (onWider) {
+        setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'asking' } }));
+        try {
+          await onWider(s.accountId, next);
+        } catch {
+          setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'refused' } }));
           return;
         }
       }
@@ -60,8 +74,8 @@ export function OfflineScopeList({ store, scopes, label, now = () => new Date(),
         return (
           <li key={s.accountId} data-account-id={s.accountId} data-scope={String(s.scope)}>
             <label>
-              <span dir="auto">{label(s.accountId)}</span>
-              <select name="offline-scope" value={String(s.scope)} disabled={step.step === 'confirm'}
+              <span dir="auto">{label(s.accountId)}{hint ? <small>{hint}</small> : null}</span>
+              <select className="input" name="offline-scope" value={String(s.scope)} disabled={step.step === 'confirm' || step.step === 'asking'}
                 onChange={(e) => {
                   const v = e.currentTarget.value;
                   const next = OFFLINE_SCOPES.find((o) => String(o) === v);
@@ -77,10 +91,10 @@ export function OfflineScopeList({ store, scopes, label, now = () => new Date(),
                   count: step.change.purgedBodies, size: formatSize(step.change.purgedBytes, locale),
                   scope: t(`mail.health.scopeOption.${step.change.scope}`),
                 })}</p>
-                <button type="button" data-action="scope-confirm" onClick={() => void applyScope(s.accountId, step.change.scope)}>
+                <button type="button" className="btn btn-danger" data-action="scope-confirm" onClick={() => void applyScope(s.accountId, step.change.scope)}>
                   {t('mail.health.scopeConfirmYes')}
                 </button>
-                <button type="button" data-action="scope-cancel" onClick={() => setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'idle' } }))}>
+                <button type="button" className="btn btn-quiet" data-action="scope-cancel" onClick={() => setScopeStep((m) => ({ ...m, [s.accountId]: { step: 'idle' } }))}>
                   {t('mail.health.scopeConfirmNo')}
                 </button>
               </div>
@@ -89,6 +103,7 @@ export function OfflineScopeList({ store, scopes, label, now = () => new Date(),
               <p className="scope-result" role="status">{t('mail.health.scopeSaved', { count: step.change.purgedBodies })}</p>
             ) : null}
             {step.step === 'failed' ? <p className="scope-result" role="alert">{t('mail.health.scopeFailed')}</p> : null}
+            {step.step === 'refused' ? <p className="scope-result" role="alert">{t('settings.offline.refused')}</p> : null}
           </li>
         );
       })}

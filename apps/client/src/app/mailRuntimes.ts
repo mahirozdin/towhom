@@ -54,6 +54,7 @@ import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
 import { LiveChannel, type LiveOptions } from '../sync/live';
+import type { MailHint } from '../sync/hints';
 import type { OutboxApi } from '../sync/outbox';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
 import { type NewMailHost, NewMailNotifier, type NewMailStore } from './newMail';
@@ -88,6 +89,8 @@ export interface MailRuntimesOptions {
   timers?: MailRuntimeOptions['timers'];
   /** Called after a run or an account pass changed what the user sees. */
   onChange?(): void;
+  /** P21.18: what concerns the views beside the list (src/sync/hints.ts). */
+  onHint?(hint: MailHint): void;
   /** The device's record of persistent profiles (P8.35; the app: `localStorage`). Without it only an opened or known profile is wiped. */
   profiles?: KnownProfiles;
   /** The organization the session record names (P20.03): opened at once, verified later. */
@@ -99,6 +102,11 @@ export interface MailRuntimesOptions {
   onProfile?(organizationId: string | null): void;
   /** P21.02: the runtimes of the session, whenever a mailbox got one or lost it (the sync health view). */
   onRuntimes?(runtimes: readonly MailRuntime[]): void;
+  /**
+   * P22.02: how many mailboxes the session has: at once when the store holds some, else once the backend answered. Also
+   * told when the store cannot open, so that a mailbox can be connected there.
+   */
+  onAccounts?(count: number): void;
   /** The previous session's `closed` on the same store: this one opens the store only after it settled. */
   after?: Promise<unknown>;
 }
@@ -138,6 +146,8 @@ export interface UnsentWork {
   sends: number;
   /** Mail actions the backend has not accepted yet, the deletion of a draft too (P21.05). */
   actions: number;
+  /** The subjects of `sends` (P22.02); omitted = not read. */
+  waiting?: readonly string[];
 }
 
 /** Counts the unsent work of every account of the open store. */
@@ -147,6 +157,7 @@ export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
   return {
     drafts: count('draft'),
     sends: drafts.filter(isUnsent).length,
+    waiting: drafts.filter(isUnsent).map((d) => d.subject),
     actions: count('deleted') + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
   };
 }
@@ -284,7 +295,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (now.length === runtimes.length && now.every((rt, i) => rt === runtimes[i])) return;
     runtimes = now;
     live?.watch(now.map((rt) => rt.health.accountId));
-    if (!stopped) o.onRuntimes?.(runtimes);
+    if (stopped) return;
+    o.onRuntimes?.(runtimes);
+    o.onHint?.('accounts');
   };
 
   const stopRuntimes = (gone: readonly MailRuntime[]): void => {
@@ -322,7 +335,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   };
 
   /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
-  const scan = async (org: string): Promise<void> => {
+  const scan = async (org: string, answered: boolean): Promise<void> => {
     const accounts = await o.store.call('listAccounts');
     if (stopped) return;
     stopRuntimes(runtimes.filter((rt) => !accounts.some((a) => a.accountId === rt.health.accountId)));
@@ -341,6 +354,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         ...(o.connectivity ? { connectivity: o.connectivity } : {}),
         ...(o.timers ? { timers: o.timers } : {}),
         onChange,
+        ...(o.onHint ? { onHint: o.onHint } : {}),
         onArrived: (messageIds) => void notifier?.arrived(accountId, messageIds),
       });
       rt.subscribe(() => {
@@ -350,6 +364,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     }
     setRuntimes([...runtimes, ...added]);
     for (const rt of added) void rt.start();
+    if (accounts.length > 0 || answered) o.onAccounts?.(accounts.length);
     if (announced !== org) {
       announced = org;
       o.onProfile?.(org);
@@ -364,7 +379,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       // Restored session: the cached mail first, whatever the network does.
       await openStore(organizationId);
       if (stopped) return true;
-      await scan(organizationId);
+      await scan(organizationId, false);
       settle(runtimes);
     }
     if (!verified) {
@@ -386,15 +401,25 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     }
     const org = organizationId as string;
     if (stopped) return true;
-    await openStore(org);
+    const list = () => o.api.listAccounts({ organizationId: org }).catch(() => null);
+    try {
+      await openStore(org);
+    } catch (e) {
+      const known = stopped ? null : await list();
+      if (known && !stopped) o.onAccounts?.(known.accounts.filter((a) => a.connection_state !== 'disabled').length);
+      throw e;
+    }
     if (stopped) return true;
-    const listed = await o.api.listAccounts({ organizationId: org }).catch(() => null);
+    // P22 review r2: the session has its store from here on, so Settings (devices, approvals) never waits for the list.
+    if (announced !== org) await scan(org, false);
+    if (stopped) return true;
+    const listed = await list();
     if (stopped) return true;
     // Revision-guarded: a summary older than what the change feed already stored changes nothing. A failed list says
     // nothing about the stored accounts.
     if (listed && await o.store.call('applyAccountList', listed.accounts)) onChange();
     if (stopped) return true;
-    await scan(org);
+    await scan(org, listed !== null);
     return true;
   };
 

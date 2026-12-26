@@ -8,7 +8,7 @@
 //     store organization, and the app signs out and wipes its store;
 //   * the web client answers the public deletion link (ACCOUNT_DELETION_PATH, the URL given in the Play listing)
 //     without a session: what deleting does (the ADR-0015 retention rule, mail stays at the provider), the steps
-//     (sign in, Settings, Your data, Delete my account) and the sign-in right below it; other paths do not show it.
+//     (sign in, Settings, Privacy and data, Delete my account) and the sign-in right below it; other paths do not show it.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,6 +26,8 @@ import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
+import { idleTurns } from './act-support';
+import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -145,9 +147,7 @@ function web(path: string) {
   return createWebAdapter(scope);
 }
 
-const settle = async () => {
-  for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
-};
+const settle = () => idleTurns(50);
 
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
@@ -189,7 +189,7 @@ async function mount(app: React.ReactElement) {
   const until = async (done: () => boolean) => {
     for (let i = 0; i < 60 && !done(); i++) await act(() => new Promise((res) => setTimeout(res, 50)));
   };
-  return { el, button, click, press, until, settle: () => act(settle) };
+  return { el, button, click, press, until, ...ways(el), settle: () => act(settle) };
 }
 
 describe('the official mobile apps reach account deletion in Settings (S-04)', { timeout: 30_000 }, () => {
@@ -199,16 +199,13 @@ describe('the official mobile apps reach account deletion in Settings (S-04)', {
       const seen: Seen[] = [];
       const m = mobile(platform);
       const a = await mount(<App adapter={m.adapter} fetch={backend(seen)} localStore={() => dev.store} />);
-      await a.click('Connect');
-      await a.settle();
       await a.click('Continue in your browser');
       await a.settle();
       const authorize = new URL(m.opened[0] ?? '');
       expect(authorize.searchParams.get('redirect_uri')).toBe(CAPACITOR_AUTH_REDIRECT_URI);
       const state = authorize.searchParams.get('state') ?? '';
       await act(async () => m.openUrl(`${CAPACITOR_AUTH_REDIRECT_URI}?code=twc_one-time&state=${encodeURIComponent(state)}`));
-      await a.until(() => a.button('Settings') !== undefined);
-      await a.click('Settings');
+      await a.openSettings('privacy');
       await a.until(() => a.el.querySelector('.settings [data-section="data"] [data-action="data-delete"]') !== null);
       const data = a.el.querySelector('.settings [data-section="data"]');
       expect(data?.textContent).toContain('Delete your account');
@@ -223,7 +220,7 @@ describe('the official mobile apps reach account deletion in Settings (S-04)', {
       expect(del[0]?.org).toBe(ORG);
       expect(del[0]?.key).toBeTruthy();
       expect(a.el.querySelector('[data-session="signed-in"]')).toBeNull();
-      expect(a.button('Connect')).toBeDefined();
+      expect(a.button('Continue in your browser')).toBeDefined();
       await a.until(() => dev.log.includes('signOut delete'));
       expect(dev.log).toContain('signOut delete');
     });
@@ -252,10 +249,10 @@ describe('the public web deletion link for the Play listing (S-04)', () => {
     expect(page?.textContent).toContain('nothing is deleted there');
     const steps = [...(page?.querySelectorAll('ol li') ?? [])].map((li) => li.textContent);
     expect(steps).toHaveLength(3);
-    expect(steps[1]).toContain('Your data');
+    expect(steps[1]).toContain('Privacy and data'); // the page of Settings that has it (P22.07)
     expect(steps[2]).toContain('Delete my account');
     // The sign-in follows on the same page.
-    expect(a.button('Connect')).toBeDefined();
+    expect(a.button('Continue in your browser')).toBeDefined();
   });
 
   it('is not shown on the app root', async () => {
@@ -263,6 +260,6 @@ describe('the public web deletion link for the Play listing (S-04)', () => {
     const a = await mount(<App adapter={web('/')} fetch={backend([])} />);
     await a.settle();
     expect(a.el.querySelector('[data-account-deletion]')).toBeNull();
-    expect(a.button('Connect')).toBeDefined();
+    expect(a.button('Continue in your browser')).toBeDefined();
   });
 });

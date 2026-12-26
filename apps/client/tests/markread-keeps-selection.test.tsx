@@ -112,6 +112,7 @@ describe('P11.12 automatic mark-read keeps the multi-selection', () => {
     const r = await mount();
     await r.click('.inbox-select[data-select="m1"]');
     await r.click('.inbox-select[data-select="m2"]');
+    await r.click('.mail-actions [data-action="more"]');
     await r.click('.mail-actions [data-action="star"]');
     expect(r.ticked()).toEqual([]);
     expect(r.count()).toBeNull();
