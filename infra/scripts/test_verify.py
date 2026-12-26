@@ -42,6 +42,7 @@ fi
 # the Rust test runner (P17.26) asks for the built test binaries as JSON, then runs them; the doctests come from cargo
 case "$line" in
   "cargo test"*--no-run*) echo "{\"reason\":\"compiler-artifact\",\"executable\":\"$HOME/suite\",\"profile\":{\"test\":true},\"target\":{\"name\":\"suite\"},\"manifest_path\":\"$HOME/backend/Cargo.toml\"}" ;;
+  "cargo metadata"*) echo '{"packages":[]}' ;;
   "cargo test"*--doc*) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s" ;;
 esac
 exit 0
@@ -203,6 +204,26 @@ def test_task_mode_runs_the_bin_crate_tests():
         # P7 review r2: select the member by its path spec, never the bare name (`mime` is also a registry crate,
         # so `-p mime` is ambiguous and cargo refuses to run).
         assert f'cargo test --manifest-path backend/Cargo.toml -p path+file://{d}/backend/bin/api' in calls, calls
+
+
+def test_task_mode_runs_every_named_crate_once():
+    # Three files of two crates: each crate is built by itself (its own features) and tested once, and a red crate fails
+    # K1 under a step that names both.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--', 'backend/crates/mime/src/a.rs',
+               'backend/crates/mime/tests/b.rs', 'README.md', 'backend/bin/api/src/main.rs']
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS cargo test -p mime api (' in r.stdout, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read().splitlines()
+        built = [c.split(' -p ', 1)[1] for c in calls if '--no-run' in c]
+        assert [b.split()[0] for b in built] == [f'path+file://{d}/backend/crates/mime', f'path+file://{d}/backend/bin/api'], calls
+        assert not any(' -p ' in b for b in built), 'crates built together share features: ' + str(built)
+        assert calls.count('ran suite') == 2, calls
+        for red in ['backend/bin/api --no-run', 'cargo test']:
+            r = subprocess.run(cmd, capture_output=True, text=True, env=dict(env, STUB_FAIL=red), cwd=d, timeout=60)
+            assert r.returncode == 1 and 'FAIL cargo test -p mime api' in r.stdout, r.stdout
 
 
 def test_task_mode_runs_a_load_or_chaos_suite_target():
@@ -378,6 +399,7 @@ def main():
     test_all_green()
     test_since_runs_only_the_touched_scope()
     test_task_mode_runs_the_bin_crate_tests()
+    test_task_mode_runs_every_named_crate_once()
     test_task_mode_runs_the_shell_package_tests()
     test_task_mode_runs_a_load_or_chaos_suite_target()
     test_task_mode_runs_the_security_suite()

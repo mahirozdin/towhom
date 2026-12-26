@@ -39,6 +39,7 @@ or a missing step script is a `FAIL`, never a skip.
   `load_classified`, which mostly waits, runs beside everything. With `TOWHOM_TEST_DATABASE_URL` (one shared server,
   whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
+  K1 uses it too (`--each`): every named crate once, however many of its files are named, each built by itself.
 - **Whole gate** (P17.26): `verify:batch` + `verify:smoke` ≤ 15 minutes, both with `--since <phase base sha>`.
   Median before: 27 min (73 runs, 8–22 December). **Met 2026-12-23/24:** three green gates in a row on commit `822137d`,
   12.3, 12.3 and 12.5 min (batch 250–262 s, smoke 487–489 s, no rerun). Base `81d263b`, a real phase base: every Rust
