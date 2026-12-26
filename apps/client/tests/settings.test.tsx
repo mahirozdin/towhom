@@ -428,6 +428,19 @@ describe('Notification previews (opt-in)', () => {
     expect(must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]')).checked).toBe(true);
   });
 
+  it('a choice that could not be read can be read again on the spot', async () => {
+    const s = source(true);
+    s.get.mockRejectedValueOnce(new Error('down'));
+    const r = await render(await seededStore(), { page: 'notifications', notifications: s });
+    const box = () => must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]'));
+    expect(box().disabled).toBe(true);
+    expect(r.text('[data-section="notifications"] [role="alert"]')).toContain('could not be loaded or saved');
+    await r.click('[data-section="notifications"] .settings-row-after button');
+    expect(box().disabled).toBe(false);
+    expect(box().checked).toBe(true);
+    expect(r.el.querySelector('[data-section="notifications"] [role="alert"]')).toBeNull();
+  });
+
   it('a failed save keeps the previous choice and says so', async () => {
     const s = source(false, true);
     const r = await render(await seededStore(), { page: 'notifications', notifications: s });

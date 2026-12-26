@@ -102,6 +102,20 @@ for (const [what, locale, dir, textScale, widths] of LOOKS) {
   }
 }
 
+test('the times of Send later stand on one line beside their dates, English and Turkish', async ({ browser }) => {
+  for (const [locale, width] of [['en-GB', 1440], ['tr-TR', 1440], ['tr-TR', 800]] as const) {
+    const page = await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width, height: 900 } });
+    await openDesign(page, new DesignBackend());
+    await page.locator('[data-action="compose"]').filter({ visible: true }).first().click();
+    await page.locator('[data-action="schedule-open"]').click();
+    const lines = await page.locator('.composer .menu-text').evaluateAll((all) => all.map((x) => x.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(x).lineHeight)));
+    expect(lines.length, locale).toBeGreaterThan(2);
+    for (const n of lines) expect(n, `${locale} at ${width}`).toBeLessThan(1.5);
+    expect(await faults(page)).toEqual([]);
+    await page.close();
+  }
+});
+
 const PAGES = ['accounts', 'appearance', 'reading', 'signature', 'notifications', 'privacy', 'devices', 'agents', 'server'];
 for (const [what, query, widths] of [
   ['EN', 'locale=en', WIDTHS], ['TR', 'locale=tr', WIDTHS], ['EN, right to left', 'locale=en&dir=rtl', WIDTHS], ['TR, text size 2', 'locale=tr&textScale=2', [1280, 640, 390]],

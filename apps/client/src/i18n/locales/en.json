@@ -1060,7 +1060,7 @@
   "settings.notifications.unavailable": "This server does not offer notification previews yet.",
   "settings.notifications.previews": "Show sender and subject in notifications",
   "settings.notifications.previewsHint": "They can then be read on your lock screen. This applies to all your devices.",
-  "settings.notifications.failed": "Your notification choice could not be loaded or saved. Try again.",
+  "settings.notifications.failed": "Your notification choice could not be loaded or saved.",
   "settings.notifications.mode.push": "This device gets notifications in the background through this server's own push service. Delivery is never guaranteed; the app catches up when you open it.",
   "settings.notifications.mode.tray": "This device gets notifications while ToWhom keeps running in the tray. After you quit, nothing arrives until you open it again.",
   "settings.notifications.mode.mobileDegraded": "This server has no mobile push. Notifications arrive while the app is open; in the background your phone decides when to check, so they may come late or only when you open the app.",

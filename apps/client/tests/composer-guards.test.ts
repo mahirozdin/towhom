@@ -99,7 +99,9 @@ describe('size limits', () => {
     expect(sizeState(1001, 1000)).toBe('over');
     expect(sizeState(10 ** 9, undefined)).toBe('ok');
     expect(sizeState(10 ** 9, 0)).toBe('ok');
-    expect(megabytes(25_000_000)).toBe('25.0');
+    expect(megabytes(25_000_000, 'en')).toBe('25.0');
+    expect(megabytes(120_000, 'tr')).toBe('0,1');
+    expect(megabytes(0, 'tr')).toBe('0,0');
   });
 });
 

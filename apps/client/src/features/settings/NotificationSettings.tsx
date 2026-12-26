@@ -105,6 +105,7 @@ function NewMail({ source }: { source: NewMailSwitch }) {
 function Previews({ source }: { source: NotificationPreviewSource }) {
   const t = useT();
   const [state, setState] = useState<Loadable<boolean>>({ step: 'loading' });
+  const [round, setRound] = useState(0);
   const { saving, failed, run } = useSaving();
   useEffect(() => {
     const ctl = new AbortController();
@@ -113,10 +114,12 @@ function Previews({ source }: { source: NotificationPreviewSource }) {
       () => !ctl.signal.aborted && setState({ step: 'failed' }),
     );
     return () => ctl.abort();
-  }, [source]);
+  }, [source, round]);
   return (
     <SwitchRow name="notification-previews" label={t('settings.notifications.previews')} hint={`${t('settings.notifications.default')} ${t('settings.notifications.previewsHint')}`}
-      on={state.step === 'ready' ? state.value : null} busy={saving} problem={failed || state.step === 'failed' ? t('settings.notifications.failed') : null}
+      on={state.step === 'ready' ? state.value : null} busy={saving}
+      problem={state.step === 'failed' ? <>{t('settings.notifications.failed')} <button type="button" className="btn btn-link" onClick={() => setRound((n) => n + 1)}>{t('security.retry')}</button></>
+        : failed ? t('settings.notifications.failed') : null}
       onChange={(v) => run(source.set(v).then((now) => setState({ step: 'ready', value: now === true })))} />
   );
 }

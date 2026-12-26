@@ -327,6 +327,7 @@ export interface ComposerAttachments {
  */
 function AttachmentCards({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
   const t = useT();
+  const locale = useLocale();
   const kept = new Set(a.list.flatMap((x) => (x.original !== undefined ? [x.original] : [])));
   const offered = new Set((a.original ?? []).map((o) => o.partId));
   const files = a.list.filter((x) => x.original === undefined || !offered.has(x.original));
@@ -334,7 +335,7 @@ function AttachmentCards({ a, locked }: { a: ComposerAttachments; locked: boolea
   const about = (name: string, size: number) => (
     <span className="attachment-text">
       <span className="attachment-name" dir="auto" title={name}>{name}</span>
-      <span className="attachment-meta">{t('mail.compose.attachments.size', { size: megabytes(size) })}</span>
+      <span className="attachment-meta">{t('mail.compose.attachments.size', { size: megabytes(size, locale) })}</span>
     </span>
   );
   return (
@@ -506,7 +507,8 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, l
   const time = useTimeText();
   const sendTime = useTimeText('full');
   const offline = useOffline();
-  const sizeParams = size ? { size: megabytes(size.bytes), limit: megabytes(size.limit) } : null;
+  const locale = useLocale();
+  const sizeParams = size ? { size: megabytes(size.bytes, locale), limit: megabytes(size.limit, locale) } : null;
   return (
     <div className="composer-notices" aria-live="polite">
       {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}

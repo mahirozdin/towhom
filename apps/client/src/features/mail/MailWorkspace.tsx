@@ -1310,7 +1310,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
                   : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.empty.title');
-  const emptyBody = inInbox ? t('mail.empty.body') : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
+  /** No mailbox of this list gets new mail before a sign-in: the notice above says so, and nothing here promises mail. */
+  const signedOut = accounts !== null && accounts.filter((a) => current.kind !== 'folder' || a.accountId === current.accountId).every((a) => a.connectionState === 'auth_required');
+  const emptyBody = inInbox ? (signedOut ? null : t('mail.empty.body')) : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
     : current.kind === 'view' && current.view === 'sent' ? t('mail.empty.sent.body') : null;
   const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : current.view === 'starred' ? star : current.view === 'sent' ? send : inbox;
   /** The list again, after it could not be read; the button goes with it. */

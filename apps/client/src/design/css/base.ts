@@ -101,7 +101,7 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.account-dot[data-dot="${n}"] { background: var
 .avatar-sm { inline-size: 1.75rem; block-size: 1.75rem; }
 ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--tint-${n}); color: var(--on-tint-${n}); }`).join('\n')}
 
-.menu { position: absolute; z-index: 40; min-inline-size: 15rem; padding: 0.375rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
+.menu { position: absolute; z-index: 40; inline-size: max-content; min-inline-size: 15rem; padding: 0.375rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
 .menu-item { display: flex; align-items: center; gap: 0.75rem; inline-size: 100%; min-block-size: 2.25rem; padding: 0.25rem 0.625rem; border-radius: 0.5rem; cursor: pointer; }
 .menu-item > .icon { color: var(--color-text-muted); }
 .menu-item:is(:hover, .hover, :focus-visible, [aria-selected="true"], [data-active]) { background: var(--color-current); }
@@ -114,7 +114,7 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu > .menu-caption { max-inline-size: 20rem; padding-block: 0.375rem; }
 .menu-separator { block-size: 1px; margin: 0.375rem; background: var(--color-border); }
 .menu-layer { position: relative; display: inline-flex; }
-.menu-layer > .menu { inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; max-inline-size: calc(100vw - 2rem); }
+.menu-layer > .menu { inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; max-inline-size: min(24rem, 100vw - 2rem); }
 .menu-layer > .menu-end { inset-inline: auto 0; }
 .menu-layer > .menu-up { inset-block: auto calc(100% + 0.25rem); }
 .menu-search { inline-size: 20rem; }

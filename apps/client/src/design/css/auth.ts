@@ -41,6 +41,7 @@ export const authCss = `
   .auth-top { flex-wrap: wrap; min-block-size: 3.5rem; padding-inline: 1.25rem; }
   .auth-top > .server-id { flex: 1 1 0; justify-content: flex-end; }
   .auth-top:has(> .server-id) > .spacer { flex: 0 0 0; }
+  .auth-top > .server-id > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
   .signin-column { align-content: start; padding-block: 2rem 3rem; }
   .auth-shell > .signin { align-content: start; padding-block: 2rem 3rem; }
   :is(.signin, .page-text) h1 { font-size: calc(var(--font-size-3xl) * 0.867); }

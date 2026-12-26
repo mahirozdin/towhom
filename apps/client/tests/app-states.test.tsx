@@ -81,6 +81,14 @@ afterEach(() => {
 });
 
 describe('nothing in the list (P22.08b)', () => {
+  it('a mailbox that has to be signed in again is not promised new mail', async () => {
+    const app = await start({ mails: [] });
+    app.net.feeds?.get(ACC)?.emit('account.updated', ACC, 2, [{ key: 'connection_state', type: 'code', value: 'auth_required' }]);
+    await act(async () => app.c.online());
+    await app.shown('[data-problem="sign-in"]');
+    expect(app.state()).toEqual({ title: 'Your inbox is empty', text: null, actions: [] });
+  }, TIMEOUT);
+
   it('each list in its own words, without an action', async () => {
     const app = await start({ mails: [] });
     await app.shown('.mail-list .pane-empty');

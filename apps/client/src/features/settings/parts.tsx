@@ -46,7 +46,7 @@ export interface SwitchRowProps {
   busy?: boolean;
   onChange(on: boolean): void;
   /** Why it is as it was before the last click. */
-  problem?: string | null | undefined;
+  problem?: ReactNode;
   name?: string;
   id?: string;
 }
