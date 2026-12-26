@@ -241,6 +241,8 @@ describe('after Send (P21.06)', () => {
     expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.value('#composer-subject'), app.value('#composer-body')])
       .toEqual(['can@acme.com.tr', 'Çğış 東京', 'Rapor ekte']);
     expect(app.text('.composer-attachments-files')).toContain('rapor.pdf');
+    // the composer says why the message is back (P22.05)
+    expect(app.text('.composer [data-part="failure"] [role="alert"]')).toBe('Not sent. You may not send from this mailbox.');
     await app.pressSend();
     for (let i = 0; i < 4 && app.sends().length < 2; i++) await app.until(() => app.sends().length > 1);
     const [first, second] = app.sends();
@@ -289,6 +291,9 @@ describe('after Send (P21.06)', () => {
     await app.run();
     await app.run();
     expect(app.sends()).toHaveLength(asked);
+    await app.tap(`${UNKNOWN} [data-action="edit-send"]`);
+    await app.shown('.composer [data-part="failure"][data-send="unknown"]');
+    expect(app.text('.composer [data-part="failure"]')).toBe('This message may have been sent. Check Sent before sending it again.');
   }, TIMEOUT);
 
   it('offline it waits, and Undo still works; back online it leaves exactly once', async () => {
@@ -374,6 +379,7 @@ describe('a send scheduled for later (P21.06)', () => {
   const schedule = async (body: string) => {
     const app = await start();
     await app.write(body);
+    await app.tap('[data-action="schedule-open"]');
     await app.tap('[data-send-time="tomorrow"]');
     await app.pressSend();
     for (let i = 0; i < 4 && app.sends().length === 0; i++) await app.until(() => app.sends().length > 0);

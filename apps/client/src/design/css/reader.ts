@@ -61,11 +61,11 @@ ${under}
 .reader-header dt { color: var(--color-text-muted); }
 .reader-answer { flex: none; padding: 0.5rem 1.25rem; }
 .reply-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: center; gap: 0.5rem; padding: 0.75rem 1.25rem; border-block-start: 1px solid var(--color-border); }
-.mail-detail > .pane-empty { display: grid; flex: 1; align-content: center; justify-items: center; gap: 0.5rem; padding: 2rem; text-align: center; }
-.mail-detail > .pane-empty > .icon { inline-size: 2rem; block-size: 2rem; margin-block-end: 0.25rem; }
-.mail-detail > .pane-empty > h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
-.mail-detail > .pane-empty > p { font-size: var(--font-size-sm); }
-@media (pointer: coarse) { .mail-detail > .pane-empty > p { display: none; } }
+.mail-detail .pane-empty { display: grid; flex: 1; align-content: center; justify-items: center; gap: 0.5rem; padding: 2rem; text-align: center; }
+.mail-detail .pane-empty > .icon { inline-size: 2rem; block-size: 2rem; margin-block-end: 0.25rem; }
+.mail-detail .pane-empty > h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.mail-detail .pane-empty > p { font-size: var(--font-size-sm); }
+@media (pointer: coarse) { .mail-detail .pane-empty > p { display: none; } }
 @media (max-width: 79.9375rem) { :is(.reader, .reader-remote-only) { padding-inline: 1.25rem; } }
 .workspace[data-layout="one"] .reader > h2 { margin-block-end: 1rem; font-size: calc(1.375rem * var(--text-scale)); line-height: 1.28; }
 .workspace[data-layout="one"] .reader-collapsed-snippet { visibility: hidden; }

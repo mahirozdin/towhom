@@ -79,7 +79,7 @@ import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } 
 import { AiSearch } from '../ai/AiSearch';
 import { MessageAi } from '../ai/MessageAi';
 import type { AiSource } from '../ai/aiPanel';
-import { Composer, type ComposerFields, type ComposerFrame, type ComposerHandle, type ComposerProps, type ComposerWindow } from './Composer';
+import { Composer, type ComposerFields, type ComposerFrame, type ComposerHandle, type ComposerProps, type ComposerWindow, type FailedSend } from './Composer';
 import type { ReplyContext, ReplyMode } from '../../composer/reply';
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
@@ -270,6 +270,8 @@ interface Composing {
   reply?: ReplyContext;
   draft?: LocalDraft;
   sendAt?: Date | null;
+  /** The send it was before did not go through. */
+  failure?: FailedSend | undefined;
   /** It is written under the message it answers; kept when the composer was closed for another screen. */
   under?: boolean;
   /** The user made it cover the pane. */
@@ -287,7 +289,8 @@ interface Away {
   composer: { compose: Composing; changed: boolean; field: ComposerField | null } | null;
 }
 
-const sizeOf = ({ under = false, full = false, min = false }: Composing) => ({ under, full, min });
+/** What a composer that was closed for another screen has again. */
+const sizeOf = ({ under = false, full = false, min = false, failure }: Composing) => ({ under, full, min, failure });
 
 function composerField(): ComposerField | null {
   const el = document.activeElement;
@@ -709,7 +712,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
   const answers = compose.reply !== undefined && compose.reply.mode !== 'forward';
-  const openDraft = (draftId: string) => {
+  const openDraft = (draftId: string, failure?: FailedSend) => {
     const turn = ++paneTurn.current;
     if (draftId === composedId) {
       untuck();
@@ -723,7 +726,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         setDraftTurn((n) => n + 1);
         return;
       }
-      startComposing({ draftId, accountId: draft.accountId, draft });
+      startComposing({ draftId, accountId: draft.accountId, draft, failure });
       go('reader');
     }, () => undefined);
   };
@@ -1416,7 +1419,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {entry === 'unsent' ? (
             <UnsentList store={store} sends={unsent ?? []} onEdit={openDraft} {...listAccount} />
           ) : entry !== null && entry !== 'drafts' ? rem.list(entry, { ...listAccount, currentId: openId ?? null, onOpen: openMessage }) : entry === 'drafts' ? (
-            <DraftList drafts={draftList} currentId={composedId} onOpen={openDraft} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
+            <DraftList drafts={draftList} currentId={composedId} onOpen={(id) => openDraft(id)} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
           ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : (
           <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? (marks ? { marks } : {}) : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
@@ -1477,7 +1480,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           )}
           </div>
           {composing && composeFrom ? (
-            <Composer key={compose.turn} handle={composer} window={composerWindow} {...(compose.sendAt ? { sendAt: compose.sendAt } : {})} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
+            <Composer key={compose.turn} handle={composer} window={composerWindow} failure={compose.failure} {...(compose.sendAt ? { sendAt: compose.sendAt } : {})} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(compose.draft ? { draft: compose.draft } : {})} {...(drafts ? { autosave: drafts } : {})}
               mailboxes={mailboxes} onMoved={(to) => setCompose((c) => ({ ...c, ...to }))} onDiscarded={() => kick?.()}
               {...(senders ? { senders } : {})} {...(composeLimit === undefined ? {} : { messageLimitBytes: composeLimit })}

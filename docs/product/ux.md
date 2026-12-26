@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -181,7 +181,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
   older is undone.
 - **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; no key
-  changes the message behind it. `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
+  changes a message that the composer covers ([Compose](#compose) says what each key does beside one). `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
 - **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the
   folders these messages can go to, by role and then by name; typing narrows it without case and accents, `Enter` takes the
@@ -210,7 +210,7 @@ hours editor (Settings, Reading and writing) stores days, a daily window and a t
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
 signed-in app mounts the lists with the production source (`createRemindersSource`, `pushAvailable` from the surface's
-and server's Web Push capability); the composer's **Send later** offers the start of working hours (when now is outside
+and server's Web Push capability); the composer's **Send later** (a menu beside Send) offers the start of working hours (when now is outside
 them), Tomorrow and Next week at the start of the working day (one entry per distinct time) or a custom future time;
 a scheduled send has no Undo Send hold, and until the backend holds it the composer and the list Scheduled show it as
 waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
@@ -307,7 +307,7 @@ read-only from then on, and a change that still arrives (a file that was being r
 the send and returns to editing; if Send is pressed again while the first one still saves, only the later one counts. So
 nobody gets the message who was not in the review (P20.14; locked by `apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
 (store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
-device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
+device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in Settings, Reading and writing); the queued draft
 stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
 the composer and restarts; when it ends the composer kicks the mail runtime. This hold is the only undo delay: the
 dispatcher asks the backend for none of its own (`undo_window_seconds: 0`, P20.06). **Size** (`size.ts`): the estimate
@@ -316,7 +316,7 @@ and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for t
 elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,
 only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer drops control characters from pasted
 text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
-Reply / Reply all and the Bcc field are wired (P12.01: "Add Bcc" opens the field, a reopened draft with blind
+Reply / Reply all and the Bcc field are wired (P12.01: a link in the To row opens the field, a reopened draft with blind
 recipients shows it; the Bcc list goes to `sendReview` and to the backend draft as `bcc`; the approval preview lists
 Bcc when a draft has it); a reply or forward keeps its original's message ID with the draft so the backend writes
 `In-Reply-To` / `References` (P12.18); **attachments** (P12.19): "Attach files" adds files (at most 25 MiB each, 35 MiB
@@ -325,7 +325,7 @@ and streamed to the provider draft through the backend; a Forward lists the orig
 first, and the user unticks the ones to leave out (before the preview has arrived they are asked for, and
 without an answer the forward says that they are missing; a new message or another message opened meanwhile stays, and the forward does not open; a Reply carries none; a reopened forward draft lists the original
 attachments it still keeps with its files, each removable, P12.26); attachment sizes count in the size estimate;
-**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit comes with the account list
+**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft, in the More formatting menu (plain by default, the first formatting button makes it rich, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit comes with the account list
 (`message_limit_bytes`, P21.06: the provider's documented limit or what its server announces, whichever is smaller; unknown = only
 our own bounds apply). It is the one of the mailbox the message leaves from, and one exactly at the limit may be sent. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
 store work while typing (tested), the rich editor reports its HTML only after a 150 ms pause, and a jsdom check types
@@ -334,7 +334,7 @@ reference-device measurement in this task.
 
 **Drafts in the shipped app (P21.05):** what is typed is saved by itself, on this device and in the mailbox's Drafts, also
 when the user opens another message or section, or closes the page; an unfinished address stays as typed and only Send
-refuses it. The composer says where the draft is. One that was changed on another device is not written over: both copies
+refuses it. The composer says in a word where the draft is, and in a sentence when it could not be saved everywhere. One that was changed on another device is not written over: both copies
 stay. A composer left without typing leaves no draft. A public computer keeps no drafts: the composer says so, and the browser asks
 before the page is left while something exists only there ([sync](../architecture/sync.md#drafts)).
 **Drafts** in the Library group, with their count, lists what is unfinished on this device, last changed first: recipients or
@@ -356,7 +356,7 @@ says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/a
 the last comma or semicolon is matched, Turkish letters folded, with the start of a name, an address or a domain; at most 8
 rows [PROPOSED], people the user has written to first, then the latest contact. The arrow keys choose, Enter, Tab or a click
 inserts the address and the focus stays, Escape closes; nothing is inserted by itself. The list is read from the local store
-(`LocalStore.recipientBook`, at most 5000 people [PROPOSED]) when such a field first takes the focus, and no address leaves the
+(`LocalStore.recipientBook`, at most 5000 people [PROPOSED]) when such a field first takes the focus or a composer opens with recipients, and no address leaves the
 client for it. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`; locked by
 `apps/client/tests/app-recipient-suggestions.test.tsx` and `e2e/a11y.spec.ts`.
 
@@ -669,6 +669,35 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
 
 ### Compose
 
+- **Beside the message (P22.05, `features/mail/Composer.tsx`, `design/css/composer.ts`).** Reply and Reply all open under the message, in the
+  lower 52 % of the reader; the message scrolls above. A new message and a forward are a window over the lower end of the
+  reader, which fills it below 1280 px. A reply gets the room of a window for its review, and while its rows and notices leave less than
+  128 px for the text; then it has its size back. One pane shows the composer alone.
+- **Minimized** the draft is a bar with its subject and is saved; the same text, field and cursor come back. There is one composer
+  at a time: a second one saves and closes the first. Close, `Escape` and Delete draft (with Undo) are always there.
+- What a key or button does while a composer is open:
+
+  | | It covers the message | Window from 1280 px | Reply | Minimized |
+  |---|---|---|---|---|
+  | Archive, move, star … without ticked rows | nothing | the open message | the open message | the open message |
+  | Reply, Reply all, Forward | off | saves and closes this one first | off | saves and closes this one first |
+  | The open message leaves the list | it closes, the composer stays | the next one opens | the next one opens, the reply is minimized | the next one opens |
+  | `U` | saves and closes the composer | the same | the same | closes the message |
+  | Another message or box | the draft is minimized | the same | the same | it stays |
+
+  In one pane, leaving the composer saves and closes it.
+- **Rows.** From, To, Cc, Bcc and Subject share one label column. Cc and Bcc open by a link and stay open. In a reply the subject is
+  text beside the title, with "Change subject".
+- **Recipients are chips.** A comma, a semicolon, `Enter`, `Tab`, a paste or leaving the field finishes one; `Enter` never sends. A chip shows
+  the name, else the address; the whole recipient is in its tooltip and accessible name, and a name that looks like another
+  address is not shown. Only the bare address is stored and sent; a typed name stays on the chip while the composer is open. Text that is no
+  address stays as typed, is a red chip and stops Send; pressed, it is typed on. `Backspace` in the empty input goes to the last chip, a
+  second one removes it; the arrow keys walk the chips. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`.
+- **Send times** stand in the menu beside Send with their real times. A choice sends nothing: the button becomes "Schedule", and a
+  notice says when, with "Send now instead".
+- The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the
+  action bar; the focus goes to the heading of the review.
+- Tests: `apps/client/tests/{app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
 - Rich compose: sanitized paste, signature separation, inline images by CID, Unicode, provider-specific size limits, drafts auto-saved to the provider where possible, Reply-All preview, external-domain warning, BCC leak prevention. (Composer library: [ADR-0004](../adr/0004-composer-library.md), gate G-04.)
 
 ### Follow-up

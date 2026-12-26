@@ -160,7 +160,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
               ) : null}
               {phase === 'held' || phase === 'waiting' ? (
                 <button type="button" className="btn btn-quiet" data-action="undo-send" aria-describedby={about} onClick={() => void undo(d)}>
-                  {t('mail.compose.undo')}
+                  {t('mail.actions.undo')}
                 </button>
               ) : null}
             </li>

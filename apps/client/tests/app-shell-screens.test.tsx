@@ -381,6 +381,7 @@ describe('a composer and Settings (P22.02a)', () => {
     const app = await start(world());
     await app.press('[data-action="compose"]');
     await app.type('#composer-body', 'Yarın gitsin');
+    await app.press('[data-action="schedule-open"]');
     await app.press('[data-send-time]');
     const at = app.el.querySelector('[data-send-at]')?.getAttribute('data-send-at');
     expect(at).toBeTruthy();

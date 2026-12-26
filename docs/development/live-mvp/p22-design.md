@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-26 — P22.04, P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-26 — P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -1108,6 +1108,12 @@ CSS: all of §6.
 - Every address is visible or in the name of its chip; nothing is sent to an address the user did not see.
 - Axe: new, reply, review, suggestion list, bad address, minimized, schedule menu and dialog, EN and TR, light and dark.
 
+**As built (2026-12-26).** A pasted piece that is no address yet is typed on instead of becoming a red chip at once; a red chip
+goes back into the input when it is pressed. A draft made from a send that failed says why in the composer (`reopenSend` clears the code,
+so the list hands it over). A composer whose send was scheduled is closed, not minimized. At 1024×768 a Reply all with a Cc row
+opens in the size of a window, by the rule of 128 px. The first formatting button keeps the selection of the plain text. Axe
+runs in `E/composer.spec.ts` over its own harness.
+
 **Out of scope.** Several composers at once, templates, drag of recipients, upload progress.
 **Depends on.** P22.02; P22.04a (menus in use).
 **Critical path rules.** [sync-send.md](../../../.claude/rules/sync-send.md) is read (I-08, drafts); `C/sync` and
@@ -1373,7 +1379,7 @@ CSS: §10, the empty and skeleton parts of §4.
   `layout.ts` 4.1 KB, the English and Turkish texts 26.2 and 28.3 KB. Both languages are in the entry.
 - Levers, in this order: workspace, settings and narrow CSS and 54 icons outside the entry (P22.01); onboarding as a
   lazy chunk (done in P22.01a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
-  passes 165,000 B. The limit itself is not raised. After P22.04: 164,974 B; texts that nothing used any more were taken out for it.
+  passes 165,000 B. The limit itself is not raised. After P22.04: 164,974 B; texts that nothing used any more were taken out for it. After P22.05: 164,997 B; texts that said the same twice are one key now.
 - A comfortable row has more elements than today (avatar, dot, date, icons): keep `Row` memoized, do not render the
   avatar and the snippet in compact, pass `accountLabel`, `today` and `rowHeight` as stable values, and read no layout
   during render.

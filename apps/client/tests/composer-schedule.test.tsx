@@ -220,14 +220,21 @@ describe('Send later in the composer', () => {
     const store = await openStore();
     const queued: unknown[] = [];
     const ui = await renderComposer({ store: caller(store), accountId: ACC, schedule: { hours: HOURS, now }, onQueued: (d) => queued.push(d) });
-    expect(ui.text('.composer-schedule summary')).toBe('Send later');
+    expect(ui.el.querySelector('[data-action="schedule-open"]')?.getAttribute('aria-label')).toBe('Send later');
+    expect(ui.el.querySelector('[data-send-time]')).toBeNull();
+    await ui.click('[data-action="schedule-open"]');
     const offered = [...ui.el.querySelectorAll('[data-send-time]')].map((b) => b.getAttribute('data-send-time'));
     expect(offered).toEqual(['workStart', 'nextWeek']);
-    expect(ui.text('[data-send-time="workStart"]')).toContain('When working hours start');
+    expect(ui.text('[data-send-time="workStart"]')).toMatch(/^When working hours start Fri \d/); // the real time beside it
+    await ui.click('[data-action="schedule-open"]');
 
     await ui.type('#composer-to', 'deniz@acme.com.tr');
     await ui.type('#composer-subject', 'Rapor');
+    await ui.click('[data-action="schedule-open"]');
     await ui.click('[data-send-time="workStart"]');
+    // a choice sends nothing
+    expect(ui.el.querySelector('form.composer')?.getAttribute('data-composer')).toBe('editing');
+    expect(ui.text('[data-part="schedule"]')).toMatch(/^Will be sent on Friday, December 18, 2026 .*Send now instead$/);
     expect(ui.el.querySelector('[data-part="schedule"]')?.getAttribute('data-send-at')).toBe('2026-12-18T06:00:00.000Z');
     expect(ui.text('button[type="submit"]')).toBe('Schedule');
     // No Undo Send window for a scheduled send.
@@ -249,11 +256,18 @@ describe('Send later in the composer', () => {
   it('a custom time in the past is refused; "Send now instead" drops the chosen time', async () => {
     const store = await openStore();
     const ui = await renderComposer({ store: caller(store), accountId: ACC, schedule: { hours: null, now } });
-    await ui.type('#composer-send-at', '2020-01-01T10:00');
-    expect(ui.text('.composer-schedule [role="alert"]')).toBe('Choose a time in the future.');
+    await ui.click('[data-action="schedule-open"]');
+    await ui.click('[data-action="schedule-pick"]');
+    await ui.type('#composer-send-date', '2020-01-01');
+    await ui.type('#composer-send-clock', '10:00');
+    expect(ui.text('#composer-send-error')).toBe('Choose a time in the future.');
+    // outside the form: Enter in a field of the dialog never sends
+    expect(ui.el.querySelector('form.composer')?.contains(ui.el.querySelector('#composer-send-clock'))).toBe(false);
     expect((ui.el.querySelector('[data-action="send-at-custom"]') as HTMLButtonElement).disabled).toBe(true);
-    await ui.type('#composer-send-at', '2027-01-04T10:00');
+    await ui.type('#composer-send-date', '2027-01-04');
+    expect(ui.text('.dialog [role="status"]')).toContain('Monday, January 4, 2027');
     await ui.click('[data-action="send-at-custom"]');
+    expect(ui.el.querySelector('.dialog')).toBeNull();
     expect(ui.text('button[type="submit"]')).toBe('Schedule');
     await ui.click('[data-action="send-now-instead"]');
     expect(ui.text('button[type="submit"]')).toBe('Send');
@@ -263,14 +277,15 @@ describe('Send later in the composer', () => {
   it('without `schedule` there is no send-time choice', async () => {
     const store = await openStore();
     const ui = await renderComposer({ store: caller(store), accountId: ACC });
-    expect(ui.el.querySelector('[data-part="schedule"]')).toBeNull();
+    expect(ui.el.querySelector('[data-part="schedule"], [data-action="schedule-open"]')).toBeNull();
     await ui.unmount();
   });
 
   it('Turkish', async () => {
     const store = await openStore();
     const ui = await renderComposer({ store: caller(store), accountId: ACC, schedule: { hours: HOURS, now } }, 'tr');
-    expect(ui.text('.composer-schedule summary')).toBe('Daha sonra gönder');
+    expect(ui.el.querySelector('[data-action="schedule-open"]')?.getAttribute('aria-label')).toBe('Daha sonra gönder');
+    await ui.click('[data-action="schedule-open"]');
     expect(ui.text('[data-send-time="workStart"]')).toContain('Çalışma saatleri başladığında');
     await ui.unmount();
   });

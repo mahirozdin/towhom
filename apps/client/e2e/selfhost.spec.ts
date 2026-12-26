@@ -298,7 +298,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await page.locator('#composer-to').fill(MAIL_USER);
     await page.locator('#composer-subject').fill(`Yarına ${TOKEN}`);
     await page.locator('#composer-body').fill('Bu mesaj yarın gidecek.');
-    await page.locator('details.composer-schedule summary').click();
+    await page.locator('[data-action="schedule-open"]').click();
     await page.locator('[data-send-time="tomorrow"]').click();
     await page.locator('[data-action="schedule-send"]').click();
     const confirm = page.locator('[data-action="confirm-send"]');

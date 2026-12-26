@@ -7,6 +7,7 @@ import { OpenDraftsContext } from '../../composer/openDrafts';
 import { useT } from '../../i18n/I18nProvider';
 import type { LocalDraft } from '../../store/drafts';
 import type { MailStoreCaller } from '../../store/mailbox';
+import type { FailedSend } from './Composer';
 import { draftRecipients } from './DraftsView';
 import { EntryRow } from './EntryRow';
 import type { RowAccount } from './rowAccount';
@@ -17,8 +18,8 @@ export interface UnsentListProps {
   sends: readonly LocalDraft[];
   /** The mailbox of a row; omitted = there is only one. */
   account?: ((accountId: string) => RowAccount | undefined) | undefined;
-  /** Opens the new draft in the composer. */
-  onEdit(draftId: string): void;
+  /** Opens the new draft in the composer, which says why the message is back. */
+  onEdit(draftId: string, failure: FailedSend): void;
 }
 
 export function UnsentList({ store, sends, account, onEdit }: UnsentListProps) {
@@ -28,7 +29,7 @@ export function UnsentList({ store, sends, account, onEdit }: UnsentListProps) {
   const [asking, setAsking] = useState<string | null>(null);
   const edit = async (d: LocalDraft) => {
     const draft = await store.call('reopenSend', d.draftId).catch(() => null);
-    if (draft) onEdit(draft.draftId);
+    if (draft) onEdit(draft.draftId, { status: d.status === 'failed' ? 'failed' : 'unknown', resultCode: d.resultCode ?? null });
     openDrafts.changed();
   };
   const dismiss = async (d: LocalDraft) => {

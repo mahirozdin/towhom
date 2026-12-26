@@ -21,7 +21,7 @@
 // so the backend writes `In-Reply-To` / `References`. Rich text, attachments and From aliases (owner decision KR39)
 // are P12.19–P12.21 (docs/todo/open-detail.md).
 // P12.10 schedule send (UX-09, docs/architecture/sync.md "Scheduled send"): with `schedule` the composer offers
-// "Send later": the start of working hours when now is outside them, tomorrow and next week at the start of the
+// "Send later" (P22.05: a menu beside Send): the start of working hours when now is outside them, tomorrow and next week at the start of the
 // working day (src/composer/schedule.ts), or a custom future time. The chosen time goes with the queued draft as
 // `send_at`; a scheduled send has no Undo Send hold, it waits for its time and stays cancellable (here until the
 // backend took it, then in the Scheduled view). Until the backend has it the send waits on this device: the
@@ -62,12 +62,14 @@
 // read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
 // send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
 import { type ClipboardEvent, type FormEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
+import { Dialog } from '../../design/controls/Dialog';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu } from '../../design/controls/Menu';
 import { Notice } from '../../design/controls/Notice';
 import { Icon } from '../../design/Icon';
 import { check, x as cross } from '../../design/icons/entry';
-import { bold, ellipsis, fileText, italic, list as listIcon, maximize2, minus, paperclip, send as sendIcon, trash2 } from '../../design/icons/mail';
+import { bold, calendar, calendarClock, chevronDown, clock, ellipsis, fileText, italic, list as listIcon, maximize2, minus, paperclip, send as sendIcon, sun, trash2 } from '../../design/icons/mail';
 import { type EditorState, type LexicalModule, type PendingFormat, RICH_LABEL, type RichEditorHandle, type RichEditorProps, type RichFormat, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
@@ -81,7 +83,8 @@ import {
 import { type SuggestedSendTime, sendTimeSuggestions } from '../../composer/schedule';
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
 import { attachFile, attachmentSizes } from '../../composer/attachments';
-import { customTime } from '../reminders/reminderTime';
+import { customTime, localFields, shortTime } from '../reminders/reminderTime';
+import { sendFailure } from './unsent';
 import type { WorkingHoursView } from '../../sync/reminders';
 import type { SenderAddress } from '../../generated/api';
 import { type SenderChoices, fromChoices, mayNotSend } from '../settings/senderAliases';
@@ -162,6 +165,8 @@ export interface ComposerViewProps {
   size?: ComposerSize | null;
   /** P22.05: where the composer stands and the buttons that change it; omitted = it stands alone. */
   window?: ComposerWindow | null;
+  /** P22.05: the send this draft was before, when it did not go through. */
+  failure?: FailedSend | null;
   /** P13.06: the AI panel, under the text. */
   extra?: ReactNode;
   /** P12.01: what the composer answers (title). */
@@ -194,6 +199,9 @@ const NOBODY: readonly RecipientIndex[] = [];
 
 /** `window`: at the lower end of the reader pane; `reply`: its lower half; `full`: all of it; `min`: a bar with the subject. */
 export type ComposerFrame = 'window' | 'reply' | 'full' | 'min';
+
+/** Why a message is back in the composer: it was not sent, or nobody knows. */
+export type FailedSend = Pick<LocalDraft, 'resultCode'> & { status: 'failed' | 'unknown' };
 
 export interface ComposerWindow {
   frame: ComposerFrame;
@@ -380,46 +388,55 @@ export interface ComposerSchedule {
   onChoose(at: Date | null): void;
 }
 
-function useTimeText() {
+function useTimeText(dateStyle: 'medium' | 'full' = 'medium') {
   const locale = useLocale();
-  return (at: Date | number) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(at);
+  return (at: Date | number) => new Intl.DateTimeFormat(locale, { dateStyle, timeStyle: 'short' }).format(at);
 }
 
-/** "Send later": suggested times and a custom future time (P12.10). */
-function SendLater({ schedule, disabled }: { schedule: ComposerSchedule; disabled: boolean }) {
+const SEND_TIME_ICON = { workStart: clock, tomorrow: sun, nextWeek: calendar } as const;
+
+/** The arrow beside Send: suggested times, each with its real time on this device, and the way to any other (P22.05). A choice sends nothing. */
+function SendLater({ schedule, disabled, onPick }: { schedule: ComposerSchedule; disabled: boolean; onPick(): void }) {
   const t = useT();
-  const time = useTimeText();
-  const [custom, setCustom] = useState('');
-  const at = customTime(custom, schedule.now);
-  if (schedule.sendAt) {
-    return (
-      <div className="composer-schedule" data-part="schedule" data-send-at={schedule.sendAt.toISOString()}>
-        <p role="status">{t('mail.compose.schedule.chosen', { time: time(schedule.sendAt) })}</p>
-        <button type="button" data-action="send-now-instead" disabled={disabled} onClick={() => schedule.onChoose(null)}>
-          {t('mail.compose.schedule.clear')}
-        </button>
-      </div>
-    );
-  }
+  const locale = useLocale();
+  const opener = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   return (
-    <details className="composer-schedule" data-part="schedule">
-      <summary>{t('mail.compose.schedule.open')}</summary>
-      <ul className="composer-schedule-suggestions">
-        {schedule.suggestions.map((s) => (
-          <li key={s.kind}>
-            <button type="button" data-send-time={s.kind} disabled={disabled} onClick={() => schedule.onChoose(s.at)}>
-              {t(`mail.compose.schedule.${s.kind}`)} <span className="composer-schedule-when">{time(s.at)}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      <label htmlFor="composer-send-at">{t('mail.compose.schedule.custom')}</label>
-      <input id="composer-send-at" type="datetime-local" value={custom} disabled={disabled} onChange={(e) => setCustom(e.currentTarget.value)} />
-      {custom !== '' && at === null ? <p role="alert">{t('mail.compose.schedule.pastTime')}</p> : null}
-      <button type="button" data-action="send-at-custom" disabled={disabled || at === null} onClick={() => at && schedule.onChoose(at)}>
-        {t('mail.compose.schedule.set')}
-      </button>
-    </details>
+    <span className="menu-layer">
+      <button ref={opener} type="button" className="btn btn-primary" data-action="schedule-open" disabled={disabled} aria-label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon of={chevronDown} small /></button>
+      <Menu open={open} onClose={() => setOpen(false)} opener={opener} placement="up" label={t('mail.compose.schedule.open')} entries={[
+        ...schedule.suggestions.map((s) => ({
+          key: s.kind, label: t(`mail.compose.schedule.${s.kind}`), detail: shortTime(s.at, schedule.now, locale), icon: SEND_TIME_ICON[s.kind], data: { 'data-send-time': s.kind }, onSelect: () => schedule.onChoose(s.at),
+        })),
+        'separator',
+        { key: 'custom', label: t('reminders.picker.custom'), icon: calendarClock, data: { 'data-action': 'schedule-pick' }, onSelect: onPick },
+      ]} />
+    </span>
+  );
+}
+
+/** Any other time, in the device's time zone. The sentence says the time that counts: a clock change can move it. */
+function SendTimeDialog({ schedule, onClose }: { schedule: ComposerSchedule; onClose(): void }) {
+  const t = useT();
+  const time = useTimeText('full');
+  const first = schedule.sendAt ?? schedule.suggestions[0]?.at ?? schedule.now;
+  const [value, setValue] = useState<DateTimeValue>(() => localFields(first));
+  const at = customTime(`${value.date}T${value.clock}`, schedule.now);
+  const past = at === null && value.date !== '' && value.clock !== '';
+  return (
+    <Dialog className="reminder-dialog" title={t('time.sendTitle')} onClose={onClose} actions={(
+      <>
+        <button type="button" className="btn btn-secondary" data-action="schedule-cancel" onClick={onClose}>{t('mail.attachments.cancel')}</button>
+        <button type="button" className="btn btn-primary" data-action="send-at-custom" disabled={at === null} onClick={() => {
+          if (!at) return;
+          onClose();
+          schedule.onChoose(at);
+        }}>{t('mail.compose.schedule.set')}</button>
+      </>
+    )}>
+      <DateTimeFields id="composer-send" value={value} onChange={setValue} min={localFields(schedule.now).date} {...(past ? { error: t('reminders.picker.pastTime') } : {})} />
+      <p role="status">{at ? t('time.sends', { time: time(at) }) : null}</p>
+    </Dialog>
   );
 }
 
@@ -427,7 +444,7 @@ function SendLater({ schedule, disabled }: { schedule: ComposerSchedule; disable
 export type AutosaveNote = 'local' | AutosaveOutcome;
 
 const TITLE: Record<NonNullable<ComposerViewProps['mode']>, MessageKey> = {
-  new: 'mail.compose.title', reply: 'mail.compose.title.reply', replyAll: 'mail.compose.title.replyAll', forward: 'mail.compose.title.forward',
+  new: 'mail.compose.new', reply: 'mail.compose.title.reply', replyAll: 'mail.compose.title.replyAll', forward: 'mail.compose.title.forward',
 };
 
 function ReviewList({ label, items }: { label: string; items: readonly string[] }) {
@@ -453,7 +470,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
           <p>{t('mail.compose.review.replyAll')}</p>
           <ReviewList label={t('mail.compose.to')} items={review.replyAll.to} />
           <ReviewList label={t('mail.compose.cc')} items={review.replyAll.cc} />
-          <ReviewList label={t('mail.compose.review.bcc')} items={review.replyAll.bcc ?? []} />
+          <ReviewList label={t('mail.compose.bcc')} items={review.replyAll.bcc ?? []} />
         </div>
       ) : null}
       {review.revealsBcc ? <p data-review="reveals-bcc" role="alert">{t('mail.compose.review.revealsBcc')}</p> : null}
@@ -466,7 +483,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
       </div>
       <div className="dialog-actions">
         <button type="button" className="btn btn-secondary" data-action="review-back" onClick={onBack}>{t('mail.compose.review.back')}</button>
-        <button type="button" className="btn btn-primary" data-action="confirm-send" onClick={onConfirm}><Icon of={sendIcon} />{t('mail.compose.review.confirm')}</button>
+        <button type="button" className="btn btn-primary" data-action="confirm-send" onClick={onConfirm}><Icon of={sendIcon} />{t('mail.compose.send')}</button>
       </div>
     </section>
   );
@@ -478,11 +495,12 @@ const SHORT_STATE: Partial<Record<AutosaveNote, MessageKey>> = {
 };
 
 /** The notices over the action bar: what the user has to know before the message leaves. */
-function Notices({ status, autosave, size, schedule, rich, temporary, locked, busy }: {
-  status: ComposerStatus; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; locked: boolean; busy: boolean;
+function Notices({ status, failure, autosave, size, schedule, rich, temporary, locked, busy }: {
+  status: ComposerStatus; failure: FailedSend | null; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; locked: boolean; busy: boolean;
 }) {
   const t = useT();
   const time = useTimeText();
+  const sendTime = useTimeText('full');
   const sizeParams = size ? { size: megabytes(size.bytes), limit: megabytes(size.limit) } : null;
   return (
     <div className="composer-notices" aria-live="polite">
@@ -497,7 +515,18 @@ function Notices({ status, autosave, size, schedule, rich, temporary, locked, bu
       {size?.state === 'near' && sizeParams ? <div data-size="near"><Notice>{t('mail.compose.size.near', sizeParams)}</Notice></div> : null}
       {size?.state === 'over' && sizeParams ? <div data-size="over"><Notice tone="danger">{t('mail.compose.size.over', sizeParams)}</Notice></div> : null}
       {status.step === 'error' ? <Notice tone="danger">{t(problemMessage(status.problem))}</Notice> : null}
-      {schedule?.sendAt && !locked ? <SendLater schedule={schedule} disabled={busy} /> : null}
+      {failure && !locked ? (
+        <div data-part="failure" data-send={failure.status}>
+          <Notice tone={failure.status === 'failed' ? 'danger' : 'warning'}>{failure.status === 'failed' ? `${t('mail.outgoing.failed')} ${t(sendFailure(failure.resultCode))}` : t('mail.outgoing.unknown')}</Notice>
+        </div>
+      ) : null}
+      {schedule?.sendAt && !locked ? (
+        <div data-part="schedule" data-send-at={schedule.sendAt.toISOString()}>
+          <Notice icon={calendarClock} action={<button type="button" className="btn btn-link" data-action="send-now-instead" disabled={busy} onClick={() => schedule.onChoose(null)}>{t('mail.compose.schedule.clear')}</button>}>
+            {t('time.sends', { time: sendTime(schedule.sendAt) })}
+          </Notice>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -507,7 +536,7 @@ const IS_FIELD = 'input, textarea, select, [contenteditable]';
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false, window: frame, extra,
+  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false, window: frame, extra, failure = null,
 }: ComposerViewProps) {
   const t = useT();
   const form = useRef<HTMLFormElement>(null);
@@ -524,6 +553,7 @@ export function ComposerView({
   const answers = mode === 'reply' || mode === 'replyAll';
   const [subjectOpen, setSubjectOpen] = useState(!answers);
   const min = frame?.frame === 'min';
+  const [picking, setPicking] = useState(false);
   const scheduled = status.step === 'scheduled';
   const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
@@ -674,7 +704,7 @@ export function ComposerView({
         {extra}
       </div>
       <div className="composer-foot">
-        <Notices {...{ status, autosave, size, schedule, rich, temporary, locked, busy }} />
+        <Notices {...{ status, failure, autosave, size, schedule, rich, temporary, locked, busy }} />
         {status.step === 'review' ? <Review review={status.review} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : (
           <div className="composer-actions">
             {queued ? (
@@ -682,14 +712,16 @@ export function ComposerView({
             ) : holding ? (
               <>
                 <span data-part="countdown">{t('mail.compose.holding', { seconds: String(secondsLeft(status.until, now ?? status.until)) })}</span>
-                <button type="button" className="btn btn-secondary" data-action="undo-send" onClick={onUndoSend}>{t('mail.compose.undo')}</button>
+                <button type="button" className="btn btn-secondary" data-action="undo-send" onClick={onUndoSend}>{t('mail.actions.undo')}</button>
               </>
             ) : (
               <>
-                <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
-                  <Icon of={sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
-                </button>
-                {schedule && !schedule.sendAt ? <SendLater schedule={schedule} disabled={busy} /> : null}
+                <span className={schedule ? 'btn-split' : 'btn-single'}>
+                  <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
+                    <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
+                  </button>
+                  {schedule ? <SendLater schedule={schedule} disabled={busy} onPick={() => setPicking(true)} /> : null}
+                </span>
                 {autosaves ? null : <button type="button" className="btn btn-quiet" data-action="save-draft" onClick={onSave} disabled={busy}>{t('mail.compose.save')}</button>}
                 {rich ? <FormatTools rich={rich} disabled={busy} body={body} /> : null}
                 {attachments ? <AttachButton a={attachments} locked={busy} /> : null}
@@ -701,6 +733,8 @@ export function ComposerView({
         )}
       </div>
     </form>
+    {/* outside the form: Enter in its fields would send */}
+    {picking && schedule && !locked ? <SendTimeDialog schedule={schedule} onClose={() => setPicking(false)} /> : null}
     </>
   );
 }
@@ -716,6 +750,8 @@ export interface ComposerHandle {
 }
 
 export interface ComposerProps {
+  /** P22.05: the send that did not go through, for a draft made from it. */
+  failure?: FailedSend | undefined;
   /** P22.05: where the composer stands, decided by the workspace. */
   window?: ComposerWindow | null;
   handle?: RefObject<ComposerHandle | null>;
@@ -814,7 +850,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 export function Composer({
   store, accountId: givenAccount, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
-  richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null, window: frame,
+  richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null, window: frame, failure,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
@@ -846,7 +882,7 @@ export function Composer({
     return quotedHistory(reply, {
       attribution: t('mail.compose.quote.attribution', { date, sender: o.sender }),
       forwarded: t('mail.compose.quote.forwardedHeader'),
-      from: t('mail.compose.quote.from'), date: t('mail.compose.quote.date'), subject: t('mail.compose.subject'),
+      from: t('mail.compose.from'), date: t('time.date'), subject: t('mail.compose.subject'),
       to: t('mail.compose.to'), cc: t('mail.compose.cc'),
     });
   });
@@ -1507,6 +1543,7 @@ export function Composer({
       autosave={autosaveNote}
       autosaves={autosaveOn}
       window={frame ?? null}
+      failure={failure ?? null}
       temporary={autosave?.temporary === true}
       {...(signatureOn ? {
         signature: {
