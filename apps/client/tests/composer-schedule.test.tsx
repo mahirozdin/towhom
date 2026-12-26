@@ -234,7 +234,7 @@ describe('Send later in the composer', () => {
     await ui.click('[data-send-time="workStart"]');
     // a choice sends nothing
     expect(ui.el.querySelector('form.composer')?.getAttribute('data-composer')).toBe('editing');
-    expect(ui.text('[data-part="schedule"]')).toMatch(/^Will be sent on Friday, December 18, 2026 .*Send now instead$/);
+    expect(ui.text('[data-part="schedule"]')).toMatch(/^Not scheduled yet\. Press Schedule to send it on Friday, December 18, 2026 .*Send now instead$/);
     expect(ui.el.querySelector('[data-part="schedule"]')?.getAttribute('data-send-at')).toBe('2026-12-18T06:00:00.000Z');
     expect(ui.text('button[type="submit"]')).toBe('Schedule');
     // No Undo Send window for a scheduled send.
@@ -287,6 +287,9 @@ describe('Send later in the composer', () => {
     expect(ui.el.querySelector('[data-action="schedule-open"]')?.getAttribute('aria-label')).toBe('Daha sonra gönder');
     await ui.click('[data-action="schedule-open"]');
     expect(ui.text('[data-send-time="workStart"]')).toContain('Çalışma saatleri başladığında');
+    await ui.click('[data-send-time="workStart"]');
+    expect(ui.text('[data-part="schedule"]')).toMatch(/^Henüz zamanlanmadı\. 18 Aralık 2026 Cuma .* Zamanla düğmesine basın\./);
+    expect(ui.text('button[type="submit"]')).toBe('Zamanla');
     await ui.unmount();
   });
 });

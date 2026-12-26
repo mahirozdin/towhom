@@ -6,6 +6,8 @@
 //     room of a window, and gives it back;
 //   * the review of a Reply all shows its heading, the warning about outside recipients and both buttons at once;
 //   * a composer that covers the message takes the message out of the keyboard's way;
+//   * letters typed right after Reply are in the answer, Enter in the subject goes on to the text, a scheduled message closes
+//     the composer (P22.15);
 //   * every state has no serious axe finding, in EN and TR, light and dark.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -131,6 +133,41 @@ test('a composer over the whole message keeps the keyboard out of it', async ({ 
     return behind.contains(document.activeElement);
   });
   expect(inside).toBe(false);
+});
+
+for (const [width, query, text] of [[1440, '', 'Everything is fine'], [390, '?locale=tr', 'Selin merhaba']] as const) {
+  test(`typed right after Reply at ${width} px${query}, every letter is in the answer; Enter in the subject sends nothing (P22.15)`, async ({ page }) => {
+    await start(page, query, width, 844);
+    await page.locator('.reply-actions [data-action="reply"]').click();
+    await page.keyboard.type(text);
+    await expect(page.locator('#composer-body')).toHaveValue(text);
+    await expect(page.locator('[data-field="to"] .chip')).toHaveCount(1);
+    await expect(page.locator('[data-part="quote"] pre')).toContainText('> Deniz merhaba,');
+    await expect(page.locator('.mail-notice')).toHaveCount(0);
+    await page.locator('[data-action="change-subject"]').click();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-body')).toBeFocused();
+    await expect(page.locator('form.composer')).toHaveAttribute('data-composer', 'editing');
+  });
+}
+
+test('a scheduled message closes the composer, and its notice leads to the list (P22.15)', async ({ page }) => {
+  await start(page, '', 1440, 900);
+  await compose(page);
+  await page.locator('#composer-to').fill('selin@example.org');
+  await page.locator('[data-action="schedule-open"]').click();
+  await page.locator('[data-send-time="nextWeek"]').click();
+  await expect(page.locator('[data-part="schedule"]')).toContainText('Not scheduled yet');
+  await page.locator('[data-action="schedule-send"]').click();
+  const confirm = page.locator('[data-action="confirm-send"]');
+  await expect(confirm.or(page.locator('.mail-notice'))).toBeVisible();
+  if (await confirm.isVisible()) await confirm.click();
+  await expect(page.locator('form.composer')).toHaveCount(0);
+  await expect(page.locator('.mail-notice')).toContainText('Scheduled for');
+  expect(await serious(page)).toEqual([]);
+  await page.locator('[data-action="show-scheduled"]').click();
+  await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'library:scheduled');
+  await expect(page.locator('.reminder-item')).toHaveCount(1);
 });
 
 /** Serious and critical findings of WCAG 2.0 to 2.2 A and AA. */

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The one place that says what became of things (P22.02, docs/product/ux.md "Notices"): the newest mail action or deleted
-// draft and the outgoing sends, at most two cards. It stands beside the workspace, so it is there on every screen, and in a
+// The one place that says what became of things (P22.02, docs/product/ux.md "Notices"): the newest mail action, deleted
+// draft or scheduled message and the outgoing sends, at most two cards. It stands beside the workspace, so it is there on every screen, and in a
 // row of the grid of its own, so it covers nothing. The question about notifications waits until no card is there.
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { IconButton } from '../../design/controls/IconButton';
 import { restFocus } from '../../design/controls/layer';
+import { x } from '../../design/icons/entry';
+import { useLocale, useT } from '../../i18n/I18nProvider';
 import { DraftNoticeBar } from '../mail/DraftsView';
 import { ActionNoticeBar, noticeRequest } from '../mail/MailActions';
+import { useLeaveAfter } from './useLeaveAfter';
 import type { MailNotices } from './useMailNotices';
 
 export interface NoticesProps {
@@ -14,19 +18,43 @@ export interface NoticesProps {
   closeAfterMs?: number | undefined;
   /** The outgoing sends; told whether it shows any. */
   outgoing?(onShown: (shown: boolean) => void): ReactNode;
+  /** Opens the list Scheduled. */
+  onScheduled(): void;
   /** The question about notifications. */
   prompt?: ReactNode;
 }
 
-export function Notices({ notices, closeAfterMs, outgoing, prompt }: NoticesProps) {
+/** "Scheduled for …" with the way to the list that can cancel it (P22.15). */
+function ScheduledNotice({ at, closeAfterMs = 10_000, onShow, onDismiss }: { at: number; closeAfterMs?: number | undefined; onShow(): void; onDismiss(): void }) {
+  const t = useT();
+  const locale = useLocale();
+  const card = useRef<HTMLDivElement>(null);
+  const leaves = closeAfterMs > 0 ? closeAfterMs : null;
+  const { held } = useLeaveAfter(card, leaves, at, onDismiss);
+  return (
+    <div className="mail-notice" ref={card} data-notice="scheduled">
+      <p role="status" className="mail-notice-text">{t('mail.compose.scheduledFor', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeStyle: 'short' }).format(at) })}</p>
+      <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
+      <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="show-scheduled" onClick={onShow}>{t('mail.compose.scheduledShow')}</button></div>
+      {leaves === null ? null : <span className="mail-notice-time" aria-hidden="true" data-held={held} style={{ animationDuration: `${leaves}ms` }} />}
+    </div>
+  );
+}
+
+export function Notices({ notices, closeAfterMs, outgoing, onScheduled, prompt }: NoticesProps) {
   const [sends, setSends] = useState(false);
-  const { action, deleted, undoFailed } = notices;
+  const { action, deleted, undoFailed, scheduled } = notices;
   // the notice on screen may be older than the last action: its Undo names its own (P22-R0-1)
   const card = action ? (
     <ActionNoticeBar notice={action} folders={notices.folders} onUndo={() => notices.undo(noticeRequest(action))} onDismiss={notices.dismissAction}
       {...(closeAfterMs === undefined ? {} : { closeAfterMs })} />
   ) : deleted.length > 0 || undoFailed ? (
     <DraftNoticeBar deleted={deleted} failed={undoFailed} onUndo={notices.undoDrafts} onDismiss={notices.dismissDrafts} />
+  ) : scheduled !== null ? (
+    <ScheduledNotice at={scheduled} closeAfterMs={closeAfterMs} onDismiss={notices.dismissScheduled} onShow={() => {
+      notices.dismissScheduled();
+      onScheduled();
+    }} />
   ) : null;
 
   // The focus stays in the page when the button or card that had it goes: on the card, else where the user reads.

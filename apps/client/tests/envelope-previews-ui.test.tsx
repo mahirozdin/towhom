@@ -130,7 +130,7 @@ it('an attachment list that never answers does not hold the forward back', async
 it.each([
   ['a new message', '[data-action="compose"]'],
   ['another message', '.inbox-row[data-message-id="m1"]'],
-])('a forward still waiting for the attachment list does not replace %s opened meanwhile', async (_name, next) => {
+])('a forward still waiting for the attachment list does not come in the way of %s opened meanwhile', async (_name, next) => {
   let answer: (list: readonly []) => void = () => undefined;
   const f = fixture(2);
   const host = document.createElement('div');
@@ -149,24 +149,26 @@ it.each([
   ));
   await click('.inbox-row[data-message-id="m2"]');
   await click('[data-action="forward"]');
-  expect(host.querySelector('#composer-body')).toBeNull();
+  // P22.15: it opens at once; the list follows
+  expect(host.querySelector<HTMLInputElement>('#composer-subject')?.value).toBe('Fwd: Konu 2');
   await click(next);
   const text = host.querySelector<HTMLTextAreaElement>('#composer-body');
-  if (text) {
+  const fresh = next.includes('compose');
+  if (text && fresh) {
     await steps(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(text, 'Yeni yazılan metin');
       text.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
   await steps(() => answer([]));
-  if (text) {
+  if (text && fresh) {
     expect(host.querySelector('#composer-body')).toBe(text);
     expect(text.value).toBe('Yeni yazılan metin');
   } else {
-    expect(host.querySelector('#composer-body')).toBeNull();
+    expect(host.querySelector('form.composer')?.getAttribute('data-frame')).toBe('min');
     expect(host.querySelector('.reader')?.textContent).toContain('Konu 1');
   }
-  expect(host.querySelector<HTMLInputElement>('#composer-subject')?.value ?? '').toBe('');
+  expect(host.querySelector<HTMLInputElement>('#composer-subject')?.value).toBe(fresh ? '' : 'Fwd: Konu 2');
   await act(async () => root.unmount());
   host.remove();
 });

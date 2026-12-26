@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -196,7 +196,8 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   older is undone. Pressed before the action is saved, `Z` or Undo takes that action back once it is saved (P22.12).
   Undo on a notice takes back the action that notice names. Actions and undos on the same message are done in the order
   they were asked for, so the later one is the last word (P22.13).
-- **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; no key
+- **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; an answer opens at
+  once, also while its original is still being read ([below](#compose)). Until its field has the focus no single key is a command (P22.15). No key
   changes a message that the composer covers ([Compose](#compose) says what each key does beside one). `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
 - **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the
@@ -228,8 +229,8 @@ Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders
 signed-in app mounts the lists with the production source (`createRemindersSource`, `pushAvailable` from the surface's
 and server's Web Push capability); the composer's **Send later** (a menu beside Send) offers the start of working hours (when now is outside
 them), Tomorrow and Next week at the start of the working day (one entry per distinct time) or a custom future time;
-a scheduled send has no Undo Send hold, and until the backend holds it the composer and the list Scheduled show it as
-waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
+a scheduled send has no Undo Send hold: the composer closes, a notice "Scheduled for {time}" leads to the list Scheduled (P22.15), and until
+the backend holds it that list shows it as waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
 `apps/client/tests/composer-schedule.test.tsx` and `apps/client/tests/app-signed-in-mail.test.tsx`.
 
 **Sign-in and sign-out (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** signing out deletes the
@@ -359,8 +360,8 @@ Bcc when a draft has it); a reply or forward keeps its original's message ID wit
 `In-Reply-To` / `References` (P12.18); **attachments** (P12.19): "Attach files" adds files (at most 25 MiB each, 35 MiB
 together), each removable while editing, kept sealed in the local draft (offline drafts and queued sends carry them)
 and streamed to the provider draft through the backend; a Forward lists the original's attachments, all kept at
-first, and the user unticks the ones to leave out (before the preview has arrived they are asked for, and
-without an answer the forward says that they are missing; a new message or another message opened meanwhile stays, and the forward does not open; a Reply carries none; a reopened forward draft lists the original
+first, and the user unticks the ones to leave out (before the preview has arrived they are asked for while the forward is open, and
+without an answer it says that they are missing; a Reply carries none; a reopened forward draft lists the original
 attachments it still keeps with its files, each removable, P12.26); attachment sizes count in the size estimate;
 **rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft, in the More formatting menu (plain by default, the first formatting button makes it rich, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit comes with the account list
 (`message_limit_bytes`, P21.06: the provider's documented limit or what its server announces, whichever is smaller; unknown = only
@@ -688,7 +689,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 P22.02, `apps/client/src/features/shell/`: one place on every screen says what became of an action and what becomes of a send,
 under the sidebar from 1024 px, across the bottom below that. It has a row of its own and covers no row, field or subject.
 
-- At most two cards: the newest mail action or deleted draft, and the [outgoing sends](#screens-and-acceptance-criteria).
+- At most two cards: the newest mail action, deleted draft or scheduled message (P22.15), and the [outgoing sends](#screens-and-acceptance-criteria).
   Undo works on every screen.
 - A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
   that is not read out shows the rest. A partial result, a refused undo and the line about unsent messages stay until the user
@@ -772,8 +773,13 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
   address is not shown. Only the bare address is stored and sent; a typed name stays on the chip while the composer is open. Text that is no
   address stays as typed, is a red chip and stops Send; pressed, it is typed on. `Backspace` in the empty input goes to the last chip, a
   second one removes it; the arrow keys walk the chips. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`.
+- **An answer opens before its original is read (P22.15).** What is typed is in it from the first letter; the recipients, the quoted text
+  and a forward's files join it. Send waits for them (the text at most 30 s [PROPOSED], then it goes without a quote, as offline) and
+  says so after half a second. Closed before that, the draft still gets them. Only a search result whose headers are not known
+  opens its answer once they are: until then the button is busy, and single keys do nothing.
+- **`Enter` in a field never sends;** in Subject it goes on to the text (P22.15).
 - **Send times** stand in the menu beside Send with their real times. A choice sends nothing: the button becomes "Schedule", and a
-  notice says when, with "Send now instead".
+  notice says that it is not scheduled yet and which button does it, with "Send now instead".
 - The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the
   action bar; the focus goes to the heading of the review.
 - Tests: `apps/client/tests/{app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.

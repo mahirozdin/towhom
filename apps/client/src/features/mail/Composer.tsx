@@ -61,6 +61,9 @@
 // P20.14: a send is of the draft as it was when Send was pressed, which is what the review lists: the fields are
 // read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
 // send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
+// P22.15: an answer opens at once, with `rest` still being read: who it goes to, the quoted text and a forward's files join
+// what was typed meanwhile, and Send waits for them. Closed before that, its draft gets them all the same, unless it was opened,
+// changed or deleted since. Enter in a field never sends; in the subject it goes on to the text.
 import { type ClipboardEvent, type FormEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
 import { Dialog } from '../../design/controls/Dialog';
@@ -194,6 +197,8 @@ export interface ComposerViewProps {
   onPeopleNeeded?(): void;
   /** P21.05: a public computer: drafts are not kept here. */
   temporary?: boolean;
+  /** P22.15: the original is still being read: nothing can be sent yet. */
+  waiting?: boolean;
 }
 
 const NOBODY: readonly RecipientIndex[] = [];
@@ -499,9 +504,22 @@ const SHORT_STATE: Partial<Record<AutosaveNote, MessageKey>> = {
   saved: 'mail.compose.short.saved', local: 'mail.compose.short.device', offline: 'mail.compose.short.device',
 };
 
+/** How long Send waits for the original before it says so. */
+const WAITING_NOTE_MS = 500;
+
+function WaitingNote() {
+  const t = useT();
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const h = setTimeout(() => setLate(true), WAITING_NOTE_MS);
+    return () => clearTimeout(h);
+  }, []);
+  return late ? <div data-part="waiting"><Notice role="note">{t('mail.compose.waiting')}</Notice></div> : null;
+}
+
 /** The notices over the action bar: what the user has to know before the message leaves. */
-function Notices({ status, failure, autosave, size, schedule, rich, temporary, locked, busy }: {
-  status: ComposerStatus; failure: FailedSend | null; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; locked: boolean; busy: boolean;
+function Notices({ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy }: {
+  status: ComposerStatus; failure: FailedSend | null; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; waiting: boolean; locked: boolean; busy: boolean;
 }) {
   const t = useT();
   const time = useTimeText();
@@ -513,6 +531,7 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, l
     <div className="composer-notices" aria-live="polite">
       {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}
       {offline && !locked ? <div data-part="offline"><Notice icon={wifiOff}>{t('mail.compose.offline')}</Notice></div> : null}
+      {waiting && !locked ? <WaitingNote /> : null}
       {status.step === 'saved' ? <Notice icon={check}>{t('mail.compose.saved')}</Notice> : null}
       {status.step === 'editing' && autosave && !SHORT_STATE[autosave] ? <div data-autosave={autosave}><Notice tone="warning">{t(`mail.compose.autosave.${autosave as LongState}`)}</Notice></div> : null}
       {status.step === 'holding' ? <Notice>{t('mail.compose.holdingNote')}</Notice> : null}
@@ -531,7 +550,7 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, l
       {schedule?.sendAt && !locked ? (
         <div data-part="schedule" data-send-at={schedule.sendAt.toISOString()}>
           <Notice icon={calendarClock} action={<button type="button" className="btn btn-link" data-action="send-now-instead" disabled={busy} onClick={() => schedule.onChoose(null)}>{t('mail.compose.schedule.clear')}</button>}>
-            {t('time.sends', { time: sendTime(schedule.sendAt) })}
+            {t('mail.compose.schedule.notYet', { time: sendTime(schedule.sendAt) })}
           </Notice>
         </div>
       ) : null}
@@ -544,7 +563,7 @@ const IS_FIELD = 'input, textarea, select, [contenteditable]';
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false, window: frame, extra, failure = null,
+  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false, waiting = false, window: frame, extra, failure = null,
 }: ComposerViewProps) {
   const t = useT();
   const form = useRef<HTMLFormElement>(null);
@@ -604,7 +623,7 @@ export function ComposerView({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!locked && !busy && !over) onSend();
+    if (!locked && !busy && !over && !waiting) onSend();
   };
   const field = (k: keyof ComposerFields) => ({
     value: fields[k] ?? '',
@@ -631,7 +650,7 @@ export function ComposerView({
   const phone = frame?.phone === true;
   const close = frame ? <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip={phone ? 'start' : 'end'} onClick={frame.onClose} /> : null;
   const send = (
-    <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
+    <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over || waiting}>
       <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
     </button>
   );
@@ -652,6 +671,14 @@ export function ComposerView({
         if (e.target.id !== '' && e.target.matches(IS_FIELD)) lastField.current = e.target.id;
       }}
       onKeyDown={(e) => {
+        // The browser takes Enter in a field for Send (P22.15). An input method that ends its word with it keeps the focus.
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          if (e.target.id !== 'composer-subject' || e.keyCode === 229) return;
+          if (rich?.on) rich.handle?.current?.focus();
+          else body.current?.focus();
+          return;
+        }
         // menus and the suggestion list take their Escape themselves
         if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing || !frame) return;
         e.preventDefault();
@@ -676,7 +703,7 @@ export function ComposerView({
       </header>
       <div className="composer-scroll">
         <div className="composer-rows">
-          {from ? <FromField {...from} from={fields.from} disabled={locked} /> : null}
+          {from ? <FromField {...from} from={fields.from} disabled={locked || waiting} /> : null}
           <RecipientField {...recipients('to')}>
             {ccOpen ? null : <button type="button" className="btn btn-link" data-action="show-cc" disabled={locked} onClick={() => show('composer-cc', setCcOpen)}>{t('mail.compose.cc')}</button>}
             {bccOpen ? null : <button type="button" className="btn btn-link" data-action="show-bcc" disabled={locked} onClick={() => show('composer-bcc', setBccOpen)}>{t('mail.compose.bcc')}</button>}
@@ -721,7 +748,7 @@ export function ComposerView({
         {extra}
       </div>
       <div className="composer-foot">
-        <Notices {...{ status, failure, autosave, size, schedule, rich, temporary, locked, busy }} />
+        <Notices {...{ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy }} />
         {status.step === 'review' ? <Review review={status.review} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : (
           <div className="composer-actions">
             {queued ? (
@@ -796,6 +823,8 @@ export interface ComposerProps {
   undoSendSeconds?: number;
   /** P12.01: Reply / Reply all / Forward of an original (recipients, subject and quoted history from it). */
   reply?: ReplyContext;
+  /** P22.15: the whole of `reply`, which then holds only what was known at once; it never rejects. */
+  rest?: Promise<ReplyContext> | undefined;
   /** P12.01: the mailbox signature; omitted = the device setting for this mailbox. */
   signature?: string;
   /**
@@ -853,6 +882,15 @@ function prefillFields(reply: ReplyContext | undefined, replyAllOf: OriginalAddr
   return replyAllOf ? replyFields(replyAllOf, own) : null;
 }
 
+type OriginalFiles = NonNullable<ReplyContext['original']['attachments']>;
+
+/** The files of the original that a new forward offers. */
+const forwardedFiles = (reply: ReplyContext | undefined): OriginalFiles => (reply?.mode === 'forward' ? reply.original.attachments ?? [] : []);
+
+/** All of them kept, as a forward starts. */
+const keptFiles = (files: OriginalFiles): DraftAttachment[] =>
+  files.map((o) => ({ key: `original-${o.partId}`, name: o.filename, type: o.mimeType, size: o.size, original: o.partId }));
+
 function startStatus(draft?: LocalDraft): ComposerStatus {
   if (draft?.status !== 'pending_send') return { step: 'editing' };
   if (draft.sendAt) return { step: 'scheduled', at: Date.parse(draft.sendAt) };
@@ -862,11 +900,14 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 
 export function Composer({
   store, accountId: givenAccount, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
-  undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
+  undoSendSeconds: undoProp, reply: givenReply, rest, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
   richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null, window: frame, failure,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
+  const [reply, setReply] = useState(givenReply);
+  /** The rest of the original is on its way. */
+  const [waiting, setWaiting] = useState(rest !== undefined && !draft);
   // A Reply all through `reply` is previewed like one through `replyAllOf` (P12.02 guards).
   const replyAllBase = replyAllOf ?? (reply?.mode === 'replyAll' ? reply.original : undefined);
   const [draftId, setDraftId] = useState(() => draft?.draftId ?? givenId ?? newId());
@@ -886,19 +927,19 @@ export function Composer({
   const prefill = useRef<Pick<ComposerFields, 'to' | 'cc'> | null>(
     (replyAllOf || (reply && reply.mode !== 'forward')) && !draft ? { to: fields.to, cc: fields.cc } : null);
   // The quoted history of a new reply or forward (a reopened draft already holds it in its text).
-  const [quote] = useState<string>(() => {
-    if (!reply || draft) return '';
-    const o = reply.original;
+  const quoteOf = (ctx: ReplyContext) => {
+    const o = ctx.original;
     const at = Date.parse(o.receivedAt);
     const date = Number.isFinite(at)
       ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(at) : o.receivedAt;
-    return quotedHistory(reply, {
+    return quotedHistory(ctx, {
       attribution: t('mail.compose.quote.attribution', { date, sender: o.sender }),
       forwarded: t('mail.compose.quote.forwardedHeader'),
       from: t('mail.compose.from'), date: t('time.date'), subject: t('mail.compose.subject'),
       to: t('mail.compose.to'), cc: t('mail.compose.cc'),
     });
-  });
+  };
+  const [quote, setQuote] = useState(() => (!reply || draft || waiting ? '' : quoteOf(reply)));
   // The signature part: a new message carries the mailbox signature; a reopened draft already holds its own.
   const [signature, setSignature] = useState(() => normalizeSignature(signatureProp ?? ''));
   const signatureOn = !draft;
@@ -931,6 +972,8 @@ export function Composer({
   };
   /** The change the last finished local save has; null while one is on its way and after one failed. */
   const savedChange = useRef<number | null>(0);
+  /** The content number the store gave that save. */
+  const savedEdit = useRef<number | undefined>(undefined);
   const openDrafts = useContext(OpenDraftsContext);
   /** The local save started last (a Save, a Send or an autosave), which may still fail. */
   const lastSave = useRef<Promise<unknown>>(Promise.resolve());
@@ -945,8 +988,9 @@ export function Composer({
     }
     lastSave.current = saving;
     savedChange.current = null;
-    saving.then(() => {
+    saving.then((saved: LocalDraft | null | undefined) => {
       savedChange.current = change;
+      savedEdit.current = saved?.edit;
       openDrafts.changed();
     }, () => {
       savedChange.current = null;
@@ -969,13 +1013,12 @@ export function Composer({
   useImperativeHandle(handle, () => ({ changed: () => changes.current > 0, sendAt: () => sendAt, queued: () => dispatchedNow }), [sendAt, dispatchedNow]);
   const clock = schedule?.now ?? (() => new Date());
   // P12.19: a reopened draft keeps its attachments; a new forward starts with every original attachment kept.
-  const originalFiles = reply?.mode === 'forward' && !draft ? reply.original.attachments ?? [] : [];
+  const originalFiles = draft ? [] : forwardedFiles(reply);
   const [attachments, setAttachments] = useState<DraftAttachment[] | undefined>(() => {
     if (draft) return draft.attachments;
-    if (!originalFiles.length) return undefined;
-    return originalFiles.map((o) => ({ key: `original-${o.partId}`, name: o.filename, type: o.mimeType, size: o.size, original: o.partId }));
+    return originalFiles.length ? keptFiles(originalFiles) : undefined;
   });
-  const [offered] = useState(originalFiles);
+  const [offered, setOffered] = useState(originalFiles);
   // P12.20 rich text: what a reopened rich draft saved after its document (signature, quoted history), the inline
   // images by Content-ID, the document the editor shows, and the editor handle (flushed before a save or send).
   const [richTail, setRichTail] = useState(() => (draft?.html !== undefined ? splitComposed(draft.html).tail : ''));
@@ -1089,26 +1132,26 @@ export function Composer({
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const editing = status.step === 'editing';
   const autosaveOn = autosave !== undefined;
-  const latest = useRef({ fields, signature, editing, status, attachments, inline, richTail });
+  const latest = useRef({ fields, signature, editing, status, attachments, inline, richTail, own });
   useEffect(() => {
-    latest.current = { fields, signature, editing, status, attachments, inline, richTail };
+    latest.current = { fields, signature, editing, status, attachments, inline, richTail, own };
   });
   // The saved body: the user's text, then (new messages) the signature, then the quoted history. A reopened rich draft
   // keeps what it saved after its document (P12.20).
-  const bodyOf = (f: ComposerFields) => {
+  const bodyOf = (f: ComposerFields, quoted = quote) => {
     if (f.html !== undefined && richTail) return composeBody({ text: f.body, quote: htmlToText(richTail) });
-    return signatureOn || quote ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body;
+    return signatureOn || quoted ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote: quoted }) : f.body;
   };
   // P12.20: the composed HTML of a rich draft (document, then signature and quoted history outside it).
   // Event handlers and the autosave timer pass the latest tail and images (latest.current), a render its state.
-  const htmlOf = (f: ComposerFields, tail: string): string | undefined => {
+  const htmlOf = (f: ComposerFields, tail: string, quoted = quote): string | undefined => {
     if (f.html === undefined) return undefined;
-    return tail ? outgoingHtml(f.html + tail) : composeHtml({ html: f.html, ...(signatureOn ? { signature } : {}), quote });
+    return tail ? outgoingHtml(f.html + tail) : composeHtml({ html: f.html, ...(signatureOn ? { signature } : {}), quote: quoted });
   };
   const richOf = (
-    f: ComposerFields, tail: string, images: Readonly<Record<string, string>>,
+    f: ComposerFields, tail: string, images: Readonly<Record<string, string>>, quoted = quote,
   ): { html?: string; inline?: Record<string, string> } => {
-    const html = htmlOf(f, tail);
+    const html = htmlOf(f, tail, quoted);
     if (html === undefined) return {};
     const { parts } = inlineForSend(html, images);
     return { html, ...(Object.keys(parts).length ? { inline: parts } : {}) };
@@ -1121,11 +1164,25 @@ export function Composer({
   };
   // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
   const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
-  const inputOf = (f: ComposerFields) => ({
+  const inputOf = (f: ComposerFields, quoted = quote) => ({
     draftId, accountId, ...(f.from ? { from: f.from } : {}), ...typedRecipients({ to: bareRecipients(f.to), cc: bareRecipients(f.cc), bcc: bareRecipients(f.bcc ?? '') }),
-    subject: f.subject, body: bodyOf(f), ...richOf(f, latest.current.richTail, latest.current.inline), ...(originalMessageId ? { originalMessageId } : {}),
+    subject: f.subject, body: bodyOf(f, quoted), ...richOf(f, latest.current.richTail, latest.current.inline, quoted), ...(originalMessageId ? { originalMessageId } : {}),
     ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
+  /** The draft with the whole original: whom it goes to, before anyone typed meanwhile, its subject and a forward's files. */
+  const withOriginal = (full: ReplyContext, f: ComposerFields, files: DraftAttachment[] | undefined) => {
+    const pre = prefillFields(full, undefined, latest.current.own);
+    const both = (known: string | undefined, typed: string) => [known ?? '', typed].filter((x) => x.trim() !== '').join(', ');
+    const originals = keptFiles(forwardedFiles(full));
+    return {
+      pre,
+      fields: {
+        ...f, to: both(pre?.to, f.to), cc: both(pre?.cc, f.cc),
+        subject: givenReply && f.subject === replyFieldsSubject(givenReply) ? replyFieldsSubject(full) : f.subject,
+      },
+      files: originals.length ? [...originals, ...(files ?? [])] : files,
+    };
+  };
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
   const persistSignature = () => {
     const clean = normalizeSignature(latest.current.signature);
@@ -1146,7 +1203,9 @@ export function Composer({
     const { status: at } = latest.current;
     return savedChange.current !== changes.current && (at.step === 'review' || !isSending(at));
   };
-  const open = useRef({ save: async (): Promise<void> => undefined, leave: async (): Promise<void> => undefined, unsaved });
+  /** What the composer held when it closed. */
+  const closedWith = useRef(fields);
+  const open = useRef({ save: async (): Promise<void> => undefined, leave: async (): Promise<void> => undefined, complete: async (): Promise<void> => undefined, unsaved });
   useEffect(() => {
     const saveOpen = async () => {
       if (!unsaved()) return;
@@ -1160,15 +1219,26 @@ export function Composer({
     // The composer goes away: posted in this turn, from what the editor holds now; a file picked just before is saved
     // in a second step, once it is read.
     const leave = async () => {
+      closedWith.current = current();
       if (!unsaved()) return;
-      const input = inputOf(current());
+      const input = inputOf(closedWith.current);
       persistSignature();
       await saveLocal(input);
       await reading.current;
       const { attachments: files } = latest.current;
       if (files !== undefined && files !== input.attachments) await saveLocal({ ...input, attachments: files });
     };
-    open.current = { save: saveOpen, leave, unsaved };
+    // P22.15: closed before its original was read: the stored draft gets the rest, unless someone went on with it.
+    const complete = async () => {
+      if (!rest || !waiting || changes.current === 0) return;
+      const full = await rest;
+      const d = await store.call('getDraft', draftId);
+      if (d?.status !== 'draft' || d.edit !== savedEdit.current || openDrafts.owned(draftId)) return;
+      const next = withOriginal(full, closedWith.current, latest.current.attachments);
+      await saveDraft(store, { ...inputOf(next.fields, quoteOf(full)), ...(next.files ? { attachments: next.files } : {}) });
+      openDrafts.changed();
+    };
+    open.current = { save: saveOpen, leave, complete, unsaved };
   });
   // P22.05: a minimized draft is out of sight, so it is saved as if it were closed.
   const minimized = frame?.frame === 'min';
@@ -1208,7 +1278,8 @@ export function Composer({
         void providerTurn.current.then(release, release);
         return;
       }
-      void openDrafts.track(open.current.leave()).then(() => providerTurn.current).then(release, release);
+      void openDrafts.track(open.current.leave()).then(() => providerTurn.current).then(release, release)
+        .then(() => open.current.complete()).catch(() => undefined);
     };
   }, [openDrafts, draftId]);
   // The runtime may be saving this draft since before it was opened: go on from what that save reached.
@@ -1425,6 +1496,35 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [named]);
 
+  // P22.15: the rest of the original arrives.
+  const arrive = useRef<(full: ReplyContext) => void>(() => undefined);
+  useEffect(() => {
+    arrive.current = (full) => {
+      const { pre } = withOriginal(full, fields, undefined);
+      if (prefill.current && pre) prefill.current = pre;
+      setReply(full);
+      setQuote(quoteOf(full));
+      setOffered(forwardedFiles(full));
+      setAttachments((cur) => withOriginal(full, fields, cur).files);
+      setFields((f) => withOriginal(full, f, undefined).fields);
+      setWaiting(false);
+      if (pre?.to || pre?.cc) readPeople();
+      if (changes.current === 0) return; // nobody typed: still no draft
+      edited();
+      setStatus((s) => (s.step === 'saved' ? { step: 'editing' } : s));
+    };
+  });
+  useEffect(() => {
+    if (!rest || !waiting) return undefined;
+    let live = true;
+    void rest.then((full) => {
+      if (live) arrive.current(full);
+    });
+    return () => {
+      live = false;
+    };
+  }, [rest, waiting]);
+
   const sending = isSending(status);
   const dispatched = isQueued(status);
   useEffect(() => {
@@ -1558,6 +1658,7 @@ export function Composer({
       window={frame ?? null}
       failure={failure ?? null}
       temporary={autosave?.temporary === true}
+      waiting={waiting}
       {...(signatureOn ? {
         signature: {
           value: signature,

@@ -104,15 +104,17 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
     show('mail');
   }, [show]);
   const [draftId, setDraftId] = useState<string | null>(null);
-  const [unsent, setUnsent] = useState(false);
+  const [list, setList] = useState<'unsent' | 'scheduled' | null>(null);
   const openInMail = useCallback((id: string) => {
     setDraftId(id);
     showMail();
   }, [showMail]);
-  const showUnsent = useCallback(() => {
-    setUnsent(true);
+  const showList = useCallback((name: 'unsent' | 'scheduled') => {
+    setList(name);
     showMail();
   }, [showMail]);
+  const showUnsent = useCallback(() => showList('unsent'), [showList]);
+  const showScheduled = useCallback(() => showList('scheduled'), [showList]);
   // Without a decision model only boxes from before are here, to be deleted; the section stays until the user leaves it.
   const remaining = useRemainingBoxes(smartBoxes, !classification, refreshKey);
   const hasBoxes = classification || (remaining.boxes?.length ?? 0) > 0;
@@ -128,10 +130,10 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   // P21.12: a mailbox has the same name in every section
   const { accounts, addresses } = useMailboxAddresses(store, senders, refreshKey);
   const labels = useMemo(() => mailboxLabels(accounts, t, addresses), [accounts, t, addresses]);
-  const reopen = useMemo(() => ({ draftId, unsent, done: () => {
+  const reopen = useMemo(() => ({ draftId, list, done: () => {
     setDraftId(null);
-    setUnsent(false);
-  } }), [draftId, unsent]);
+    setList(null);
+  } }), [draftId, list]);
   const openDrafts = useContext(OpenDraftsContext);
   const notices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
   const openBoxes = useCallback(() => setBoxesOpen(true), []);
@@ -195,7 +197,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {classification ? <SmartBoxes source={smartBoxes} store={store} /> : <RemainingBoxes {...remaining} />}
         </div>
       ) : null}
-      <Notices notices={notices} closeAfterMs={actions?.noticeMs}
+      <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={showScheduled}
         outgoing={(onShown) => <OutgoingBar store={store} onOpen={openInMail} onUnsent={showUnsent} onShown={onShown} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />}
         prompt={notifyQuestion ? <NotifyPrompt store={store} question={notifyQuestion} /> : null} />
     </div>

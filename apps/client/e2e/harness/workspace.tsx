@@ -171,7 +171,7 @@ document.documentElement.lang = locale;
 function Harness() {
   const [ready, setReady] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
-  const [unsent, setUnsent] = useState(false);
+  const [list, setList] = useState<'unsent' | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     let live = true;
@@ -184,14 +184,14 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <div className="signed-in"><div className="signed-in-mail" data-mail-section="mail"><MailWorkspace classification reopen={{ draftId, unsent, done: () => {
+        {ready ? <div className="signed-in"><div className="signed-in-mail" data-mail-section="mail"><MailWorkspace classification reopen={{ draftId, list, done: () => {
           setDraftId(null);
-          setUnsent(false);
+          setList(null);
         } }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
           {...(withReminders ? { reminders: REMINDERS } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
           {...(withDrafts || withSends ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} />
-          {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} onUnsent={() => setUnsent(true)} /></div> : null}</div></div> : null}
+          {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} onUnsent={() => setList('unsent')} /></div> : null}</div></div> : null}
       </I18nProvider>
     </main>
   );

@@ -4,7 +4,7 @@
 //   - Bindings: defaults with the user's remaps (device setting SHORTCUTS_SETTING) resolved for the surface; a remap
 //     made in the shortcut dialog is stored at once (only the differences from the defaults).
 //   - Keys: a document keydown listener maps the chord to a command and runs it when the command is available now;
-//     single-key chords stay off while the focus is in a text field, and every key goes to the palette or the shortcut
+//     single-key chords stay off while the focus is in a text field or on its way to one (P22.15), and every key goes to the palette or the shortcut
 //     dialog while one is open; any other open modal dialog (aria-modal, e.g. the reminder picker or the app lock)
 //     keeps every key too, so a shortcut never moves the focus out of its trap (P17.16).
 //   - Send in the composer (P21.10) is taken before the focused field or the rich editor sees the key, and only there. Any
@@ -43,6 +43,8 @@ export interface CommandContext {
   config: WorkspaceCommands | undefined;
   /** Commands available right now (palette.open and shortcuts.open are the layer's own). */
   handlers: Partial<Record<CommandId, () => void>>;
+  /** P22.15: a text field is about to take the focus: a single key is text on its way there, not a command. */
+  typingSoon?(): boolean;
   /** Commands this server has no use for (ADR-0030): also not listed among the shortcuts, and their keys are free. */
   absent?: readonly CommandId[];
   /** Active mailboxes for "Switch to …" (only offered with more than one). */
@@ -68,7 +70,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, absent, accounts, onAccount, onSearch, onGesture }: CommandContext): {
+export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, onSearch, onGesture }: CommandContext): {
   overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null; keysOf(command: CommandId): string | undefined;
 } {
   const t = useT();
@@ -83,8 +85,10 @@ export function useWorkspaceCommands({ store, config, handlers, absent, accounts
     'shortcuts.open': () => setOverlay('shortcuts'),
   }), [handlers]);
   const latest = useRef(all);
+  const soon = useRef(typingSoon);
   useEffect(() => {
     latest.current = all;
+    soon.current = typingSoon;
   });
 
   useEffect(() => {
@@ -93,7 +97,7 @@ export function useWorkspaceCommands({ store, config, handlers, absent, accounts
       if (e.defaultPrevented || modalOpen()) return;
       const chord = chordFromEvent(e, env.keys);
       if (chord === null) return;
-      if (isSingleKey(chord) && isTypingTarget(e.target as HTMLElement | null)) return;
+      if (isSingleKey(chord) && (isTypingTarget(e.target as HTMLElement | null) || soon.current?.())) return;
       const command = commandFor(bindings, chord);
       const run = command === undefined || command === 'compose.send' ? undefined : latest.current[command];
       if (!run) return;

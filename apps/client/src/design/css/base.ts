@@ -42,6 +42,7 @@ kbd { display: inline-block; min-inline-size: 1.375rem; padding: 0 0.3125rem; bo
 .btn-icon { display: inline-grid; place-items: center; inline-size: var(--density-control); block-size: var(--density-control); flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
 .btn-icon:is(:hover, .hover, [aria-pressed="true"]) { color: var(--color-text); }
 .btn-icon[aria-pressed="true"] .icon { fill: var(--color-star); stroke: var(--color-star); }
+.btn[aria-busy="true"] { opacity: 0.7; cursor: progress; }
 .btn-icon:is(:disabled, [aria-disabled="true"]:not([aria-busy])) { background: none; color: var(--color-text-muted); opacity: 0.5; cursor: default; }
 .btn-split { display: inline-flex; }
 .btn-split > :first-child { border-start-end-radius: 0; border-end-end-radius: 0; }

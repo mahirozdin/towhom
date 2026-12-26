@@ -132,7 +132,7 @@ function hands(app: MountedApp, server: SendServer) {
   };
   const press = async () => {
     await tap('.composer button[type="submit"]');
-    await app.until(() => has('[data-action="confirm-send"]') || !has('.composer') || has('[data-composer="scheduled"]'));
+    await app.until(() => has('[data-action="confirm-send"]') || !has('.composer'));
     if (has('[data-action="confirm-send"]')) await app.press('[data-action="confirm-send"]');
   };
   /** Writes a message, sends it, and waits until its undo delay is over and the backend has it. */
@@ -388,6 +388,25 @@ describe('a send scheduled for later (P21.06)', () => {
     await app.shown('.reminder-item[data-operation-id="op-1"]');
     return app;
   };
+
+  it('closes the composer; the notice says when it goes and leads to the list Scheduled, also from Settings (P22.15)', async () => {
+    const app = await start();
+    await app.write('Yarın gitsin');
+    await app.tap('[data-action="schedule-open"]');
+    await app.tap('[data-send-time="tomorrow"]');
+    const at = new Date(app.el.querySelector('[data-send-at]')?.getAttribute('data-send-at') ?? '');
+    await app.pressSend();
+    await app.shown('.composer', false);
+    expect(app.text('.mail-notice[data-notice="scheduled"] [role="status"]'))
+      .toBe(`Scheduled for ${new Intl.DateTimeFormat('en', { dateStyle: 'full', timeStyle: 'short' }).format(at)}.`);
+    await app.openSettings();
+    await app.tap('.mail-notice [data-action="show-scheduled"]');
+    await app.shown('.workspace[data-selection="library:scheduled"]');
+    await app.shown('.reminder-item');
+    expect(app.has('.mail-notice')).toBe(false);
+    await app.until(() => document.activeElement?.id === 'workspace-list-title');
+    expect(document.activeElement?.id).toBe('workspace-list-title');
+  }, TIMEOUT);
 
   it('is only in the list Scheduled; cancelled there it is an editable draft', async () => {
     const app = await schedule('Yarın gitsin');

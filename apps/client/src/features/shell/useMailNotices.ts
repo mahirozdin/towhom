@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What the last mail action and the last deleted drafts can still be told and undone (P22.02). It lives above the
 // workspace, so it stays while another screen shows; a workspace that stands alone keeps one of its own. One notice at a
-// time, the latest: an action takes the place of a deleted draft and the other way round. Undo is there from the moment the
+// time, the latest: an action, a deleted draft and a scheduled message (P22.15) take each other's place. Undo is there from the moment the
 // action begins (P22.12): before it is saved it is kept, and takes that action back once it is saved. Saves and undos that
 // share a message run in the order they were asked for (P22.13).
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,6 +19,8 @@ export interface MailNotices {
   /** Drafts that can still be brought back; each leaves when its own time is over. */
   deleted: readonly DeletedDraft[];
   undoFailed: boolean;
+  /** When the message scheduled last will be sent (ms), while its notice stands (P22.15). */
+  scheduled: number | null;
   /** P21.10: the last action can be taken back, also before it is saved and after its notice closed. */
   canUndo: boolean;
   begin(request: ActionRequest, total: number, folders: readonly MailboxFolder[]): void;
@@ -34,6 +36,8 @@ export interface MailNotices {
   draftDeleted(draft: DeletedDraft): void;
   undoDrafts(): void;
   dismissDrafts(): void;
+  sendScheduled(at: number): void;
+  dismissScheduled(): void;
   /** The lists that show the messages of an undone action: called with their IDs before the notice says what was done. */
   onUndone(refresh: (messageIds: readonly string[]) => Promise<void>): void;
 }
@@ -77,6 +81,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   const [canUndo, setCanUndo] = useState(false);
   const [deleted, setDeleted] = useState(NO_DRAFTS);
   const [undoFailed, setUndoFailed] = useState(false);
+  const [scheduled, setScheduled] = useState<number | null>(null);
   /** What `Z` takes back. */
   const last = useRef<ActionRequest | null>(null);
   /** An action by its request, as long as a notice or `last` holds it. */
@@ -97,6 +102,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     startTransition(() => {
       setDeleted(NO_DRAFTS);
       setUndoFailed(false);
+      setScheduled(null);
       setAction({ notice: { phase: 'saving', request, total }, folders });
     });
   }, []);
@@ -152,6 +158,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       last.current = null;
       setCanUndo(false);
     }
+    setScheduled(null);
     setAction((a) => ({ folders: a?.folders ?? NO_FOLDERS, notice: { phase: 'undoing', request } }));
     if (!step.result && sharing(step.turn.messageIds).at(-1) === step.turn) {
       step.dropped = true;
@@ -177,8 +184,17 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setCanUndo(false);
     setUndoFailed(false);
     setAction(null);
+    setScheduled(null);
     setDeleted((all) => [...all, draft]);
   }, []);
+  /** Takes the place of the others; `Z` still takes back the last action. */
+  const sendScheduled = useCallback((at: number) => {
+    setAction(null);
+    setDeleted(NO_DRAFTS);
+    setUndoFailed(false);
+    setScheduled(at);
+  }, []);
+  const dismissScheduled = useCallback(() => setScheduled(null), []);
   const undoDrafts = useCallback(() => {
     setDeleted(NO_DRAFTS);
     void Promise.all(deleted.map((d) => store.call('restoreDraft', d.draftId).catch(() => false))).then((back) => {
@@ -195,7 +211,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   }, []);
 
   return useMemo(() => ({
-    action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, canUndo,
-    begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, onUndone,
-  }), [action, deleted, undoFailed, canUndo, begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, onUndone]);
+    action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, scheduled, canUndo,
+    begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, onUndone,
+  }), [action, deleted, undoFailed, scheduled, canUndo, begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, onUndone]);
 }
