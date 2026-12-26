@@ -90,6 +90,7 @@ case "$mode" in
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi
+    crates=() crate_specs=()
     client_paths=()
     for p in "$@"; do
       case "$p" in
@@ -98,8 +99,8 @@ case "$mode" in
           if ! rust_present; then skip "cargo test -p $crate" "backend not present yet (TODO P4)"
           elif ! have cargo; then broken "cargo test -p $crate" "cargo is not installed"
           # select the member by its path spec: a bare name can be ambiguous (crates/mime vs registry mime)
-          else kind=${p#backend/}; kind=${kind%%/*}
-               run "cargo test -p $crate" cargo test --manifest-path backend/Cargo.toml -p "path+file://$PWD/backend/$kind/$crate"; fi ;;
+          else kind=${p#backend/}; kind=${kind%%/*}; spec="path+file://$PWD/backend/$kind/$crate"
+               case " ${crate_specs[*]} " in *" $spec "*) ;; *) crates+=("$crate"); crate_specs+=(-p "$spec") ;; esac; fi ;;
         apps/client/*) client_paths+=("${p#apps/client/}") ;;  # one run for all of them, below
         apps/shell-*/*)  # a shell package (P6.08): its own "test" script in the pnpm workspace
           pkg=${p#apps/}; pkg=${pkg%%/*}
@@ -133,6 +134,10 @@ case "$mode" in
         *) : ;;  # docs/infra paths are covered by the gates above
       esac
     done
+    # Every named crate once, however many of its files are named: built one by one, their test binaries then run
+    # several at a time (rust_tests.py, as in K2).
+    [ ${#crates[@]} -gt 0 ] && run "cargo test -p ${crates[*]}" \
+      python3 infra/scripts/rust_tests.py --each --manifest-path backend/Cargo.toml "${crate_specs[@]}"
     if [ ${#client_paths[@]} -gt 0 ]; then  # P17.37: one vitest run: the test files that import a path, or are one
       n="client tests (${#client_paths[@]} paths)"
       if ! ts_present || [ ! -f apps/client/package.json ]; then skip "$n" "client not present yet (TODO P4)"
