@@ -2,6 +2,7 @@
 // P22.08 — one way through every screen of the mail in the shipped app, at any width: overflow.spec.ts measures each of them,
 // states.spec.ts runs axe on each of them on a phone.
 import { expect, type Page } from '@playwright/test';
+import { LONG_COUNT } from './design-support';
 
 /** The screens of the mail over LONG_BOXES, one after the other, each left as it was found; `check` is told what is on screen. */
 export async function walk(page: Page, width: number, check: (what: string) => Promise<void>): Promise<void> {
@@ -19,7 +20,18 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   const escape = () => page.keyboard.press('Escape');
   await check('list');
   await sidebar();
+  // the number of LONG_COUNT comes with the server's list; the unread of the mail that is really there is small, so every
+  // count is measured with that text once more
+  await expect(page.locator('.tree-item[data-library="scheduled"] .tree-count').filter({ visible: true })).toHaveText(String(LONG_COUNT));
   await check('boxes');
+  const short = await page.locator('.tree-count').evaluateAll((all, n) => all.map((el) => {
+    const was = el.textContent;
+    (el.firstChild as Text).data = n;
+    return was;
+  }), String(LONG_COUNT));
+  expect(short.length).toBeGreaterThan(2);
+  await check('boxes, every count long');
+  await page.locator('.tree-count').evaluateAll((all, was) => all.forEach((el, i) => { (el.firstChild as Text).data = was[i] ?? ''; }), short);
   await click('.workspace-sidebar [data-view="all"]');
 
   // a message with everything, its menus and a file

@@ -2,7 +2,7 @@
 // P22.08c — the styles and the components agree (docs/development/live-mvp/p22-design.md): a class in a component has a rule,
 // or is listed here as a name that only tests and scripts use; nothing is coloured or fixed to the screen by an inline style,
 // and the look from before P22 is gone.
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { consentCss } from '../src/design/css/consent';
@@ -60,5 +60,12 @@ describe('inline styles (P22.08c)', () => {
     const styles = files.flatMap(([f, s]) => [...s.matchAll(/\bstyle(?:=\{|: )\{/g)].map((m) => [f, braces(s, m.index + m[0].length)] as const));
     expect(styles.length).toBeGreaterThan(3);
     expect(styles.filter(([, s]) => /fixed|colou?r|background|#[0-9a-f]{3}|rgb/i.test(s))).toEqual([]);
+  });
+});
+
+describe('the look from before P22 (P22.08)', () => {
+  it('both files that held it are gone', () => {
+    expect(existsSync(join(SRC, 'design/css/base.ts'))).toBe(true);
+    expect(['legacy.ts', 'legacyEntry.ts'].filter((f) => existsSync(join(SRC, 'design/css', f)))).toEqual([]);
   });
 });

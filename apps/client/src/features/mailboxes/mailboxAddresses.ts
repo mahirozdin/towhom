@@ -32,6 +32,7 @@ export function useMailboxAddresses(store: MailStoreCaller, senders: SenderChoic
         if (settled.current.has(accountId)) continue;
         void senders.known?.(accountId).then((a) => put(accountId, a), () => undefined);
         senders.list(accountId).then((l) => {
+          if (!live) return; // a newer read is on its way: it shows the answer
           const own = l.addresses.find((a) => a.source === 'account')?.address;
           if (own) settled.current.add(accountId);
           put(accountId, own);

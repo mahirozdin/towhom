@@ -30,7 +30,7 @@ const faults = (page: Page) => page.evaluate(() => {
   const BOXES = '.workspace-pane, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .mail-search, .mail-search-filters, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
   for (const x of [root, ...root.querySelectorAll(BOXES)]) if (x !== document.body && seen(x) && x.scrollWidth > x.clientWidth + 1) out.push(`${name(x).slice(0, 60)} holds ${x.scrollWidth} px in ${x.clientWidth}`);
   const BARS = '.reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .dialog-actions, .mail-search-row, .auth-top, .sidebar-foot';
-  for (const x of root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a, p, h1, h2, h3, h4, b, label, time, .badge, .notice, .chip, .attachment, .avatar')) {
+  for (const x of root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a, p, h1, h2, h3, h4, b, label, time, .tree-count, .badge, .notice, .chip, .attachment, .avatar')) {
     if (!seen(x) || x.closest('.deliveries')) continue;
     const r = x.getBoundingClientRect();
     const box = x.parentElement?.closest(`${BARS}, ${BOXES}, .notice, .chip, .attachment, .panel, .settings-row`) ?? document.body;

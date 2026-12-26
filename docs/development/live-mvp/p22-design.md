@@ -1367,7 +1367,9 @@ CSS: §10, the empty and skeleton parts of §4.
 - As built: the walk of the overflow spec runs in the shipped app over `E/design-support.ts` (invented mail, a fixed clock); `E/states.spec.ts`
   has the axe cases of this task and `E/harness/states.html` the faults of the device's store. "Every state in the real app" of
   `T/app-states.test.tsx` has one exception: without an active mailbox the app shows onboarding, so the state in the workspace is
-  mounted alone. The baseline `reading` (390: a message with its folder sheet) is added to the table: 53 images.
+  mounted alone. The 5-digit count is the server's list of scheduled sends; "boxes" is measured once more with that text in every
+  count, as 10,000 unread messages would keep the device syncing for minutes. The baseline `reading` (390: a message with its folder sheet) is added to the
+  table: 53 images.
 - The baselines below exist and pass. Two independent reviewers look at real screenshots of the app for defects only; no
   open defect remains.
 

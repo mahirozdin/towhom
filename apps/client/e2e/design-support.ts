@@ -5,7 +5,7 @@
 // at NOW; every name, address and text is invented (`.example`). `long` puts in what breaks a layout: a word without a place
 // to break, a 64-character address part and a five-digit count.
 import { expect, type Page, type Route } from '@playwright/test';
-import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta } from '../src/generated/api';
+import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta, ScheduledSend } from '../src/generated/api';
 import { FakeBackend, rng } from '../tests/sync-support';
 import { SessionBackend } from './session-support';
 
@@ -14,6 +14,8 @@ export const NOW = new Date('2026-12-24T07:15:00Z');
 export const TIME_ZONE = 'Europe/Istanbul';
 export const LONG_WORD = 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft';
 export const LONG_ADDRESS = `${'koordinasyon-ve-gonulluler-'.repeat(3).slice(0, 63)}x@uzun-bir-alan-adi.kiyidernegi.example`;
+/** The number of scheduled sends of a `long` backend, shown in the tree. */
+export const LONG_COUNT = 12_345;
 
 interface Mail {
   from: [name: string, address: string];
@@ -128,6 +130,9 @@ export class DesignBackend {
     const path = url.pathname.replace(/^.*?(?=\/v1\/)/, '');
     const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
     if (path === '/v1/accounts' && req.method() === 'GET') return reply(200, { accounts: this.boxes.map((x) => x.b.account) });
+    if (path === '/v1/sends/scheduled' && this.long) {
+      return reply(200, { sends: Array.from({ length: LONG_COUNT }, (_, i): ScheduledSend => ({ operation_id: `op-${i}`, account_id: 'acc-1', draft_id: `draft-${i}`, send_at: '2027-01-04T06:00:00Z', send_state: 'scheduled', can_cancel: true })) });
+    }
     if (path === '/v1/search') return reply(200, { hits: [], complete: true });
     if (path === '/v1/actions' && req.method() === 'POST') {
       const body = req.postDataJSON() as MailActionRequest;
