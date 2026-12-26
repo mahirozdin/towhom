@@ -72,6 +72,16 @@ for (const locale of ['en', 'tr']) {
       await press(page, '[data-account-id="a-2"] [data-action="account-manage"]');
       await expect(page.locator('[data-sender-status="unverified"]')).toBeVisible();
       await good('one account');
+      // the shorter offline window asks in the page itself, not in a .dialog
+      await page.locator('select[name="offline-scope"]').focus();
+      await page.keyboard.press('Home');
+      const narrowing = page.getByRole('alertdialog');
+      await expect(narrowing).toContainText('812');
+      await expect(narrowing).toHaveAccessibleName(/\S/); // axe asks for the name only outside the WCAG tags
+      await good('a shorter offline window');
+      await press(page, '[data-action="scope-cancel"]');
+      await expect(narrowing).toHaveCount(0);
+      await expect(page.locator('select[name="offline-scope"]')).toHaveValue('90');
       await dialog('[data-action="mailbox-disconnect"]');
       await press(page, '[data-settings-page="reading"]');
       await dialog('[data-action="shortcuts"]');
