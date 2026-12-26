@@ -227,6 +227,31 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
   }, TIMEOUT);
 
+  it('Undo while the request is under way: a 429 that then answers it leaves the message in all its folders (P20.26)', async () => {
+    const app = await start({ mails: [mail('m-a', 30), mail('m-b', 20, { folders: ['f-inbox', 'f-user'] })] });
+    await openMail(app, 'm-b');
+    let answer: (e: ApiError) => void = () => undefined;
+    const held = vi.spyOn(app.box.feed, 'createAction').mockImplementation(() => new Promise((_ok, no) => { answer = no; }));
+    await app.press(`${IN_READER} [data-action="archive"]`);
+    await app.until(() => held.mock.calls.length > 0);
+    await app.shown('[data-action="undo"]');
+    await app.press('[data-action="undo"]');
+    await app.says('1 message is being moved back.');
+    held.mockRestore();
+    const sent = app.asked().length;
+    await act(async () => answer(new ApiError({
+      status: 429, code: 'rate_limited', message: 'Try again later', retryable: true, requestId: undefined, retryAfterSeconds: 1,
+    })));
+    await app.wait(1_300);
+    await app.go(true);
+    await app.settle();
+    expect(app.asked()).toHaveLength(sent);
+    expect([...app.box.feed.messages.get('m-b')?.folder_ids ?? []].sort()).toEqual(['f-inbox', 'f-user']);
+    await app.shown(row('m-b'));
+    await app.press('.tree-item[data-folder-id="f-user"]');
+    await app.shown(row('m-b'));
+  }, TIMEOUT);
+
   it('Undo of a sent archive moves the message back to the inbox', async () => {
     const app = await start();
     await openMail(app, 'm-b');

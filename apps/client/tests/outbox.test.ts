@@ -478,6 +478,76 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect((await store.getMessage(m))?.folderIds).toEqual(both);
   });
 
+  it.each<[string, readonly ('429' | 'offline' | 'refused' | 'lost' | 'sent')[], 'dropped' | 'kept']>([
+    ['429', ['429'], 'dropped'],
+    ['no network', ['offline'], 'dropped'],
+    ['a refusal for good', ['refused'], 'dropped'],
+    ['429 after a try without network', ['offline', '429'], 'dropped'],
+    ['429 after a lost answer', ['lost', '429'], 'kept'],
+    ['a refusal for good after a lost answer', ['lost', 'refused'], 'kept'],
+    ['a lost answer', ['lost'], 'kept'],
+    ['the operation', ['sent'], 'kept'],
+  ])('undo of an archive under way that is then answered by %s (P20.26)', async (_l, tries, then) => {
+    const { b, store, engine, clock, work, inbox } = await setup();
+    // a JMAP message in two folders: a move replaces them all
+    const m = b.createMessage(T0 + 600_000, [inbox.folder_id, work.folder_id]).message_id;
+    await engine.sync(ACC);
+    const both = [inbox.folder_id, work.folder_id].sort();
+    b.deferApply = true;
+    await store.enqueueAction({ actionId: uuid(26), accountId: ACC, kind: 'archive', messageIds: [m] }, NOW);
+    const later = uuid(27);
+    const prior = [{ messageId: m, seen: false, flagged: false, folderIds: both }];
+    const left = [...tries];
+    const api: OutboxApi = {
+      createAction: async (o) => {
+        const how = left.shift();
+        if (how === undefined) throw new SessionUnavailableError(); // what the queue sends next is not of interest here
+        if (left.length === 0) {
+          // the user presses Undo, and then stars the message, while the last of these tries is under way
+          expect((await store.undoAction({ actionId: uuid(26), accountId: ACC, kind: 'archive', prior }, NOW)).outcome).toBe('compensated');
+          expect((await store.listActions(ACC)).map((a) => [a.kind, a.state])).toEqual([['archive', 'IN_FLIGHT'], ['move', 'QUEUED']]);
+          await store.enqueueAction({ actionId: later, accountId: ACC, kind: 'set_flagged', messageIds: [m], value: true }, NOW);
+        }
+        if (how === '429') throw httpError(429, 'rate_limited');
+        if (how === 'offline') throw new SessionUnavailableError();
+        if (how === 'refused') throw new ApiError({ status: 403, code: 'needs_permission', message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined });
+        const op = await b.createAction(o);
+        if (how === 'sent') return op;
+        throw new TypeError('Failed to fetch');
+      },
+      getOperation: (o) => b.getOperation(o),
+    };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now });
+    let report = await outbox.flush();
+    while (left.length > 0) { clock.advance(300_000); report = await outbox.flush(); }
+    const kinds = (await store.listActions(ACC)).map((a) => a.kind);
+    if (then === 'kept') {
+      expect(kinds).toEqual(['archive', 'move', 'set_flagged']);
+      return;
+    }
+    expect(kinds).toEqual(['set_flagged']);
+    expect(report.rolledBack).toBe(1); // so the screen reads the list again
+    expect(await store.getMessage(m)).toMatchObject({ folderIds: both, flags: { flagged: true } });
+    b.deferApply = false;
+    clock.advance(300_000);
+    await new OutboxDispatcher({ api: b, store, now: clock.now }).flush();
+    expect(b.received.map((x) => x.key)).toEqual([later]);
+    expect(b.messages.get(m)?.folder_ids.slice().sort()).toEqual(both);
+  });
+
+  it('an undo under way keeps the way back when the app dies before the answer (P20.26)', async () => {
+    const { store, reopen, ms, inbox } = await setup();
+    const m = idOf(ms, 0);
+    await store.enqueueAction({ actionId: uuid(28), accountId: ACC, kind: 'archive', messageIds: [m] }, NOW);
+    await store.claimNextActions(NOW);
+    const prior = [{ messageId: m, seen: false, flagged: false, folderIds: [inbox.folder_id] }];
+    await store.undoAction({ actionId: uuid(28), accountId: ACC, kind: 'archive', prior }, NOW);
+    const again = await reopen();
+    await again.claimNextActions(NOW);
+    await again.settleAction(uuid(28), { type: 'retry', notBefore: NOW, code: 'not_sent', uncounted: true }, NOW);
+    expect((await again.listActions(ACC)).map((a) => a.kind)).toEqual(['archive', 'move']);
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);

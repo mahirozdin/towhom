@@ -510,6 +510,25 @@ export const maybeApplied = (a: LocalAction): boolean =>
   a.idempotencyKey !== a.actionId || (a.state === 'RETRY_WAIT' && a.errorCode !== NOT_SENT)
   || (ROLLED_BACK_STATES.includes(a.state) && (a.operationId !== null || a.errorCode === 'retries_exhausted'));
 
+/**
+ * Whether the request under way is the first of `a` that can have reached the backend (P20.26): its answer alone then
+ * says whether the backend has a record of the action.
+ */
+export const firstTryUnderWay = (a: LocalAction): boolean =>
+  a.state === 'IN_FLIGHT' && a.idempotencyKey === a.actionId && (a.errorCode === null || a.errorCode === NOT_SENT);
+
+/**
+ * After the answer to such a request (P20.26): an undo pressed meanwhile queued `back`, because the action might be done.
+ * When the answer shows that the backend has no record of it, the action and `back` both go, as an undo pressed now
+ * would do. Returns whether they went.
+ */
+export function dropUndoneTx(db: SqlDb, a: LocalAction, back: readonly string[]): boolean {
+  if (maybeApplied(a) || !(a.state === 'RETRY_WAIT' || ROLLED_BACK_STATES.includes(a.state))) return false;
+  for (const id of [a.actionId, ...back]) run(db, 'DELETE FROM pending_actions WHERE action_id = ?', [id]);
+  recomputeOverlay(db, a.accountId);
+  return true;
+}
+
 /** A message's state as the user saw it right before an action (the undo target, P11.06). */
 export interface PriorState {
   messageId: string;
