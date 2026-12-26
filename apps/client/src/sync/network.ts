@@ -86,34 +86,77 @@ export class NotSentError extends Error {
 const saysOffline = (url: URL): boolean =>
   typeof navigator !== 'undefined' && navigator.onLine === false && !isLoopbackHost(url.hostname);
 
+/** How long a write waits for the answer to `GET /health` while the browser reports no network. */
+const HEALTH_WAIT_MS = 3_000;
+
+/**
+ * Asks the backend for `GET /health`. True: it answered (any status). False: neither an answer nor a failure within
+ * HEALTH_WAIT_MS, which says nothing about its reach (a proxy may hold the request open). Rejects as fetch does.
+ */
+async function answers(inner: typeof fetch, url: string, signal: AbortSignal | null): Promise<boolean> {
+  const probe = new AbortController();
+  const abort = () => probe.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  signal?.addEventListener('abort', abort);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => { resolve(false); probe.abort(); }, HEALTH_WAIT_MS);
+  });
+  try {
+    const answer = inner(url, { method: 'GET', cache: 'no-store', redirect: 'error', signal: probe.signal });
+    return await Promise.race([answer.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
 /**
  * A fetch bound to the backend: a request whose URL (resolved against the backend) leaves the backend origin or
  * its path prefix rejects with NetworkBoundaryError and the underlying fetch is never called. Redirects are never
  * followed (`redirect: 'error'`, P6 review r1): Fetch would re-send a 307/308 with the original body — a refresh
  * token, a code and its PKCE verifier — to whatever origin the answer names, past the URL check above. The API
  * never redirects a fetch; a redirect fails like an unreachable backend. While the browser
- * reports no network, a write leaves only after the backend answered `GET /health` (any status): without that answer
- * it is a NotSentError and was really not sent, and once it left, its failure says nothing about its arrival.
+ * reports no network, a write first asks the backend for `GET /health`: when that fails, the write is a NotSentError
+ * and was really not sent. After any answer, or none within HEALTH_WAIT_MS, it leaves, and its failure then says
+ * nothing about its arrival. The writes after an unanswered question leave at once, until one gets no answer or the
+ * browser reports a network again (P20 review r2).
  */
 export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch): typeof fetch {
   const inner = fetchFn ?? globalThis.fetch.bind(globalThis);
-  return (input, init) => {
+  let healthSilent = false;
+  return async (input, init) => {
     const raw = requestUrl(input);
     let url: URL;
     try {
       url = new URL(raw, `${endpoint.httpBase}/`);
     } catch {
-      return Promise.reject(new NetworkBoundaryError(raw, endpoint.origin, 'not a URL'));
+      throw new NetworkBoundaryError(raw, endpoint.origin, 'not a URL');
     }
     if (!underBase(url, endpoint.httpBase)) {
-      return Promise.reject(new NetworkBoundaryError(url.href, endpoint.origin, 'not the backend'));
+      throw new NetworkBoundaryError(url.href, endpoint.origin, 'not the backend');
     }
     const send = () => inner(input, { ...init, redirect: 'error' });
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (method === 'GET' || method === 'HEAD' || !saysOffline(url)) return send();
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
-    return inner(`${endpoint.httpBase}/health`, { method: 'GET', cache: 'no-store', redirect: 'error', signal })
-      .then(send, (e: unknown) => { throw e instanceof TypeError ? new NotSentError() : e; });
+    if (method === 'GET' || method === 'HEAD') return send();
+    if (!saysOffline(url)) {
+      healthSilent = false;
+      return send();
+    }
+    if (!healthSilent) {
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
+      try {
+        healthSilent = !(await answers(inner, `${endpoint.httpBase}/health`, signal));
+      } catch (e) {
+        throw e instanceof TypeError ? new NotSentError() : e;
+      }
+    }
+    try {
+      return await send();
+    } catch (e) {
+      healthSilent = false;
+      throw e;
+    }
   };
 }
 

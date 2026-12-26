@@ -565,6 +565,27 @@ describe('outbox and optimistic projection (P6.05)', () => {
       expect(b.messages.get(m)?.folder_ids).toEqual([inbox.folder_id]);
     });
 
+  it('queued actions reach a server whose health request stays unanswered while the browser reports no network (P20 review r2)', async () => {
+    const { b, store, ms, clock, archive } = await setup();
+    for (const n of [0, 1]) {
+      await store.enqueueAction({ actionId: uuid(40 + n), accountId: ACC, kind: 'archive', messageIds: [idOf(ms, n)] }, NOW);
+    }
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).pathname === '/health') return new Promise<Response>(() => {});
+      const op = await b.createAction({ idempotencyKey: new Headers(init?.headers).get('Idempotency-Key') ?? '', body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify(op), { status: 202 });
+    }) as typeof fetch;
+    const client = createBackendClient(resolveBackend('https://mail.example.org', 'https://mail.example.org'), { fetch: fetchFn });
+    const outbox = new OutboxDispatcher({ api: { createAction: (o) => client.createAction(o), getOperation: (o) => b.getOperation(o) }, store, now: clock.now });
+    vi.stubGlobal('navigator', { onLine: false });
+    try {
+      await outbox.flush();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    for (const n of [0, 1]) expect(b.messages.get(idOf(ms, n))?.folder_ids).toEqual([archive.folder_id]);
+  }, 10_000);
+
   it('an undo under way keeps the way back when the app dies before the answer (P20.26)', async () => {
     const { store, reopen, ms, inbox } = await setup();
     const m = idOf(ms, 0);

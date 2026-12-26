@@ -266,6 +266,58 @@ describe('a request that never left the device (P20.24)', () => {
     const abort = new DOMException('aborted', 'AbortError');
     expect((await asking(() => Promise.reject(abort), POST)).out).toBe(abort);
   });
+
+  // A proxy that holds `GET /health` open must not hold the user's actions back (P20 review r2).
+  describe('the backend takes the write but never answers the harmless request', () => {
+    const URL_ = 'https://mail.lan/v1/actions';
+    const held = (write: () => Promise<Response>) => {
+      vi.useFakeTimers();
+      vi.stubGlobal('navigator', { onLine: false });
+      const paths: string[] = [];
+      const probes: (AbortSignal | null | undefined)[] = [];
+      const guarded = backendFetch(resolveBackend('https://mail.lan', 'https://app.towhom.example'), ((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input)).pathname;
+        paths.push(path);
+        if (path !== '/health') return write();
+        probes.push(init?.signal);
+        return new Promise<Response>((_, reject) => { init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)); });
+      }) as typeof fetch);
+      return { paths, probes, guarded };
+    };
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the write leaves after a short wait, and the next ones do not wait again', async () => {
+      const { paths, probes, guarded } = held(() => Promise.resolve(new Response('{}', { status: 202 })));
+      const first = guarded(URL_, POST);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(paths).toEqual(['/health', '/v1/actions']);
+      expect((await first).status).toBe(202);
+      expect(probes[0]?.aborted).toBe(true);
+      expect((await guarded(URL_, POST)).status).toBe(202);
+      expect(paths).toEqual(['/health', '/v1/actions', '/v1/actions']);
+    });
+
+    it('a write that then fails is a lost answer, and the one after it asks again', async () => {
+      const { paths, guarded } = held(() => Promise.reject(dropped));
+      const first = guarded(URL_, POST).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await first).toBe(dropped);
+      const second = guarded(URL_, POST).catch((e: unknown) => e);
+      expect(paths).toEqual(['/health', '/v1/actions', '/health']);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await second).toBe(dropped);
+    });
+
+    it('a write aborted during the wait is not sent', async () => {
+      const { paths, guarded } = held(() => Promise.resolve(new Response('{}')));
+      const stop = new AbortController();
+      const out = guarded(URL_, { ...POST, signal: stop.signal }).catch((e: unknown) => e);
+      stop.abort();
+      expect(await out).toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(paths).toEqual(['/health']);
+    });
+  });
 });
 
 describe('redirects never leave the backend (P6 review r1, I-03)', () => {
