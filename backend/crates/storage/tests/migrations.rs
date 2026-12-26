@@ -67,7 +67,31 @@ const GOOD_SEED: &str = "INSERT INTO notes (id, organization_id) VALUES
 
 /// The real migrations plus a synthetic table on top, so the stepwise upgrade carries data.
 fn real_plus(steps: &[(i64, &'static str, &'static str)]) -> Migrator {
-    let mut ms: Vec<Migration> = storage::MIGRATOR.iter().cloned().collect();
+    plus(i64::MAX, steps)
+}
+
+/// The base of the red cases: the real migrations up to the row conventions, the tenants, the application and vault
+/// roles and the mailbox tables. What a defective migration is caught by does not depend on how many sound ones lie
+/// below it, and a proof over all of them takes ~20 s of CPU per case, growing with every migration.
+const BASE: i64 = 20261209000002;
+
+fn base_plus(steps: &[(i64, &'static str, &'static str)]) -> Migrator {
+    plus(BASE, steps)
+}
+
+fn base_seeds(items: &[(i64, &str)]) -> Seeds {
+    let mut some = seeds(items);
+    some.0
+        .retain(|v, _| *v <= BASE || items.iter().any(|(i, _)| i == v));
+    some
+}
+
+fn plus(last: i64, steps: &[(i64, &'static str, &'static str)]) -> Migrator {
+    let mut ms: Vec<Migration> = storage::MIGRATOR
+        .iter()
+        .filter(|m| m.version <= last)
+        .cloned()
+        .collect();
     for m in migrator(steps).iter() {
         ms.push(m.clone());
     }
@@ -265,21 +289,28 @@ async fn lint_red(server: &TestServer) {
 
 async fn harness_red(server: &TestServer) {
     // Control: a correct two-step set on top of the real migrations passes.
-    let good = real_plus(&[
+    let steps = [
         (LATER, GOOD_TABLE, "DROP TABLE notes;"),
         (
             LATEST,
             "ALTER TABLE notes ADD COLUMN title_hash bytea;",
             "ALTER TABLE notes DROP COLUMN title_hash;",
         ),
-    ]);
-    let f = harness::check_migrations(server, &good, &seeds(&[(LATER, GOOD_SEED)]))
+    ];
+    let f = harness::check_migrations(server, &real_plus(&steps), &seeds(&[(LATER, GOOD_SEED)]))
         .await
         .expect("good");
     assert!(f.is_empty(), "control set must pass: {f:#?}");
 
+    // The same control on the base of the red cases: whatever a red case reports is its own defect.
+    let good = base_plus(&steps);
+    let f = harness::check_migrations(server, &good, &base_seeds(&[(LATER, GOOD_SEED)]))
+        .await
+        .expect("good on the base");
+    assert!(f.is_empty(), "control set must pass on the base: {f:#?}");
+
     // Down migration that leaves an object behind.
-    let leaky = real_plus(&[
+    let leaky = base_plus(&[
         (LATER, GOOD_TABLE, "DROP TABLE notes;"),
         (
             LATEST,
@@ -287,7 +318,7 @@ async fn harness_red(server: &TestServer) {
             "SELECT 1;",
         ),
     ]);
-    let f = harness::check_migrations(server, &leaky, &seeds(&[(LATER, GOOD_SEED)]))
+    let f = harness::check_migrations(server, &leaky, &base_seeds(&[(LATER, GOOD_SEED)]))
         .await
         .expect("leaky");
     assert_red(
@@ -298,8 +329,8 @@ async fn harness_red(server: &TestServer) {
     assert_red(&f, "+ function f()", "leaky down");
 
     // No down migration at all.
-    let oneway = real_plus(&[(LATER, GOOD_TABLE, "")]);
-    let f = harness::check_migrations(server, &oneway, &seeds(&[(LATER, GOOD_SEED)]))
+    let oneway = base_plus(&[(LATER, GOOD_TABLE, "")]);
+    let f = harness::check_migrations(server, &oneway, &base_seeds(&[(LATER, GOOD_SEED)]))
         .await
         .expect("oneway");
     assert_red(
@@ -309,11 +340,11 @@ async fn harness_red(server: &TestServer) {
     );
 
     // An upgrade that loses data.
-    let lossy = real_plus(&[
+    let lossy = base_plus(&[
         (LATER, GOOD_TABLE, "DROP TABLE notes;"),
         (LATEST, "DELETE FROM notes;", "SELECT 1;"),
     ]);
-    let f = harness::check_migrations(server, &lossy, &seeds(&[(LATER, GOOD_SEED)]))
+    let f = harness::check_migrations(server, &lossy, &base_seeds(&[(LATER, GOOD_SEED)]))
         .await
         .expect("lossy");
     assert_red(
@@ -323,8 +354,8 @@ async fn harness_red(server: &TestServer) {
     );
 
     // A table no seed covers.
-    let unseeded = real_plus(&[(LATER, GOOD_TABLE, "DROP TABLE notes;")]);
-    let f = harness::check_migrations(server, &unseeded, &real_seeds())
+    let unseeded = base_plus(&[(LATER, GOOD_TABLE, "DROP TABLE notes;")]);
+    let f = harness::check_migrations(server, &unseeded, &base_seeds(&[]))
         .await
         .expect("unseeded");
     assert_red(
@@ -334,7 +365,7 @@ async fn harness_red(server: &TestServer) {
     );
 
     // A migration that breaks the conventions.
-    let naive = real_plus(&[(
+    let naive = base_plus(&[(
         LATER,
         "CREATE TABLE events (id uuid PRIMARY KEY, happened timestamp NOT NULL);",
         "DROP TABLE events;",
@@ -342,7 +373,7 @@ async fn harness_red(server: &TestServer) {
     let f = harness::check_migrations(
         server,
         &naive,
-        &seeds(&[(
+        &base_seeds(&[(
             LATER,
             "INSERT INTO events VALUES ('01900000-0000-7000-8000-000000000003', now());",
         )]),
@@ -356,12 +387,12 @@ async fn harness_red(server: &TestServer) {
     );
 
     // A migration that does not run.
-    let broken = real_plus(&[(
+    let broken = base_plus(&[(
         LATER,
         "CREATE TABLE x (id uuid PRIMARY KEY",
         "DROP TABLE x;",
     )]);
-    let f = harness::check_migrations(server, &broken, &real_seeds())
+    let f = harness::check_migrations(server, &broken, &base_seeds(&[]))
         .await
         .expect("broken");
     assert_red(
@@ -374,7 +405,7 @@ async fn harness_red(server: &TestServer) {
     let f = harness::check_migrations(
         server,
         &good,
-        &seeds(&[(LATER, GOOD_SEED), (7, "SELECT 1;")]),
+        &base_seeds(&[(LATER, GOOD_SEED), (7, "SELECT 1;")]),
     )
     .await
     .expect("orphan seed");

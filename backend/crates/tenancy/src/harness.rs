@@ -137,16 +137,16 @@ impl TenantFixture {
     /// Starts PostgreSQL (`TOWHOM_TEST_DATABASE_URL` or Docker), migrates and seeds. Fails without a database;
     /// never passes silently.
     pub async fn start() -> Result<Self, String> {
-        let server = TestServer::start()
+        let server = TestServer::shared()
             .await
             .map_err(|e| format!("database tests need PostgreSQL: {e}"))?;
-        let admin = server.fresh_db().await.map_err(|e| e.to_string())?;
-        storage::migrate(&admin).await.map_err(|e| e.to_string())?;
+        let admin = server.migrated_db().await.map_err(|e| e.to_string())?;
         admin
             .execute(AssertSqlSafe(format!(
                 "DO $$ BEGIN
                     CREATE ROLE {APP_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS;
-                 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+                 -- another fixture on the shared server may be creating it: PostgreSQL then reports unique_violation
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
                  GRANT USAGE ON SCHEMA public TO {APP_ROLE};
                  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {APP_ROLE};
                  REVOKE ALL ON provider_secrets FROM {APP_ROLE};"

@@ -59,7 +59,7 @@ fn drain_changes(addr: &str, cursor: &str) -> (Vec<i64>, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_api_restarts_and_its_cursors_lose_no_change() {
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     let db_login = login(&f, "chaos_restart", None).await;
     let files = ApiFiles::write("restart", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
@@ -166,7 +166,7 @@ async fn a_crashed_api_restarts_and_its_cursors_lose_no_change() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_database_outage_fails_requests_cleanly_and_the_api_recovers_without_restart() {
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     let proxy = Proxy::start(db_addr(&f)).await;
     let db_login = login(&f, "chaos_db", Some(proxy.port)).await;
     let files = ApiFiles::write("db", &db_login.url);

@@ -315,7 +315,7 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
     let messages = knob("TOWHOM_LOAD_MESSAGES", 10_000);
     let changes = 300;
 
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     seed_corpus(&f, messages, changes).await;
     let db_login = login(&f, "load_api", None).await;
     let files = ApiFiles::write("load", &db_login.url);
@@ -459,7 +459,7 @@ fn mail_rows_read(node: &serde_json::Value) -> f64 {
 async fn a_message_page_reads_rows_in_proportion_to_the_page_not_the_folder() {
     let corpus = 20_000;
     let limit = 50;
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     seed_corpus(&f, corpus, 0).await;
     // The keyset position of a later page: the middle of the corpus (seed: message n at +30 s × n).
     let (at, id) = (
@@ -524,7 +524,7 @@ async fn a_message_page_reads_rows_in_proportion_to_the_page_not_the_folder() {
 async fn many_live_connections_stay_open_and_each_one_is_woken() {
     let build = Build::capture();
     let n = knob("TOWHOM_LOAD_LIVE", 200) as usize;
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     let db_login = login(&f, "load_live", None).await;
     let files = ApiFiles::write("live", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
@@ -603,7 +603,7 @@ async fn many_live_connections_stay_open_and_each_one_is_woken() {
 /// `towhom_app`). Every login gets a fresh random password, an expiry, and is dropped with its guard.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_suite_login_has_a_fresh_password_and_is_dropped_with_its_guard() {
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     let a = login(&f, "probe_a", None).await;
     let b = login(&f, "probe_b", None).await;
     assert_ne!(a.password, b.password, "two logins share a password");
