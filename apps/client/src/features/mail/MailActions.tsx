@@ -216,7 +216,7 @@ export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onS
 export type ActionNotice =
   | { phase: 'saving'; request: ActionRequest; total: number }
   | { phase: 'done'; result: BatchResult }
-  | { phase: 'undoing'; result: BatchResult }
+  | { phase: 'undoing'; request: ActionRequest }
   | { phase: 'undone'; result: BatchResult; undo: UndoResult };
 
 export interface ActionNoticeProps {
@@ -231,7 +231,7 @@ export interface ActionNoticeProps {
 
 export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfterMs = 10_000 }: ActionNoticeProps) {
   const t = useT();
-  const request = notice.phase === 'saving' ? notice.request : notice.result.request;
+  const request = notice.phase === 'saving' || notice.phase === 'undoing' ? notice.request : notice.result.request;
   const label = t(`mail.actions.result.${actionLabel(request)}`);
   let text: string;
   if (notice.phase === 'saving') text = t('mail.actions.summary', { label, count: notice.total });
@@ -262,7 +262,7 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
       });
   }
   const partial = (notice.phase === 'done' && failedCount(notice.result) > 0) || (notice.phase === 'undone' && notice.undo.notUndone > 0);
-  const canUndo = notice.phase === 'done' && notice.result.queued.length > 0;
+  const canUndo = notice.phase === 'saving' || (notice.phase === 'done' && notice.result.queued.length > 0);
   // What did not work stays until the user has seen it (P22.02).
   const settled = (notice.phase === 'done' || notice.phase === 'undone') && !partial;
   const leaves = settled && closeAfterMs > 0 ? closeAfterMs : null;

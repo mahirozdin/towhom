@@ -6,6 +6,7 @@
 //   * a Gmail user triages with the usual keys, also on a Turkish Q keyboard (/ = Shift+7, # = AltGr+3, ? = Shift+*);
 //   * U closes the message and asks nothing of the server; the next key goes on from that row;
 //   * Z undoes the last action once, also after its notice closed, and never an older one;
+//     pressed before the action is saved it takes that action back once it is saved (P22.12);
 //   * a key typed in a field is text; Reply puts the focus where the user writes, so the next letter is text too;
 //   * Mod+Enter is the Send button: the review of a Reply all still asks;
 //   * a browser on a Mac uses Cmd.
@@ -13,6 +14,7 @@
 // a text that is no command.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import type { FolderMeta } from '../src/generated/api';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, type SignInOptions } from './app-support';
 import { folder } from './store-support';
@@ -32,7 +34,7 @@ const PALETTE = '.command-palette';
 async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boolean } & SignInOptions = {}) {
   const net: Net = { online: true };
   const mails = o.mails ?? [mail('m-a', 30), mail('m-b', 20), mail('m-c', 10)];
-  mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash'), ...(o.folders ?? [])], mails });
+  const box = mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash'), ...(o.folders ?? [])], mails });
   if (o.second) {
     net.accounts = [ACC, ACC2];
     mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox'), folder('g-work', 'İş')], mails: [mail('n-a', 5, { folders: ['g-inbox'] })] });
@@ -67,9 +69,42 @@ async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boole
   const focus = (selector: string) => act(async () => app.el.querySelector<HTMLElement>(selector)?.focus());
   const field = () => document.activeElement?.id;
   const options = () => [...app.el.querySelectorAll<HTMLElement>(`${PALETTE} [role="option"]`)];
-  return Object.assign(app, { has, shown, key, asked, requests, focus, field, options });
+  return Object.assign(app, { box, has, shown, key, asked, requests, focus, field, options });
 }
 const SHIFT = { shiftKey: true };
+
+/** A device that saves mail actions only when told to: each waits while `on`, until `release`; `fail` refuses it then. */
+function slowSave() {
+  const held: (() => void)[] = [];
+  const gate = {
+    on: false,
+    fail: false,
+    waiting: () => held.length,
+    release: () => act(async () => {
+      gate.on = false;
+      for (const go of held.splice(0)) go();
+    }),
+    store: (store: MailRuntimeStore): MailRuntimeStore => {
+      const call = store.call.bind(store) as (...a: unknown[]) => Promise<unknown>;
+      return new Proxy(store, {
+        get(target, key) {
+          if (key === 'call') {
+            return async (method: string, ...args: unknown[]) => {
+              if (method === 'enqueueAction' && gate.on) {
+                await new Promise<void>((go) => held.push(go));
+                if (gate.fail) throw new Error('disk full');
+              }
+              return call(method, ...args);
+            };
+          }
+          const v = Reflect.get(target, key) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+        },
+      });
+    },
+  };
+  return gate;
+}
 
 describe('Gmail keys in the shipped app (P21.10)', () => {
   it('J, O, U: opens, goes back to the list on that row, asks the server for nothing, and J goes on from there', async () => {
@@ -170,6 +205,75 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     expect(await app.key('z')).toBe(false);
     await app.requests(3);
     expect(app.has(row('m-a'))).toBe(false);
+  }, TIMEOUT);
+
+  it('Z before the action is saved takes it back once it is saved, once, and not the action before it (P22.12)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.key('e');
+    await app.requests(1);
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(reading('m-b'));
+    save.on = true;
+    await app.key('e');
+    expect(save.waiting()).toBe(1);
+    expect(await app.key('z')).toBe(true);
+    expect(app.el.querySelector('.mail-notice')?.getAttribute('data-notice')).toBe('undoing');
+    expect(await app.key('z')).toBe(false);
+    await save.release();
+    await app.shown('.mail-notice[data-notice="undone"]');
+    await app.shown(row('m-b'));
+    await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-inbox');
+    await app.settle();
+    expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-archive']);
+    expect(app.has(row('m-a'))).toBe(false);
+    expect(await app.key('z')).toBe(false);
+  }, TIMEOUT);
+
+  it('Undo on the notice before the action is saved still holds when another action follows at once (P22.12)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    save.on = true;
+    await app.key('e');
+    await app.press('.mail-notice[data-notice="saving"] [data-action="undo"]');
+    await app.shown(reading('m-b'));
+    await app.key('s');
+    expect(save.waiting()).toBe(2);
+    await save.release();
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(row('m-a'));
+    await app.until(() => app.box.feed.messages.get('m-a')?.folder_ids[0] === 'f-inbox' && app.box.feed.messages.get('m-b')?.flags.flagged === true);
+    await app.settle();
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-inbox']);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(true);
+    // the star is the last action now, and Z still takes it back
+    expect(await app.key('z')).toBe(true);
+    await app.until(() => app.box.feed.messages.get('m-b')?.flags.flagged === false);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(false);
+  }, TIMEOUT);
+
+  it('Z before an action that then cannot be saved: the notice says so and nothing older is undone (P22.12)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.key('e');
+    await app.requests(1);
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(reading('m-b'));
+    save.on = true;
+    save.fail = true;
+    await app.key('e');
+    await app.key('z');
+    await save.release();
+    await app.shown('.mail-notice[data-notice="done"][data-partial="true"]');
+    await app.shown(row('m-b'));
+    expect(app.has('[data-action="undo"]')).toBe(false);
+    expect(await app.key('z')).toBe(false);
+    await app.requests(1);
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-archive']);
   }, TIMEOUT);
 
   it('Z after a deleted draft brings the draft back, not the mail archived before it', async () => {

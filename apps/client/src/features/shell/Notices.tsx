@@ -22,7 +22,7 @@ export function Notices({ notices, closeAfterMs, outgoing, prompt }: NoticesProp
   const [sends, setSends] = useState(false);
   const { action, deleted, undoFailed } = notices;
   const card = action ? (
-    <ActionNoticeBar notice={action} folders={notices.folders} onUndo={() => action.phase === 'done' && notices.undo(action.result)} onDismiss={notices.dismissAction}
+    <ActionNoticeBar notice={action} folders={notices.folders} onUndo={notices.undo} onDismiss={notices.dismissAction}
       {...(closeAfterMs === undefined ? {} : { closeAfterMs })} />
   ) : deleted.length > 0 || undoFailed ? (
     <DraftNoticeBar deleted={deleted} failed={undoFailed} onUndo={notices.undoDrafts} onDismiss={notices.dismissDrafts} />

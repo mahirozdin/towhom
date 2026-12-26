@@ -1225,7 +1225,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       startSearch(q);
     };
   };
-  const { undoable } = notices;
   const handlers: Partial<Record<CommandId, () => void>> = {
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
     ...(search ? { 'search.focus': openSearch } : {}),
@@ -1244,8 +1243,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
       },
     } : {}),
-    ...(actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts }
-      : actions && undoable ? { 'mail.undo': () => notices.undo(undoable) } : {}),
+    // the action first: a draft deleted before it may still be in the notice for a moment
+    ...(actions && notices.canUndo ? { 'mail.undo': notices.undo }
+      : actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts } : {}),
     ...(open && panes.reader && !covers && frame !== 'reply' ? {
       'mail.reply': () => answer(open, 'reply'),
       'mail.replyAll': () => answer(open, 'replyAll'),
