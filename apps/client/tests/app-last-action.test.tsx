@@ -7,7 +7,7 @@
 //   * a snooze the server refused, or one ended in its list, leaves nothing older for Z; an Undo that failed says so;
 //   * of several messages, only those the server took leave the list, and the rest is counted;
 //   * Delete in Trash and Archive in Archive are not offered, their keys do nothing, and nothing reports success;
-//   * J, K and O work in Snoozed, Follow-ups, Drafts and Scheduled, and the hint of the reader names only what works there;
+//   * J and K work in Snoozed, Follow-ups, Drafts, Scheduled and Not sent, O where a row opens something, and the hint of the reader names only what works there;
 //   * Shift with a second checkbox takes the rows between with it, over no message that is not on this device;
 //   * the collapsed sidebar is still collapsed after a reload.
 import { act } from 'react';
@@ -286,6 +286,53 @@ describe('J, K and O in the lists of entries (P22.17)', () => {
     await app.press('[data-reminder-id="r-2"] button.inbox-row');
     await app.key('k');
     await app.shown(reading('m-a'));
+  }, TIMEOUT);
+
+  it('Follow-ups: J and K open the messages in turn, O the current one, and nothing is ended', async () => {
+    const app = await start({ reminders: [reminder('r-1', 'followup', 'm-a'), reminder('r-2', 'followup', 'm-b')] });
+    await app.press('[data-library="followups"]');
+    await app.shown('.reminder-item');
+    expect(app.text(HINT)).toBe('J / K to move, O to open');
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    await app.key('j');
+    await app.shown(reading('m-b'));
+    expect(at('[data-reminder-id="r-2"]')).toBe(true);
+    await app.key('k');
+    await app.shown(reading('m-a'));
+    await app.key('u');
+    expect(app.has(reading('m-a'))).toBe(false);
+    await app.key('o');
+    await app.shown(reading('m-a'));
+    expect(app.posts(/cancel/)).toEqual([]);
+  }, TIMEOUT);
+
+  it('Not sent: J and K go to a row, nothing is there to open, and the hint says no O', async () => {
+    const app = await start();
+    const call = (app.store as unknown as { call(m: string, ...a: unknown[]): Promise<{ sendKey?: string }> }).call.bind(app.store);
+    for (const n of [1, 2]) {
+      const draftId = `00000000-0000-4000-8000-0000000000d${n}`;
+      await call('saveDraft', { draftId, accountId: ACC, to: ['can@example.org'], cc: [], subject: `Teklif ${n}`, body: 'Merhaba' });
+      const { sendKey } = await call('queueSend', draftId);
+      await call('failSend', draftId, sendKey, 'permission_denied', false);
+    }
+    app.net.feeds?.get(ACC)?.createMessage(Date.parse('2026-12-21T09:00:00Z'), ['f-inbox']); // the next run reads the lists again
+    await act(async () => app.c.online());
+    await app.shown('[data-library="unsent"]');
+    await app.press('[data-library="unsent"]');
+    const order = () => [...app.el.querySelectorAll<HTMLElement>('.entry-list > li')].map((li) => li.dataset['draftId']);
+    await app.until(() => order().length === 2);
+    const [first, second] = order();
+    expect(app.text(HINT)).toBe('J / K to move');
+    await app.key('j');
+    expect(at(`[data-draft-id="${first}"]`)).toBe(true);
+    await app.key('j');
+    expect(at(`[data-draft-id="${second}"]`)).toBe(true);
+    await app.key('k');
+    expect(at(`[data-draft-id="${first}"]`)).toBe(true);
+    expect(await app.key('o')).toBe(false);
+    expect(app.has('form.composer')).toBe(false);
+    expect(order()).toEqual([first, second]);
   }, TIMEOUT);
 
   it('Drafts: J and K go to a row, O opens it in the composer', async () => {
