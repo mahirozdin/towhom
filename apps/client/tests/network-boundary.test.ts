@@ -286,15 +286,36 @@ describe('a request that never left the device (P20.24)', () => {
     };
     afterEach(() => { vi.useRealTimers(); });
 
-    it('the write leaves after a short wait, and the next ones do not wait again', async () => {
+    it('every write leaves after a short wait of its own', async () => {
       const { paths, probes, guarded } = held(() => Promise.resolve(new Response('{}', { status: 202 })));
       const first = guarded(URL_, POST);
       await vi.advanceTimersByTimeAsync(3_000);
       expect(paths).toEqual(['/health', '/v1/actions']);
       expect((await first).status).toBe(202);
       expect(probes[0]?.aborted).toBe(true);
-      expect((await guarded(URL_, POST)).status).toBe(202);
-      expect(paths).toEqual(['/health', '/v1/actions', '/v1/actions']);
+      const second = guarded(URL_, POST);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await second).status).toBe(202);
+      expect(paths).toEqual(['/health', '/v1/actions', '/health', '/v1/actions']);
+    });
+
+    it('a write after the connection is lost for good is unsent, whatever the write before it learned (P20 review r3)', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('navigator', { onLine: false });
+      let dead = false;
+      const paths: string[] = [];
+      const guarded = backendFetch(resolveBackend('https://mail.lan', 'https://app.towhom.example'), ((input: RequestInfo | URL) => {
+        const path = new URL(String(input)).pathname;
+        paths.push(path);
+        if (dead) return Promise.reject(dropped);
+        return path === '/health' ? new Promise<Response>(() => {}) : Promise.resolve(new Response('{}', { status: 202 }));
+      }) as typeof fetch);
+      const first = guarded(URL_, POST);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await first).status).toBe(202);
+      dead = true;
+      expect(await guarded(URL_, POST).catch((e: unknown) => e)).toBeInstanceOf(NotSentError);
+      expect(paths).toEqual(['/health', '/v1/actions', '/health']);
     });
 
     it('a write that then fails is a lost answer, and the one after it asks again', async () => {

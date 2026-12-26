@@ -584,7 +584,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
       vi.unstubAllGlobals();
     }
     for (const n of [0, 1]) expect(b.messages.get(idOf(ms, n))?.folder_ids).toEqual([archive.folder_id]);
-  }, 10_000);
+  }, 20_000); // each of the two writes waits 3 s for its own health request
 
   it('an undo under way keeps the way back when the app dies before the answer (P20.26)', async () => {
     const { store, reopen, ms, inbox } = await setup();
