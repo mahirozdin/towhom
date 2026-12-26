@@ -7,6 +7,7 @@
 //   * U closes the message and asks nothing of the server; the next key goes on from that row;
 //   * Z undoes the last action once, also after its notice closed, and never an older one;
 //     pressed before the action is saved it takes that action back once it is saved (P22.12);
+//     a save and an undo of the same message happen in the order the user asked for them (P22.13);
 //   * a key typed in a field is text; Reply puts the focus where the user writes, so the next letter is text too;
 //   * Mod+Enter is the Send button: the review of a Reply all still asks;
 //   * a browser on a Mac uses Cmd.
@@ -73,15 +74,28 @@ async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boole
 }
 const SHIFT = { shiftKey: true };
 
-/** A device that saves mail actions only when told to: each waits while `on`, until `release`; `fail` refuses it then. */
+/**
+ * A device that saves mail actions only when told to: each waits while `on`, until `release`; `fail` refuses it then.
+ * Any other store call named in `hold` waits until `letGo` names it (P22.13).
+ */
 function slowSave() {
   const held: (() => void)[] = [];
+  const others: { method: string; go: () => void }[] = [];
   const gate = {
     on: false,
     fail: false,
     /** Runs between a save and its answer. */
     saved: undefined as (() => Promise<void>) | undefined,
     waiting: () => held.length,
+    hold: new Set<string>(),
+    holding: (method: string) => others.filter((o) => o.method === method).length,
+    letGo: (method: string) => act(async () => {
+      gate.hold.delete(method);
+      for (const o of others.splice(0)) {
+        if (o.method === method) o.go();
+        else others.push(o);
+      }
+    }),
     release: () => act(async () => {
       gate.on = false;
       for (const go of held.splice(0)) go();
@@ -99,6 +113,7 @@ function slowSave() {
                 await gate.saved?.();
                 return answer;
               }
+              if (gate.hold.has(method)) await new Promise<void>((go) => others.push({ method, go }));
               return call(method, ...args);
             };
           }
@@ -339,6 +354,57 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await save.release();
     expect(await app.requests(1)).toEqual([{ action: 'set_read', message_ids: ['m-a'], value: false }]);
     expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+  }, TIMEOUT);
+
+  it('an action during an undo that began while the notice still said it was saving is the last word (P22.13)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    const LISTS = ['listInbox', 'listMessages'];
+    for (const method of LISTS) save.hold.add(method);
+    save.hold.add('undoAction');
+    await app.key('U', SHIFT);
+    await app.requests(1);
+    await app.press('.mail-notice[data-notice="saving"] [data-action="undo"]');
+    expect(save.holding('undoAction')).toBe(1);
+    await app.key('U', SHIFT);
+    await save.letGo('undoAction');
+    for (const method of LISTS) await save.letGo(method);
+    await app.requests(3);
+    expect(app.asked().map((a) => [a.action, a.value])).toEqual([['set_read', false], ['set_read', true], ['set_read', false]]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+    await app.shown('.mail-notice[data-notice="done"]');
+  }, TIMEOUT);
+
+  it.each([['saved', false], ['not saved yet', true]])('an undo of an action that is %s waits for a later one on the same message that is not saved (P22.13)', async (_, early) => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = early;
+    // the first save reaches the server before the page hears that it is saved: its undo has to be sent too
+    save.saved = async () => {
+      save.saved = undefined;
+      app.c.online();
+      for (let i = 0; i < 100 && app.box.feed.messages.get('m-a')?.flags.seen !== false; i++) await new Promise((res) => setTimeout(res, 20));
+    };
+    await app.key('U', SHIFT);
+    await app.shown(`.mail-notice[data-notice="${early ? 'saving' : 'done'}"]`);
+    if (!early) await app.requests(1);
+    save.on = true;
+    // Undo on the older notice, while that of the second action is on its way
+    await act(async () => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'U', code: 'KeyU', bubbles: true, cancelable: true, ...SHIFT }));
+      app.el.querySelector<HTMLElement>('.mail-notice [data-action="undo"]')?.click();
+    });
+    await app.settle();
+    await save.release();
+    await app.shown('.mail-notice[data-notice="undone"]');
+    await app.until(() => app.asked().at(-1)?.value === true);
+    await app.settle();
+    expect(app.asked().at(-1)).toEqual({ action: 'set_read', message_ids: ['m-a'], value: true });
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(true);
   }, TIMEOUT);
 
   it('Z after a deleted draft brings the draft back, not the mail archived before it', async () => {

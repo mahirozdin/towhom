@@ -2,7 +2,8 @@
 // What the last mail action and the last deleted drafts can still be told and undone (P22.02). It lives above the
 // workspace, so it stays while another screen shows; a workspace that stands alone keeps one of its own. One notice at a
 // time, the latest: an action takes the place of a deleted draft and the other way round. Undo is there from the moment the
-// action begins (P22.12): before it is saved it is kept, and takes that action back once it is saved.
+// action begins (P22.12): before it is saved it is kept, and takes that action back once it is saved. Saves and undos that
+// share a message run in the order they were asked for (P22.13).
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MailboxFolder } from '../../store/mailboxes';
 import type { MailStoreCaller } from '../../store/mailbox';
@@ -23,7 +24,7 @@ export interface MailNotices {
   begin(request: ActionRequest, total: number, folders: readonly MailboxFolder[]): void;
   /**
    * Saves an action with `run`. One taken back meanwhile is taken back before this answers, so before it is sent if it can
-   * be; a later action on the same messages waits for that, so it stays the last word (P22-R0-2).
+   * be. It waits for every earlier save or undo that shares a message, so the last action is the last word (P22.13).
    */
   save(request: ActionRequest, messageIds: readonly string[], run: () => Promise<BatchResult>): Promise<SavedAction>;
   settled(request: ActionRequest, saved: SavedAction): void;
@@ -43,12 +44,20 @@ export interface SavedAction {
   undone: UndoResult | null;
 }
 
-interface Step {
+/** A save or an undo that has not ended. */
+interface Turn {
   messageIds: ReadonlySet<string>;
+  /** Ends with it, also when it failed. */
+  over: Promise<void>;
+}
+
+interface Step {
+  /** Its save, with the undo that is part of it. */
+  turn: Turn;
   /** Null until it is saved. */
   result: BatchResult | null;
-  /** Ends when it is saved and, if it was taken back meanwhile, undone. */
-  over: Promise<void>;
+  /** Taken back before it was saved, and nothing later waits for it: its save takes it back. */
+  dropped: boolean;
 }
 
 export interface MailNoticesOptions {
@@ -73,7 +82,8 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   /** An action by its request, as long as a notice or `last` holds it. */
   const steps = useRef(new WeakMap<ActionRequest, Step>());
   const takenBack = useRef(new WeakSet<ActionRequest>());
-  const unsaved = useRef(new Map<ActionRequest, Step>());
+  /** The saves and undos that have not ended, in the order they were asked for. */
+  const turns = useRef(new Set<Turn>());
   const refresh = useRef<(messageIds: readonly string[]) => Promise<void>>(async () => undefined);
   const queued = useRef(onQueued);
   useEffect(() => {
@@ -95,11 +105,22 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     // the notice tells what the undo did, also when the list could not be read again
     void refresh.current(result.queued.flatMap((c) => c.messageIds)).then(show, show);
   }, [update]);
+  /** The unfinished saves and undos that share a message with these, oldest first. */
+  const sharing = useCallback((messageIds: Iterable<string>) => {
+    const ids = [...messageIds];
+    return [...turns.current].filter((turn) => ids.some((id) => turn.messageIds.has(id)));
+  }, []);
+  /** Runs `work` once every earlier save or undo that shares a message has ended; at once when there is none. */
+  const inTurn = useCallback(<T,>(messageIds: ReadonlySet<string>, work: () => Promise<T>): { turn: Turn; done: Promise<T> } => {
+    const before = sharing(messageIds).map((turn) => turn.over);
+    const done = before.length > 0 ? Promise.all(before).then(work) : work();
+    const end = () => void turns.current.delete(turn);
+    const turn: Turn = { messageIds, over: done.then(end, end) };
+    turns.current.add(turn);
+    return { turn, done };
+  }, [sharing]);
   const save = useCallback((request: ActionRequest, messageIds: readonly string[], run: () => Promise<BatchResult>): Promise<SavedAction> => {
-    const before = [...unsaved.current].filter(([r, s]) => takenBack.current.has(r) && messageIds.some((id) => s.messageIds.has(id))).map(([, s]) => s.over);
-    const step: Step = { messageIds: new Set(messageIds), result: null, over: Promise.resolve() };
-    const work = async (): Promise<SavedAction> => {
-      if (before.length > 0) await Promise.all(before);
+    const { turn, done } = inTurn(new Set(messageIds), async (): Promise<SavedAction> => {
       const result = await run();
       step.result = result;
       const saved = result.queued.length > 0;
@@ -107,15 +128,12 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
         last.current = null;
         setCanUndo(false);
       }
-      return { result, undone: takenBack.current.has(request) && saved ? await undoBatch(store, result) : null };
-    };
+      return { result, undone: step.dropped && saved ? await undoBatch(store, result) : null };
+    });
+    const step: Step = { turn, result: null, dropped: false };
     steps.current.set(request, step);
-    unsaved.current.set(request, step);
-    const all = work();
-    const end = () => void unsaved.current.delete(request);
-    step.over = all.then(end, end);
-    return all;
-  }, [store]);
+    return done;
+  }, [store, inTurn]);
   const settled = useCallback((request: ActionRequest, { result, undone }: SavedAction) => {
     if (undone) {
       report(result, undone);
@@ -135,13 +153,18 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       setCanUndo(false);
     }
     setAction((a) => ({ folders: a?.folders ?? NO_FOLDERS, notice: { phase: 'undoing', request } }));
-    const { result } = step;
-    if (!result) return; // `save` takes it back
-    void undoBatch(store, result).then((undone) => {
+    if (!step.result && sharing(step.turn.messageIds).at(-1) === step.turn) {
+      step.dropped = true;
+      return;
+    }
+    void inTurn(step.turn.messageIds, async () => {
+      const { result } = step;
+      if (!result || result.queued.length === 0) return; // nothing was saved: `settled` says so
+      const undone = await undoBatch(store, result);
       queued.current?.(queuedAccounts(result));
       report(result, undone);
     });
-  }, [store, report]);
+  }, [store, report, sharing, inTurn]);
   const dismissAction = useCallback(() => setAction(null), []);
 
   useEffect(() => {
