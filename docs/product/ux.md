@@ -438,7 +438,7 @@ message leaves only that view and stays in Important. Semantics: [smart boxes â€
 
 - **Which one:** a mailbox on this device opens the mail, also offline. Without one the app says "Opening ToWhomâ€¦" until the
   server's account list answered, then shows onboarding; after 10 s it says that this takes long and offers
-  "Settings" (devices, approvals), "Add account" and "Sign out", so a list that keeps failing locks nobody out of them.
+  "Settings" (devices, approvals), "Add account" and "Sign out", so a list that keeps failing or never answers locks nobody out of them.
   That decides only the first screen: onboarding stays until it is finished or left, although its new mailbox is stored on
   the device long before. Finished, it comes back only through "Add account" in Settings, or when the last mailbox is
   removed.

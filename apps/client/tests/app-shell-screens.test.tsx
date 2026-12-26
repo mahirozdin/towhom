@@ -188,6 +188,29 @@ describe('which screen (P22.02a)', () => {
     await app.shown('[data-screen="mail"] .workspace');
   }, TIMEOUT);
 
+  it('a list of accounts that never answers after a new sign-in leaves Settings, devices and approvals in reach', async () => {
+    const net = world();
+    let answer: (list: unknown) => void = () => undefined;
+    net.routes?.unshift({ method: 'GET', path: '/v1/accounts', answer: () => new Promise((res) => { answer = res; }) });
+    const app = hands(await signedIn(await storeDevice(), [], net, connectivity()));
+    await app.settle();
+    expect(app.screen()).toEqual([]);
+    await act(() => new Promise((res) => setTimeout(res, 10_100)));
+    await app.press('.shell-opening [data-action="settings"]');
+    await app.settle();
+    expect(app.screen()).toEqual(['settings']);
+    for (const [page, section] of [['devices', '[data-section="devices"]'], ['agents', '[data-section="approvals"]']] as const) {
+      await app.tap(`[data-settings-page="${page}"]`);
+      await app.shown(section);
+    }
+    // the late answer changes nothing on screen, and the way back leads to the mail
+    await act(async () => answer({ accounts: [account(ACC)] }));
+    await app.settle();
+    expect(app.screen()).toEqual(['settings']);
+    await app.press('[data-action="settings-back"]');
+    await app.shown('[data-screen="mail"] .workspace');
+  }, TIMEOUT);
+
   it('a store that cannot open still lets a new member connect a mailbox', async () => {
     const device = await storeDevice();
     const broken = new Proxy(device, { get: (t, k) => (k === 'open' ? () => Promise.reject(new Error('no storage'))

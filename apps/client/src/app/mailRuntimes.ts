@@ -410,6 +410,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       throw e;
     }
     if (stopped) return true;
+    // P22 review r2: the session has its store from here on, so Settings (devices, approvals) never waits for the list.
+    if (announced !== org) await scan(org, false);
+    if (stopped) return true;
     const listed = await list();
     if (stopped) return true;
     // Revision-guarded: a summary older than what the change feed already stored changes nothing. A failed list says
