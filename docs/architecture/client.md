@@ -188,7 +188,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   of ≤ 100 (`MAX_ACTION_MESSAGES`) through `enqueueAction`; a chunk the store refuses is retried message by message, so
   the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
   the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)); one pressed before
-  the action is saved waits for it (`useMailNotices.ts`, P22.12). The
+  the action is saved waits for it (`useMailNotices.ts`, P22.12), runs before the outbox is told to send, and a later action on
+  the same messages is saved after it. The
   mark-read preference (`mail.markRead` setting: at once — default, after 3 s, never) applies on open; bodies open
   cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
   `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell

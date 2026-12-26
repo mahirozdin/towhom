@@ -219,6 +219,9 @@ export type ActionNotice =
   | { phase: 'undoing'; request: ActionRequest }
   | { phase: 'undone'; result: BatchResult; undo: UndoResult };
 
+/** The action a notice is about. */
+export const noticeRequest = (n: ActionNotice): ActionRequest => (n.phase === 'saving' || n.phase === 'undoing' ? n.request : n.result.request);
+
 export interface ActionNoticeProps {
   notice: ActionNotice;
   /** Provider folders of the active mailboxes: a message that could not be undone is named by its folder. */
@@ -231,7 +234,7 @@ export interface ActionNoticeProps {
 
 export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfterMs = 10_000 }: ActionNoticeProps) {
   const t = useT();
-  const request = notice.phase === 'saving' || notice.phase === 'undoing' ? notice.request : notice.result.request;
+  const request = noticeRequest(notice);
   const label = t(`mail.actions.result.${actionLabel(request)}`);
   let text: string;
   if (notice.phase === 'saving') text = t('mail.actions.summary', { label, count: notice.total });

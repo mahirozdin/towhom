@@ -9,7 +9,7 @@ import type { MailStoreCaller } from '../../store/mailbox';
 import type { OpenDrafts } from '../../composer/openDrafts';
 import type { DeletedDraft } from '../mail/DraftsView';
 import type { ActionNotice } from '../mail/MailActions';
-import { type ActionRequest, type BatchResult, undoBatch } from '../mail/mailActions';
+import { type ActionRequest, type BatchResult, type UndoResult, undoBatch } from '../mail/mailActions';
 
 export interface MailNotices {
   action: ActionNotice | null;
@@ -21,15 +21,34 @@ export interface MailNotices {
   /** P21.10: the last action can be taken back, also before it is saved and after its notice closed. */
   canUndo: boolean;
   begin(request: ActionRequest, total: number, folders: readonly MailboxFolder[]): void;
-  settled(request: ActionRequest, result: BatchResult): void;
-  /** Takes the last action back, once; nothing older. */
-  undo(): void;
+  /**
+   * Saves an action with `run`. One taken back meanwhile is taken back before this answers, so before it is sent if it can
+   * be; a later action on the same messages waits for that, so it stays the last word (P22-R0-2).
+   */
+  save(request: ActionRequest, messageIds: readonly string[], run: () => Promise<BatchResult>): Promise<SavedAction>;
+  settled(request: ActionRequest, saved: SavedAction): void;
+  /** Takes an action back, once: the one a notice names, which may be older than the last one (P22-R0-1); else the last one. */
+  undo(request?: ActionRequest): void;
   dismissAction(): void;
   draftDeleted(draft: DeletedDraft): void;
   undoDrafts(): void;
   dismissDrafts(): void;
   /** The lists that show the messages of an undone action: called with their IDs before the notice says what was done. */
   onUndone(refresh: (messageIds: readonly string[]) => Promise<void>): void;
+}
+
+/** What became of an action; `undone` when it was taken back before it was saved. */
+export interface SavedAction {
+  result: BatchResult;
+  undone: UndoResult | null;
+}
+
+interface Step {
+  messageIds: ReadonlySet<string>;
+  /** Null until it is saved. */
+  result: BatchResult | null;
+  /** Ends when it is saved and, if it was taken back meanwhile, undone. */
+  over: Promise<void>;
 }
 
 export interface MailNoticesOptions {
@@ -49,10 +68,12 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   const [canUndo, setCanUndo] = useState(false);
   const [deleted, setDeleted] = useState(NO_DRAFTS);
   const [undoFailed, setUndoFailed] = useState(false);
-  /** What Undo takes back; `result` is there once the action is saved. */
-  const last = useRef<{ request: ActionRequest; result: BatchResult | null } | null>(null);
-  /** Actions the user took back before they were saved. */
-  const unwanted = useRef(new Set<ActionRequest>());
+  /** What `Z` takes back. */
+  const last = useRef<ActionRequest | null>(null);
+  /** An action by its request, as long as a notice or `last` holds it. */
+  const steps = useRef(new WeakMap<ActionRequest, Step>());
+  const takenBack = useRef(new WeakSet<ActionRequest>());
+  const unsaved = useRef(new Map<ActionRequest, Step>());
   const refresh = useRef<(messageIds: readonly string[]) => Promise<void>>(async () => undefined);
   const queued = useRef(onQueued);
   useEffect(() => {
@@ -61,7 +82,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   const update = useCallback((next: (n: ActionNotice) => ActionNotice) => setAction((a) => a && { ...a, notice: next(a.notice) }), []);
 
   const begin = useCallback((request: ActionRequest, total: number, folders: readonly MailboxFolder[]) => {
-    last.current = { request, result: null }; // at once: Undo never takes back the action before this one
+    last.current = request; // at once: Undo never takes back the action before this one
     setCanUndo(true);
     startTransition(() => {
       setDeleted(NO_DRAFTS);
@@ -69,36 +90,58 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       setAction({ notice: { phase: 'saving', request, total }, folders });
     });
   }, []);
-  const takeBack = useCallback((result: BatchResult) => {
-    void undoBatch(store, result).then((undone) => {
-      queued.current?.(queuedAccounts(result));
-      const show = () => update((n) => (n.phase === 'undoing' && n.request === result.request ? { phase: 'undone', result, undo: undone } : n));
-      // the notice tells what the undo did, also when the list could not be read again
-      return refresh.current(result.queued.flatMap((c) => c.messageIds)).then(show, show);
-    });
-  }, [store, update]);
-  const settled = useCallback((request: ActionRequest, result: BatchResult) => {
-    const saved = result.queued.length > 0;
-    if (unwanted.current.delete(request) && saved) {
-      takeBack(result);
+  const report = useCallback((result: BatchResult, undone: UndoResult) => {
+    const show = () => update((n) => (n.phase === 'undoing' && n.request === result.request ? { phase: 'undone', result, undo: undone } : n));
+    // the notice tells what the undo did, also when the list could not be read again
+    void refresh.current(result.queued.flatMap((c) => c.messageIds)).then(show, show);
+  }, [update]);
+  const save = useCallback((request: ActionRequest, messageIds: readonly string[], run: () => Promise<BatchResult>): Promise<SavedAction> => {
+    const before = [...unsaved.current].filter(([r, s]) => takenBack.current.has(r) && messageIds.some((id) => s.messageIds.has(id))).map(([, s]) => s.over);
+    const step: Step = { messageIds: new Set(messageIds), result: null, over: Promise.resolve() };
+    const work = async (): Promise<SavedAction> => {
+      if (before.length > 0) await Promise.all(before);
+      const result = await run();
+      step.result = result;
+      const saved = result.queued.length > 0;
+      if (!saved && last.current === request) {
+        last.current = null;
+        setCanUndo(false);
+      }
+      return { result, undone: takenBack.current.has(request) && saved ? await undoBatch(store, result) : null };
+    };
+    steps.current.set(request, step);
+    unsaved.current.set(request, step);
+    const all = work();
+    const end = () => void unsaved.current.delete(request);
+    step.over = all.then(end, end);
+    return all;
+  }, [store]);
+  const settled = useCallback((request: ActionRequest, { result, undone }: SavedAction) => {
+    if (undone) {
+      report(result, undone);
       return;
     }
-    if (last.current?.request === request) {
-      last.current = saved ? { request, result } : null;
-      setCanUndo(saved);
-    }
     // an action taken back of which nothing was saved says so too
-    update((n) => ((n.phase === 'saving' || n.phase === 'undoing') && n.request === request ? { phase: 'done', result } : n));
-  }, [update, takeBack]);
-  const undo = useCallback(() => {
-    if (!last.current) return;
-    const { request, result } = last.current;
-    last.current = null;
-    setCanUndo(false);
+    const nothing = result.queued.length === 0;
+    update((n) => ((n.phase === 'saving' || (n.phase === 'undoing' && nothing)) && n.request === request ? { phase: 'done', result } : n));
+  }, [update, report]);
+  const undo = useCallback((asked?: ActionRequest) => {
+    const request = asked ?? last.current;
+    const step = request && steps.current.get(request);
+    if (!step || takenBack.current.has(request) || step.result?.queued.length === 0) return;
+    takenBack.current.add(request);
+    if (last.current === request) {
+      last.current = null;
+      setCanUndo(false);
+    }
     setAction((a) => ({ folders: a?.folders ?? NO_FOLDERS, notice: { phase: 'undoing', request } }));
-    if (result) takeBack(result);
-    else unwanted.current.add(request);
-  }, [takeBack]);
+    const { result } = step;
+    if (!result) return; // `save` takes it back
+    void undoBatch(store, result).then((undone) => {
+      queued.current?.(queuedAccounts(result));
+      report(result, undone);
+    });
+  }, [store, report]);
   const dismissAction = useCallback(() => setAction(null), []);
 
   useEffect(() => {
@@ -130,6 +173,6 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
 
   return useMemo(() => ({
     action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, canUndo,
-    begin, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, onUndone,
-  }), [action, deleted, undoFailed, canUndo, begin, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, onUndone]);
+    begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, onUndone,
+  }), [action, deleted, undoFailed, canUndo, begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, onUndone]);
 }

@@ -194,6 +194,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   changes nothing on the server; its button is "Back to the list". The list follows `J` / `K`.
 - **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
   older is undone. Pressed before the action is saved, `Z` or Undo takes that action back once it is saved (P22.12).
+  Undo on a notice takes back the action that notice names. An action after an Undo on the same message is the last word.
 - **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; no key
   changes a message that the composer covers ([Compose](#compose) says what each key does beside one). `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).

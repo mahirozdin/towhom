@@ -79,6 +79,8 @@ function slowSave() {
   const gate = {
     on: false,
     fail: false,
+    /** Runs between a save and its answer. */
+    saved: undefined as (() => Promise<void>) | undefined,
     waiting: () => held.length,
     release: () => act(async () => {
       gate.on = false;
@@ -93,6 +95,9 @@ function slowSave() {
               if (method === 'enqueueAction' && gate.on) {
                 await new Promise<void>((go) => held.push(go));
                 if (gate.fail) throw new Error('disk full');
+                const answer = await call(method, ...args);
+                await gate.saved?.();
+                return answer;
               }
               return call(method, ...args);
             };
@@ -274,6 +279,66 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     expect(await app.key('z')).toBe(false);
     await app.requests(1);
     expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-archive']);
+  }, TIMEOUT);
+
+  it('Undo on a notice takes back what that notice says, also while the notice of a newer action is on its way (P22-R0-1)', async () => {
+    const app = await start();
+    await app.key('j');
+    await app.key('e');
+    await app.requests(1);
+    await app.shown('.mail-notice[data-notice="done"]');
+    await app.shown(reading('m-b'));
+    await act(async () => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true, cancelable: true }));
+      app.el.querySelector<HTMLElement>('.mail-notice[data-notice="done"] [data-action="undo"]')?.click();
+    });
+    await app.until(() => app.box.feed.messages.get('m-a')?.folder_ids[0] === 'f-inbox' && app.box.feed.messages.get('m-b')?.flags.flagged === true);
+    await app.settle();
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-inbox']);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(true);
+    await app.shown(row('m-a'));
+    // the star is still the last action: Z takes it back, once
+    expect(await app.key('z')).toBe(true);
+    await app.until(() => app.box.feed.messages.get('m-b')?.flags.flagged === false);
+    expect(app.box.feed.messages.get('m-b')?.flags.flagged).toBe(false);
+    expect(app.box.feed.messages.get('m-a')?.folder_ids).toEqual(['f-inbox']);
+    expect(await app.key('z')).toBe(false);
+  }, TIMEOUT);
+
+  it('an action after an early Z on the same message is the last word, also when the first one was sent meanwhile (P22-R0-2)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = true;
+    // the first save reaches the server before the page hears that it is saved
+    save.saved = async () => {
+      save.saved = undefined;
+      app.c.online();
+      for (let i = 0; i < 100 && app.box.feed.messages.get('m-a')?.flags.seen !== false; i++) await new Promise((res) => setTimeout(res, 20));
+    };
+    await app.key('U', SHIFT);
+    expect(await app.key('z')).toBe(true);
+    await app.key('U', SHIFT);
+    await save.release();
+    await app.requests(3);
+    expect(app.asked().map((a) => [a.action, a.value])).toEqual([['set_read', false], ['set_read', true], ['set_read', false]]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+    await app.shown('.mail-notice[data-notice="done"]');
+  }, TIMEOUT);
+
+  it('an early Z of an action that has not left yet drops it: nothing is sent and reversed (P22-R0-2)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = true;
+    await app.key('U', SHIFT);
+    await app.key('z');
+    await app.key('U', SHIFT);
+    await save.release();
+    expect(await app.requests(1)).toEqual([{ action: 'set_read', message_ids: ['m-a'], value: false }]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
   }, TIMEOUT);
 
   it('Z after a deleted draft brings the draft back, not the mail archived before it', async () => {

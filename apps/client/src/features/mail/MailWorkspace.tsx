@@ -1045,8 +1045,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         after();
       });
     };
-    void runBatch(store, request, targets).then((result) => settle(queuedAccounts(result), () => {
-      if (!quiet) notices.settled(request, result);
+    void notices.save(request, ids, () => runBatch(store, request, targets)).then((saved) => settle(queuedAccounts(saved.result), () => {
+      if (!quiet) notices.settled(request, saved);
     }), () => settle([], () => undefined));
   };
   /** The open message is a copy: after an undo it takes the flags the store has now. */
@@ -1244,7 +1244,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       },
     } : {}),
     // the action first: a draft deleted before it may still be in the notice for a moment
-    ...(actions && notices.canUndo ? { 'mail.undo': notices.undo }
+    ...(actions && notices.canUndo ? { 'mail.undo': () => notices.undo() }
       : actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts } : {}),
     ...(open && panes.reader && !covers && frame !== 'reply' ? {
       'mail.reply': () => answer(open, 'reply'),
