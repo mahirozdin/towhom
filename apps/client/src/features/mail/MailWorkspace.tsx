@@ -1299,7 +1299,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
   const inInbox = current.kind === 'folder' ? folder?.role === 'inbox' : current.view === 'all';
-  const emptyTitle = inInbox ? t('mail.empty.title') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
+  /** No mailbox of this inbox gets mail before a sign-in (the notice above asks for it): what is there now is not known. */
+  const signedOut = inInbox && accounts !== null && accounts.filter((a) => current.kind !== 'folder' || a.accountId === current.accountId).every((a) => a.connectionState === 'auth_required');
+  const emptyTitle = signedOut ? t('mail.empty.signedOut') : inInbox ? t('mail.empty.title') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
         : current.view === 'starred' ? t('mail.empty.starred')
@@ -1310,9 +1312,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
                   : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.empty.title');
-  /** No mailbox of this list gets new mail before a sign-in: the notice above says so, and nothing here promises mail. */
-  const signedOut = accounts !== null && accounts.filter((a) => current.kind !== 'folder' || a.accountId === current.accountId).every((a) => a.connectionState === 'auth_required');
-  const emptyBody = inInbox ? (signedOut ? null : t('mail.empty.body')) : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
+  const emptyBody = signedOut ? t('mail.empty.signedOut.body') : inInbox ? t('mail.empty.body') : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
     : current.kind === 'view' && current.view === 'sent' ? t('mail.empty.sent.body') : null;
   const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : current.view === 'starred' ? star : current.view === 'sent' ? send : inbox;
   /** The list again, after it could not be read; the button goes with it. */

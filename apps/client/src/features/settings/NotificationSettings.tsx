@@ -118,8 +118,8 @@ function Previews({ source }: { source: NotificationPreviewSource }) {
   return (
     <SwitchRow name="notification-previews" label={t('settings.notifications.previews')} hint={`${t('settings.notifications.default')} ${t('settings.notifications.previewsHint')}`}
       on={state.step === 'ready' ? state.value : null} busy={saving}
-      problem={state.step === 'failed' ? <>{t('settings.notifications.failed')} <button type="button" className="btn btn-link" onClick={() => setRound((n) => n + 1)}>{t('security.retry')}</button></>
-        : failed ? t('settings.notifications.failed') : null}
+      problem={failed || state.step === 'failed' ? t('settings.notifications.failed') : null}
+      onReadAgain={state.step === 'failed' ? () => setRound((n) => n + 1) : undefined}
       onChange={(v) => run(source.set(v).then((now) => setState({ step: 'ready', value: now === true })))} />
   );
 }

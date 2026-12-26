@@ -3,6 +3,7 @@
 // row with a title, a hint and a control, and a row with a switch that saves at once.
 import { type ReactNode, useId, useState } from 'react';
 import { Switch } from '../../design/controls/Switch';
+import { useT } from '../../i18n/I18nProvider';
 
 export function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
@@ -46,16 +47,19 @@ export interface SwitchRowProps {
   busy?: boolean;
   onChange(on: boolean): void;
   /** Why it is as it was before the last click. */
-  problem?: ReactNode;
+  problem?: string | null | undefined;
+  /** The choice could not be read: asks again, beside `problem`. */
+  onReadAgain?: (() => void) | undefined;
   name?: string;
   id?: string;
 }
 
-export function SwitchRow({ label, hint, on, busy = false, onChange, problem, name, id: given }: SwitchRowProps) {
+export function SwitchRow({ label, hint, on, busy = false, onChange, problem, onReadAgain, name, id: given }: SwitchRowProps) {
+  const t = useT();
   const generated = useId();
   const id = given ?? generated;
   return (
-    <Row title={label} hint={hint} htmlFor={id} hintId={`${id}-hint`} after={problem ? <p role="alert" className="settings-problem">{problem}</p> : null}>
+    <Row title={label} hint={hint} htmlFor={id} hintId={`${id}-hint`} after={problem ? <p role="alert" className="settings-problem">{problem}{onReadAgain ? <> <button type="button" className="btn btn-link" onClick={onReadAgain}>{t('security.retry')}</button></> : null}</p> : null}>
       <Switch id={id} checked={on === true} disabled={on === null || busy} onChange={onChange} {...(name ? { name } : {})} {...(hint ? { 'aria-describedby': `${id}-hint` } : {})} />
     </Row>
   );

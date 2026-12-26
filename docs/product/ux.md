@@ -727,7 +727,7 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 | The list cannot be read | The copy on the device failed, the mail is safe on the server. Rows that are there stay, under a notice | Try again |
 | Reminders cannot be loaded | They are kept on the server | Try again |
 | Offline | A neutral notice with the last sync and the number of waiting changes; reading and organizing go on. The composer says that Send queues the message | Retry now |
-| Sign-in needed | The address of the mailbox | Reconnect |
+| Sign-in needed | The address of the mailbox; an inbox without rows is then not called empty | Reconnect |
 | No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
 | Search, not started | What is searched | none |
 | No result | The filters by name; without a filter, to check the spelling | Remove filters (the words stay) |

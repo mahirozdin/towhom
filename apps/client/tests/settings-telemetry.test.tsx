@@ -108,9 +108,13 @@ describe('product telemetry opt-in', () => {
   });
 
   it('says so when the choice cannot be loaded or saved, and keeps the recorded choice', async () => {
-    const down = await mount(telemetryApi(false, { failGet: true }));
+    const lost = telemetryApi(false, { failGet: true });
+    const down = await mount(lost);
     expect(down.box()?.disabled).toBe(true); // P22.07: the switch waits instead of being absent
-    expect(down.el.querySelector('#settings-privacy [role="alert"]')?.textContent).toBe(catalogues.en['settings.privacy.telemetry.failed']);
+    expect(down.el.querySelector('#settings-privacy [role="alert"]')?.textContent).toBe(`${catalogues.en['settings.privacy.telemetry.failed']} Try again`);
+    // read again on the spot (P22 review r1)
+    await act(async () => down.el.querySelector<HTMLElement>('#settings-privacy .settings-telemetry [role="alert"] button')?.click());
+    expect(lost.getTelemetryConsent).toHaveBeenCalledTimes(2);
     act(() => root?.unmount());
     host?.remove();
 

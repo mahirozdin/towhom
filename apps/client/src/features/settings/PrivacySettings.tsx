@@ -14,6 +14,7 @@ import type { TelemetryConsentSource } from './settings';
 export function TelemetrySettings({ source }: { source: TelemetryConsentSource }) {
   const t = useT();
   const [state, setState] = useState<Loadable<boolean>>({ step: 'loading' });
+  const [round, setRound] = useState(0);
   const { saving, failed, run } = useSaving();
   useEffect(() => {
     const ctl = new AbortController();
@@ -22,12 +23,13 @@ export function TelemetrySettings({ source }: { source: TelemetryConsentSource }
       () => !ctl.signal.aborted && setState({ step: 'failed' }),
     );
     return () => ctl.abort();
-  }, [source]);
+  }, [source, round]);
   return (
     <div className="settings-telemetry" data-telemetry={state.step}>
       <SwitchRow name="product-telemetry" label={t('settings.privacy.telemetry.label')} hint={t('settings.privacy.telemetry.hint')}
         on={state.step === 'ready' ? state.value : null} busy={saving}
         problem={failed || state.step === 'failed' ? t('settings.privacy.telemetry.failed') : null}
+        onReadAgain={state.step === 'failed' ? () => setRound((n) => n + 1) : undefined}
         onChange={(v) => run(source.set(v).then((now) => setState({ step: 'ready', value: now === true })))} />
     </div>
   );
