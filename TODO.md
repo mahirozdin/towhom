@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | — |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.13, P22.14 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -691,51 +691,7 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 
 ## P21 — Wiring: what is built works in the shipped app
 
-- **ID:** P21
-- **Durum:** DONE
-- **Bağımlılık:** P20
-- **Amaç:** Every built capability works in the real app, and a gate test keeps it so.
-- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0030](docs/adr/0030-start-view-without-decision-model.md), [ADR-0034](docs/adr/0034-client-caches-sanitized-html.md)
-
-### Alt işler
-Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wiring.md).
-- [x] **P21.01 — Gate test over the real App.** [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
-- [x] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures).
-- [x] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens).
-- [x] ⛓P21.01 **P21.04 — Attachments and remote images.** [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images).
-- [x] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost).
-- [x] ⛓P21.02,P21.05 **P21.06 — Send outcome.** [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome).
-- [x] ⛓P21.05 **P21.07 — The right sender.** [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender).
-- [x] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place).
-- [x] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced).
-- [x] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
-- [x] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
-- [x] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe).
-- [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.**
-- [x] **P21.14 — Message details show authentication results only from a trusted server.**
-- [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.**
-- [x] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
-- [x] **P21.17 — New mail is found within seconds while the app is open.** [Spec](docs/development/live-mvp/p21-wiring.md#p2117--new-mail-is-found-within-seconds-while-the-app-is-open). Live 15 s run open: P23.02 step 28. Kritik yol.
-- [x] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Fill of 1,630 messages: 33 header + 163 preview requests; own time client 4.7 s in all, backend 14–20 ms per request (measured locally, fake provider); about 2.7 s per answer in the live run, so nearly all of it is the provider (derived). Last header after request 35 instead of 41 (about 95 s instead of 110 s, derived); far previews follow in about 7 min. Live request count open: P23.02 step 13. Kritik yol.
-
-### Kabul kriterleri
-- The registry of P21.01 has no `notWired` entry except `ai`.
-- EN + TR texts, keyboard use and one axe case for every new screen.
-
-### Doğrulama
-```bash
-npm run i18n:check && npm run contracts:check
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`apps/client/src/{app,features,sync,store}`, `contracts/openapi.yaml`.
-
-### Riskler
-Wired actions touch real mail → live runs set mark-on-open to manual first.
-
-### Handoff
-P22 dresses behaviour that already works.
+- **Durum:** DONE · 18 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p21)
 
 ## P22 — Design: direction B
 
@@ -759,6 +715,8 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.10 — A first search that fails says "no results".** `apps/client/src/features/mail/InboxList.tsx:147` returns the empty state before the error check, so Retry is out of reach. Kaynak: P22 faz review.
 - [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** With `--bypass-lock` (`infra/smoke/run.sh:195`) the second server invalidates the shared cache, and the first can answer 504. Kaynak: P22 faz review.
 - [x] **P22.12 — Undo pressed right after an action is not lost.** `Z` (or Undo) before the action is saved and the list read again does nothing (`apps/client/src/features/shell/useMailNotices.ts`, `undoable` is set in `settled`); it must take that action back once it is saved, and never the one before it.
+- [ ] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** `apps/client/src/features/shell/useMailNotices.ts:140`: 101 messages marked unread, two parts sent, Undo while the list read is late, one message marked unread again during the undo: it ends read (major). Kaynak: P22 faz review.
+- [ ] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** `apps/client/src/features/shell/useMailNotices.ts:99`: X unread, `Z` before it is saved, X and Y unread, then Y read: Y is saved first and ends unread (major). Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.
