@@ -5,7 +5,7 @@
 // a reconciled base replaces the overlay; read/star follow the last accepted explicit intent, per field; move/delete
 // conflicts resolve to provider truth and roll back visibly with a retry option. Property runs drive random actions,
 // delivery faults, other-device changes, syncs and crashes against an independent oracle of the projection.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore, type KeyStore } from '../src/store/keyStore';
@@ -15,7 +15,7 @@ import type { LocalProfile } from '../src/store/profile';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi } from '../src/sync/outbox';
 import { ApiError, type MailActionKind } from '../src/generated/api';
-import { SessionUnavailableError } from '../src/sync/network';
+import { SessionUnavailableError, createBackendClient, resolveBackend } from '../src/sync/network';
 import { memDb, wrapDb, type MemDb } from './store-support';
 import { FakeBackend, int, pick, rng, serverProjection, type Projection } from './sync-support';
 
@@ -534,6 +534,36 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(b.received.map((x) => x.key)).toEqual([later]);
     expect(b.messages.get(m)?.folder_ids.slice().sort()).toEqual(both);
   });
+
+  it.each(['while the request is under way', 'after the answer was lost'])(
+    'the browser reports no network but the server is in reach: undo %s moves the archived mail back (P20 review r1)', async (when) => {
+      const { b, store, ms, clock, inbox, archive } = await setup();
+      const m = idOf(ms, 0);
+      await store.enqueueAction({ actionId: uuid(29), accountId: ACC, kind: 'archive', messageIds: [m] }, NOW);
+      const undo = () => store.undoAction({ actionId: uuid(29), accountId: ACC, kind: 'archive',
+        prior: [{ messageId: m, seen: false, flagged: false, folderIds: [inbox.folder_id] }] }, NOW);
+      let lose = true;
+      const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (new URL(String(input)).pathname === '/health') return new Response('{"status":"ok","provider":"fake"}');
+        const op = await b.createAction({ idempotencyKey: new Headers(init?.headers).get('Idempotency-Key') ?? '', body: JSON.parse(String(init?.body)) });
+        if (!lose) return new Response(JSON.stringify(op), { status: 202 });
+        lose = false;
+        if (when.startsWith('while')) await undo();
+        throw new TypeError('Failed to fetch'); // recorded, then the connection drops before the response headers
+      }) as typeof fetch;
+      const client = createBackendClient(resolveBackend('https://mail.example.org', 'https://mail.example.org'), { fetch: fetchFn });
+      const outbox = new OutboxDispatcher({ api: { createAction: (o) => client.createAction(o), getOperation: (o) => b.getOperation(o) }, store, now: clock.now });
+      vi.stubGlobal('navigator', { onLine: false });
+      try {
+        await outbox.flush();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(b.messages.get(m)?.folder_ids).toEqual([archive.folder_id]);
+      if (when.startsWith('after')) expect((await undo()).outcome).toBe('compensated');
+      for (let i = 0; i < 3; i++) { clock.advance(300_000); await outbox.flush(); }
+      expect(b.messages.get(m)?.folder_ids).toEqual([inbox.folder_id]);
+    });
 
   it('an undo under way keeps the way back when the app dies before the answer (P20.26)', async () => {
     const { store, reopen, ms, inbox } = await setup();

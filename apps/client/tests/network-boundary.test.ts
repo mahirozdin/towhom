@@ -218,7 +218,7 @@ describe('a request that never left the device (P20.24)', () => {
       vi.stubGlobal('navigator', { onLine: after });
       return Promise.reject(dropped);
     }) as typeof fetch;
-    return backendFetch(resolveBackend(address, 'https://app.towhom.example'), fetchFn)(`${address}/v1/actions`).catch((e: unknown) => e);
+    return backendFetch(resolveBackend(address, 'https://app.towhom.example'), fetchFn)(`${address}/v1/actions`, { method: 'POST' }).catch((e: unknown) => e);
   };
 
   it('is one that failed and was started without a network', async () => {
@@ -230,6 +230,41 @@ describe('a request that never left the device (P20.24)', () => {
     expect(await send('https://mail.example.org', true)).toBe(dropped);
     expect(await send('https://mail.example.org', true, false)).toBe(dropped);
     expect(await send('http://127.0.0.1:8080', false)).toBe(dropped);
+  });
+
+  // `onLine` false is only a hint: a server on the local network may still answer (P20 review r1).
+  const asking = async (answers: (path: string) => Promise<Response>, init?: RequestInit) => {
+    vi.stubGlobal('navigator', { onLine: false });
+    const paths: string[] = [];
+    const fetchFn = ((input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      paths.push(path);
+      return answers(path);
+    }) as typeof fetch;
+    const out = await backendFetch(resolveBackend('https://mail.lan/api', 'https://app.towhom.example'), fetchFn)('https://mail.lan/api/v1/actions', init)
+      .catch((e: unknown) => e);
+    return { paths, out };
+  };
+  const POST = { method: 'POST', body: '{}' };
+
+  it('without a network a write leaves only after the backend answered a harmless request', async () => {
+    const away = await asking(() => Promise.reject(dropped), POST);
+    expect(away.out).toBeInstanceOf(NotSentError);
+    expect(away.paths).toEqual(['/api/health']);
+    const near = await asking(() => Promise.resolve(new Response('{}', { status: 503 })), POST);
+    expect(near.out).toBeInstanceOf(Response);
+    expect(near.paths).toEqual(['/api/health', '/api/v1/actions']);
+  });
+
+  it('a write that left although the browser reported no network is not called unsent', async () => {
+    const r = await asking((path) => (path === '/api/health' ? Promise.resolve(new Response('{}')) : Promise.reject(dropped)), POST);
+    expect(r.out).toBe(dropped);
+  });
+
+  it('a read asks nothing first, and an aborted write stays an abort', async () => {
+    expect((await asking(() => Promise.resolve(new Response('{}')))).paths).toEqual(['/api/v1/actions']);
+    const abort = new DOMException('aborted', 'AbortError');
+    expect((await asking(() => Promise.reject(abort), POST)).out).toBe(abort);
   });
 });
 
