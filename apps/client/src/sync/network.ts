@@ -79,11 +79,8 @@ export class NotSentError extends Error {
   }
 }
 
-/**
- * Whether the browser reports no network for a request to `url`. Only a hint: a server on the local network can be in
- * reach all the same (P20 review r1).
- */
-const saysOffline = (url: URL): boolean =>
+/** Whether the device has no network at all, so that a request to `url` that fails now never left it. */
+const cannotSend = (url: URL): boolean =>
   typeof navigator !== 'undefined' && navigator.onLine === false && !isLoopbackHost(url.hostname);
 
 /**
@@ -91,9 +88,8 @@ const saysOffline = (url: URL): boolean =>
  * its path prefix rejects with NetworkBoundaryError and the underlying fetch is never called. Redirects are never
  * followed (`redirect: 'error'`, P6 review r1): Fetch would re-send a 307/308 with the original body — a refresh
  * token, a code and its PKCE verifier — to whatever origin the answer names, past the URL check above. The API
- * never redirects a fetch; a redirect fails like an unreachable backend. While the browser
- * reports no network, a write leaves only after the backend answered `GET /health` (any status): without that answer
- * it is a NotSentError and was really not sent, and once it left, its failure says nothing about its arrival.
+ * never redirects a fetch; a redirect fails like an unreachable backend. A request that fails and was started without
+ * a network is a NotSentError; one whose connection drops on the way is not.
  */
 export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch): typeof fetch {
   const inner = fetchFn ?? globalThis.fetch.bind(globalThis);
@@ -108,12 +104,9 @@ export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch):
     if (!underBase(url, endpoint.httpBase)) {
       return Promise.reject(new NetworkBoundaryError(url.href, endpoint.origin, 'not the backend'));
     }
-    const send = () => inner(input, { ...init, redirect: 'error' });
-    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (method === 'GET' || method === 'HEAD' || !saysOffline(url)) return send();
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
-    return inner(`${endpoint.httpBase}/health`, { method: 'GET', cache: 'no-store', redirect: 'error', signal })
-      .then(send, (e: unknown) => { throw e instanceof TypeError ? new NotSentError() : e; });
+    const offline = cannotSend(url);
+    const answer = inner(input, { ...init, redirect: 'error' });
+    return offline ? answer.catch((e: unknown) => { throw e instanceof TypeError ? new NotSentError() : e; }) : answer;
   };
 }
 
