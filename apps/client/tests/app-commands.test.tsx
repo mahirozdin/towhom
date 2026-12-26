@@ -7,7 +7,8 @@
 //   * U closes the message and asks nothing of the server; the next key goes on from that row;
 //   * Z undoes the last action once, also after its notice closed, and never an older one;
 //     pressed before the action is saved it takes that action back once it is saved (P22.12);
-//     a save and an undo of the same message happen in the order the user asked for them (P22.13);
+//     a save and an undo of the same message happen in the order the user asked for them (P22.13),
+//     also when a bulk action waits between them (P22.14);
 //   * a key typed in a field is text; Reply puts the focus where the user writes, so the next letter is text too;
 //   * Mod+Enter is the Send button: the review of a Reply all still asks;
 //   * a browser on a Mac uses Cmd.
@@ -405,6 +406,31 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await app.settle();
     expect(app.asked().at(-1)).toEqual({ action: 'set_read', message_ids: ['m-a'], value: true });
     expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(true);
+  }, TIMEOUT);
+
+  it('an action on one of the messages of a bulk action that still waits for an early Z is the last word (P22.14)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = true;
+    await app.key('U', SHIFT);
+    expect(await app.key('z')).toBe(true);
+    await app.press('[data-select="m-a"]');
+    await app.press('[data-select="m-b"]');
+    await app.key('U', SHIFT);
+    await app.press('[data-select="m-b"]');
+    await app.key('I', SHIFT);
+    await save.release();
+    // the first action never left, so its Z sends nothing
+    expect(await app.requests(2)).toEqual([
+      { action: 'set_read', message_ids: ['m-a', 'm-b'], value: false },
+      { action: 'set_read', message_ids: ['m-b'], value: true },
+    ]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+    expect(app.box.feed.messages.get('m-b')?.flags.seen).toBe(true);
+    await app.shown(`${row('m-a')}[data-unread="true"]`);
+    await app.shown(`${row('m-b')}[data-unread="true"]`, false);
   }, TIMEOUT);
 
   it('Z after a deleted draft brings the draft back, not the mail archived before it', async () => {
