@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -346,7 +346,8 @@ the send and returns to editing; if Send is pressed again while the first one st
 nobody gets the message who was not in the review (P20.14; locked by `apps/client/tests/composer-safety.test.tsx`). Own addresses: the From addresses of the mailbox's cached Sent mail
 (store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
 device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in Settings, Reading and writing); the queued draft
-stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
+stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back; the window starts once the message is
+stored, however long a large file takes ([sync.md](../architecture/sync.md#drafts), P22.16), and the hold survives closing
 the composer and restarts; when it ends the composer kicks the mail runtime. This hold is the only undo delay: the
 dispatcher asks the backend for none of its own (`undo_window_seconds: 0`, P20.06). **Size** (`size.ts`): the estimate
 counts text as UTF-8 and binary parts base64-encoded; with the mailbox's limit known the composer warns from 90 %
@@ -778,6 +779,9 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
   says so after half a second. Closed before that, the draft still gets them. Only a search result whose headers are not known
   opens its answer once they are: until then the button is busy, and single keys do nothing.
 - **`Enter` in a field never sends;** in Subject it goes on to the text (P22.15).
+- **While the message is stored after Send (P22.16)** the button says "Sending…" ("Scheduling…" for a chosen time), and after half a
+  second a notice says that the message is saved first and that the time to undo starts after that. The held message then shows
+  among the outgoing sends at once, without waiting for the store to read its drafts again.
 - **Send times** stand in the menu beside Send with their real times. A choice sends nothing: the button becomes "Schedule", and a
   notice says that it is not scheduled yet and which button does it, with "Send now instead".
 - The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the

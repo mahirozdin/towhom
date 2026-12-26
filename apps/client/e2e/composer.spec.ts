@@ -8,6 +8,7 @@
 //   * a composer that covers the message takes the message out of the keyboard's way;
 //   * letters typed right after Reply are in the answer, Enter in the subject goes on to the text, a scheduled message closes
 //     the composer (P22.15);
+//   * with a large file Send says that it works, and the whole time to undo is left once the message is stored (P22.16);
 //   * every state has no serious axe finding, in EN and TR, light and dark.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -169,6 +170,47 @@ test('a scheduled message closes the composer, and its notice leads to the list 
   await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'library:scheduled');
   await expect(page.locator('.reminder-item')).toHaveCount(1);
 });
+
+for (const [width, query, busy, note] of [
+  [1440, '?', 'Sending…', 'Saving the message first. The time to undo starts after that.'],
+  [390, '?locale=tr&theme=dark', 'Gönderiliyor…', 'Önce ileti kaydediliyor. Geri alma süresi bundan sonra başlar.'],
+] as const) {
+  test(`a large file: Send says what it does, and the whole time to undo is left after it at ${width} px${query} (P22.16)`, async ({ page }) => {
+    // The first write of a send takes longer, as on a disk.
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function late(this: Worker, message: { method?: string }, ...rest: never[]) {
+        const wait = message?.method === 'saveDraft' ? 3000 : 0;
+        if (wait === 0) post.call(this, message, ...rest);
+        else setTimeout(() => post.call(this, message, ...rest), wait);
+      };
+    });
+    await start(page, query, width, 800, false);
+    await compose(page);
+    await page.locator('#composer-to').fill('selin@example.org');
+    await page.locator('#composer-attach').setInputFiles({ name: 'Katalog.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(8 * 1024 * 1024, 7) });
+    await expect(page.locator('[data-attachment]')).toHaveCount(1);
+    await page.locator('[data-action="send"]').click();
+    await expect(page.locator('[data-action="send"]')).toHaveText(busy);
+    await expect(page.locator('.composer-notices [data-part="sending"]')).toHaveText(note);
+    await expect(page.locator('[data-action="send"]')).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.evaluate(() => {
+      new MutationObserver((_, o) => {
+        if (document.querySelector('form.composer')) return;
+        o.disconnect();
+        Object.assign(globalThis, { __closedAt: Date.now() });
+      }).observe(document.body, { subtree: true, childList: true });
+    });
+    expect(await serious(page)).toEqual([]);
+    await expect(page.locator('form.composer')).toHaveCount(0, { timeout: 20_000 });
+    const left = await page.evaluate(async () => {
+      const g = globalThis as unknown as { __closedAt: number; __towhomE2E: { drafts(): Promise<{ sendAfter: string }[]> } };
+      return Date.parse((await g.__towhomE2E.drafts())[0]?.sendAfter ?? '') - g.__closedAt;
+    });
+    expect(left).toBeGreaterThan(8_000); // of 10 s
+  });
+}
 
 /** Serious and critical findings of WCAG 2.0 to 2.2 A and AA. */
 const serious = async (page: Page) => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()).violations

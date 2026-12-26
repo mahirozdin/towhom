@@ -257,10 +257,11 @@ export const moveDraft = (store: MailStoreCaller, from: readonly string[], d: Dr
 /**
  * Queues a draft for sending; `holdMs` is the Undo Send window (P12.02), during which a cancel takes it back.
  * `sendAt` (P12.10) schedules it instead: the backend holds the send until that time (no Undo Send hold).
+ * The store reads the clock itself: the window starts when the message is stored (P22.16).
  */
 export const queueSend = (store: MailStoreCaller, draftId: string, holdMs = 0, sendAt?: Date) => {
-  if (sendAt) return store.call('queueSend', draftId, new Date().toISOString(), 0, sendAt.toISOString());
-  return holdMs > 0 ? store.call('queueSend', draftId, new Date().toISOString(), holdMs) : store.call('queueSend', draftId);
+  if (sendAt) return store.call('queueSend', draftId, undefined, 0, sendAt.toISOString());
+  return holdMs > 0 ? store.call('queueSend', draftId, undefined, holdMs) : store.call('queueSend', draftId);
 };
 export const cancelSend = (store: MailStoreCaller, draftId: string) => store.call('cancelSend', draftId);
 export const listPendingSends = async (store: MailStoreCaller, accountId: string): Promise<LocalDraft[]> =>

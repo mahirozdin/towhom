@@ -376,13 +376,24 @@ UPDATE sync_cursors SET notify_since = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHE
     // counts them. NULL = the server sent none, or a row from before this version.
     sql: 'ALTER TABLE body_cache ADD COLUMN headers BLOB;',
   },
+  {
+    version: 18,
+    name: 'the end of an Undo Send window (P22.16)',
+    // Written once the queued message is stored: a row of its own, because the sealed draft holds its files and takes
+    // seconds to write. It counts until the draft is written again, which then holds the time itself.
+    sql: `
+CREATE TABLE send_holds (
+  draft_id TEXT PRIMARY KEY REFERENCES local_drafts (draft_id) ON DELETE CASCADE,
+  send_after TEXT NOT NULL
+) WITHOUT ROWID;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
-  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'send_holds', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;
 

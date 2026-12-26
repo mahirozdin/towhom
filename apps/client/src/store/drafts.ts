@@ -167,6 +167,11 @@ export interface LocalDraft extends DraftInput {
    */
   sendAfter?: string | null;
   /**
+   * P22.16: the length of that hold, stored with the queued send. `sendAfter` is set once the message is stored; a queued
+   * send that has only this was interrupted in between, and its hold still has to start.
+   */
+  holdMs?: number | null;
+  /**
    * Schedule send (P12.10, docs/architecture/sync.md "Scheduled send"): the time the user chose (ISO 8601 UTC), sent to
    * the backend as `send_at`; the backend holds the send until then. Absent = send after the Undo Send hold.
    */
@@ -181,7 +186,7 @@ export interface LocalDraft extends DraftInput {
 
 /** The fields of a send, cleared: the draft is editable again. */
 export const NO_SEND = {
-  sendKey: null, queuedAt: null, claimedAt: null, sendRevision: null, sendAfter: null, sendAt: null, waiting: false, operationId: null, resultCode: null,
+  sendKey: null, queuedAt: null, claimedAt: null, sendRevision: null, sendAfter: null, holdMs: null, sendAt: null, waiting: false, operationId: null, resultCode: null,
 } as const satisfies Partial<LocalDraft>;
 
 /** A send whose text may exist only on this device: queued, on its way, not sent, or uncertain (P21.06). */
@@ -205,6 +210,11 @@ export function holdRunning(d: Pick<LocalDraft, 'sendAfter'>, now: string): bool
   if (!d.sendAfter) return false;
   const left = Date.parse(d.sendAfter) - Date.parse(now);
   return Number.isFinite(left) && left > 0;
+}
+
+/** Whether the Undo Send hold of `d` still has to start (P22.16). */
+export function holdUnstarted(d: Pick<LocalDraft, 'status' | 'sendAfter' | 'holdMs'>): boolean {
+  return d.status === 'pending_send' && !d.sendAfter && (d.holdMs ?? 0) > 0;
 }
 
 /** How long a dispatcher's claim on a queued send lasts; a dispatcher that died is superseded after it. */

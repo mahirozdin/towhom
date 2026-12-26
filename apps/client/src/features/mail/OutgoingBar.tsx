@@ -75,6 +75,10 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   const [tooLate, setTooLate] = useState(false);
 
   useEffect(() => openDrafts.subscribe(() => setTurn((n) => n + 1)), [openDrafts]);
+  useEffect(() => openDrafts.onHeld((d) => {
+    setSends((all) => [d, ...all.filter((x) => x.draftId !== d.draftId)]);
+    setNow(Date.now());
+  }), [openDrafts]);
   useEffect(() => openDrafts.onSent((d) => setSent((all) => [...all.filter((x) => x.draftId !== d.draftId), d])), [openDrafts]);
   useEffect(() => {
     let live = true;

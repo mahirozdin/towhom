@@ -64,6 +64,7 @@
 // P22.15: an answer opens at once, with `rest` still being read: who it goes to, the quoted text and a forward's files join
 // what was typed meanwhile, and Send waits for them. Closed before that, its draft gets them all the same, unless it was opened,
 // changed or deleted since. Enter in a field never sends; in the subject it goes on to the text.
+// P22.16: storing a large file takes seconds: Send says that it works, and the time to undo starts after that.
 import { type ClipboardEvent, type FormEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
 import { Dialog } from '../../design/controls/Dialog';
@@ -504,17 +505,17 @@ const SHORT_STATE: Partial<Record<AutosaveNote, MessageKey>> = {
   saved: 'mail.compose.short.saved', local: 'mail.compose.short.device', offline: 'mail.compose.short.device',
 };
 
-/** How long Send waits for the original before it says so. */
-const WAITING_NOTE_MS = 500;
+/** How long Send waits for the original, or for the message to be stored, before it says so. */
+const LATE_NOTE_MS = 500;
 
-function WaitingNote() {
+function LateNote({ part, message }: { part: string; message: MessageKey }) {
   const t = useT();
   const [late, setLate] = useState(false);
   useEffect(() => {
-    const h = setTimeout(() => setLate(true), WAITING_NOTE_MS);
+    const h = setTimeout(() => setLate(true), LATE_NOTE_MS);
     return () => clearTimeout(h);
   }, []);
-  return late ? <div data-part="waiting"><Notice role="note">{t('mail.compose.waiting')}</Notice></div> : null;
+  return late ? <div data-part={part}><Notice role="note">{t(message)}</Notice></div> : null;
 }
 
 /** The notices over the action bar: what the user has to know before the message leaves. */
@@ -531,7 +532,8 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, w
     <div className="composer-notices" aria-live="polite">
       {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}
       {offline && !locked ? <div data-part="offline"><Notice icon={wifiOff}>{t('mail.compose.offline')}</Notice></div> : null}
-      {waiting && !locked ? <WaitingNote /> : null}
+      {waiting && !locked ? <LateNote part="waiting" message="mail.compose.waiting" /> : null}
+      {status.step === 'saving' && status.send ? <LateNote part="sending" message={schedule?.sendAt ? 'mail.compose.schedule.storing' : 'mail.compose.storing'} /> : null}
       {status.step === 'saved' ? <Notice icon={check}>{t('mail.compose.saved')}</Notice> : null}
       {status.step === 'editing' && autosave && !SHORT_STATE[autosave] ? <div data-autosave={autosave}><Notice tone="warning">{t(`mail.compose.autosave.${autosave as LongState}`)}</Notice></div> : null}
       {status.step === 'holding' ? <Notice>{t('mail.compose.holdingNote')}</Notice> : null}
@@ -585,7 +587,8 @@ export function ComposerView({
   const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
   const reviewing = status.step === 'review';
-  const locked = queued || holding || reviewing || (status.step === 'saving' && status.send === true);
+  const leaving = status.step === 'saving' && status.send === true;
+  const locked = queued || holding || reviewing || leaving;
   const busy = status.step === 'saving';
   const over = size?.state === 'over';
 
@@ -649,9 +652,10 @@ export function ComposerView({
   const full = frame?.frame === 'full';
   const phone = frame?.phone === true;
   const close = frame ? <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip={phone ? 'start' : 'end'} onClick={frame.onClose} /> : null;
+  const sendText: MessageKey = schedule?.sendAt ? (leaving ? 'mail.compose.schedule.sending' : 'mail.compose.schedule.send') : leaving ? 'mail.compose.sending' : 'mail.compose.send';
   const send = (
     <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over || waiting}>
-      <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
+      <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{t(sendText)}
     </button>
   );
   const later = schedule ? <SendLater schedule={schedule} disabled={busy} alone={phone} onPick={() => setPicking(true)} /> : null;
@@ -1383,6 +1387,7 @@ export function Composer({
       const end = d.sendAfter ? Date.parse(d.sendAfter) : NaN;
       if (Number.isFinite(end) && end > Date.now()) {
         setStatus({ step: 'holding', until: end });
+        openDrafts.held(d);
         onHeld?.(d);
       } else {
         setStatus({ step: 'queued' });
