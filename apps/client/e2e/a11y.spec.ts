@@ -25,6 +25,8 @@ import { ProductBackend } from './journeys-support';
 import { ridesOutNetworkChange, test } from './network-change';
 import { SessionBackend } from './session-support';
 
+/** English and Turkish, each light and dark (P22.03: every list in all four). */
+const LOOKS = ['', '&locale=tr', '&theme=dark', '&locale=tr&theme=dark'];
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 async function serious(page: Page, within?: string): Promise<string[]> {
@@ -46,12 +48,16 @@ async function harness(page: Page, name: string, query = ''): Promise<string[]> 
 const SCREENS: [string, string, number][] = [
   ['workspace', '', 1280],
   ['workspace', '?locale=tr&theme=dark', 1280],
+  ['workspace', '?locale=tr', 1280],
+  ['workspace', '?theme=dark', 1280],
   ['workspace', '?contrast=more', 1280],
   ['workspace', '?theme=dark&contrast=more&locale=tr', 800],
   ['workspace', '?dir=rtl', 1280],
   ['workspace', '?textScale=2', 1280],
   ['workspace', '?locale=tr', 390],
   ['workspace', '?density=compact', 1280],
+  ['workspace', '?density=compact&locale=tr', 1280],
+  ['workspace', '?density=compact&theme=dark', 1280],
   ['workspace', '?density=compact&locale=tr&theme=dark', 1280],
   ['reader', '', 1280],
   ['reader', '?locale=tr', 1280],
@@ -263,7 +269,7 @@ test('the switch thumb stays inside its track in both directions, and reduced mo
   }
 });
 
-for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
+for (const query of LOOKS.map((look) => `?drafts=1${look}`)) {
   test(`axe and keyboard: the Drafts view${query}, its composer and a deleted draft (P21.05)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
@@ -334,7 +340,7 @@ for (const query of ['', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) 
   });
 }
 
-for (const query of ['?reminders=1&drafts=1', '?reminders=1&drafts=1&locale=tr&theme=dark', '?reminders=1&drafts=1&density=compact', '?reminders=1&drafts=1&density=compact&locale=tr&theme=dark']) {
+for (const query of ['', '&density=compact'].flatMap((density) => LOOKS.map((look) => `?reminders=1&drafts=1${density}${look}`))) {
   test(`axe and keyboard: Starred, Sent, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
@@ -365,7 +371,7 @@ for (const query of ['?reminders=1&drafts=1', '?reminders=1&drafts=1&locale=tr&t
   });
 }
 
-for (const query of ['', '&locale=tr', '&theme=dark', '&locale=tr&theme=dark']) {
+for (const query of LOOKS) {
   test(`axe: the dense list and a selection in it${query} (P22.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'actions', `?density=compact${query}`);
@@ -378,6 +384,16 @@ for (const query of ['', '&locale=tr', '&theme=dark', '&locale=tr&theme=dark']) 
     await page.locator('.inbox-select').first().focus();
     await page.keyboard.press('Space');
     await expect(page.locator('.inbox-select:checked')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
+    // the list Starred with a row in it
+    await page.locator('.mail-actions-bulk [data-action="more"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('[data-menu-item="star"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.tree-item[data-view="starred"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.tree-item[data-view="starred"]')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('.inbox-row')).toHaveCount(1);
     expect(await serious(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
@@ -402,7 +418,7 @@ for (const query of ['?senders=1', '?senders=1&locale=tr&theme=dark']) {
   });
 }
 
-for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
+for (const query of LOOKS.map((look) => `?sends=1${look}`)) {
   test(`axe and keyboard: outgoing messages${query}, Dismiss, Edit and Undo (P21.06)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
