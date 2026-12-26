@@ -20,6 +20,7 @@ interface Harness {
   folder(id: string): Promise<{ messageId: string; folderIds: string[] }[]>;
   requests(): { messageId: string; kind: string; idempotencyKey: string }[];
   screener(): Promise<{ enabled: boolean; since: string | null }>;
+  turn(on: boolean): Promise<void>;
 }
 
 const rowIds = (page: Page) => page.locator('.inbox-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-message-id')));
@@ -42,18 +43,17 @@ test('web: Screener off by default; on, first-time senders wait for allow/deny; 
   const ws = page.locator('.workspace');
 
   // default off
-  await expect(page.locator('#screener-enabled')).not.toBeChecked();
   await expect(view(page, 'screener')).toHaveCount(0);
   expect(await h(page, (x) => x.screener())).toEqual({ enabled: false, since: null });
 
   // switch on, then new mail arrives
-  await page.locator('#screener-enabled').check();
+  await h(page, (x) => x.turn(true));
   await expect(view(page, 'screener')).toHaveCount(1);
   await expect(view(page, 'screened_out')).toHaveCount(1);
   expect((await h(page, (x) => x.screener())).enabled).toBe(true);
   await h(page, (x) => x.deliver());
   await expect(page.locator('.tree-count[data-count="screener"]')).toHaveText('3');
-  await expect(page.locator('.tree-count[data-count="screener"]')).toHaveAttribute('aria-label', '3 waiting for your decision');
+  await expect(view(page, 'screener')).toHaveAccessibleName(/3 waiting for your decision/);
 
   // Important and All Inbox keep first-time senders out; the known correspondent and the friend stay
   await expect.poll(() => rowIds(page)).toEqual(['k2']);
@@ -102,7 +102,7 @@ test('web: Screener off by default; on, first-time senders wait for allow/deny; 
   expect(await h(page, (x) => x.actions())).toEqual([]);
 
   // off again: the Screener views go, the denied sender's mail shows again
-  await page.locator('#screener-enabled').uncheck();
+  await h(page, (x) => x.turn(false));
   await expect(view(page, 'screener')).toHaveCount(0);
   await expect.poll(() => rowIds(page)).toEqual(['n3', 'n2', 'n1', 'f1', 'k2', 'k1']);
   expect(errors).toEqual([]);
@@ -110,8 +110,7 @@ test('web: Screener off by default; on, first-time senders wait for allow/deny; 
 
 test('web (Turkish): a failed decision is reported and changes nothing', async ({ page }) => {
   const errors = await open(page, '?locale=tr&fail=1');
-  await expect(page.locator('.screener-setting')).toContainText('Ön eleme: ilk kez yazanlar kararımı beklesin');
-  await page.locator('#screener-enabled').check();
+  await h(page, (x) => x.turn(true));
   await h(page, (x) => x.deliver());
   await view(page, 'screener').click();
   await expect(page.locator('#workspace-list-title')).toHaveText('Ön eleme');

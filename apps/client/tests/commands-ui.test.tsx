@@ -156,14 +156,11 @@ describe('command palette (UX-06)', () => {
     await r.unmount();
   });
 
-  it('opens with Cmd+K on macOS (not Ctrl+K) and shows ⌘K; the Commands button opens it without a keyboard', async () => {
+  it('opens with Cmd+K on macOS (not Ctrl+K) and shows ⌘K', async () => {
     const r = await mount({ device: 'macos' });
     await r.press('k', { ctrlKey: true });
     expect(r.palette()).toBeNull();
     await r.press('k', { metaKey: true });
-    expect(r.palette()).not.toBeNull();
-    await r.press('Escape', {}, r.el.querySelector('.command-palette input') as Element);
-    await r.click('[data-action="palette"]');
     expect(r.palette()).not.toBeNull();
     await r.unmount();
   });
@@ -235,13 +232,14 @@ describe('shortcuts (UX-06)', () => {
   it('never fires a single-key shortcut while the user types in a field, but Ctrl+K still opens the palette', async () => {
     const r = await mount();
     await r.press('j');
+    await r.press('/', { code: 'Slash' }, document.body);
     const search = r.el.querySelector<HTMLInputElement>('#mail-search-text') as HTMLInputElement;
     search.focus();
     const before = r.f.enqueued.length;
     await r.press('e', {}, search);
     await r.press('j', {}, search);
     expect(r.f.enqueued.length).toBe(before);
-    expect(r.openId()).toBe('m4');
+    expect(r.el.querySelector('.reader-message')?.getAttribute('data-message-id')).toBe('m4');
     await r.press('k', { ctrlKey: true }, search);
     expect(r.palette()).not.toBeNull();
     await r.unmount();

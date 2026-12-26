@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, request, test, type ElectronApplication, type Page } from '@playwright/test';
 import { CLIENT, launchShell, shellEnv, virtualDisplay } from './electron-support';
+import { shortUndo } from './session-support';
 
 const SERVER = process.env['SELFHOST_URL'] ?? '';
 const CODE = process.env['SELFHOST_BOOTSTRAP_CODE'] ?? '';
@@ -103,12 +104,11 @@ async function readAndSend(page: Page, surface: 'web' | 'electron', before: numb
 
   const subject = `Self-host ${surface} ${TOKEN}`;
   const marker = `${surface} üzerinden ${TOKEN}`;
+  await shortUndo(page);
   await page.getByRole('button', { name: 'New message', exact: true }).first().click();
   await page.locator('#composer-to').fill(MAIL_USER);
   await page.locator('#composer-subject').fill(subject);
   await page.locator('#composer-body').fill(`Merhaba, bu mesaj ${marker} kendi sunucumuzdan gönderildi.`);
-  const undo = page.locator('#composer-undo');
-  if (await undo.count()) await undo.selectOption('5');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const confirm = page.locator('[data-action="confirm-send"]');
   if (await confirm.count()) await confirm.click();
@@ -129,7 +129,8 @@ test('web: the official web client signs in with the bootstrap code, connects St
 
   await page.goto(`${SERVER}/`);
   await expect(page.locator('#app-root')).toHaveAttribute('data-backend', 'ok', { timeout: 30_000 });
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  // the server this page comes from is new to this browser: it is shown first, with the field for the setup code
+  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   const setup = page.locator('#signin-setup-code');
   await expect(setup).toBeVisible({ timeout: 20_000 });
   await setup.fill(CODE);
@@ -140,7 +141,7 @@ test('web: the official web client signs in with the bootstrap code, connects St
   await expect(page.locator('#signed-in-title')).toHaveAttribute('data-instance-official', 'false');
 
   // onboarding step 3: the mail server as "Other", IMAP + SMTP over implicit TLS
-  await expect(signedIn).toContainText('Step 3 of 5');
+  await expect(signedIn).toContainText('Step 3 of 4');
   await page.locator('button[data-preset="other"]').click();
   await page.locator('#other-email').fill(MAIL_USER);
   await page.locator('#other-email').press('Enter');
@@ -156,12 +157,9 @@ test('web: the official web client signs in with the bootstrap code, connects St
   if (await confirmServers.count()) await confirmServers.check();
   await page.locator('#other-secret').fill(MAIL_PASSWORD);
   await page.getByRole('button', { name: 'Connect mailbox', exact: true }).click();
-  await expect(signedIn).toContainText('Step 4 of 5', { timeout: 90_000 });
+  await expect(signedIn).toContainText('Step 4 of 4', { timeout: 90_000 });
   await page.getByRole('button', { name: 'Continue to your inbox', exact: true }).click();
-  // P21.11: this server has no decision model and no AI provider, so the introduction of All Inbox is the last step
-  await expect(signedIn).toContainText('Step 5 of 5');
-  await page.getByRole('button', { name: 'Finish', exact: true }).click();
-  await expect(page.locator('[data-onboarding="done"]')).toBeVisible();
+  await expect(signedIn).toHaveAttribute('data-screen', 'mail', { timeout: 60_000 });
 
   await withCalls(calls, () => readAndSend(page, 'web', 1));
   expect(errors).toEqual([]);
@@ -213,12 +211,13 @@ test('electron: the desktop shell signs in to the custom server through the deep
       return policy.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === 'connect-src')?.slice(1) ?? [];
     });
     expect(await connectSrc()).toEqual(["'self'"]);
+    await win.locator('[data-action="server-change"]').click();
     await win.locator('#signin-server-address').fill(`${SERVER}/api`);
     await win.getByRole('button', { name: 'Connect', exact: true }).click();
     // the shell admits the entered server's origin, the page reloads once and checks it by itself
     await expect(win.getByRole('button', { name: 'Continue in your browser', exact: true })).toBeVisible({ timeout: 30_000 });
     expect(await connectSrc()).toEqual(["'self'", serverOrigin, serverOrigin.replace(/^https:/, 'wss:')]);
-    await expect(win.locator('#signin-server-address')).toHaveValue(`${SERVER}/api`);
+    await expect(win.locator('.signin-server')).toContainText(new URL(SERVER).host);
     await win.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
 
     // the system browser: server → identity provider → server callback → towhom://auth/callback
@@ -278,7 +277,8 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
   page.on('pageerror', (e) => errors.push(e.message));
 
   await page.goto(`${SERVER}/`);
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
+  await expect(page.locator('#signin-setup-code')).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
 
@@ -298,15 +298,16 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await page.locator('#composer-to').fill(MAIL_USER);
     await page.locator('#composer-subject').fill(`Yarına ${TOKEN}`);
     await page.locator('#composer-body').fill('Bu mesaj yarın gidecek.');
-    await page.locator('details.composer-schedule summary').click();
+    await page.locator('[data-action="schedule-open"]').click();
     await page.locator('[data-send-time="tomorrow"]').click();
     await page.locator('[data-action="schedule-send"]').click();
     const confirm = page.locator('[data-action="confirm-send"]');
     if (await confirm.count()) await confirm.click();
-    await page.locator('.reminder-tabs [data-tab="scheduled"]').click();
+    await page.locator('[data-library="scheduled"]').click();
     const scheduled = page.locator('.reminder-item[data-operation-id][data-status="scheduled"]');
     await expect(scheduled).toHaveCount(1, { timeout: 120_000 });
     const operationId = await scheduled.getAttribute('data-operation-id');
+    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
 
     // the password changes at the provider
     expect(serverLogins('auth.success').length, 'the mail server logs sign-ins').toBeGreaterThan(0);
@@ -327,13 +328,16 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await expect(mailbox).toHaveAttribute('data-state', 'auth_required');
 
     // the new password, in the same account
-    await mailbox.locator('[data-action="mailbox-reconnect"]').click();
-    await mailbox.locator('input[type="password"]').fill(NEW_PASSWORD);
-    await mailbox.getByRole('button', { name: 'Save the new password', exact: true }).click();
+    const renew = page.locator(`.mail-list [data-account-id="${accountId}"]`); // over the list since P22.03
+    await renew.locator('[data-action="mailbox-reconnect"]').click();
+    await renew.locator('input[type="password"]').fill(NEW_PASSWORD);
+    await renew.getByRole('button', { name: 'Save the new password', exact: true }).click();
     await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
     await expect(mailbox).toHaveCount(1);
     await expect(mailbox).toHaveAttribute('data-account', accountId as string);
+    await page.locator('[data-library="scheduled"]').click();
     await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
+    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
     const later = `Yeni parola ${TOKEN}`;
     provision('seed', 993, MAIL_CA, later, `sonra-${TOKEN}`);
     await expect(rows).toHaveCount(before + 1, { timeout: 180_000 });
@@ -365,6 +369,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
       return state;
     }, { timeout: 180_000, intervals: [500] }).toBe('connected');
     expect([...seen].sort()).toEqual(['connected', 'degraded']);
+    await page.locator('[data-library="scheduled"]').click(); // the Inbox is open; a list of its own since P22.03
     await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
     expect(serverLogins('auth.failed')).toHaveLength(1);
     console.log(`selfhost password: refusal shown after ${shownAfter} s with 1 refused login in the server log; the new password resumed the same account; a cut network showed "Sync problems" after ${degradedAfter} s and all was well again after ${Math.round((Date.now() - cutAt) / 1000)} s`);

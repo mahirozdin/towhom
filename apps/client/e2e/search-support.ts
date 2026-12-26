@@ -29,7 +29,9 @@ async function open(page: Page, url: string): Promise<string[]> {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(url);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
+  await page.locator('[data-action="search-open"]').click(); // P22.03: it opens in place of the list head
   await expect(page.locator('.mail-search')).toBeVisible();
+  await expect(page.locator('#mail-search-text')).toBeFocused();
   return errors;
 }
 
@@ -57,6 +59,7 @@ export const SCENARIOS: { name: string; run: (page: Page, url: HarnessUrl) => Pr
       await expect.poll(() => rowIds(page)).toEqual(['t2', 't1', 'old-1']);
       await expect(page.locator('.inbox-row[data-message-id="old-1"] .inbox-source')).toHaveText('From the server');
       await expect(page.locator('.inbox-source')).toHaveCount(1);
+      await expect(page.locator('.inbox-row[data-message-id="t1"] .inbox-subject mark')).toHaveText('IŞIK');
       await expect(coverage(page).locator('[data-part="server"]')).toHaveText('The server added 1 more. The search is complete.');
       expect(await h(page, (x) => x.serverCalls())).toEqual([{ account_ids: ['acc-jp', 'acc-tr'], text: 'isik', limit: 50, exclude_junk_trash: true }]);
 

@@ -36,7 +36,9 @@ export function trapTab(e: TabKey, root: Element | null): boolean {
     return true;
   }
   const inside = active !== null && root.contains(active);
-  const edge = e.shiftKey ? active === first : active === last;
+  // a focused heading or panel is no stop itself: before the first one, Shift+Tab would leave the dialog
+  const beforeFirst = active !== null && (active.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const edge = e.shiftKey ? active === first || beforeFirst : active === last;
   if (inside && !edge) return false;
   e.preventDefault();
   (e.shiftKey ? last : first).focus();

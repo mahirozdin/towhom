@@ -208,9 +208,9 @@ interface GroupsHarness {
 const g = <T>(page: Page, fn: (h: GroupsHarness) => T | Promise<T>) =>
   page.evaluate(`(${fn.toString()})(globalThis.__towhomE2E)`) as Promise<T>;
 
-test('web: Focus / Smart / Library / System groups with counts from one read; a box lists its mail; corrections follow', async ({ page }) => {
+test('web: combined boxes, Focus, Smart, Library and the accounts, with counts from one read; a box lists its mail; corrections follow', async ({ page }) => {
   const errors = await openGroups(page);
-  await expect(groupHeadings(page)).toHaveText(['Focus', 'Smart', 'Library', 'System']);
+  await expect(groupHeadings(page)).toHaveText(['Views', 'Focus', 'Smart', 'Library', 'Accounts']);
   await expect.poll(async () => ({
     important: await treeCount(page, 'important').textContent(),
     review: await treeCount(page, 'review').textContent(),
@@ -259,13 +259,13 @@ test('web: Focus / Smart / Library / System groups with counts from one read; a 
 
 test('web (Turkish): group and box names; no Smart group before any category is decided', async ({ page }) => {
   const errors = await openGroups(page, '?locale=tr');
-  await expect(groupHeadings(page)).toHaveText(['Odak', 'Akıllı kutular', 'Kitaplık', 'Sistem']);
+  await expect(groupHeadings(page)).toHaveText(['Görünümler', 'Odak', 'Akıllı kutular', 'Kitaplık', 'Hesaplar']);
   await expect(page.locator('.tree-item[data-view="category_incident"] .tree-name')).toHaveText('Olaylar ve Kesintiler');
-  await expect(page.locator('.tree-item[data-view="category_incident"] .tree-count')).toHaveAttribute('aria-label', '1 okunmamış');
+  await expect(page.locator('.tree-item[data-view="category_incident"]')).toHaveAccessibleName(/1 okunmamış/);
   await page.goto(`${GROUPS}?locale=tr&categories=0`);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
   await expect(page.locator('.workspace')).toHaveAttribute('data-mail', 'ready');
-  await expect(groupHeadings(page)).toHaveText(['Odak', 'Kitaplık', 'Sistem']);
+  await expect(groupHeadings(page)).toHaveText(['Görünümler', 'Odak', 'Kitaplık', 'Hesaplar']);
   await expect(page.locator('[data-section="smart"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });

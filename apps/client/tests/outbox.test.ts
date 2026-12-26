@@ -410,6 +410,74 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect((await store.getMessage(c))?.folderIds).toEqual([inbox.folder_id]);
   });
 
+  it.each(['lost answer', 'crash before the answer'])('undo of a delete after a %s moves the mail back at the provider (P20.24)', async (how) => {
+    const { b, store, reopen, engine, clock, ms, inbox, trash } = await setup();
+    const [m, other] = [idOf(ms, 0), idOf(ms, 1)];
+    b.deferApply = true; // the backend records the action, the worker does it later
+    await store.enqueueAction({ actionId: uuid(24), accountId: ACC, kind: 'trash', messageIds: [m, other] }, NOW);
+    let cur = store;
+    if (how === 'lost answer') {
+      b.actionFaults = { dropAfter: 1 };
+      await new OutboxDispatcher({ api: b, store, now: clock.now }).flush();
+      b.actionFaults = {};
+    } else {
+      for (const { action, request } of await store.claimNextActions(NOW)) await b.createAction({ idempotencyKey: action.idempotencyKey, body: request });
+      cur = await reopen();
+    }
+    expect((await cur.listActions(ACC)).map((a) => a.state)).toEqual(['RETRY_WAIT']);
+    const prior = [m, other].map((messageId) => ({ messageId, seen: false, flagged: false, folderIds: [inbox.folder_id] }));
+    const out = await cur.undoAction({ actionId: uuid(24), accountId: ACC, kind: 'trash', prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    b.applyDeferred();
+    expect(b.messages.get(m)?.folder_ids).toEqual([trash.folder_id]);
+    b.deferApply = false;
+    await new OutboxDispatcher({ api: b, store: cur, now: clock.now }).flush();
+    expect([m, other].map((id) => b.messages.get(id)?.folder_ids)).toEqual([[inbox.folder_id], [inbox.folder_id]]);
+    await engine.sync(ACC);
+    expect((await cur.getMessage(m))?.folderIds).toEqual([inbox.folder_id]);
+    expect(b.received.filter((x) => x.key === uuid(24))).toHaveLength(1); // the delete itself is not sent again
+  });
+
+  it.each<[string, readonly ('429' | '429 from a proxy' | 'lost' | 'offline')[], 'cancelled' | 'compensated']>([
+    ['429', ['429'], 'cancelled'],
+    ['429 from a proxy', ['429 from a proxy'], 'cancelled'],
+    ['no network, then 429', ['offline', '429'], 'cancelled'],
+    ['a lost answer, then 429', ['lost', '429'], 'compensated'],
+    ['429, then a lost answer', ['429', 'lost'], 'compensated'],
+  ])('undo of an archive after %s: only a try that may have arrived is moved back (P20.25)', async (_l, tries, outcome) => {
+    const { b, store, engine, clock, work, inbox } = await setup();
+    // a JMAP message in two folders: a move replaces them all
+    const m = b.createMessage(T0 + 600_000, [inbox.folder_id, work.folder_id]).message_id;
+    await engine.sync(ACC);
+    const both = [inbox.folder_id, work.folder_id].sort();
+    expect((await store.getMessage(m))?.folderIds).toEqual(both);
+    b.deferApply = true;
+    await store.enqueueAction({ actionId: uuid(25), accountId: ACC, kind: 'archive', messageIds: [m] }, NOW);
+    const left = [...tries];
+    const api: OutboxApi = {
+      createAction: async (o) => {
+        const how = left.shift();
+        if (how === '429') throw httpError(429, 'rate_limited');
+        if (how === '429 from a proxy') throw httpError(429, 'unexpected_response');
+        if (how === 'offline') throw new SessionUnavailableError();
+        await b.createAction(o);
+        throw new TypeError('Failed to fetch');
+      },
+      getOperation: (o) => b.getOperation(o),
+    };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now });
+    while (left.length > 0) { await outbox.flush(); clock.advance(300_000); }
+    expect((await store.listActions(ACC)).map((a) => a.state)).toEqual(['RETRY_WAIT']);
+    const prior = [{ messageId: m, seen: false, flagged: false, folderIds: both }];
+    expect((await store.undoAction({ actionId: uuid(25), accountId: ACC, kind: 'archive', prior }, NOW)).outcome).toBe(outcome);
+    expect((await store.listActions(ACC)).map((a) => [a.kind, a.targetFolderId])).toEqual(outcome === 'cancelled' ? [] : [['move', inbox.folder_id]]);
+    if (outcome === 'compensated') return;
+    b.deferApply = false;
+    await new OutboxDispatcher({ api: b, store, now: clock.now }).flush();
+    expect(b.messages.get(m)?.folder_ids.slice().sort()).toEqual(both);
+    expect((await store.getMessage(m))?.folderIds).toEqual(both);
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);

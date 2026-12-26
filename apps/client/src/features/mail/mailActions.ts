@@ -6,9 +6,10 @@
 //     the outbox sends it later (sync/outbox.ts) — nothing here waits for the network;
 //   - a batch is split per mailbox and into chunks of at most MAX_ACTION_MESSAGES messages (the request contract's
 //     limit); every chunk commits on its own, so a batch can partly succeed and the result says which part did not;
-//   - undo cancels an action still on the device; one already sent is restored by new desired-state actions
+//   - undo cancels an action the backend has no record of; one already sent is restored by new desired-state actions
 //     (LocalStore.undoAction); the result counts only messages that really were cancelled or restored (P20.09),
-//     and an action that failed at the provider is restored too: a part of it may be done (P20.21);
+//     and an action that failed at the provider (P20.21) or whose answer was lost (P20.24) is restored too: it, or a
+//     part of it, may be done;
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
 import type { MailActionKind } from '../../generated/api';
 import type { StoredMessage } from '../../store/localStore';
@@ -148,7 +149,7 @@ export interface UndoResult {
 
 /**
  * Undoes every committed chunk of a batch, newest first. Only what the store reports counts as undone: an action that
- * was cancelled or dismissed (never one the provider may have done in part, P20.21), or the messages its compensating
+ * was cancelled or dismissed (never one the provider may have done, P20.21, P20.24), or the messages its compensating
  * actions name. A message the sync has replaced since is
  * not restored (ADR-0031), and a chunk whose undo fails does not hide the others.
  */
@@ -216,6 +217,20 @@ export function leavesList(r: ActionRequest, folder: { accountId: string; folder
   }
   if (r.kind === 'archive' || r.kind === 'trash') return true;
   return r.targetFolderId !== folderId;
+}
+
+/**
+ * Whether the action takes this message out of Starred or Sent (P22.03). It depends on the message: its folders after the
+ * action are those of its own mailbox, where they may be labels. The rules are those of the views (store/importance.ts).
+ */
+export function leavesView(r: ActionRequest, view: 'starred' | 'sent', m: StoredMessage, folders: readonly MailboxFolder[]): boolean {
+  const own = folders.filter((f) => f.accountId === m.accountId);
+  // a folder of another mailbox: the message does not move (runBatch)
+  if (r.kind === 'move' && !own.some((f) => f.folderId === r.targetFolderId)) return false;
+  const roles = rolesIn(own);
+  const then = applyIntent({ seen: m.flags.seen, flagged: m.flags.flagged, folders: [...m.folderIds] }, intentOf(r), roles);
+  if (view === 'sent') return !own.some((f) => f.role === 'sent' && then.folders.includes(f.folderId));
+  return !then.flagged || then.folders.length === 0 || then.folders.some((id) => roles.alone.has(id));
 }
 
 const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targetFolderId ?? null });

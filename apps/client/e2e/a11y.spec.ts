@@ -25,6 +25,8 @@ import { ProductBackend } from './journeys-support';
 import { ridesOutNetworkChange, test } from './network-change';
 import { SessionBackend } from './session-support';
 
+/** English and Turkish, each light and dark (P22.03: every list in all four). */
+const LOOKS = ['', '&locale=tr', '&theme=dark', '&locale=tr&theme=dark'];
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 async function serious(page: Page, within?: string): Promise<string[]> {
@@ -46,11 +48,17 @@ async function harness(page: Page, name: string, query = ''): Promise<string[]> 
 const SCREENS: [string, string, number][] = [
   ['workspace', '', 1280],
   ['workspace', '?locale=tr&theme=dark', 1280],
+  ['workspace', '?locale=tr', 1280],
+  ['workspace', '?theme=dark', 1280],
   ['workspace', '?contrast=more', 1280],
   ['workspace', '?theme=dark&contrast=more&locale=tr', 800],
   ['workspace', '?dir=rtl', 1280],
   ['workspace', '?textScale=2', 1280],
   ['workspace', '?locale=tr', 390],
+  ['workspace', '?density=compact', 1280],
+  ['workspace', '?density=compact&locale=tr', 1280],
+  ['workspace', '?density=compact&theme=dark', 1280],
+  ['workspace', '?density=compact&locale=tr&theme=dark', 1280],
   ['reader', '', 1280],
   ['reader', '?locale=tr', 1280],
   ['inbox', '', 1280],
@@ -67,6 +75,16 @@ const SCREENS: [string, string, number][] = [
   ['box-groups', '', 1280],
   ['explorer', '', 1280],
   ['explorer', '?locale=tr', 1280],
+  ['reader-pane', '', 1440],
+  ['reader-pane', '?locale=tr&theme=dark', 1440], // the pane without a message
+  // P22.01: every control in every state
+  ['controls', '', 1280],
+  ['controls', '?theme=dark&locale=tr', 1280],
+  ['controls', '?contrast=more', 1280],
+  ['controls', '?theme=dark&contrast=more', 1280],
+  ['controls', '?textScale=2', 1280],
+  ['controls', '?dir=rtl', 1280],
+  ['controls', '?density=compact&locale=tr', 390],
 ];
 
 for (const [name, query, width] of SCREENS) {
@@ -79,7 +97,179 @@ for (const [name, query, width] of SCREENS) {
   });
 }
 
-for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
+// P22.06: the screens before a session. Each at both widths, in both languages and themes, and once at 360 px with twice the text.
+for (const state of ['default', 'remembered', 'server', 'checking', 'setup', 'refused', 'expired', 'revoked', 'deletion', 'consent-first', 'consent', 'returned', 'locked']) {
+  test(`axe: ${state} before a session (P22.06)`, async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390], ['&locale=tr&textScale=2', 360], ['&dir=rtl', 360]] as const) {
+      await page.setViewportSize({ width, height: 800 });
+      const errors = await harness(page, 'auth', `?state=${state}${query}`);
+      await expect(page.locator('h1')).toBeVisible();
+      expect(await serious(page), query).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${query} at ${width}`).toBeLessThanOrEqual(0);
+      expect(errors).toEqual([]);
+    }
+  });
+}
+
+// P22.06: every screen of onboarding, reached with the keyboard alone, with axe and no sideways scrolling on each.
+for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&theme=dark', 390], ['&locale=tr', 390], ['&locale=tr&textScale=2', 360]] as const) {
+  test(`axe and keyboard: onboarding${query} at ${width}px (P22.06)`, async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width, height: 800 });
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const start = async (state: string) => {
+      await page.goto(`/e2e/harness/auth.html?state=${state}${query}`);
+      await expect(page.locator('h1')).toBeFocused({ timeout: 20_000 });
+    };
+    const looksGood = async (what: string) => {
+      expect(await serious(page), what).toEqual([]);
+      expect(await page.evaluate(() => document.querySelector('.onboarding-screen') === null ? 0
+        : (document.querySelector('.onboarding-screen') as HTMLElement).scrollWidth - innerWidth), what).toBeLessThanOrEqual(0);
+    };
+    const press = async (selector: string) => {
+      await page.locator(selector).first().focus();
+      await page.keyboard.press('Enter');
+    };
+    const fill = async (selector: string, value: string) => {
+      await page.locator(selector).fill(value);
+      await page.keyboard.press('Enter');
+    };
+    const guide = (screen: string) => expect(page.locator(`[data-screen="${screen}"]`)).toBeVisible();
+
+    await start('onboarding-add');
+    await looksGood('providers');
+    await press('[data-preset="gmail"]');
+    await guide('email');
+    await fill('#gmail-email', 'deniz');
+    await looksGood('a wrong address');
+    await fill('#gmail-email', 'deniz.aksoy@gmail.com');
+    await guide('advancedProtection');
+    await looksGood('question');
+    await press('.onboarding-answers button:nth-child(2)');
+    await press('.onboarding-answers button:nth-child(2)');
+    await guide('enableTwoStep');
+    await looksGood('turn on 2-Step Verification');
+    await press('.page-actions button');
+    await guide('createPassword');
+    await looksGood('steps');
+    await press('.page-actions button');
+    await guide('enterPassword');
+    await fill('#gmail-secret', 'abcd efgh ijkl mnop');
+    await expect(page.locator('[data-action="show-steps"]')).toBeVisible();
+    await expect(page.locator('#gmail-secret')).toBeFocused();
+    await expect(page.locator('#gmail-secret')).toHaveValue('');
+    await looksGood('refused');
+    await fill('#gmail-secret', 'abcd efgh ijkl mnop');
+    await expect(page.locator('[data-step="first-inbox"] [data-connection="connected"]')).toBeVisible();
+    await looksGood('first sync');
+    await press('[data-action="onboarding-intro"]');
+    await looksGood('introduction');
+    await press('[data-action="onboarding-back"]');
+    await press('[data-action="onboarding-ai"]');
+    await looksGood('AI');
+
+    await start('onboarding');
+    await press('[data-preset="google_workspace"]');
+    await fill('#gmail-email', 'deniz@okul.example');
+    await press('.onboarding-answers button:nth-child(2)');
+    await press('.onboarding-answers button:nth-child(1)');
+    await press('.page-actions .btn-link');
+    await guide('blockedAdmin');
+    await press('[data-action="copy-admin-message"]');
+    await looksGood('admin');
+    await start('onboarding');
+    await press('[data-preset="microsoft_365"]');
+    await looksGood('Microsoft');
+    await start('onboarding');
+    await press('[data-preset="icloud"]');
+    await looksGood('app password');
+    await start('onboarding');
+    await press('[data-preset="other"]');
+    await fill('#other-email', 'iletisim@kiyidernegi.example');
+    await fill('#other-smtp-host', '');
+    await expect(page.locator('#other-smtp-host-error')).toBeVisible();
+    await looksGood('servers');
+    expect(errors).toEqual([]);
+  });
+}
+
+test('axe and keyboard: data of an ended session goes only after the question (P22.06)', async ({ page }) => {
+  await harness(page, 'auth', '?state=expired&locale=tr');
+  const remove = page.locator('[data-action="local-data-remove"]');
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[role="alertdialog"] [data-autofocus]')).toBeFocused();
+  expect(await serious(page)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+});
+
+for (const query of ['', '?locale=tr&theme=dark', '?dir=rtl&textScale=2']) {
+  test(`axe and keyboard: open menu, search menu, dialog and tooltip${query} (P22.01)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'controls', query);
+    const open = async (id: string, layer: string) => {
+      await page.locator(id).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator(layer)).toBeInViewport({ ratio: 1 });
+      expect(await serious(page)).toEqual([]);
+    };
+    await open('#open-menu', '[role="menu"]');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('[data-menu-item="folder"]')).toBeFocused();
+    // Tab goes on from the button of the menu
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#open-search')).toBeFocused();
+    await open('#open-search', '.menu-search');
+    await page.keyboard.type('ISTAN');
+    await expect(page.locator('[role="option"]')).toHaveText(['İstanbul']);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#open-search')).toBeFocused();
+    await open('#open-dialog', '[role="dialog"]');
+    for (let i = 0; i < 6; i++) await page.keyboard.press(i < 3 ? 'Tab' : 'Shift+Tab');
+    expect(await page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#open-dialog')).toBeFocused();
+    // a press on plain page closes a menu and does not drop the focus
+    await page.locator('#open-menu').click();
+    await page.locator('h2').first().click();
+    await expect(page.locator('[role="menu"]')).toHaveCount(0);
+    await expect(page.locator('#open-menu')).toBeFocused();
+    // the tooltip stays while the pointer goes over to it
+    const button = page.locator('#with-tooltip');
+    await button.hover();
+    const tooltip = page.locator('[role="tooltip"]');
+    await expect(tooltip).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await tooltip.hover();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('the switch thumb stays inside its track in both directions, and reduced motion stops the spinner (P22.01, K1, K4)', async ({ page }) => {
+  for (const query of ['?motion=full', '?dir=rtl&motion=reduced']) {
+    await harness(page, 'controls', query);
+    const seen = await page.evaluate(() => {
+      const on = [...document.querySelectorAll<HTMLInputElement>('.switch')].find((s) => s.checked);
+      const spinner = document.querySelector('.spin');
+      if (!on || !spinner) throw new Error('no switch or spinner');
+      const thumb = getComputedStyle(on, '::before');
+      const shift = new DOMMatrix(thumb.transform).e;
+      const left = Number.parseFloat(thumb.left) + shift;
+      return { left, right: left + Number.parseFloat(thumb.width), track: on.clientWidth, spins: getComputedStyle(spinner).animationName };
+    });
+    expect(seen.left).toBeGreaterThanOrEqual(0);
+    expect(seen.right).toBeLessThanOrEqual(seen.track);
+    expect(seen.spins).toBe(query.includes('reduced') ? 'none' : 'spin');
+  }
+});
+
+for (const query of LOOKS.map((look) => `?drafts=1${look}`)) {
   test(`axe and keyboard: the Drafts view${query}, its composer and a deleted draft (P21.05)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
@@ -106,11 +296,15 @@ for (const query of ['?drafts=1', '?drafts=1&locale=tr&theme=dark']) {
   });
 }
 
-for (const query of ['', '?locale=tr']) {
+for (const query of ['', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) {
   test(`axe and keyboard: search${query}, a result that is not on this device, Spam and Trash (P21.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'search', query);
-    await page.locator('#mail-search-text').focus();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', query.includes('theme=dark') ? 'dark' : 'light');
+    await page.locator('[data-action="search-open"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#mail-search-text')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
     await page.keyboard.type('ışık');
     await page.keyboard.press('Enter');
     const remote = page.locator('.inbox-row[data-message-id="old-1"]');
@@ -125,11 +319,82 @@ for (const query of ['', '?locale=tr']) {
     await page.keyboard.press('Enter');
     await expect(page.locator('[data-action="search-junk-trash"]')).toHaveCount(0);
     await expect(page.locator('body')).not.toBeFocused();
+    // the chips, the panel and what the results cover (P22.03)
+    await page.locator('[data-action="coverage-details"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.mail-search-coverage [data-part="local"]')).toBeVisible();
+    await page.locator('[data-chip="date"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('input[name="after"]')).toBeFocused();
+    await expect(remote.locator('mark').first()).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-action="search-filters"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#mail-search-filters')).toHaveCount(0);
     await expect(remote).toBeVisible();
     expect(await serious(page)).toEqual([]);
     await page.locator('.reply-actions [data-action="reply"]').focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('#composer-to')).toHaveValue(/arsiv@ornek\.com\.tr/);
+    await expect(page.locator('[data-field="to"]')).toHaveAttribute('data-value', /arsiv@ornek\.com\.tr/);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const query of ['', '&density=compact'].flatMap((density) => LOOKS.map((look) => `?reminders=1&drafts=1${density}${look}`))) {
+  test(`axe and keyboard: Starred, Sent, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'workspace', query);
+    const open = async (selector: string) => {
+      await page.locator(selector).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator(selector)).toHaveAttribute('aria-current', 'page');
+    };
+    await open('[data-view="sent"]');
+    await expect(page.locator('.inbox-row[data-message-id="a8"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await open('[data-view="starred"]');
+    await expect(page.locator('.inbox-empty')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    for (const [name, rows] of [['scheduled', 2], ['followups', 1], ['snoozed', 1]] as const) {
+      await open(`[data-library="${name}"]`);
+      await expect(page.locator('.reminder-item')).toHaveCount(rows);
+      expect(await serious(page)).toEqual([]);
+    }
+    // from the row to its button, and the row goes: the focus stays in the workspace
+    await page.locator('.reminder-item button.inbox-row').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('[data-action="cancel-reminder"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.reminder-item')).toHaveCount(0);
+    await expect(page.locator('body')).not.toBeFocused();
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const query of LOOKS) {
+  test(`axe: the dense list and a selection in it${query} (P22.03)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = await harness(page, 'actions', `?density=compact${query}`);
+    await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', query.includes('theme=dark') ? 'dark' : 'light');
+    await page.locator('.tree-item[data-view="all"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.inbox-row').first()).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.inbox-select').first().focus();
+    await page.keyboard.press('Space');
+    await expect(page.locator('.inbox-select:checked')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
+    // the list Starred with a row in it
+    await page.locator('.mail-actions-bulk [data-action="more"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('[data-menu-item="star"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.tree-item[data-view="starred"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.tree-item[data-view="starred"]')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('.inbox-row')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 }
@@ -153,11 +418,17 @@ for (const query of ['?senders=1', '?senders=1&locale=tr&theme=dark']) {
   });
 }
 
-for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
+for (const query of LOOKS.map((look) => `?sends=1${look}`)) {
   test(`axe and keyboard: outgoing messages${query}, Dismiss, Edit and Undo (P21.06)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
-    await expect(page.locator('.outgoing [data-send]')).toHaveCount(3);
+    await expect(page.locator('.outgoing [data-send]')).toHaveCount(1);
+    expect(await serious(page)).toEqual([]);
+    // what was not sent is one line that leads to its list (P22.03)
+    await page.locator('.outgoing [data-action="show-unsent"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+    await expect(page.locator('.entry-list [data-send]')).toHaveCount(2);
     expect(await serious(page)).toEqual([]);
     await page.locator('[data-send="unknown"] [data-action="dismiss-send"]').focus();
     await page.keyboard.press('Enter');
@@ -180,6 +451,74 @@ for (const query of ['?sends=1', '?sends=1&locale=tr&theme=dark']) {
   });
 }
 
+for (const [locale, theme] of [['en-GB', 'light'], ['tr-TR', 'dark']] as const) {
+  test(`axe and keyboard: the shell with its question, notice, folder menu, drawer, sign-out question and other tab, ${locale} ${theme} (P22.02)`, async ({ browser }) => {
+    test.setTimeout(120_000);
+    // without the short fade-ins: axe would measure their colours half-way
+    const context = await browser.newContext({ locale, colorScheme: theme, reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    // a headless browser denies notifications; here nobody was asked yet
+    await context.addInitScript(() => Object.defineProperty(Notification, 'permission', { get: () => 'default' }));
+    const fake = new SessionBackend();
+    await context.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    const page = ridesOutNetworkChange(await context.newPage());
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const names = NAMES[locale];
+    await page.goto('/');
+    await page.getByRole('button', { name: names.go, exact: true }).click();
+    const rows = page.locator('.inbox-row');
+    await expect(rows).toHaveCount(3, { timeout: 45_000 });
+    expect(await serious(page)).toEqual([]);
+
+    fake.mail.b.createMessage(Date.now() + 60_000, [fake.mail.inbox]);
+    await expect.poll(async () => {
+      await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
+      return page.locator('.mail-prompt').count();
+    }, { timeout: 30_000 }).toBe(1);
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-action="notify-later"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.mail-prompt')).toHaveCount(0);
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+
+    await page.locator('.inbox-select').first().focus();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('v');
+    await expect(page.locator('.mail-list .menu-search input')).toBeFocused();
+    await expect(page.locator('.menu-search')).toBeInViewport({ ratio: 1 });
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.mail-notice [data-action="undo"]')).toBeVisible();
+    await page.locator('.mail-notice [data-action="undo"]').focus();
+    expect(await serious(page)).toEqual([]);
+
+    await page.setViewportSize({ width: 800, height: 700 });
+    await page.locator('[data-action="toggle-sidebar"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.workspace[data-drawer="open"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.workspace-sidebar [data-action="compose"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
+    await page.locator('#composer-body').fill('Yarım kalan');
+    await page.keyboard.press('Control+,');
+    await expect(page.locator('#settings-title')).toBeFocused();
+    await page.locator('[data-action="sign-out"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-action="sign-out-cancel"]')).toBeFocused();
+    expect(await serious(page, '[data-question="sign-out"]')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-action="sign-out"]')).toBeFocused();
+
+    const other = ridesOutNetworkChange(await context.newPage());
+    await other.goto('/');
+    await expect(other.locator('[data-start="elsewhere"]')).toBeVisible();
+    expect(await serious(other)).toEqual([]);
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+}
+
 for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
   test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
     const context = await browser.newContext({ locale: browserLocale });
@@ -194,8 +533,8 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
 }
 
 const NAMES = {
-  'en-GB': { connect: 'Connect', go: 'Continue in your browser', open: 'Continue to your inbox', finish: 'Finish', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
-  'tr-TR': { connect: 'Bağlan', go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', finish: 'Bitir', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
 } as const;
 for (const locale of ['en-GB', 'tr-TR'] as const) {
   test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
@@ -215,22 +554,30 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
       await page.keyboard.press('Enter');
     };
     await page.goto('/');
-    await press(names.connect);
     await press(names.go);
-    await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click({ timeout: 20_000 });
+    await page.locator('[data-preset="icloud"]').click({ timeout: 20_000 });
     await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
     await page.locator('#password-secret').fill('abcd-efgh-ijkl-mnop');
     await page.keyboard.press('Enter');
+    await expect(page.locator('[data-step="first-inbox"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
     await press(names.open);
-    await expect(page.locator('[data-step="intro"]')).toBeVisible();
     await expect(page.locator('#workspace-list-title')).toHaveText(names.all, { timeout: 45_000 });
     expect(await serious(page)).toEqual([]);
-    await press(names.finish);
-    await press(names.boxes, '.mail-sections');
+    await press(names.boxes);
     await expect(page.locator('.box-item')).toHaveCount(1);
     expect(await serious(page)).toEqual([]);
-    await press(names.settings, '.mail-sections');
+    await page.locator('[data-action="boxes-back"]').focus();
+    await page.keyboard.press('Enter');
+    await press(names.settings);
+    await expect(page.locator('#settings-title')).toBeFocused();
+    // the pages themselves: settings.spec.ts
+    await page.locator('[data-settings-page="server"]').focus();
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-classification="off"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-settings-page="privacy"]').focus();
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-ai="unavailable"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
     expect(errors).toEqual([]);
@@ -250,7 +597,6 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
     const names = NAMES[locale];
     await page.goto('/');
-    await page.getByRole('button', { name: names.connect, exact: true }).click();
     await page.getByRole('button', { name: names.go, exact: true }).click();
     const rows = page.locator('.inbox-row');
     await expect(rows).toHaveCount(3, { timeout: 45_000 });
@@ -259,7 +605,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
 
     await page.keyboard.press('j');
     await page.keyboard.press('j');
-    expect(await openRow()).toBe(ids[1]);
+    await expect.poll(openRow).toBe(ids[1]);
     expect(await serious(page, '.workspace-reader')).toEqual([]);
     // back to the list: the focus is on the row, with a ring
     await page.keyboard.press('u');
@@ -274,6 +620,8 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.press('e');
     await expect(rows).toHaveCount(2);
     await expect.poll(() => fake.mail.b.messages.get(ids[1] ?? '')?.folder_ids).toEqual([fake.mail.archive]);
+    // the server may know of it before the list was read again; from then on there is something to undo
+    await expect(page.locator('.mail-notice [data-action="undo"]')).toBeVisible();
     await page.keyboard.press('z');
     await expect(rows).toHaveCount(3);
 
@@ -318,7 +666,7 @@ for (const [name, query, width] of [['EN', '', 1280], ['TR dark', '&locale=tr&th
     await expect(list.locator('[aria-selected="true"]')).toHaveCount(1);
     expect(await serious(page, '.composer')).toEqual([]);
     await page.keyboard.press('Enter');
-    await expect(to).toHaveValue(/^ayse@[^ ,]+, $/);
+    await expect(page.locator('[data-field="to"] .chip-name')).toHaveAttribute('title', /ayse@[^ ,]+>?$/);
     await expect(to).toBeFocused();
     await expect(list).toBeHidden();
   });
@@ -329,19 +677,119 @@ for (const [name, query, width] of [['EN', '', 1280], ['TR on a phone', '&locale
     await page.setViewportSize({ width, height: 800 });
     await harness(page, 'reader', `?open=r2${query}`);
     const card = page.locator('.reader-message[data-message-id="r2"]');
-    await card.locator('[data-action="headers"]').focus();
-    await page.keyboard.press('Enter');
+    const more = card.locator('[data-action="more"]');
+    const choose = async (tool: string) => {
+      await more.focus();
+      await page.keyboard.press('Enter');
+      expect(await serious(page)).toEqual([]);
+      while (await page.evaluate((t) => (document.activeElement as HTMLElement | null)?.dataset['action'] !== t, tool)) await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+    };
+    await choose('headers');
     await expect(card.locator('.reader-details')).toBeVisible();
-    await expect(card.locator('.reader-headers')).toBeVisible();
-    // the next stops: the list, which scrolls, then the source button
+    // what opened has the focus; the next stop is the list, which scrolls
+    await expect(card.locator('[data-panel="headers"]')).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(card.locator('.reader-headers')).toBeFocused();
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Enter');
+    expect(await serious(page, '.reader-panel')).toEqual([]);
+    await choose('source');
     await expect(card.locator('.reader-source iframe')).toBeVisible();
     expect(await serious(page, '.reader-panel')).toEqual([]);
   });
 }
+
+for (const [name, query, width] of [
+  ['EN', '', 1440], ['TR dark', '?locale=tr&theme=dark', 1024], ['TR more contrast, a phone', '?locale=tr&contrast=more', 390], ['EN dark, more contrast, dense', '?theme=dark&contrast=more&density=compact', 700],
+] as const) {
+  test(`axe and keyboard: the reader with each menu, dialog, warning, conversation and file, ${name} (P22.04)`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, 'reader-pane', query);
+    const open = async (id: string) => {
+      if (width < 640 && await page.locator('.reader-bar [data-action="back"]').count() > 0) await page.locator('.reader-bar [data-action="back"]').click();
+      await page.locator(`.inbox-row[data-message-id="${id}"]`).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator(`.reader-message[data-message-id="${id}"]`)).toHaveAttribute('data-reader', 'ready');
+      await expect(page.locator('.reader-body iframe').first()).toBeAttached();
+    };
+    const press = async (selector: string) => {
+      await page.locator(selector).focus();
+      await page.keyboard.press('Enter');
+    };
+    await open('text');
+    expect(await serious(page)).toEqual([]);
+    for (const [button, layer] of [['more', '[role="menu"]'], ['move', '.menu-search'], ['snooze', '[data-reminder-picker="snooze"]']] as const) {
+      await press(`.reader-bar [data-action="${button}"]`);
+      await expect(page.locator(layer)).toBeInViewport({ ratio: 1 });
+      expect(await serious(page), button).toEqual([]);
+      if (button !== 'snooze') await page.keyboard.press('Escape');
+    }
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#reminder-custom-date')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.reader-bar [data-action="snooze"]')).toBeFocused();
+
+    // the files: PDF, image, text, archive, program
+    const dialog = page.locator('.file-preview');
+    await press('.attachment[data-part-id="2"] [data-action="attachment-preview"]');
+    await expect(dialog.locator('h2')).toBeFocused();
+    for (const [part, holds] of [['2', '[data-refused]'], ['3', 'iframe[data-preview-kind="image"]'], ['4', 'iframe[data-preview-kind="text"]'], ['5', '[data-refused]'], ['6', '[data-warning]']] as const) {
+      await expect(dialog).toHaveAttribute('data-file', part);
+      await expect(dialog.locator(holds)).toBeVisible();
+      expect(await serious(page), part).toEqual([]);
+      await press('.file-preview [data-action="file-next"]');
+    }
+    // Tab stays inside
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => document.activeElement?.closest('.file-preview') !== null)).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.attachment[data-part-id="2"] [data-action="attachment-preview"]')).toBeFocused();
+
+    await open('news');
+    expect(await serious(page)).toEqual([]);
+    await press('.reader-bar [data-action="more"]');
+    await page.locator('[role="menu"] [data-action="unsubscribe"]').press('Enter');
+    await expect(page.locator('[data-action="unsubscribe-cancel"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-unsubscribe="done"]')).toBeVisible();
+    await expect(page.locator('.reader-bar [data-action="more"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+
+    await open('spoof');
+    await expect(page.locator('.notice[data-tone="warning"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await open('long');
+    await press('[data-action="more-messages"]');
+    await expect(page.locator('.reader-collapsed[data-message-id="c2"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.reader-message[data-message-id="c2"]')).toHaveAttribute('data-reader', 'ready');
+    await press('.reader-message[data-message-id="c2"] [data-action="more"]');
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('Snooze on the day of a clock change says the time that counts (P22.04)', async ({ browser }) => {
+  const context = await browser.newContext({ timezoneId: 'Europe/Berlin', locale: 'en-GB', viewport: { width: 1280, height: 800 } });
+  const page = ridesOutNetworkChange(await context.newPage());
+  await page.clock.setFixedTime(new Date('2027-03-20T10:00:00Z'));
+  await harness(page, 'reader-pane');
+  await page.locator('.inbox-row[data-message-id="text"]').click();
+  await page.locator('.reader-bar [data-action="snooze"]').click();
+  await page.locator('[data-action="reminder-pick"]').click();
+  await page.locator('#reminder-custom-date').fill('2027-03-28');
+  await page.locator('#reminder-custom-clock').fill('02:30');
+  await expect(page.locator('[data-reminder-result]')).toHaveText(/Sunday, March 28, 2027 at 3:30.AM/);
+  await page.locator('[data-action="reminder-custom"]').click();
+  await expect.poll(() => page.evaluate(() => (globalThis as unknown as { __towhomE2E: { reminders: string[] } }).__towhomE2E.reminders)).toEqual(['snooze 2027-03-28T01:30:00.000Z']);
+  await context.close();
+});
 
 test('J walks past the rows on screen: the list follows the open message (P21.10)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
@@ -364,6 +812,7 @@ test('Ctrl+Enter sends from the rich editor and leaves no line break in it (P21.
   await page.keyboard.press('c');
   await expect(page.locator('#composer-to')).toBeFocused();
   await page.keyboard.type('can@acme.com.tr');
+  await page.locator('[data-action="format-more"]').click();
   await page.locator('[data-action="format-rich"]').click();
   await page.locator('.composer-rich-root').click();
   await page.keyboard.type('Merhaba ece');
@@ -503,7 +952,7 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await page.keyboard.press('Shift+R');
   await expect(listTitle).not.toHaveText(important ?? '');
   // the focused row left with the old list: the focus moved to the list heading, not to <body>
-  expect(await focused(page)).toBe('h2');
+  expect(await focused(page)).toBe('h1');
   await page.keyboard.press('Control+k');
   await page.keyboard.type('Go to Important');
   await page.keyboard.press('Enter');
@@ -539,13 +988,13 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await page.keyboard.press('Enter');
   const dialog = page.locator('[role="dialog"].shortcut-settings');
   await expect(dialog).toBeVisible();
-  expect(await focused(page)).toMatch(/^dialog\.shortcut-settings>/);
+  expect(await focused(page)).toMatch(/^dialog\..*shortcut-settings>/);
   for (let i = 0; i < 40; i++) {
     await page.keyboard.press('Tab');
-    expect(await focused(page), `Tab ${i + 1}`).toMatch(/^dialog\.shortcut-settings>/);
+    expect(await focused(page), `Tab ${i + 1}`).toMatch(/^dialog\..*shortcut-settings>/);
   }
   await page.keyboard.press('Shift+Tab');
-  expect(await focused(page)).toMatch(/^dialog\.shortcut-settings>/);
+  expect(await focused(page)).toMatch(/^dialog\..*shortcut-settings>/);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   expect(await focused(page)).not.toBe('body');

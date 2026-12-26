@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::command::SendState;
 use domain::id::{FolderId, OperationId};
@@ -92,6 +92,8 @@ pub struct AccountConfig {
     pub backfill_retry_ms: i64,
     /// How often due user work is looked for while background work or the wait for a notice is running (P20.06).
     pub user_work_every: Duration,
+    /// How often the wait for a notice looks whether somebody has the app open (P21.17).
+    pub watched_every: Duration,
 }
 
 impl Default for AccountConfig {
@@ -109,6 +111,8 @@ impl Default for AccountConfig {
             backfill_retry_ms: 60_000,
             // [TARGET] a due send or a new action wakes an idle worker within 2 seconds (ADR-0032).
             user_work_every: Duration::from_secs(2),
+            // [TARGET] with the 5 s rounds of the IMAP wait: mail is found within seconds of opening the app.
+            watched_every: Duration::from_secs(5),
         }
     }
 }
@@ -245,6 +249,8 @@ pub struct AccountWorker<A, B> {
     /// No user work before this time (Unix ms) after such a failure.
     held_until: AtomicI64,
     moved_away: MovedAway,
+    /// The provider throttled an earlier task of the account: no short waits before this time (P21.17).
+    calm_until: Option<Instant>,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -318,6 +324,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             sync_down: AtomicBool::new(false),
             held_until: AtomicI64::new(i64::MIN),
             moved_away: MovedAway::default(),
+            calm_until: None,
         })
     }
 
@@ -331,6 +338,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// P20.07a: shares `vitals` with the heartbeat of this account task.
     pub fn with_vitals(mut self, vitals: Arc<Vitals>) -> Self {
         self.vitals = vitals;
+        self
+    }
+
+    /// P21.17: an earlier task of the account was throttled; the wait stays long until then.
+    pub fn with_calm_until(mut self, until: Option<Instant>) -> Self {
+        self.calm_until = until;
         self
     }
 
@@ -1384,7 +1397,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
 
     /// Waits for a provider notice, the poll interval (`max`) or `stop`, then hints a run; `Ok(true)`: a notice came.
     /// The user's due work runs meanwhile (P20.06) without ending the wait or asking for a delta, and is finished before
-    /// this returns. `Err` with a refused sign-in also when the notice connection met it (P20.13).
+    /// this returns. While somebody has the app open the adapter is told so ([`Self::follow_watchers`], P21.17). `Err` with
+    /// a refused sign-in also when the notice connection met it (P20.13).
     pub async fn wait(
         &self,
         max: Duration,
@@ -1396,11 +1410,26 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 biased;
                 () = stop => Ok(false),
                 notice = self.adapter.wait_for_change(max) => notice,
+                never = self.follow_watchers() => match never {},
             }
         };
         let notice = self.alongside(None, report, notice).await?;
         self.gate.hint();
         Ok(notice?)
+    }
+
+    /// Tells the adapter, while the wait runs, whether somebody has the app open on the account (P21.17). While the
+    /// provider throttles, or when the database does not answer, nobody counts.
+    async fn follow_watchers(&self) -> std::convert::Infallible {
+        loop {
+            let calm = self.calm_until.is_none_or(|t| t <= Instant::now());
+            let on = calm
+                && crate::jobs::watched(&self.pool, &self.lease)
+                    .await
+                    .unwrap_or(false);
+            self.adapter.watch_closely(on);
+            tokio::time::sleep(self.config.watched_every).await;
+        }
     }
 
     /// The pause after the account failed, `max` long or until `stop`: the user's due work goes on (P20.06), unless no

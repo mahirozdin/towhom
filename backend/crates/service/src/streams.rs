@@ -25,7 +25,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use domain::error::ProviderErrorKind;
 use domain::id::{MailboxAccountId, MessageId};
+use domain::log;
 use provider_core::{AccountRef, FetchFields, ProviderAdapter, ProviderRef};
 use provider_sync::key::parse_key;
 use provider_sync::stream::{
@@ -340,9 +342,18 @@ impl fmt::Debug for AttachmentInfo {
     }
 }
 
+/// The `503` of a provider failure, logged with its kind only (P21.18): the answer does not say why.
+pub(crate) fn provider_failure(kind: ProviderErrorKind) -> ServiceError {
+    log::emit(
+        &log::Event::new(log::Level::Warn, "provider.unavailable")
+            .with(log::Field::ErrorCode, kind.as_str()),
+    );
+    ServiceError::Unavailable
+}
+
 pub(crate) fn stream_error(e: StreamError) -> ServiceError {
     match e {
-        StreamError::Provider(_) => ServiceError::Unavailable,
+        StreamError::Provider(e) => provider_failure(e.kind()),
         StreamError::TooLarge { .. } => ServiceError::TooLarge,
         StreamError::NotFound => ServiceError::NotFound,
     }

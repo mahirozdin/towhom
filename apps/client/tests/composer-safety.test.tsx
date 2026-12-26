@@ -161,15 +161,10 @@ describe('Undo Send', () => {
     await ui.unmount();
   });
 
-  it('the window is a device setting chosen in the composer; a reopened held send keeps counting down', async () => {
+  it('the window is the device setting (chosen in Settings, P22.05); a reopened held send keeps counting down', async () => {
     const store = await openStore();
-    await store.setSetting('compose.undoSendSeconds', 20);
+    await store.setSetting('compose.undoSendSeconds', 30);
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME] });
-    const select = () => ui.el.querySelector<HTMLSelectElement>('#composer-undo');
-    expect(select()?.value).toBe('20');
-    expect([...(select()?.options ?? [])].map((o) => o.textContent)).toEqual(['5 s', '10 s', '20 s', '30 s']);
-    await ui.type('#composer-undo', '30');
-    expect(await store.getSetting('compose.undoSendSeconds')).toBe(30);
     await ui.type('#composer-to', 'can@acme.com.tr');
     await ui.send();
     expect(ui.text('[data-part="countdown"]')).toBe('Sending in 30 s.');
@@ -228,8 +223,8 @@ describe('send review', () => {
     const original = { from: ['Bora <bora@client.example>'], to: ['can@acme.com.tr'], cc: ['deniz@partner.example'] };
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], replyAllOf: original });
         // bare addresses (the draft model)
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example, can@acme.com.tr');
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-cc')?.value).toBe('deniz@partner.example');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('bora@client.example, can@acme.com.tr');
+    expect(ui.el.querySelector('[data-field="cc"]')?.getAttribute('data-value')).toBe('deniz@partner.example');
     await ui.send();
     expect(ui.step()).toBe('review');
     expect([...ui.el.querySelectorAll('[data-review="reply-all"] li')].map((l) => l.textContent))
@@ -245,7 +240,7 @@ describe('send review', () => {
     await store.putEnvelope('s1', { sender: 'Ayşe', subject: 'x', snippet: '' }, [{ role: 'from', address: ME }]);
     const original = { from: ['bora@client.example'], to: [ME], cc: [] };
     const ui = await render({ store: caller(store), accountId: 'acc-1', replyAllOf: original });
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('bora@client.example');
     await ui.send();
     expect(ui.el.querySelector('[data-review="reveals-bcc"]')).toBeNull();
     expect([...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent)).toEqual(['bora@client.example']);
@@ -306,6 +301,7 @@ describe('what changes after Send (P20.14)', () => {
   it.each(['#composer-to', '#composer-cc', '#composer-bcc'])(
     'a recipient typed in %s while Send saves is never sent to without being in the review', async (sel) => {
       const ui = await slowSaves();
+      await ui.click('[data-action="show-cc"]');
       await ui.click('[data-action="show-bcc"]');
       await ui.type('#composer-to', 'bora@client.example');
       await ui.send();

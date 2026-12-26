@@ -109,8 +109,18 @@ export class MailSearch {
     private readonly source: ServerSearchSource,
     query: SearchQuery,
     private readonly onUpdate: (view: SearchView) => void,
+    /** The stopped run of the same search: what the server answered it stays (P22.02: the mail was behind another screen). */
+    before?: MailSearch,
   ) {
     this.q = checkSearchQuery(query);
+    if (!before) return;
+    this.hits = before.hits;
+    this.complete = before.complete;
+    for (const id of before.answered) {
+      this.answered.add(id);
+      this.asked.add(id);
+    }
+    if (this.answered.size > 0) this.phase = 'done';
   }
 
   /** Reports nothing more and ends the request on its way. */

@@ -44,6 +44,8 @@ import { type LocalProfile, profileDbFile, profileKey, SERVER_STAMP_SETTING } fr
 import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
+import { idleTurns } from './act-support';
+import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 import { FakeBackend, rng } from './sync-support';
 
@@ -181,9 +183,7 @@ function api() {
   return { client, net, drafts, sends, listed };
 }
 
-const settle = async () => {
-  for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
-};
+const settle = () => idleTurns(50);
 
 const SERVER_ID = { instanceId: SERVER, name: 'Example Mail' } as unknown as ServerIdentity;
 const noTimers = { setInterval: vi.fn(() => 1), clearInterval: vi.fn() };
@@ -806,7 +806,7 @@ async function mount(app: React.ReactElement) {
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
     b.click();
   });
-  return { el, click, settle: () => act(settle) };
+  return { el, click, ...ways(el), settle: () => act(settle) };
 }
 
 describe('the shipped app runs the mail runtimes (P8.33)', () => {
@@ -822,8 +822,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     const c = connectivity();
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -854,7 +852,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(key).toBeTruthy();
 
     // Sign-out: the runtimes stop listening and the store is wiped (ADR-0002 default), not merely closed.
-    await b.click('Sign out');
+    await b.signOut();
     await b.settle();
     expect(c.fns.size).toBe(0);
     expect(dev.log.at(-1)).toBe('signOut delete');
@@ -877,8 +875,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     const c = connectivity();
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -893,7 +889,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.log).toEqual([]);
 
     // P20.02: the store was never opened, so what waits there cannot be counted: it asks without numbers.
-    await b.click('Sign out');
+    await b.signOut();
     await b.settle();
     expect(b.el.querySelector('[role="alertdialog"]')?.textContent).toContain('could not check');
     expect(b.el.querySelector('[data-unsent]')).toBeNull();
@@ -904,7 +900,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.deleted).toHaveLength(1);
     expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).toBeNull();
     expect(knownProfiles(localStorage).organizations(SERVER)).toEqual([]);
-  });
+  }, 30_000); // the way out comes after 10 s: the app cannot open
 
   /**
    * Signs in over the real App with a 600 s access token and a mailbox holding a draft, a queued send and a waiting
@@ -947,8 +943,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     }) as typeof fetch;
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={fetchFn} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -977,8 +971,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
     /** Signs in from the sign-in screen of the still open app. */
     const signIn = async () => {
-      await b.click('Connect');
-      await b.settle();
       await b.click('Continue in your browser');
       await b.settle();
       const again = new URL(back.assigned.at(-1) ?? '').searchParams.get('state') ?? '';
@@ -1049,7 +1041,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     await act(async () => x.c.online());
     await x.b.settle();
     expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
-    expect(x.b.el.querySelector('[data-session-ended]')?.textContent).toContain('Your drafts are still on this device');
+    expect(x.b.el.querySelector('[data-session-ended]')?.textContent).toContain('Your mail, drafts and unsent messages are locked on this device');
     expect(x.refreshes).toHaveLength(1);
     expect(x.dev.log).toEqual([OPEN, 'close']);
     await kept(x.dev);
@@ -1111,7 +1103,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
   it('a sign-out whose wipe fails says so; the profile is wiped before the next sign-in opens it (P20.18)', async () => {
     const x = await expiredSession(rotated);
     x.dev.broken.deletes = 1;
-    await x.b.click('Sign out');
+    await x.b.signOut();
     await x.b.settle();
     await x.b.click('Sign out and delete');
     await x.b.settle();
@@ -1172,8 +1164,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
       const fetchFn = backend([], { online: true });
       const start = surface('/');
       const a = await mount(<SlowApp adapter={start.adapter} fetch={fetchFn} localStore={() => dev.store} />);
-      await a.click('Connect');
-      await a.settle();
       await a.click('Continue in your browser');
       await a.settle();
       const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -1182,7 +1172,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
       const b = await mount(<SlowApp adapter={surface(`/auth/callback?code=twc_1&state=${encodeURIComponent(state)}`).adapter} fetch={fetchFn} localStore={() => dev.store} />);
       await b.settle();
       expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
-      await b.click('Sign out');
+      await b.signOut();
       await b.settle();
       await b.click('Sign out and delete');
       await b.settle();
@@ -1198,7 +1188,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
       vi.doUnmock('../src/app/mailRuntimes');
       vi.resetModules();
     }
-  });
+  }, 30_000); // the way out comes after 10 s: the app cannot open
 
   it("another user signing in after an expired session neither opens nor deletes the first user's profile (P20.02)", async () => {
     const ORG_B = '01900000-0000-7000-8000-00000000b001';
@@ -1210,7 +1200,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(x.dev.log).toEqual([OPEN, 'close', `open ${SERVER} ${ORG_B} persistent`]);
     expect(await x.dev.client.call('listDrafts')).toEqual([]);
     // Nothing of the second user's is unsent: no question, and only the second profile goes.
-    await x.b.click('Sign out');
+    await x.b.signOut();
     await x.b.settle();
     expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
     expect(x.dev.deleted).toEqual([profileDbFile(await profileKey({ instanceId: SERVER, organizationId: ORG_B }))]);
@@ -1223,7 +1213,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
   it('a sign-out that would lose unsent work asks first: Cancel changes nothing, Confirm wipes (P20.02)', async () => {
     const x = await expiredSession(rotated);
     const dialog = () => x.b.el.querySelector('[role="alertdialog"]');
-    await x.b.click('Sign out');
+    await x.b.signOut();
     await x.b.settle();
     expect([...(dialog()?.querySelectorAll('[data-unsent]') ?? [])].map((li) => li.textContent)).toEqual([
       'Drafts: 1', 'Mails not known to be sent: 1', 'Mail actions not done yet: 1',
@@ -1238,14 +1228,14 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect((await x.dev.client.call('listDrafts')).map((d) => d.status).sort()).toEqual(['draft', 'pending_send']);
 
     // Escape is Cancel too.
-    await x.b.click('Sign out');
+    await x.b.signOut();
     await x.b.settle();
     await act(async () => void dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     await x.b.settle();
     expect(dialog()).toBeNull();
     expect(revokes(x.seen)).toEqual([]);
 
-    await x.b.click('Sign out');
+    await x.b.signOut();
     await x.b.settle();
     await x.b.click('Sign out and delete');
     await x.b.settle();
@@ -1256,10 +1246,13 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
   });
 
   it('a session that expires while the question is open ends as expired: nothing is wiped (P20.02)', async () => {
-    const x = await expiredSession(() => error(401, 'unauthorized'));
-    await x.b.click('Sign out');
+    // Settings, where the way out is, asks for its lists too: they must not end the session before the question is there
+    let refuse = () => error(503, 'provider_unavailable');
+    const x = await expiredSession(() => refuse());
+    await x.b.signOut();
     await x.b.settle();
     expect(x.b.el.querySelector('[role="alertdialog"]')).not.toBeNull();
+    refuse = () => error(401, 'unauthorized');
     await act(async () => x.c.online());
     await x.b.settle();
     expect(x.b.el.querySelector('[role="alertdialog"]')).toBeNull();
@@ -1318,8 +1311,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     const c = connectivity();
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net, [account(ACC2)])} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';

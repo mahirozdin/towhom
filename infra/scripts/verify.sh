@@ -91,6 +91,7 @@ case "$mode" in
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi
     crates=() crate_specs=()
+    client_paths=()
     for p in "$@"; do
       case "$p" in
         backend/crates/*|backend/bin/*)  # package name = directory name (backend/README.md)
@@ -100,12 +101,7 @@ case "$mode" in
           # select the member by its path spec: a bare name can be ambiguous (crates/mime vs registry mime)
           else kind=${p#backend/}; kind=${kind%%/*}; spec="path+file://$PWD/backend/$kind/$crate"
                case " ${crate_specs[*]} " in *" $spec "*) ;; *) crates+=("$crate"); crate_specs+=(-p "$spec") ;; esac; fi ;;
-        apps/client/*)
-          rel=${p#apps/client/}
-          if ! ts_present || [ ! -f apps/client/package.json ]; then skip "client test $rel" "client not present yet (TODO P4)"
-          elif ! have pnpm; then broken "client test $rel" "pnpm is not installed"
-          elif ! client_has_script test; then broken "client test $rel" "apps/client/package.json has no \"test\" script"
-          else run "client test $rel" pnpm --filter client test -- "$rel"; fi ;;
+        apps/client/*) client_paths+=("${p#apps/client/}") ;;  # one run for all of them, below
         apps/shell-*/*)  # a shell package (P6.08): its own "test" script in the pnpm workspace
           pkg=${p#apps/}; pkg=${pkg%%/*}
           if ! ts_present || [ ! -f "apps/$pkg/package.json" ]; then broken "shell test $pkg" "apps/$pkg/package.json does not exist"
@@ -142,6 +138,13 @@ case "$mode" in
     # several at a time (rust_tests.py, as in K2).
     [ ${#crates[@]} -gt 0 ] && run "cargo test -p ${crates[*]}" \
       python3 infra/scripts/rust_tests.py --each --manifest-path backend/Cargo.toml "${crate_specs[@]}"
+    if [ ${#client_paths[@]} -gt 0 ]; then  # P17.37: one vitest run: the test files that import a path, or are one
+      n="client tests (${#client_paths[@]} paths)"
+      if ! ts_present || [ ! -f apps/client/package.json ]; then skip "$n" "client not present yet (TODO P4)"
+      elif ! have pnpm; then broken "$n" "pnpm is not installed"
+      elif ! client_has_script test; then broken "$n" "apps/client/package.json has no \"test\" script"
+      else run "$n" pnpm --filter client exec vitest related --run --passWithNoTests "${client_paths[@]}"; fi
+    fi
     ;;
   batch)
     # Three independent lanes run in parallel; inside a lane the steps run in order. Budget ≤ ~10 min

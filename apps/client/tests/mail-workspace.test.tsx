@@ -141,7 +141,8 @@ const FOLDERS: MailboxFolder[] = [
 describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
   it('builds a views section and one section per active mailbox, with All Inbox unread = sum of inbox unread', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 4 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]), true);
-    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4], ['all', 5]]);
+    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5], ['starred', 0], ['sent', 0]]);
+    expect(tree.focus.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4]]);
     expect(tree.mailboxes.map((m) => [m.accountId, m.label, m.folders.map((x) => x.folderId)])).toEqual([
       ['acc-a', 'gmail 1', ['a-in', 'a-imp', 'a-user']],
       ['acc-b', 'gmail 2', ['b-in']],
@@ -161,14 +162,14 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).toMatch(/<section[^>]*data-section="views"/);
     expect(html).toContain('Focus');
     expect(html).toContain('never move or change mail at your provider');
-    expect(html.match(/data-kind="view"/g)).toHaveLength(3);
+    expect(html.match(/data-kind="view"/g)).toHaveLength(5);
     expect(html.match(/data-kind="folder"/g)).toHaveLength(4);
     expect(html).toMatch(/<button[^>]*data-kind="folder"[^>]*data-folder-id="a-imp"[^>]*>.*?Important.*?Provider folder/);
     expect(html).toMatch(/<button[^>]*data-kind="view"[^>]*data-view="important"[^>]*aria-current="page"/);
     expect(html).not.toContain('aria-current="page" data-kind="folder"');
     // a zero count is not shown; a non-zero one is announced
     expect(html).not.toContain('data-count="review"');
-    expect(html).toContain('aria-label="1 unread"');
+    expect(html).toContain('>1 unread<');
   });
 
   it('shows each mailbox under its own identity and a mailbox that is not syncing', () => {
@@ -188,7 +189,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).toContain('Tüm Gelen Kutusu');
     expect(html).toContain('Sağlayıcı klasörü');
     expect(html).toContain('Oturum açılması gerekiyor');
-    expect(html).toContain('aria-label="1 okunmamış"');
+    expect(html).toContain('>1 okunmamış<');
   });
 });
 
@@ -266,8 +267,8 @@ describe('responsive layouts (three / two / one pane)', () => {
     expect(visiblePanes('three', 'reader', false)).toEqual({ sidebar: false, list: true, reader: true });
   });
 
-  it('two panes adapt: the open sidebar pairs with the list, otherwise list and reader', () => {
-    expect(visiblePanes('two', 'list', true)).toEqual({ sidebar: true, list: true, reader: false });
+  it('two panes keep list and reader; the open sidebar lies over both (P22.02)', () => {
+    expect(visiblePanes('two', 'list', true)).toEqual({ sidebar: true, list: true, reader: true });
     expect(visiblePanes('two', 'reader', false)).toEqual({ sidebar: false, list: true, reader: true });
   });
 

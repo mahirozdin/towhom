@@ -7,7 +7,8 @@
 // NotificationPreviewSource; without one the setting says the server does not offer it. The product telemetry
 // choice (P17.15) is a backend consent too (`product_telemetry`, default off) behind `GET`/`PUT
 // /v1/telemetry/consent`; this client sends no telemetry event of its own.
-import type { AccountDisconnected, ApiClient } from '../../generated/api';
+import type { AccountDisconnected, ApiClient, Backfill } from '../../generated/api';
+import { type OfflineScope, scopeCutoff } from '../../store/offlineScope';
 
 export type DisconnectApi = Pick<ApiClient, 'disconnectAccount'>;
 
@@ -27,6 +28,26 @@ export function createAccountDisconnector(api: DisconnectApi, o: SettingsApiOpti
     accountId,
     idempotencyKey: newKey(),
     ...(o.organizationId === undefined ? {} : { organizationId: o.organizationId }),
+  });
+}
+
+/** P22.07: asks the server for the history of a wider offline window. */
+export type HistoryChooser = (accountId: string, scope: OfflineScope) => Promise<Backfill | null>;
+
+/** The backfill plan for an offline window: recent mail back to its cutoff; all mail = the full archive. */
+export function backfillPlanFor(scope: OfflineScope, now: Date): { recent_since: string; full_archive: boolean } {
+  return { recent_since: scopeCutoff(scope, now) ?? (scopeCutoff(30, now) as string), full_archive: scope === 'full' };
+}
+
+/** `PUT /v1/accounts/{id}/backfill`. Null = this member may read the mailbox but not decide what the server fetches. */
+export function createHistoryChooser(api: Pick<ApiClient, 'setBackfillPlan'>, o: SettingsApiOptions & { now?: () => Date } = {}): HistoryChooser {
+  const newKey = o.newKey ?? (() => crypto.randomUUID());
+  return (accountId, scope) => api.setBackfillPlan({
+    accountId, idempotencyKey: newKey(), ...(o.organizationId === undefined ? {} : { organizationId: o.organizationId }),
+    body: backfillPlanFor(scope, o.now?.() ?? new Date()),
+  }).catch((e: unknown) => {
+    if ((e as { code?: unknown } | null)?.code === 'scope_required') return null;
+    throw e;
   });
 }
 

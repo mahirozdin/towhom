@@ -194,6 +194,7 @@ describe('E03: the shipped app on a custom server address', () => {
     const fresh = egress?.seen.splice(0) ?? [];
     const officialHealth = `fetch ${new URL('/api/health', globalThis.location.origin).href}`;
     expect(fresh.every((s) => s === officialHealth)).toBe(true);
+    await a.click('Change');
     await a.type(SERVER);
     await a.click('Connect');
     await a.settle();
@@ -227,7 +228,7 @@ describe('E03: the shipped app on a custom server address', () => {
     seen.splice(0);
     const c = await mount('/');
     await c.settle();
-    expect((c.el.querySelector('input') as HTMLInputElement | null)?.value).toBe(SERVER);
+    expect(c.el.querySelector('.signin-server')?.textContent).toContain(new URL(SERVER).host);
     expect(seen).toContain(`fetch ${SERVER}/health`);
     expect(seen.filter((s) => !s.startsWith(`fetch ${SERVER}/`))).toEqual([]);
   });

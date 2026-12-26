@@ -16,9 +16,9 @@ export function ActionWindowFilter({ view, days, onChange }: { view: ActionView 
   const t = useT();
   const options: readonly (number | null)[] = view === 'possibly_missed' ? POSSIBLY_MISSED_WINDOWS : [null, ...ACTION_WINDOWS];
   return (
-    <label className="unified-filter action-window">
-      <span>{t('mail.action.window')}</span>
-      <select id="action-window" value={days === null ? '' : String(days)}
+    <label className="action-window">
+      <span className="visually-hidden">{t('mail.action.window')}</span>
+      <select id="action-window" className="input" value={days === null ? '' : String(days)}
         onChange={(e) => onChange(e.currentTarget.value === '' ? null : Number(e.currentTarget.value))}>
         {options.map((d) => (
           <option key={d ?? 'any'} value={d === null ? '' : String(d)}>
@@ -41,7 +41,7 @@ export interface TaskCorrectionButtonProps {
 export function TaskCorrectionButton({ view, message, busy, onCorrect }: TaskCorrectionButtonProps) {
   const t = useT();
   return (
-    <button type="button" className="inbox-why" data-action="task-correction" data-task={ACTION_VIEWS[view]}
+    <button type="button" className="btn btn-link inbox-why" data-action="task-correction" data-task={ACTION_VIEWS[view]}
       data-message-id={message.messageId} disabled={busy} onClick={() => onCorrect(message, view)}>
       {view === 'action_required' ? t('mail.action.notNeeded') : t('mail.action.noReply')}
     </button>
@@ -58,9 +58,9 @@ export function TaskCorrectionNoticeBar({ notice, onDismiss }: { notice: TaskCor
   const text = notice.kind === 'failed' ? t('mail.action.failed')
     : notice.view === 'action_required' ? t('mail.action.correctedAction') : t('mail.action.correctedReply');
   return (
-    <div className="mail-notice" data-task-notice={notice.kind}>
-      <p role="status" className="mail-notice-text">{text}</p>
-      <button type="button" data-action="dismiss-task-notice" onClick={onDismiss}>{t('mail.screener.dismiss')}</button>
+    <div className="notice list-notice" data-task-notice={notice.kind}>
+      <div><p role="status" className="mail-notice-text">{text}</p></div>
+      <button type="button" className="btn btn-quiet" data-action="dismiss-task-notice" onClick={onDismiss}>{t('mail.screener.dismiss')}</button>
     </div>
   );
 }

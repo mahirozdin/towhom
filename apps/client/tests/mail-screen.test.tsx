@@ -10,7 +10,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ComposerView, type ComposerStatus } from '../src/features/mail/Composer';
-import { InboxList, ROW_HEIGHT } from '../src/features/mail/InboxList';
+import { rowHeight } from '../src/design/appearance';
+import { InboxList } from '../src/features/mail/InboxList';
 import { MessageReaderView } from '../src/features/mail/MessageReader';
 import { shouldLoadMore, visibleRange } from '../src/features/mail/virtualList';
 import { I18nProvider } from '../src/i18n/I18nProvider';
@@ -149,8 +150,8 @@ describe('virtualized list', () => {
     const items = Array.from({ length: 10_000 }, (_, i) => stored(i));
     const html = render({ items, hasMore: true, loading: false, error: false });
     const rows = html.match(/data-message-id=/g) ?? [];
-    expect(rows.length).toBe(Math.ceil(640 / ROW_HEIGHT) + 1 + 5);
-    expect(html).toContain(`height:${10_000 * ROW_HEIGHT}px`);
+    expect(rows.length).toBe(Math.ceil(640 / rowHeight()) + 1 + 5);
+    expect(html).toContain(`height:${10_000 * rowHeight()}px`);
     expect(html).toContain('Gönderen 0');
     expect(html).not.toContain('Gönderen 9999');
   });
@@ -206,8 +207,8 @@ describe('reader: cache first, else skeleton then backend fetch', () => {
     expect(view({ step: 'skeleton' })).not.toContain('data-action="archive"');
     const withArchive = (locale: Locale) => renderToStaticMarkup(
       <I18nProvider locale={locale}><MessageReaderView message={msg} state={{ step: 'skeleton' }} onArchive={() => undefined} /></I18nProvider>);
-    expect(withArchive('en')).toMatch(/<button type="button" data-action="archive">Archive<\/button>/);
-    expect(withArchive('tr')).toMatch(/<button type="button" data-action="archive">Arşivle<\/button>/);
+    expect(withArchive('en')).toMatch(/<button type="button" class="btn btn-secondary" data-action="archive">Archive<\/button>/);
+    expect(withArchive('tr')).toMatch(/<button type="button" class="btn btn-secondary" data-action="archive">Arşivle<\/button>/);
   });
 });
 
@@ -264,7 +265,7 @@ describe('compose: local draft and offline pending send', () => {
   });
 
   it('composer view: plain fields, queued state read-only with cancel, localized problems', () => {
-    const fields = { to: 'a@x.org', cc: '', subject: 'S', body: 'B' };
+    const fields = { to: 'a@x.org', cc: 'b@x.org', subject: 'S', body: 'B' };
     const render = (status: ComposerStatus, locale: Locale = 'en') => renderToStaticMarkup(
       <I18nProvider locale={locale}><ComposerView fields={fields} status={status} onChange={() => undefined} onSave={() => undefined}
         onSend={() => undefined} onCancelSend={() => undefined} /></I18nProvider>);

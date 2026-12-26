@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-24 — P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-26 — P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -14,7 +14,7 @@ Every task still closes with a real test; what changes is **when** the expensive
 
 | Layer | When | What runs | Who | Then |
 |---|---|---|---|---|
-| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a shell package's `test` for `apps/shell-<name>`, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`, the declaring package's `[[test]]` target for a `tests/load`, `tests/chaos` or `tests/drill` file — `affected.py --suite`, P17.01, P17.04) · `security:suite` for a `tests/security` file (P17.05) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**`, `infra/perf/**` and the other `perf:check` inputs → `gates:test` (P17.02), `infra/observability/**` and `docs/operations/runbooks.md` → `gates:test` (`ops:check`, P17.06), `.github/**` → `ci:guard`, backend/client sources or `tests/security/**` → `security:check` (P17.05)) · `invariants:check` and `arch:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
+| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, for all client paths together one `vitest related` run: the test files that import one of them, and a named test file itself (P17.37), a shell package's `test` for `apps/shell-<name>`, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`, the declaring package's `[[test]]` target for a `tests/load`, `tests/chaos` or `tests/drill` file — `affected.py --suite`, P17.01, P17.04) · `security:suite` for a `tests/security` file (P17.05) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**`, `infra/perf/**` and the other `perf:check` inputs → `gates:test` (P17.02), `infra/observability/**` and `docs/operations/runbooks.md` → `gates:test` (`ops:check`, P17.06), `.github/**` → `ci:guard`, backend/client sources or `tests/security/**` → `security:check` (P17.05)) · `invariants:check` and `arch:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
 | **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
 | **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates incl. `arch:check`, `contracts:check` and `i18n:check`, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
 | **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → one job per K2 lane (`gates` after `bootstrap.sh --no-services`, `rust`, `client`) + `smoke` (`verify:smoke`) on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
@@ -33,6 +33,11 @@ or a missing step script is a `FAIL`, never a skip.
   cores) — and prints `TOTAL verify:batch <s>s`; above `VERIFY_BUDGET_S` (default 600) it prints `OVER BUDGET`.
   If it grows past that, parallelize further before accepting it: heavy integration and performance runs as
   separate steps. K1 needs no parallelization (narrow target).
+- **A busy machine** (P22.09): other sessions share the processors, so a test never proves an order of events with a short
+  time. "Does not happen yet" gets a limit far longer than the test, "happens in the end" a short one, as two tests.
+  A client test over the whole app waits with [`act-support.ts`](../../apps/client/tests/act-support.ts): crypto and
+  WebAssembly are counted, a finished test's `step` fails, and chunks load in `beforeAll`.
+- A Playwright file under `apps/client/e2e/` has no vitest test of its own: the task runs that spec with Playwright.
 - **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
   runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
   (`EXCLUSIVE`: `load_api`, `load_inference`, `preprocess`, `fuzz_smoke`, `serving`) run alone after the pool;
@@ -103,19 +108,23 @@ install. A
 red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
 marked, colour codes are removed; P17.30, P17.34); the `@timing` scenarios then run at once, the benches do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
-[network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only. Measured 2026-12-22 in two groups:
+[network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only, also when the
+page itself had started the load (back from the sign-in). A visual baseline of the app waits with `settled` until the screen shows what the fake server holds. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
 
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the
 fake-provider stub (`--fake-provider`, `GET /health` only) on a free loopback port → start the Vite client on a
-second free port, proxying the same-origin `/api` prefix to that backend (I-03) → Playwright (headless Chromium,
+second free port, proxying the same-origin `/api` prefix to that backend (I-03), with a dependency cache of this run
+(`TOWHOM_VITE_CACHE_DIR`, P22.11), so a developer's server of the same checkout keeps its own → Playwright (headless Chromium,
 [e2e/start-page.spec.ts](../../apps/client/e2e/start-page.spec.ts)) opens the start page and waits for
 `data-backend="ok"` → stop the backend → the same spec must now **fail**, and passes only when told to expect
 `down`; a smoke that passes without a backend is itself a FAIL (that negative run is the start-page spec only). The
 backend-up run executes every spec in `apps/client/e2e/`: since P6.10 also
 [e2e/offline.spec.ts](../../apps/client/e2e/offline.spec.ts), E04's offline round trip on the web page and in the
 Electron shell (its own `app://` test build, a virtual X display on Linux; the fake provider answers `/v1/*` through
-Playwright request routing until the backend serves sync and actions). Since P11.05 the flow also runs the reader corpus
+Playwright request routing until the backend serves sync and actions). Since P22.08 also `overflow.spec.ts` (nothing sticks out at ten
+widths, about 5 min), `states.spec.ts` (axe on every state and, at 390 px, on every screen) and `design-visual.spec.ts` (53 baselines of
+the shipped app; `--update-snapshots` only for a wanted change, with the reason in the commit). Since P11.05 the flow also runs the reader corpus
 gate (`apps/client/playwright.corpus.config.ts`, [tests/html-corpus/](../../tests/html-corpus/README.md)): golden-corpus
 structure + visual regression and the escape probes with their controls in Chromium, Firefox, WebKit and the Electron
 shell (Firefox/WebKit are installed into the shared Playwright cache when missing; WebKit's missing host libraries come

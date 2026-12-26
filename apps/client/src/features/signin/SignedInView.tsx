@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Signed in (P6 review r1): the product session exists (tokens in memory). The user sees which server they are signed
-// in to and can sign out. P12.06: below that runs onboarding steps 3–6 (connect a mailbox, first inbox, Important /
-// All Inbox, optional AI) when the app hands in the onboarding wiring; after it ends another mailbox can be connected.
-// P12.07: with `security` the view lists the signed-in devices, offers the app lock (or the public computer note)
-// and sits behind the app lock gate.
-// P14.03: with `approvals` the view shows the approval queue (UX-16), also behind the app lock gate.
-// P10.14: with `mail` (the session's store is open) the view shows the mail area: the workspace with the Screener and
-// the action views, and the custom boxes screen (SignedInMail), also behind the app lock gate.
-import { type ReactNode, useState } from 'react';
-import { ApprovalQueue, type ApprovalQueueProps } from '../approvals/ApprovalQueue';
-import { AppLockGate, DeviceSecurity, type DeviceSecurityProps } from '../security/DeviceSecurity';
+// Signed in (P6 review r1): the product session exists. Everything here is behind the app lock gate (P12.07).
+// P22.02: one screen at a time, `data-screen`: onboarding, mail or settings (docs/product/ux.md "Screens of the signed-in
+// app"). An account on this device opens the mail; without one onboarding shows once the account list has answered, and
+// until then the app says that it is opening. That decides only the first screen: onboarding stays until it is finished or
+// left, although the account enters the store while it still needs the screen. After that only "Add account" opens it, or
+// the removal of the last account. An account list that keeps failing locks nobody out: after a while Settings (devices,
+// approvals) and "Add account" are offered too.
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AuthPage } from './AuthPage';
+import { AppLockGate } from '../security/AppLockGate';
+import type { AppLockStore } from '../security/deviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ServerIdentity } from '../../session/handshake';
-import { Onboarding, type OnboardingProps } from '../onboarding/Onboarding';
+import type { OnboardingProps } from '../onboarding/Onboarding';
+import type { Back } from '../onboarding/Screen';
+import type { Shell, ShellScreen } from '../shell/shell';
+
+/** Its own chunk (P22.01): only a member without a connected mailbox needs it (entry bundle budget, §16.1). */
+const Onboarding = lazy(() => import('../onboarding/Onboarding').then((m) => ({ default: m.Onboarding })));
+
+/** What the app gives onboarding; the shell adds the server, the way back and the way out. */
+export type SignedInOnboarding = Omit<OnboardingProps, 'onFinish' | 'server' | 'onSignOut' | 'back'>;
+
+/** How long the app opens before it says that this takes long and offers what works without the account list. */
+const SLOW_MS = 10_000;
 
 export interface SignedInViewProps {
   server: ServerIdentity;
@@ -28,60 +39,119 @@ export interface SignedInViewProps {
   /** A sign-in that failed while this session went on (P20.03), until dismissed. */
   notice?: MessageKey | null;
   onDismissNotice?(): void;
-  /** Onboarding steps 3–6 (without onFinish); absent = only the signed-in notice. */
-  onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
-  /** A mailbox finished onboarding. */
-  onMailboxReady?(accountId: string): void;
-  /** Device security (P12.07): sessions, app lock, public computer mode; `onSignedOut` there = revoked here. */
-  security?: DeviceSecurityProps | undefined;
-  /** The approval queue (P14.03): agent send requests waiting for the member's decision. */
-  approvals?: ApprovalQueueProps | undefined;
+  /** Onboarding steps 3 and 4. */
+  onboarding?: SignedInOnboarding | undefined;
+  /** The app lock of this server; omitted in "public computer" mode. */
+  appLock?: AppLockStore | undefined;
+  /** How many mailboxes this session has; null = not known yet. */
+  accounts: number | null;
   /** The mail area (P10.14, `src/app/mailArea.tsx`): present once the session's local store is open. */
-  mail?: ReactNode;
+  mail?: ((shell: Shell) => ReactNode) | undefined;
 }
 
-export function SignedInView({ server, onSignOut, onLockout, question, startLocked = false, onUnlocked, notice, onDismissNotice, onboarding, onMailboxReady, security, approvals, mail }: SignedInViewProps) {
+function Opening({ onSignOut, waited = false, onSettings, onAddAccount }: {
+  onSignOut(): void;
+  /** The user comes back to this screen: it has waited already, and takes the focus. */
+  waited?: boolean;
+  onSettings?: (() => void) | undefined;
+  onAddAccount?: (() => void) | undefined;
+}) {
   const t = useT();
-  const [round, setRound] = useState(0);
-  const [done, setDone] = useState(false);
-  const [lockRevision, setLockRevision] = useState(0);
+  const [slow, setSlow] = useState(waited);
+  const actions = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (waited) actions.current?.querySelector('button')?.focus();
+  }, [waited]);
+  useEffect(() => {
+    const h = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(h);
+  }, []);
   return (
-    <AppLockGate store={security?.appLock} onLockout={onLockout ?? onSignOut} revision={lockRevision}
-      startLocked={startLocked} {...(onUnlocked ? { onUnlocked } : {})}>
-    <section className="signed-in" aria-labelledby="signed-in-title" data-session="signed-in">
-      <h1 id="signed-in-title" data-instance-official={server.official}>
-        {server.official ? t('session.signedIn.official') : t('session.signedIn.custom', { name: server.name })}
-      </h1>
-      <button type="button" onClick={onSignOut}>
-        {t('session.signOut')}
-      </button>
-      {question}
-      {notice ? (
-        <p role="status" data-signin-notice={notice}>
-          {t(notice)}{' '}
-          <button type="button" onClick={onDismissNotice}>{t('session.notice.dismiss')}</button>
-        </p>
-      ) : null}
-      {!onboarding ? (
-        <p>{t('session.noMailbox')}</p>
-      ) : done ? (
-        <div data-onboarding="done">
-          <h2>{t('onboarding.done.title')}</h2>
-          <p>{t('onboarding.done.body')}</p>
-          <button type="button" onClick={() => { setDone(false); setRound((r) => r + 1); }}>{t('onboarding.done.another')}</button>
+    <div className="lock-screen shell-opening" data-opening={slow ? 'slow' : 'now'}>
+      <p role="status">{t('start.opening')}{slow ? <> {t('shell.opening.slow')}</> : null}</p>
+      {slow ? (
+        <div className="page-actions" ref={actions}>
+          {onSettings ? <button type="button" className="btn btn-secondary" data-action="settings" onClick={onSettings}>{t('shell.openSettings')}</button> : null}
+          {onAddAccount ? <button type="button" className="btn btn-secondary" data-action="add-account" onClick={onAddAccount}>{t('settings.addAccount')}</button> : null}
+          <button type="button" className="btn btn-quiet" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button>
         </div>
-      ) : (
-        <Onboarding key={round} {...onboarding} onFinish={(m) => { setDone(true); onMailboxReady?.(m.accountId); }} />
-      )}
-      {mail}
-      {approvals && <ApprovalQueue {...approvals} />}
-      {security && (
-        <DeviceSecurity
-          {...security}
-          onLockChanged={() => { setLockRevision((r) => r + 1); security.onLockChanged?.(); }}
-        />
-      )}
-    </section>
+      ) : null}
+    </div>
+  );
+}
+
+export function SignedInView({ server, onSignOut, onLockout, question, startLocked = false, onUnlocked, notice, onDismissNotice, onboarding, appLock, accounts, mail }: SignedInViewProps) {
+  const t = useT();
+  const [lockRevision, setLockRevision] = useState(0);
+  const [place, setPlace] = useState<'mail' | 'settings'>('mail');
+  /** Why onboarding is on screen: there is no mailbox, or one more is added; null = it is not. */
+  const [flow, setFlow] = useState<'first' | 'add' | null>(null);
+  /** It was finished, but the account is not on this device yet. */
+  const [finished, setFinished] = useState(false);
+  if (accounts === 0 && flow === null && !finished) setFlow('first');
+  if (accounts !== null && accounts > 0 && finished) setFinished(false);
+  /** Settings or "Add account" was opened although the account list had not answered. */
+  const [waited, setWaited] = useState(false);
+  const ready = mail !== undefined && (accounts === null ? place === 'settings' : accounts > 0);
+  const screen: ShellScreen | null = flow !== null ? 'onboarding' : ready ? place : null;
+
+  const show = useCallback((to: 'mail' | 'settings') => setPlace(to), []);
+  const addAccount = useCallback(() => setFlow('add'), []);
+  const lockChanged = useCallback(() => setLockRevision((r) => r + 1), []);
+  const backToSettings = useMemo<Back>(() => ({
+    label: 'shell.backToSettings',
+    go: () => {
+      setFlow(null);
+      setPlace('settings');
+    },
+  }), []);
+  const canAdd = onboarding !== undefined;
+  const shell = useMemo<Shell | null>(() => (screen === null ? null
+    : { screen, show, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, canAdd, addAccount, onSignOut, lockChanged]);
+  const opening = <Opening onSignOut={onSignOut} />;
+  const openAnyway = (go: () => void) => () => {
+    setWaited(true);
+    go();
+  };
+  return (
+    <AppLockGate store={appLock} onLockout={onLockout ?? onSignOut} revision={lockRevision}
+      startLocked={startLocked} {...(onUnlocked ? { onUnlocked } : {})}>
+      <section className="signed-in" aria-labelledby="signed-in-title" data-session="signed-in" {...(screen === null ? {} : { 'data-screen': screen })}>
+        <p id="signed-in-title" className="visually-hidden" data-instance-official={server.official}>
+          {server.official ? t('session.signedIn.official') : t('session.signedIn.custom', { name: server.name })}
+        </p>
+        {question}
+        {notice ? (
+          <div className="notice shell-problem" role="status" data-signin-notice={notice}>
+            <div>{t(notice)}</div>
+            <button type="button" className="btn btn-link" onClick={onDismissNotice}>{t('session.notice.dismiss')}</button>
+          </div>
+        ) : null}
+        {flow !== null ? (
+          <div className="onboarding-screen">
+            {onboarding ? (
+              <Suspense fallback={opening}>
+                <Onboarding {...onboarding} server={server.official ? t('signin.server.official') : server.name} onSignOut={onSignOut}
+                  back={flow === 'add' ? backToSettings : undefined} onFinish={() => {
+                    setFlow(null);
+                    setPlace('mail');
+                    setFinished(true);
+                  }} />
+              </Suspense>
+            ) : (
+              <AuthPage end={<button type="button" className="btn btn-quiet" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button>}>
+                <p className="page-text">{t('session.noMailbox')}</p>
+              </AuthPage>
+            )}
+          </div>
+        ) : null}
+        {/* While one more mailbox is added the mail area stays, so that the way back leads to the same place. */}
+        {shell !== null && flow !== 'first' && ready ? <Suspense fallback={flow === null ? opening : null}>{mail(shell)}</Suspense> : null}
+        {screen === null ? (
+          <Opening onSignOut={onSignOut} waited={waited} onSettings={mail && accounts === null ? openAnyway(() => setPlace('settings')) : undefined}
+            onAddAccount={canAdd && accounts === null ? openAnyway(addAccount) : undefined} />
+        ) : null}
+      </section>
     </AppLockGate>
   );
 }

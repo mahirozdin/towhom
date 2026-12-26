@@ -1,12 +1,15 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-25 — P22.00
+> Last updated: 2026-12-26 — P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
 rules](p21-wiring.md#shared-rules) (stable sources, lazy chunk, no dead control, accessibility, EN + TR) stay in force.
 Where the design needs behaviour that P21 did not build, [Design against code](#design-against-code) decides per item:
 small enough for P22, or not drawn.
+
+> **Where the local prototype is.** On the development machine, in the working tree: `.setup/design-b/` (git-ignored): `prototype/` (pages, `towhom.css`, `icons.json`; open a state with `prototype/mail.html#state=select&theme=dark&lang=en`), `shots/` (`<page>-<state>-<width>-<theme>[-en|-more].png`),
+> `screens.md`, `components.md`, `tokens.md` (Turkish). Open the screenshots of the states of your task before you start and compare the real app with them before you finish. If the folder is missing, this document alone is binding.
 
 ## How to read a task
 
@@ -244,7 +247,8 @@ are in `rem`, so a larger browser font widens them.
 ## Icons
 
 `icons.json` holds 72 Lucide icons (1.96.0, ISC) as path data on a 24 × 24 grid. They are copied as data, not added as a
-dependency; `NOTICE` gets the ISC attribution. Two files keep the entry chunk small, because a module that the entry
+dependency; `NOTICE` gets the ISC attribution, and the MIT one with the names of the icons that Lucide took from Feather
+(`T/icon-attribution.test.ts`). Two files keep the entry chunk small, because a module that the entry
 imports is put there whole:
 
 - `C/design/icons/entry.ts` (18): app-window, arrow-left, check, chevron-right, circle-alert, circle-check, copy,
@@ -392,7 +396,7 @@ neither place is added here first, in both languages; the implementer does not i
 
 | Key | English | Turkish |
 |---|---|---|
-| `shell.openSettings` / `shell.backToMail` | Settings / Back to mail | Ayarlar / Postaya dön |
+| `shell.openSettings` / `shell.backToMail` / `shell.backToSettings` | Settings / Back to mail / Back to Settings | Ayarlar / Postaya dön / Ayarlara dön |
 | `shell.opening.slow` | This takes longer than usual. | Bu her zamankinden uzun sürüyor. |
 | `mail.bar.label`, `.boxes`, `.search` | Bottom bar, Boxes, Search | Alt çubuk, Kutular, Ara |
 | `mail.tree.accounts` | Accounts | Hesaplar |
@@ -415,10 +419,16 @@ neither place is added here first, in both languages; the implementer does not i
 | `mail.compose.formatMore` | More formatting | Diğer biçimler |
 | `time.date`, `time.clock`, `time.returns`, `time.sends` | Date, Time, Returns to your inbox on {time}., Will be sent on {time}. | Tarih, Saat, {time} tarihinde gelen kutunuza döner., {time} tarihinde gönderilir. |
 | `mail.preview.previous`, `.next`, `.pdfTitle`, `.pdfBody`, `.none`, `.program` | Previous file, Next file, PDF is not previewed here, Save it and open it with the PDF reader on your device., No preview, This file is a program | Önceki ek, Sonraki ek, PDF burada önizlenmez, Kaydedip cihazınızdaki PDF okuyucuyla açın., Önizleme yok, Bu dosya bir program |
+| `mail.attachments.saveNamed` | Save {name} | {name} dosyasını kaydet |
 | `mail.tree.entries` | {count} messages | {count} ileti |
+| `reminders.scheduled.message` | Scheduled message | Zamanlanmış ileti |
 | `mail.empty.starred`, `.sent` | No starred messages., No sent messages. | Yıldızlı ileti yok., Gönderilmiş ileti yok. |
+| `mail.empty.starred.body`, `mail.empty.sent.body`, `mail.drafts.emptyBody` | Star a message to find it here again., What you send shows up here., What you write is kept here until you send it. | Bir iletiyi yıldızlayın, burada durur., Gönderdiğiniz iletiler burada görünür., Yazdıklarınız gönderilene kadar burada durur. |
+| `reminders.followups.emptyBody` | Choose "Follow up" in the menu of a message to be reminded when nobody answers. | Yanıt gelmezse hatırlatılması için bir iletinin menüsünden "Takip et"i seçin. |
+| `mail.empty.accounts`, `.body` | No active mailbox, Connect a mailbox to see your mail here. | Etkin posta kutusu yok, Postalarınızı burada görmek için bir posta kutusu bağlayın. |
+| `mail.search.tryRemovingMany`, `.tryWords` | Try removing a filter: {filters}., Check the spelling, or search with fewer words. | Bir filtreyi kaldırmayı deneyin: {filters}., Yazımı denetleyin ya da daha az sözcükle arayın. |
 | `mail.reader.to`, `.others` | To: {recipients}, {names} and {count} others | Kime: {recipients}, {names} ve {count} kişi |
-| `mail.reader.emptyHint` | {keys} to move, {open} to open | {keys} ile gezin, {open} ile aç |
+| `mail.reader.emptyHint.move`, `.open` (joined by a comma) | {keys} to move, {open} to open | {keys} ile gezin, {open} ile aç |
 | `mail.search.tryRemoving` | Try removing the "{filter}" filter. | "{filter}" filtresini kaldırmayı deneyin. |
 | `mail.compose.changeSubject` | Change subject | Konuyu değiştir |
 | `time.snoozeTitle`, `time.sendTitle` | When should it come back?, When should it be sent? | Ne zaman geri gelsin?, Ne zaman gönderilsin? |
@@ -429,7 +439,7 @@ neither place is added here first, in both languages; the implementer does not i
 | `commands.shortcuts.group.navigation`, `.writing`, `.message` | Navigation, Writing, Message | Gezinme, Yazma, İleti |
 | `signin.server.change`, `signin.server.own`, `signin.setup.have` | Change, Change it if you run your own server, I have a setup code | Değiştir, Kendi sunucunuz varsa değiştirin, Kurulum kodum var |
 | `signin.expired.title`, `.body`, `.note` | Sign in again, Your session expired. Your mail, drafts and unsent messages are locked on this device., Sign in with the same account to pick up where you left off. | Yeniden giriş yapın, Oturumunuzun süresi doldu. Postalarınız, taslaklarınız ve gönderilmemiş iletileriniz bu cihazda kilitli duruyor., Aynı hesapla girince kaldığınız yerden açılır. |
-| `onboarding.secret.show`, `.hide`, `.spaces`, `onboarding.copy`, `.showSteps` | Show password, Hide password, Spaces do not matter., Copy message, Show the steps | Şifreyi göster, Şifreyi gizle, Boşluklar önemli değil., İletiyi kopyala, Adımları göster |
+| `onboarding.secret.show`, `.hide`, `.spaces`, `onboarding.copy`, `.copied`, `.showSteps` | Show password, Hide password, Spaces do not matter., Copy message, Copied, Show the steps | Şifreyi göster, Şifreyi gizle, Boşluklar önemli değil., İletiyi kopyala, Kopyalandı, Adımları göster |
 | `onboarding.method.appPassword`, `.microsoft`, `.password` | App password, Sign in with Microsoft, Password | Uygulama şifresi, Microsoft ile giriş, Şifre |
 | `onboarding.presetHint.google_workspace`, `.microsoft_365`, `.fastmail`, `.other` | Work or school address at Google, Your organization's Microsoft account, @fastmail.com and your own domain, Server settings are looked up for you | Google'daki iş ya da okul adresi, Kuruluşunuzun Microsoft hesabı, @fastmail.com ve kendi alan adınız, Sunucu ayarları otomatik aranır |
 | `onboarding.keep.title`, `.details`, `.password`, `.notTitle`, `.not` | What your server keeps, Message details such as sender, subject and date, Your password, only in the encrypted vault, What it does not keep, Message text and attachments | Sunucunuzda ne durur, Gönderen, konu ve tarih gibi ileti bilgileri, Şifreniz, yalnız şifreli kasada, Ne durmaz, İleti metinleri ve ekler |
@@ -439,7 +449,13 @@ neither place is added here first, in both languages; the implementer does not i
 | `onboarding.gmail.blockedAdmin.messageLabel` | A message you can send to your admin | Yöneticinize gönderebileceğiniz ileti |
 | `settings.signature.save` | Save signature | İmzayı kaydet |
 | `settings.page.accounts`, `.appearance`, `.reading`, `.signature`, `.privacy`, `.devices` | Accounts, Appearance and language, Reading and writing, Signature, Privacy and data, Devices and lock | Hesaplar, Görünüm ve dil, Okuma ve yazma, İmza, Gizlilik ve veri, Cihazlar ve kilit |
-| `settings.manage`, `.allAccounts`, `.addAccount`, `.waiting` | Manage, All accounts, Add account, Waiting for your approval | Yönet, Bütün hesaplar, Hesap ekle, Onayınızı bekleyen |
+| `settings.manage`, `.manageNamed`, `.allAccounts`, `.addAccount` | Manage, Manage {mailbox}, All accounts, Add account | Yönet, {mailbox} hesabını yönet, Bütün hesaplar, Hesap ekle |
+| `settings.account.signIn`, `.lastSync`, `.offline` | Sign-in, Last synced {when}, Offline: {window} | Giriş, Son eşitleme: {when}, Çevrim dışı: {window} |
+| `settings.offline.refused`, `settings.notSaved` | The server could not be asked for older mail, so nothing changed. Try again., This could not be saved on this device. Try again. | Sunucudan daha eski postalar istenemedi, bu yüzden bir şey değişmedi. Yeniden deneyin., Bu cihaza kaydedilemedi. Yeniden deneyin. |
+| `settings.group.reading`, `settings.undo.hint`, `settings.shortcuts.change`, `settings.signature.saved` | Reading, The message is not sent until this time is up., Change shortcuts, Signature saved. | Okuma, Bu süre dolana kadar ileti gönderilmez., Kısayolları değiştir, İmza kaydedildi. |
+| `settings.notifications.onDevice`, `.push`, `.pushHint`, `settings.hours.window` | On this device, Notify me in the background, Also while ToWhom is closed. Your browser asks for permission., Hours | Bu cihazda, Arka planda haber ver, ToWhom kapalıyken de. Tarayıcınız izin ister., Saatler |
+| `settings.privacy.images`, `.training`, `settings.developer.tools`, `settings.server.current`, `security.lock.off` | Remote images, Your mail and models, Tokens and connections, Server in use, App lock is off. | Uzak görseller, Postalarınız ve modeller, Token'lar ve bağlantılar, Kullanılan sunucu, Uygulama kilidi kapalı. |
+| `developer.copy`, `developer.mcp.copy` | Copy, Copy: {name} | Kopyala, Kopyala: {name} |
 | `settings.theme`, `.theme.system`, `.light`, `.dark`; `settings.list`, `.comfortable`, `.compact` | Theme, System, Light, Dark; List, Comfortable, Compact | Tema, Sistem, Açık, Koyu; Liste, Ferah, Yoğun |
 | `settings.textSize`, `.small`, `.normal`, `.large`, `.xlarge`, `.hint` | Text size, Small, Normal, Large, Extra large, Designed HTML mail keeps its own size; use the zoom of your browser for it. | Yazı boyutu, Küçük, Normal, Büyük, Çok büyük, Tasarımlı HTML iletiler kendi boyutunu korur; onlar için tarayıcının yakınlaştırmasını kullanın. |
 | `settings.language`, `.system`, `.en`, `.tr` | Language, System language ({language}), English, Türkçe | Dil, Sistem dili ({language}), English, Türkçe |
@@ -464,10 +480,11 @@ The hint of the other provider cards is the domain (`@gmail.com`, `@outlook.com,
 | "Google bu şifreyi kabul etmedi…" | `onboarding.connect.problem.refused`; in step 4 `mail.reconnect.intro` |
 | "Posta kutunuz bağlandı", its sentence, "Gelen kutusunu aç" | `onboarding.done.title` once connected, before that `onboarding.first.title`; `onboarding.first.body`; `onboarding.first.open` (this file calls that button "Open inbox") |
 | "Hesabı kaldır" with its question, "Giden adı" | `settings.mailboxes.*`, `settings.senders.name` |
+| "Onayınızı bekleyen", its number for screen readers | `approvals.title`, `approvals.pendingCount` |
 | Search coverage, sending and result notices, remote images | `mail.search.coverage.*`, `mail.outgoing.*`, `mail.actions.*`, `mail.reader.remote*` |
 
-Changed Turkish texts: `mail.compose.cc` "Bilgi (Cc)", `mail.compose.bcc` "Gizli (Bcc)". `settings.language.en` and
-`.tr` read the same in both files and join the reviewed list `SAME_IN_TURKISH` (`T/accessibility.test.tsx`).
+Changed Turkish texts: `mail.compose.cc` "Bilgi (Cc)", `mail.compose.bcc` "Gizli (Bcc)". `settings.language.en`,
+`.tr` and `settings.textSize.normal` read the same in both files and join the reviewed list `SAME_IN_TURKISH` (`T/accessibility.test.tsx`).
 
 ---
 
@@ -488,14 +505,17 @@ controls, icons and menu behaviour, and a theme choice needs a place to live bef
   `buildLayoutStylesheet()` keeps its name and returns all of them: 12 harnesses call it.
 - **a.** `legacy.ts` is written with `:where(…)`, so it never wins over a new class; today's `.workspace-pane
   button:not(.tree-item):not(.inbox-row)` would beat `.btn`. Each task deletes its part. P22.08 asserts that the file is
-  gone.
+  gone. As built there is a second one, `legacyEntry.ts`: screens without styles of their own keep the browser's look
+  under the reset of `base.ts`. The task that redraws a screen takes it out of the list `SCREENS` there; P22.08 asserts
+  that both files are gone. Done in P22.08: what the design does not draw (D29) uses the shared controls and `css/extras.ts`.
 - **a.** `main.tsx` adds only tokens, `base` and `auth` to the page. The mail area chunk adds `workspace`, `settings`
   and `narrow` through `installStyles(id, css)` (`C/design/install.ts`, once per ID) when `mailArea.tsx` loads, before
   it renders.
 - **a.** Appearance store in `C/design/appearance.ts`: `readAppearance(storage)`, `saveAppearance(storage, prefs)`,
   `currentAppearance()`, `subscribeAppearance()`, `rowHeight()`. One `localStorage` record `towhom.appearance`: `{ v: 1,
   theme, density, textScale, locale }`. An unknown field, a wrong type or a value outside its range is ignored on its
-  own; the rest applies. It holds no personal data and stays after a sign-out. In a "public computer" session a choice
+  own; the rest applies. As built: a text size outside 0.85–2 goes to the nearest end, and a record of another version is
+  not read at all, because its fields may mean something else. It holds no personal data and stays after a sign-out. In a "public computer" session a choice
   is applied but not written.
 - **a.** `applyAppearance` also records the resolved values, so the 11 harnesses that call it before they render get the
   right row height without a new prop. Without a call the values are comfortable, 1, 16 px.
@@ -594,7 +614,7 @@ CSS: §3 without the tree, the notice block of §3, `.mail-prompt` and `.pending
   store while onboarding still needs the screen: right after the connection, before the first sync is shown, and with
   Microsoft even before the browser approval.
 - **a.** Finished onboarding never returns: once an account was seen in this session, `onboarding` opens only through
-  "Add account". Removing the last account shows it again. `Onboarding` becomes a lazy chunk.
+  "Add account". Removing the last account shows it again. `Onboarding` is a lazy chunk since P22.01a.
 - **a.** Mail and Settings keep each other's place. `SignedInMail` wraps the workspace in React's `<Activity
   mode="hidden">`: the message, selection and rows stay, while effects are cleaned up, so keys, timers and
   `arrivals.showing` stop. `InboxList` writes `held.current.top` back in a layout effect, because a hidden element may
@@ -654,6 +674,20 @@ CSS: §3 without the tree, the notice block of §3, `.mail-prompt` and `.pending
 - **c.** `StartScreen` and `SignOutQuestion` use `.lock-screen` and `Dialog`. The sign-out question lists at most five
   waiting messages by subject from `listDrafts`, then "and n more"; when they cannot be read, the counts of P20.02
   remain.
+
+**As built** (P22.02, where it differs or was open)
+
+- The notices stand beside the workspace in the grid of `.signed-in-mail`; the workspace takes the tracks of that grid as a
+  `subgrid`, so the notice row shortens the sidebar only. A workspace that stands alone (harnesses) keeps notices of its own.
+- Custom boxes open in place of the workspace on the mail screen (`data-mail-section="boxes"`), back by
+  `[data-action="boxes-back"]`. Onboarding from "Add account" has `[data-action="onboarding-back"]`.
+- Settings starts at its top each time it opens: kept hidden, it would hold typed keys and a token that is shown once. P22.07
+  makes it pages.
+- There is no minimized composer yet, so that case of test 4 belongs to P22.05a. Until P22.03c a failed send keeps its row with
+  Edit and Dismiss instead of one line; sends that can be undone stand first and a long card scrolls inside.
+- The notice of a deleted draft does not wait for the pointer: the store deletes the draft when its undo ends.
+- The boot of a session whose store cannot open waits for the four tries (about 4 s) before onboarding shows.
+- `AppLockGate` has a file of its own, so the device panel left the entry: 164,224 B before, 164,292 B after.
 
 **First red tests**
 
@@ -806,6 +840,20 @@ CSS: the tree and foot of §3, all of §4, the search part of §7.
   behind "Details". `markMatches` splits text into parts by folded comparison, character by character, so "ışık" marks
   "IŞIK"; it returns text parts, never markup.
 
+**As built** (what this text left open)
+
+- **b.** The notice of a refused sign-in and its password form stand over the list, once per mailbox; the tree only marks the
+  mailbox. The account filter is the native `select` laid invisibly over its icon and text.
+- **c.** A failed or uncertain send is one line of the outgoing card (`[data-action="show-unsent"]`), and its hooks moved to the
+  list: `.entry-list [data-send]`. "Not sent" gives way to the list before it when its last entry goes. A starred message in no
+  folder at all (deleted where there is no Trash) is not in Starred.
+- **c.** No migration: the ids of flagged and of sent mail are read as a set first (`IS_STARRED`, `IN_SENT`), which cut the first
+  page of 100 among 100,000 to a third in Node.
+- **d.** Submit is the magnifier in the field (`[data-action="search"]`), `search-filters` an icon beside it. The form runs again by
+  itself for a filter that is chosen (chip, mailbox, folder, box), not for one that is typed. The visible coverage line is the
+  sentence about the server; the others are behind Details. A word is marked from its start, Chinese, Japanese and Korean anywhere.
+- **d.** Until P22.08 brings the bottom bar, the search of a phone opens from the boxes screen.
+
 **First red tests**
 
 - `T/inbox-row.test.tsx`: the whole accessible name in order for an unread, starred, pending row with an attachment;
@@ -895,7 +943,7 @@ CSS: all of §5, the menu, date and file preview parts of §9b.
   Remote images: a neutral notice with "Load images".
 - **b.** Reader pane without an open message (`mail/unsent`, `mail/empty`, `mail/error` at 1440; after the start and
   after the last message was archived): `.pane-empty` with icon `mail`, `mail.reader.none` as heading and the hint
-  `mail.reader.emptyHint` with the present bindings of `nav.next`, `nav.previous` and `nav.open`. A command without a
+  `mail.reader.emptyHint.*` with the present bindings of `nav.next`, `nav.previous` and `nav.open`. A command without a
   binding is left out of the hint. No hint with a coarse pointer. Layout `one` has no empty reader pane.
 - **b.** Conversation: collapsed messages 52 px; more than four → the first and the last two stay, the rest is behind
   one button that opens them all. Focus goes to the first of the opened ones.
@@ -914,6 +962,22 @@ CSS: all of §5, the menu, date and file preview parts of §9b.
   the confirmation. Bytes are asked for only when a file is opened; the next file is not loaded ahead. Leaving a file
   cancels its request.
 - **c.** In the card a click on the file opens the preview; the icon saves. For a program both open the warning.
+
+**As built** (what this text left open)
+
+- More also ends with "Back to the list" (`close-reader`) from 640 px up: the way out of an open message had only the key `U`
+  otherwise, and every command has a control on the screen (UX-06).
+- Follow up uses the same menu and dialog. Its menu has a caption, because its button is More, and its sentence is
+  `reminders.status.waiting`: "returns to your inbox" would be wrong.
+- Details and Show source each open one panel over the text and take the focus; the same entry closes it.
+- A `Reply-To` that differs, alone, is a neutral note: many newsletters have one, and "may not be who they appear to be" would
+  be a false alarm. With a misleading name both sentences stand in the one warning.
+- The previous and next buttons are `aria-disabled` at the ends of the list, not `disabled`: the focus would fall to the page.
+- The files stand after the text, as drawn. "Leaving a file cancels its request" is about the preview; a save that the user
+  started goes on, and the card shows how it ends.
+- With more than three recipients the first two are named; `cc` stands in Details.
+- `E/reader-pane.spec.ts` with its harness holds the real-browser cases; the bar over a composer has only the way back until
+  P22.05a.
 
 **First red tests**
 
@@ -1029,7 +1093,8 @@ CSS: all of §6.
 **First red tests**
 
 - `T/app-compose-layout.test.tsx`: reply → `.reader-message` and `.composer` are both there; opening another message →
-  minimized and saved; open again → same text and cursor field; a second New message → the first is in Drafts; `Escape`
+  minimized and saved; open again → same text and cursor field; minimized, then Settings and back → still there, no false
+  conflict (from P22.02a); a second New message → the first is in Drafts; `Escape`
   in the suggestion list closes only the list. With a minimized composer: `E` archives the visible message, the next one
   opens and the draft stays; `U` closes only the message. With a composer that covers the message `E` changes nothing.
   With a reply open, `E` archives, the next message opens and the reply is minimized. Every cell of the table has a
@@ -1053,6 +1118,12 @@ CSS: all of §6.
 - The answered message is readable while writing; nothing typed is lost by minimizing, switching or closing.
 - Every address is visible or in the name of its chip; nothing is sent to an address the user did not see.
 - Axe: new, reply, review, suggestion list, bad address, minimized, schedule menu and dialog, EN and TR, light and dark.
+
+**As built (2026-12-26).** A pasted piece that is no address yet is typed on instead of becoming a red chip at once; a red chip
+goes back into the input when it is pressed. A draft made from a send that failed says why in the composer (`reopenSend` clears the code,
+so the list hands it over). A composer whose send was scheduled is closed, not minimized. At 1024×768 a Reply all with a Cc row
+opens in the size of a window, by the rule of 128 px. The first formatting button keeps the selection of the plain text. Axe
+runs in `E/composer.spec.ts` over its own harness.
 
 **Out of scope.** Several composers at once, templates, drag of recipients, upload progress.
 **Depends on.** P22.02; P22.04a (menus in use).
@@ -1078,7 +1149,8 @@ CSS: §8, `.lock-screen` of §9.
 - **a.** The sign-in column: title, one sentence, server summary with "Change", public computer with its hint, one
   primary button. The server address stays in the column (owner decision), not at the top right.
 - **a.** One click: "Continue in your browser" runs `connect` and then `signIn` with its answer. It does this for the
-  official server and for a custom server that this device verified before. A failed check opens the edit form with the
+  official server and for a custom server that this device verified before. The build's own server counts as custom when it
+  says that it is self-hosted: the first time it is shown with its setup code field (ADR-0035). A failed check opens the edit form with the
   error under the field and the typed address kept. A newer edit drops a late answer, as today (P6.12). The reload that
   a shell needs to admit an origin (P16.26) comes back to the same form.
 - **a.** "Change" opens the address form with "Connect". On a server verified in this page load the setup code field is
@@ -1102,7 +1174,8 @@ CSS: §8, `.lock-screen` of §9.
 - **b.** Other providers: found settings are filled in, an error stands under its own field, the confirmation box
   appears only when a host needs it.
 - **b.** Step 4: "Open inbox" is active at once and is the one primary button; connection state and percent; a refused
-  password is replaced here. A secondary link "Connect another mailbox" (`onboarding.done.another`, today on the last
+  password is replaced here. The percentage shows only while the server has a backfill plan; nothing here sets one, so without
+  it there is no line that waits for it. A secondary link "Connect another mailbox" (`onboarding.done.another`, today on the last
   page) goes to step 3 with an empty form while the first mailbox keeps syncing; Back there returns to step 4. The
   questions about offline mail and notifications are gone: Settings and the question of P22.02b have them.
 - **b.** On a server with `classification` or `ai`, step 4 also has a quiet link to the present introduction and AI
@@ -1178,7 +1251,7 @@ CSS: §9.
   step 3 of onboarding. Reconnect and Remove are dialogs with the present logic; Remove names waiting drafts and sends
   (P21.05).
 - **a.** The offline window was the only place that asked the server for more history. A wider choice in Settings
-  therefore also calls `chooseHistory`; a narrower one only changes this device, as today.
+  therefore also asks for it (`createHistoryChooser`, first: a refusal changes nothing); a narrower one only changes this device, as today.
 - **b.** Theme (System, Light, Dark) and list (Comfortable, Compact) as radio cards with a preview drawn from tokens;
   text size; language (system language, English, Türkçe). A choice applies in the same frame and is kept by
   `saveAppearance`. The previews are `aria-hidden`.
@@ -1197,6 +1270,8 @@ CSS: §9.
   the sidebar, with text for screen readers. It is read when the session starts, when the window gets the focus after 5
   minutes [PROPOSED] and after a decision. The exact preview, the hash and the two buttons do not change; approving
   still needs the loaded preview (I-08).
+- **d.** The two unavoidable changes of hooks: `#developer-grant-audience` is a list instead of radio buttons, `[data-push-device]`
+  is the switch `notify-push`.
 - **d.** New token and new webhook open in a wide dialog; nothing is preselected; the secret is shown once with Copy.
 
 **First red tests**
@@ -1289,6 +1364,12 @@ CSS: §10, the empty and skeleton parts of §4.
 
 - No sideways scrolling from 360 px up; no element is covered by a bar or notice.
 - Each state says what happened, what is safe and what to do next, with at most one main action.
+- As built: the walk of the overflow spec runs in the shipped app over `E/design-support.ts` (invented mail, a fixed clock); `E/states.spec.ts`
+  has the axe cases of this task and `E/harness/states.html` the faults of the device's store. "Every state in the real app" of
+  `T/app-states.test.tsx` has one exception: without an active mailbox the app shows onboarding, so the state in the workspace is
+  mounted alone. The 5-digit count is the server's list of scheduled sends; "boxes" is measured once more with that text in every
+  count, as 10,000 unread messages would keep the device syncing for minutes. The baseline `reading` (390: a message with its folder sheet) is added to the
+  table: 53 images.
 - The baselines below exist and pass. Two independent reviewers look at real screenshots of the app for defects only; no
   open defect remains.
 
@@ -1311,13 +1392,16 @@ CSS: §10, the empty and skeleton parts of §4.
 | Entry chunk | 170,000 B gzip | `npm run bundle:check` in every task that adds texts, CSS or icons |
 | Boot script and first-paint style | 1 KB each [TARGET] | `T/appearance-boot.test.ts` |
 
-- The entry size at `c33a74d` was **NOT MEASURED** for this file (no build was run). P22.01a measures and records it
-  first.
+- Entry (`npm run bundle:check`, 2026-12-25): 167,977 B before P22.01, 164,062 B after P22.01a. The CSS of the mail area
+  left it, but tokens, base CSS and the appearance store weigh more than that (170,665 B), so the next lever, onboarding
+  as a lazy chunk, was taken in P22.01a instead of P22.02a.
+- Nothing the entry imports may import `C/design/index.ts`: it leads to the CSS of the mail area and pulls it in.
 - Measured on the source files with gzip level 9: the prototype's hand-written CSS 10.7 KB, all icons 3.5 KB, today's
   `layout.ts` 4.1 KB, the English and Turkish texts 26.2 and 28.3 KB. Both languages are in the entry.
 - Levers, in this order: workspace, settings and narrow CSS and 54 icons outside the entry (P22.01); onboarding as a
-  lazy chunk (P22.02a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
-  passes 165,000 B. The limit itself is not raised.
+  lazy chunk (done in P22.01a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
+  passes 165,000 B. The limit itself is not raised. After P22.04: 164,974 B; texts that nothing used any more were taken out for it. After P22.05: 164,997 B; texts that said the same twice are one key now. P22.06a passed the line
+  (166,811 B) and took the last lever: 138,536 B with Turkish as a chunk of its own.
 - A comfortable row has more elements than today (avatar, dot, date, icons): keep `Row` memoized, do not render the
   avatar and the snippet in compact, pass `accountLabel`, `today` and `rowHeight` as stable values, and read no layout
   during render.

@@ -71,23 +71,23 @@ export function AiSearch({ source, view, labels }: AiSearchProps) {
   };
 
   return (
-    <section className="ai-search" aria-label={t('ai.search.title')}>
+    <section className="ai-panel ai-search" aria-label={t('ai.search.title')}>
       <h3>{t('ai.search.title')}</h3>
       {accounts.length > 1 ? (
-        <label>
+        <label className="field">
           <span>{t('ai.search.account')}</span>
-          <select name="ai-search-account" value={accountId} onChange={(e) => setAccountId(e.currentTarget.value)}>
+          <select className="input" name="ai-search-account" value={accountId} onChange={(e) => setAccountId(e.currentTarget.value)}>
             <option value="">{t('ai.search.chooseAccount')}</option>
             {accounts.map((a) => <option key={a} value={a}>{labels.get(a) ?? a}</option>)}
           </select>
         </label>
       ) : null}
-      <label>
+      <label className="field">
         <span>{t('ai.search.question')}</span>
-        <textarea name="ai-search-question" rows={2} maxLength={2000} value={question} dir="auto"
+        <textarea className="input" name="ai-search-question" rows={2} maxLength={2000} value={question} dir="auto"
           onChange={(e) => setQuestion(e.currentTarget.value)} />
       </label>
-      <button type="button" data-action="ai-search-run" disabled={run.step === 'running'} onClick={start}>{t('ai.search.run')}</button>
+      <button type="button" className="btn btn-primary" data-action="ai-search-run" disabled={run.step === 'running'} onClick={start}>{t('ai.search.run')}</button>
       <div aria-live="polite">
         {run.step === 'running' ? <p role="status">{t('ai.running')}</p> : null}
         {run.step === 'invalid' ? <p role="alert" data-error={run.error}>{t(`ai.search.invalid.${run.error}`)}</p> : null}
@@ -97,7 +97,7 @@ export function AiSearch({ source, view, labels }: AiSearchProps) {
             {consentNeeded ? (
               <>
                 <p>{t('ai.consent.text')}</p>
-                <button type="button" data-action="ai-consent" onClick={allow}>{t('ai.consent.allow')}</button>
+                <button type="button" className="btn btn-primary" data-action="ai-consent" onClick={allow}>{t('ai.consent.allow')}</button>
               </>
             ) : null}
           </div>

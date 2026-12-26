@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (custom server) — G-07 Web Push pass; APNs/FCM pending M07, M08; relay choice pending M17
 - **Date:** 2026-12-03 · evidence updated 2026-12-08 (P2.09) · admin bootstrap 2026-12-17 (P16.10, KR42)
+- **Amended by:** [ADR-0035](0035-onboarding-four-steps.md) (2026-12-26): the server address is in the sign-in column
 - **Sources:** blueprint §15.3, §6.6, §3.2, §6.3, §6.4, §5.1, §19.1 (G-07), §20.2, §19.3 (ADR-013); owner decisions D-05, D-08
 - **Invariants:** I-12, I-03
 
@@ -22,7 +23,7 @@ Detail: [deployment → official apps with a custom server address](../self-host
 [client architecture](../architecture/client.md), [UX onboarding](../product/ux.md).
 
 - **[DECISION]** No serverless or accountless mode. The server address control is on the sign-in screen of
-  every surface (top right). Empty = official cloud.
+  every surface (since [ADR-0035](0035-onboarding-four-steps.md) in the sign-in column, before at the top right). Empty = official cloud.
 - A custom address must be HTTPS with a valid certificate; the app performs the capability handshake
   (`GET /v1/capabilities`), shows the instance identity and remembers the address locally.
 - **[DECISION]** With a custom address, all data and connections go only to that server: no calls to official

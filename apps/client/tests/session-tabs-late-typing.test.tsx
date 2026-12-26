@@ -134,7 +134,8 @@ describe('P20-R2-1', () => {
     const a = await open();
     const b = await open();
     await a.click('New message');
-    await a.click('Rich text');
+    await act(async () => a.el.querySelector<HTMLElement>('[data-action="format-more"]')?.click());
+    await act(async () => a.el.querySelector<HTMLElement>('[data-action="format-rich"]')?.click());
     await vi.waitFor(async () => {
       await settle();
       expect(a.has('[data-editor="ready"]')).toBe(true);

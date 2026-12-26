@@ -280,6 +280,7 @@ pub async fn with_mail(
                 provider_sync::pg::PgSendStore::new(pool),
                 provider_sync::send::SendConfig::default(),
             )),
+            turns: Default::default(),
         })
         .with_remote(RemoteConfig::new(
             Box::new(GuardedFetch::new(EgressGuard::new(

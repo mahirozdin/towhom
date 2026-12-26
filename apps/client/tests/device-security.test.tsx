@@ -18,9 +18,8 @@ import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
-import {
-  AppLockGate, DeviceSecurity, type DeviceSecurityProps,
-} from '../src/features/security/DeviceSecurity';
+import { AppLockGate } from '../src/features/security/AppLockGate';
+import { DeviceSecurity, type DeviceSecurityProps } from '../src/features/security/DeviceSecurity';
 import {
   AppLockStore, MAX_UNLOCK_ATTEMPTS, PUBLIC_COMPUTER_KEY, type SessionsSource, createSessionsSource, idleExpired,
   localStoreOptions, passcodeProblem, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer, revokeOutcome,
@@ -33,6 +32,9 @@ import { DEVICE_ID_KEY } from '../src/session/productSession';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
+import { idleTurns } from './act-support';
+import { ACC, ORG, storeDevice, ways } from './app-support';
+import { account } from './store-support';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -73,9 +75,7 @@ async function mount(node: React.ReactElement, locale: Locale = 'en') {
   root = r;
   await act(async () => r.render(<StrictMode><I18nProvider locale={locale}>{node}</I18nProvider></StrictMode>));
   const el = host;
-  const settle = () => act(async () => {
-    for (let i = 0; i < 20; i++) await new Promise((res) => setTimeout(res, 0));
-  });
+  const settle = () => act(() => idleTurns(20));
   const button = (text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent === text);
   const click = async (text: string) => {
     const b = button(text);
@@ -426,7 +426,8 @@ const SERVER = 'https://mail.example.org';
 
 interface Seen { url: string; method: string; auth: string | null }
 
-function backend(seen: Seen[]): typeof fetch {
+/** `mailbox`: the member has one, so the app shows the mail and Settings instead of onboarding. */
+function backend(seen: Seen[], mailbox = false): typeof fetch {
   const caps = {
     instance: { name: 'Example Mail', official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
@@ -450,6 +451,9 @@ function backend(seen: Seen[]): typeof fetch {
     }
     if (url === `${SERVER}/v1/sessions` && method === 'GET') return json({ sessions: [HERE, PHONE] });
     if (url === `${SERVER}/v1/sessions/current` && method === 'DELETE') return json({ session_id: HERE.session_id, current: true });
+    if (mailbox && url === `${SERVER}/v1/me`) return json({ user_id: 'u-1', locale: 'en', organization_id: ORG, organizations: [] });
+    if (mailbox && url === `${SERVER}/v1/accounts`) return json({ accounts: [account(ACC)] });
+    if (mailbox) return new Response('{}', { status: 404 });
     if (url.startsWith(`${SERVER}/v1/accounts`) || url.startsWith(`${SERVER}/v1/`)) return json({ accounts: [] });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
@@ -471,16 +475,14 @@ async function mountApp(node: React.ReactElement) {
   root = r;
   await act(async () => r.render(<StrictMode>{node}</StrictMode>));
   const el = host;
-  const settle = () => act(async () => {
-    for (let i = 0; i < 30; i++) await new Promise((res) => setTimeout(res, 0));
-  });
+  const settle = () => act(() => idleTurns(30));
   const click = async (text: string) => {
     const b = [...el.querySelectorAll('button')].find((x) => x.textContent === text);
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
     await act(async () => b.click());
     await settle();
   };
-  return { el, settle, click };
+  return { el, settle, click, ...ways(el) };
 }
 
 describe('device security in the shipped app', () => {
@@ -492,7 +494,6 @@ describe('device security in the shipped app', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
     const box = a.el.querySelector('input[data-signin="public-computer"]') as HTMLInputElement;
     expect(box).not.toBeNull();
     expect(box.checked).toBe(false);
@@ -508,16 +509,20 @@ describe('device security in the shipped app', () => {
     root = undefined;
 
     const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
-    const b = await mountApp(<App adapter={back.adapter} fetch={backend(seen)} />);
+    const store = await storeDevice();
+    const b = await mountApp(<App adapter={back.adapter} fetch={backend(seen, true)} localStore={() => store} />);
     await b.settle();
     expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
     expect(sessionStorage.getItem(PUBLIC_COMPUTER_KEY)).toBeNull();
+    await b.openSettings('devices');
+    await b.settle();
     expect(b.el.querySelector('[data-security="public-computer"]')).not.toBeNull();
     expect(b.el.querySelector('[data-security="app-lock"]')?.getAttribute('data-lock')).toBe('unavailable');
     expect(b.el.querySelectorAll('li[data-session-id]')).toHaveLength(2);
     expect(Object.keys(localStorage).filter((k) => k.startsWith('towhom.appLock.'))).toEqual([]);
 
-    await b.click('Sign out');
+    await b.signOut();
+    await b.settle();
     const revoke = seen.filter((s) => s.method === 'DELETE');
     expect(revoke).toEqual([{ url: `${SERVER}/v1/sessions/current`, method: 'DELETE', auth: 'Bearer twa_access' }]);
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
@@ -529,7 +534,6 @@ describe('device security in the shipped app', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
     await a.click('Continue in your browser');
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
     await act(async () => root?.unmount());
@@ -561,7 +565,6 @@ describe('device security in the shipped app', () => {
     } as unknown as MailRuntimeStore;
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} localStore={() => store} />);
-    await a.click('Connect');
     await a.click('Continue in your browser');
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
     await act(async () => root?.unmount());
@@ -602,7 +605,6 @@ describe('device security in the shipped app', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
     await a.click('Continue in your browser');
     const authorize = new URL(start.assigned[0] ?? '');
     expect(authorize.searchParams.get('device_id')).toBe(localStorage.getItem(DEVICE_ID_KEY));
@@ -610,7 +612,9 @@ describe('device security in the shipped app', () => {
     const state = authorize.searchParams.get('state') ?? '';
     await act(async () => root?.unmount());
     root = undefined;
-    const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen)} />);
+    const store = await storeDevice();
+    const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen, true)} localStore={() => store} />);
+    await b.openSettings('devices');
     await b.settle();
     expect(b.el.querySelector('[data-security="public-computer"]')).toBeNull();
     expect(b.el.querySelector('[data-security="app-lock"]')?.getAttribute('data-lock')).toBe('off');

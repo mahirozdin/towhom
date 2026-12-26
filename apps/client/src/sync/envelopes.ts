@@ -8,8 +8,8 @@
 //   1. `headers`: addresses, subject and date of up to 50 messages, newest first; the list shows them at once. The store
 //      keeps "headers only": snippet and attachments are unknown, not absent.
 //   2. `preview`: the full envelope, in small requests so new mail never waits long for its headers: the rows on screen
-//      (`visible`) first and alone, then newest first. While a long mailbox still misses headers, one preview request
-//      follows every HEADERS_PER_PREVIEW header requests. An answer without attachment metadata is final (over the
+//      (`visible`) first and alone, then newest first. While a long mailbox still misses headers, only rows on screen get
+//      one, after every HEADERS_PER_PREVIEW header requests; the others wait for the last header (P21.18). An answer without attachment metadata is final (over the
 //      backend's size bound): kept as header-only, not asked again. A backend from before the steps answers step 1 with
 //      the full envelope, which is stored as complete.
 // An ID the backend lists as missing (unknown, deleted, gone at the provider, unparseable) is not asked for again by
@@ -148,12 +148,14 @@ export class EnvelopeFiller {
     const missing = [...this.missing];
     const headers = () => store.listMissingEnvelopes(accountId, ENVELOPE_BATCH, missing, 'headers');
     const previews = () => store.listMissingEnvelopes(accountId, PREVIEW_BATCH, missing, 'preview', visible);
-    const order: EnvelopeStep[] = headersInARow < HEADERS_PER_PREVIEW ? ['headers', 'preview'] : ['preview', 'headers'];
-    for (const step of order) {
-      const ids = await (step === 'headers' ? headers() : previews());
-      if (ids.length > 0) return { step, ids };
+    if (headersInARow >= HEADERS_PER_PREVIEW && visible.length > 0) {
+      const ids = await previews();
+      if (ids.some((id) => visible.includes(id))) return { step: 'preview', ids };
     }
-    return null;
+    const first = await headers();
+    if (first.length > 0) return { step: 'headers', ids: first };
+    const ids = await previews();
+    return ids.length > 0 ? { step: 'preview', ids } : null;
   }
 
   /** Fills what is still missing, step by step; resolves to how many answers were stored. */
