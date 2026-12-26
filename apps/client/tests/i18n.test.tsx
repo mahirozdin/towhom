@@ -21,8 +21,8 @@ describe('i18n catalogues (P4.08)', () => {
 
 describe('translate (P4.08)', () => {
   it('returns the Turkish text with Turkish characters intact', () => {
-    expect(translate('tr', 'app.backend.down')).toBe('Sunucuya ulaşılamıyor');
-    expect(translate('en', 'app.backend.down')).toBe('Cannot reach the server');
+    expect(translate('tr', 'app.backend.ok')).toBe('Sunucuya bağlanıldı');
+    expect(translate('en', 'app.backend.ok')).toBe('Connected to the server');
   });
 
   it('fills {placeholders} and leaves unknown ones visible', () => {

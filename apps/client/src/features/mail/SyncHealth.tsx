@@ -23,7 +23,7 @@ import type { MailStoreCaller } from '../../store/mailbox';
 import type { MailboxScope } from '../../store/offlineScope';
 import type { LocalAction } from '../../store/outboxApply';
 import type { RuntimeHealth } from '../../sync/runtime';
-import { formatSize } from './Attachments';
+import { formatSize } from './formatSize';
 import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { OfflineScopeList } from './OfflineScopeList';
 import { type HealthInputs, type HealthLevel, type SyncHealthView, buildSyncHealth, relativeTime, rollbackReason } from './syncHealth';

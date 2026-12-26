@@ -36,7 +36,7 @@ kbd { display: inline-block; min-inline-size: 1.375rem; padding: 0 0.3125rem; bo
 .btn-link { min-block-size: 0; white-space: normal; padding: 0; color: var(--color-accent-text); text-decoration: underline; text-underline-offset: 2px; border-radius: 0.25rem; }
 .btn-danger { background: var(--color-surface-raised); border-color: var(--color-danger); color: var(--color-danger); }
 :is(.btn-secondary, .btn-quiet, .btn-icon, .btn-danger):is(:hover, .hover) { background: var(--color-current); }
-.btn:disabled { background: var(--color-current); border-color: transparent; color: var(--color-text-muted); cursor: default; }
+.btn:is(:disabled, [aria-disabled="true"]) { background: var(--color-current); border-color: transparent; color: var(--color-text-muted); cursor: default; }
 .btn-link:disabled { background: none; }
 .btn-block { inline-size: 100%; }
 .btn-icon { display: inline-grid; place-items: center; inline-size: var(--density-control); block-size: var(--density-control); flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }

@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.25 (faz review) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.04 |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.05 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -748,7 +748,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
 - [x] ⛓P22.01 **P22.02 — App shell, one screen at a time.** Mail, Settings and onboarding each fill the screen alone; finished onboarding never returns. [Spec](docs/development/live-mvp/p22-design.md#p2202--app-shell-one-screen-at-a-time).
 - [x] ⛓P22.02 **P22.03 — List and sidebar.** Date, attachment mark and account dot; airy rows by default, dense as an option. [Spec](docs/development/live-mvp/p22-design.md#p2203--list-and-sidebar).
-- [ ] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
+- [x] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
 - [ ] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
 - [ ] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
 - [ ] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Also text size and default sender; choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).

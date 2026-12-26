@@ -39,6 +39,7 @@ export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized,
   const onLoad = () => {
     const doc = ref.current?.contentDocument;
     if (!doc || !ref.current) return;
+    if (body.kind === 'text' && theme) ref.current.style.height = '0'; // a short text takes no more than it needs: a document is never lower than its frame
     ref.current.style.height = `${doc.documentElement.scrollHeight}px`;
     doc.addEventListener('click', (e) => {
       const a = (e.target as Element | null)?.closest?.('a[href]');

@@ -279,7 +279,7 @@ export function ReminderDialog({ kind, hours, from, now, onPick, onClose }: Remi
   return (
     <Dialog className="reminder-dialog" title={kind === 'snooze' ? t('time.snoozeTitle') : t('reminders.action.followup')} onClose={onClose} actions={(
       <>
-        <button type="button" className="btn btn-secondary" data-action="reminder-close" onClick={onClose}>{t('reminders.picker.cancel')}</button>
+        <button type="button" className="btn btn-secondary" data-action="reminder-close" onClick={onClose}>{t('mail.attachments.cancel')}</button>
         <button type="button" className="btn btn-primary" data-action="reminder-custom" disabled={at === null} onClick={() => at && onPick(at)}>
           {kind === 'snooze' ? t('reminders.action.snooze') : t('reminders.action.followup')}
         </button>

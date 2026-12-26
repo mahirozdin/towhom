@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-26 — P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-26 — P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -362,6 +362,13 @@ component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
 `noopener,noreferrer`; the app page never navigates). A key pressed inside the frame is dispatched again on the frame element, so shortcuts
 work there (P21.10); mail has no scripts to send one. Remote images stay blocked until the user loads them (P11.04).
+
+**Theme of text messages (P22.04):** a `text` body (also the simplified copy, the quoted part, the source and a text file) takes
+the colours, contrast and text size of the app: `readerDocument(html, theme?)` writes `{ fontPx, lineHeight, color, background }` into
+the frame's own style, only when both numbers are in range and both colours are `#RRGGBB`, else nothing; `reader/theme.ts` follows the
+app and the operating system. An HTML body never gets it: its document does not change by a byte with the look of the app, and the
+host puts a white ground with `color-scheme: light` behind it in both themes. Sandbox, CSP and sanitizer are the same for all
+(`apps/client/tests/reader.test.tsx`, `apps/client/e2e/reader-pane.spec.ts`).
 
 **From the cache (P21.08):** cached HTML is as untrusted as fetched HTML. It is the output of the server pass, and every render
 runs the bounds, the client pass and the sandboxed frame again; the output of the client pass is never stored.

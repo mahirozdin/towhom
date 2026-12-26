@@ -72,5 +72,7 @@ describe('the reader pane without a message (P22.04)', () => {
     await app.press('.reader-bar [data-action="archive"]');
     await app.shown('.mail-list');
     expect(app.el.querySelector('.mail-detail')).toBeNull();
+    await app.until(() => app.seen.some((s) => s.path === '/v1/actions'));
+    await app.settle();
   }, TIMEOUT);
 });

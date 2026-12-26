@@ -69,6 +69,8 @@ const SCREENS: [string, string, number][] = [
   ['box-groups', '', 1280],
   ['explorer', '', 1280],
   ['explorer', '?locale=tr', 1280],
+  ['reader-pane', '', 1440],
+  ['reader-pane', '?locale=tr&theme=dark', 1440], // the pane without a message
   // P22.01: every control in every state
   ['controls', '', 1280],
   ['controls', '?theme=dark&locale=tr', 1280],
@@ -566,6 +568,99 @@ for (const [name, query, width] of [['EN', '', 1280], ['TR on a phone', '&locale
     expect(await serious(page, '.reader-panel')).toEqual([]);
   });
 }
+
+for (const [name, query, width] of [
+  ['EN', '', 1440], ['TR dark', '?locale=tr&theme=dark', 1024], ['TR more contrast, a phone', '?locale=tr&contrast=more', 390], ['EN dark, more contrast, dense', '?theme=dark&contrast=more&density=compact', 700],
+] as const) {
+  test(`axe and keyboard: the reader with each menu, dialog, warning, conversation and file, ${name} (P22.04)`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, 'reader-pane', query);
+    const open = async (id: string) => {
+      if (width < 640 && await page.locator('.reader-bar [data-action="back"]').count() > 0) await page.locator('.reader-bar [data-action="back"]').click();
+      await page.locator(`.inbox-row[data-message-id="${id}"]`).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator(`.reader-message[data-message-id="${id}"]`)).toHaveAttribute('data-reader', 'ready');
+      await expect(page.locator('.reader-body iframe').first()).toBeAttached();
+    };
+    const press = async (selector: string) => {
+      await page.locator(selector).focus();
+      await page.keyboard.press('Enter');
+    };
+    await open('text');
+    expect(await serious(page)).toEqual([]);
+    for (const [button, layer] of [['more', '[role="menu"]'], ['move', '.menu-search'], ['snooze', '[data-reminder-picker="snooze"]']] as const) {
+      await press(`.reader-bar [data-action="${button}"]`);
+      await expect(page.locator(layer)).toBeInViewport({ ratio: 1 });
+      expect(await serious(page), button).toEqual([]);
+      if (button !== 'snooze') await page.keyboard.press('Escape');
+    }
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#reminder-custom-date')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.reader-bar [data-action="snooze"]')).toBeFocused();
+
+    // the files: PDF, image, text, archive, program
+    const dialog = page.locator('.file-preview');
+    await press('.attachment[data-part-id="2"] [data-action="attachment-preview"]');
+    await expect(dialog.locator('h2')).toBeFocused();
+    for (const [part, holds] of [['2', '[data-refused]'], ['3', 'iframe[data-preview-kind="image"]'], ['4', 'iframe[data-preview-kind="text"]'], ['5', '[data-refused]'], ['6', '[data-warning]']] as const) {
+      await expect(dialog).toHaveAttribute('data-file', part);
+      await expect(dialog.locator(holds)).toBeVisible();
+      expect(await serious(page), part).toEqual([]);
+      await press('.file-preview [data-action="file-next"]');
+    }
+    // Tab stays inside
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => document.activeElement?.closest('.file-preview') !== null)).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.attachment[data-part-id="2"] [data-action="attachment-preview"]')).toBeFocused();
+
+    await open('news');
+    expect(await serious(page)).toEqual([]);
+    await press('.reader-bar [data-action="more"]');
+    await page.locator('[role="menu"] [data-action="unsubscribe"]').press('Enter');
+    await expect(page.locator('[data-action="unsubscribe-cancel"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-unsubscribe="done"]')).toBeVisible();
+    await expect(page.locator('.reader-bar [data-action="more"]')).toBeFocused();
+    expect(await serious(page)).toEqual([]);
+
+    await open('spoof');
+    await expect(page.locator('.notice[data-tone="warning"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await open('long');
+    await press('[data-action="more-messages"]');
+    await expect(page.locator('.reader-collapsed[data-message-id="c2"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.reader-message[data-message-id="c2"]')).toHaveAttribute('data-reader', 'ready');
+    await press('.reader-message[data-message-id="c2"] [data-action="more"]');
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('Snooze on the day of a clock change says the time that counts (P22.04)', async ({ browser }) => {
+  const context = await browser.newContext({ timezoneId: 'Europe/Berlin', locale: 'en-GB', viewport: { width: 1280, height: 800 } });
+  const page = ridesOutNetworkChange(await context.newPage());
+  await page.clock.setFixedTime(new Date('2027-03-20T10:00:00Z'));
+  await harness(page, 'reader-pane');
+  await page.locator('.inbox-row[data-message-id="text"]').click();
+  await page.locator('.reader-bar [data-action="snooze"]').click();
+  await page.locator('[data-action="reminder-pick"]').click();
+  await page.locator('#reminder-custom-date').fill('2027-03-28');
+  await page.locator('#reminder-custom-clock').fill('02:30');
+  await expect(page.locator('[data-reminder-result]')).toHaveText(/Sunday, March 28, 2027 at 3:30.AM/);
+  await page.locator('[data-action="reminder-custom"]').click();
+  await expect.poll(() => page.evaluate(() => (globalThis as unknown as { __towhomE2E: { reminders: string[] } }).__towhomE2E.reminders)).toEqual(['snooze 2027-03-28T01:30:00.000Z']);
+  await context.close();
+});
 
 test('J walks past the rows on screen: the list follows the open message (P21.10)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });

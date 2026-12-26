@@ -6,13 +6,12 @@ const SCREENS = [
   '.signin', '.signin-left-behind', '.signin-ended', '.app-lock', '.mailbox-returned', '.account-deletion-info', // P22.06
   '.mcp-consent', '.mcp-consent-signin', '.onboarding',
   '.mail-toolbar', '.unified-views', '.smart-boxes', '.explorer', '.contact-history', // behind flags or in no screen: P22.08
-  '.attachments', // P22.04c
   '.ai-panel', // behind a flag: P22.08
   '.composer', '.settings', '.device-security', '[data-approvals]', '.plan-panel', '.working-hours', // P22.05, P22.07
 ].join(', ');
 const RESET = 'h1, h2, h3, h4, p, ul, ol, dl, dd, figure, fieldset, legend, button, input, select, textarea';
 /** New controls inside a screen that is not redrawn yet keep their own look. */
-const NEW = '[class^="btn"], .menu *, .dialog *, .command-palette *, .shell-notices *';
+const NEW = '[class^="btn"], .attachment-list, .attachment, .file-preview, .menu *, .dialog *, .attachment *, .file-preview *, .command-palette *, .shell-notices *';
 
 export const legacyEntryCss = `
 :where(${SCREENS}):where(${RESET}), :where(${SCREENS}) :where(${RESET}):where(:not(${NEW})) {

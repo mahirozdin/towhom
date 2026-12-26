@@ -6,6 +6,7 @@
 //   * a dismissed save dialog is not an error: Save is there again; a platform that cannot save, or fails to, says so;
 //   * a PNG is previewed in the sandboxed frame; a program is fetched only after the confirmation;
 //   * without a connection Save and Preview say they need one, the message text stays, and a later click works.
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PlatformAdapter } from '../src/platform/adapter';
 import { createWebAdapter } from '../src/platform/web';
@@ -20,6 +21,7 @@ const MSG = 'm-files';
 const PDF = new TextEncoder().encode('%PDF-1.7 Kasım raporu');
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
 const EXE = Uint8Array.from([0x4d, 0x5a, 0x90, 0, 3]);
+const DIALOG = '[role="dialog"].file-preview';
 const PARTS: Record<string, Uint8Array> = { 2: PDF, 3: PNG, 4: EXE };
 const part = (part_id: string, filename: string, content_type: string) => ({ part_id, filename, content_type, size: 20, inline: false });
 
@@ -71,9 +73,10 @@ async function start(saveFile: Save = async () => 'saved') {
   const files = () => app.seen.filter((s) => /target=attachment|\/attachments\//.test(s.path));
   const tap = (partId: string, action: string) => app.press(`[data-part-id="${partId}"] [data-action="attachment-${action}"]`);
   const saveIs = (partId: string, step: string) => shown(`[data-part-id="${partId}"][data-save="${step}"]`);
+  const inDialog = (action: string) => app.press(`${DIALOG} [data-action="${action}"]`);
   const says = (partId: string) => app.el.querySelector(`[data-part-id="${partId}"] [role="alert"]`)?.textContent ?? null;
-  const text = () => app.el.querySelector('.reader-message iframe:not(.attachment-preview)')?.getAttribute('srcdoc') ?? '';
-  return Object.assign(app, { save, shown, files, tap, saveIs, says, text });
+  const text = () => app.el.querySelector('.reader-message .reader-body iframe')?.getAttribute('srcdoc') ?? '';
+  return Object.assign(app, { save, shown, files, tap, inDialog, saveIs, says, text });
 }
 
 describe('attachments in the shipped app (P21.04)', () => {
@@ -98,8 +101,8 @@ describe('attachments in the shipped app (P21.04)', () => {
   it('Preview shows a PNG in the sandboxed frame and saves nothing', async () => {
     const app = await start();
     await app.tap('3', 'preview');
-    await app.shown('[data-part-id="3"] iframe[data-preview-kind="image"]');
-    const frame = app.el.querySelector('[data-part-id="3"] iframe');
+    await app.shown(`${DIALOG} iframe[data-preview-kind="image"]`);
+    const frame = app.el.querySelector(`${DIALOG} iframe`);
     expect(frame?.getAttribute('sandbox')).toBe('allow-same-origin');
     expect(frame?.getAttribute('srcdoc')).toContain(`src="data:image/png;base64,${btoa(String.fromCharCode(...PNG))}"`);
     expect(app.save).not.toHaveBeenCalled();
@@ -133,22 +136,52 @@ describe('attachments in the shipped app (P21.04)', () => {
     expect(app.says('2')).toBe('The file could not be saved.');
   }, TIMEOUT);
 
-  it('a program is fetched only after the confirmation, and the focus stays on the file', async () => {
+  it('a program is fetched only after the confirmation, and the focus comes back to the file', async () => {
     const app = await start();
-    const focused = () => document.activeElement?.getAttribute('data-action') ?? document.activeElement?.getAttribute('data-part-id');
+    const focused = () => (document.activeElement as HTMLElement | null)?.dataset['action'];
+    act(() => app.el.querySelector<HTMLElement>('[data-part-id="4"] [data-action="attachment-save"]')?.focus());
     await app.tap('4', 'save');
-    await app.shown('[data-part-id="4"] .attachment-confirm');
+    await app.shown(`${DIALOG} [data-warning="executable"]`);
     await app.settle();
     expect(app.files()).toEqual([]);
     expect(focused()).toBe('attachment-save-cancel');
-    await app.tap('4', 'save-cancel');
+    await app.inDialog('attachment-save-cancel');
     expect(focused()).toBe('attachment-save');
     expect(app.files()).toEqual([]);
     await app.tap('4', 'save');
-    await app.tap('4', 'save-confirm');
+    await app.inDialog('attachment-save-confirm');
     await app.saveIs('4', 'saved');
-    expect(focused()).toBe('4');
+    expect(document.activeElement?.closest(DIALOG)).not.toBeNull();
+    await app.inDialog('file-close');
+    expect(document.activeElement?.closest('[data-part-id="4"]')).not.toBeNull();
     expect(await bytesOf(app.save.mock.calls[0]?.[1] as Blob)).toEqual([...EXE]);
+  }, TIMEOUT);
+
+  it('one dialog for all files: only the file on show is asked for, a program not before "Save anyway" (P22.04)', async () => {
+    const app = await start();
+    const parts = () => app.files().filter((s) => s.path.includes('/attachments/')).map((s) => /attachments\/(\d)/.exec(s.path)?.[1]);
+    act(() => app.el.querySelector<HTMLElement>('[data-part-id="2"] [data-action="attachment-preview"]')?.focus());
+    await app.tap('2', 'preview');
+    expect(app.el.querySelector(`${DIALOG} h3`)?.textContent).toBe('PDF is not previewed here');
+    expect(app.el.querySelector('.file-preview-at')?.textContent).toBe('1 / 3');
+    await app.settle();
+    expect(app.files()).toEqual([]);
+    await app.inDialog('file-next');
+    await app.shown(`${DIALOG} iframe`);
+    await app.settle();
+    expect(parts()).toEqual(['3']);
+    await app.inDialog('file-next');
+    await app.shown(`${DIALOG} [data-warning="executable"]`);
+    expect(app.el.querySelector(`${DIALOG} [data-action="file-next"]`)?.getAttribute('aria-disabled')).toBe('true');
+    await app.inDialog('file-next');
+    await app.settle();
+    expect(parts()).toEqual(['3']);
+    await app.inDialog('attachment-save-confirm');
+    await app.saveIs('4', 'saved');
+    expect(parts()).toEqual(['3', '4']);
+    await act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(app.el.querySelector(DIALOG)).toBeNull();
+    expect(document.activeElement).toBe(app.el.querySelector('[data-part-id="2"] [data-action="attachment-preview"]'));
   }, TIMEOUT);
 
   it('without a connection Save and Preview say so, the text stays, and a later click works', async () => {
@@ -161,10 +194,13 @@ describe('attachments in the shipped app (P21.04)', () => {
     expect(app.says('2')).toBe('This needs a connection. Try again when you are online.');
     await app.tap('3', 'preview');
     await app.shown('[data-part-id="3"][data-preview="offline"]');
-    expect(app.says('3')).toBe('This needs a connection. Try again when you are online.');
+    expect(app.el.querySelector(`${DIALOG} [role="alert"] p`)?.textContent).toBe('This needs a connection. Try again when you are online.');
     expect(app.text()).toBe(text);
     expect(app.save).not.toHaveBeenCalled();
     app.net.online = true;
+    await app.inDialog('attachment-retry');
+    await app.shown(`${DIALOG} iframe`);
+    await app.inDialog('file-close');
     await app.tap('2', 'save');
     await app.saveIs('2', 'saved');
     expect(app.says('2')).toBeNull();

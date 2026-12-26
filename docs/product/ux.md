@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -194,9 +194,11 @@ Locked by `apps/client/tests/app-commands.test.tsx` and the P21.10 cases of `app
 
 **UX-09 in code (P12.04):** `apps/client/src/features/reminders/` wired into the mail workspace (`reminders` prop:
 a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
-and Follow up buttons on the open message (Snooze also from the palette and the B shortcut, on the open message or the
-selection) open a picker with Later today (+3 h), Tomorrow and Next week, each moved to the next working start when
-working hours are set, plus a custom time (a past time is refused). A live snooze hides its row; the row comes back by
+in the bar over the open message or the selection (also from the palette and by `B`) and Follow up in its More menu open a
+menu with Later today (+3 h), Tomorrow and Next week, each with its real time on this device and moved to the next working
+start when working hours are set (P22.04). "Pick a date and time" opens a dialog: a sentence says when the message is back, a
+past time is refused with the reason, and a time that the clock change of its day leaves out is moved forward and said so
+(`apps/client/tests/reminder-clock-change.test.ts`). A live snooze hides its row; the row comes back by
 itself at its time, also offline. Three entries of the mailbox tree open lists in the list pane (P22.03,
 `ReminderLists.tsx`), with rows like those of the mail and their action in the row: **Snoozed** (sender, subject, until when,
 Unsnooze, and whether this device gets a notification or the item only reappears in the list), **Scheduled** (server-held
@@ -452,18 +454,31 @@ name and the provider do not change (I-07). The consent page asks the server for
 mailboxes and does not wait for them; two that would read the same show the end of the account ID. Locked by
 `apps/client/tests/app-account-labels.test.tsx`.
 
+**The reader's bar (P22.04):** `ActionBar` in `MailActions.tsx`; every action stands once, in the bar or in its More menu.
+From 768 px: archive, delete, move, snooze, star, read / unread, More, and at the end the previous and the next message. From
+640 px star, read / unread, previous and next are the first entries of More; below that the bar starts with Back, and there is
+no previous and next. More also has Follow up, Report spam / Not spam, Unsubscribe (only when offered), Details, Show source
+and, where there is no Back, "Back to the list". The other open messages of a conversation have their own More with the last
+three tools. A message that is not on this device has only the tools that read. The answers stand in a bar below the text and
+cover nothing. Without an open message the pane says so and names the keys that lead to one, as they are set; a touch screen
+gets no keys, and one pane shows the list instead. Locked by `apps/client/tests/{app-reader-bar,app-reader-empty}.test.tsx`
+and, for sizes, overflow, themes and axe, `apps/client/e2e/{reader-pane,a11y}.spec.ts`.
+
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
-collapsed (sender, time, snippet) until clicked. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
-address always shows next to the display name; a display name showing another address gets a notice, and Reply-To
-shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
+collapsed (sender, snippet, time) until clicked. Of more than four, the first and the last two stay and one button brings the
+rest; the opened one is never behind it (P22.04, `apps/client/tests/reader-thread-view.test.tsx`). **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
+address always shows next to the display name, with "To: you and …" and the mailbox under it; "you" is only the mailbox's own
+address, never an alias or a look-alike. A display name showing another address gets one warning directly under the head,
+before everything the sender wrote; Reply-To shows whenever replies would not go to the sender, in that warning or, alone, as a
+neutral note (newsletters do that too). **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Details** (P21.12)
 lists From, To, Cc, Bcc, Reply-To, the date and the authentication results, then every header field, all as text and bounded; a cut list says so. The results row (P21.14) shows only what the backend names in `authentication_results`: the topmost
 `Authentication-Results` of a server in `TOWHOM_TRUSTED_AUTHSERV_IDS`. Without one there is no such row; the header itself stays in the
-list below, where a sender can have written it. **Show source**, below them, asks the
+list below, where a sender can have written it. **Show source** asks the
 backend for the raw message on the click only and shows at most 1 MiB [PROPOSED] of it escaped in the sandboxed frame; it is
 never kept. The header fields come with the body and are kept with it
-([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. A
+([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. Both are in the More menu and take the focus when they open (P22.04). A
 server that sends none is reported as "not available". Locked by `apps/client/tests/app-message-details.test.tsx`. The message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
@@ -533,9 +548,12 @@ names are cleaned before they are shown or saved (no directories, control, bidi-
 **Preview** exists only for raster images (PNG, JPEG, GIF, WebP) and plain text, only on click; the bytes come through
 the backend and must really be what the name and type claim (a program named "photo.jpg" is refused with a reason) and
 stay within 10 MiB (image) / 1 MiB (text); they are shown in a sandboxed frame under the reader CSP, text as text.
-PDF, SVG, HTML, documents and archives cannot be previewed, only saved. **Programs** (executables, installers,
+The preview is one dialog for all files of a message (P22.04, `FilePreview.tsx`): a click on a card opens it, its icon saves;
+previous and next walk the files, only the file on show is asked for, and leaving it cancels that request (a running save goes
+on, `fileTransfer.ts`). PDF, SVG, HTML, documents and archives are not previewed: the dialog says why and offers Save. **Programs** (executables, installers,
 scripts, macro-enabled Office files — by name or declared type, whatever else the name claims) are marked "Program"
-with a warning, have no preview and are saved only after a confirmation; **Save** hands the file to the platform as a
+on the card, have no preview, and the card and its icon both lead to the warning in the dialog; nothing of them is asked for
+before "Save anyway" there, which is the confirmation; **Save** hands the file to the platform as a
 download and the app never opens any file. **Contacts** lists everyone who sent or received mail on this device (one
 entry per address, case-insensitive; the last display name seen), most recent contact first with the message count,
 searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
@@ -591,7 +609,7 @@ http(s)/mailto, through the platform's system-browser path. **One-click unsubscr
 is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactly one
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
 folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
-account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
+account's folders are known. It is asked for in the More menu; a dialog names the sender's list and the target host, and what came of it stands in the message (P22.04); the backend makes the POST from the message ID
 alone. No mailto unsubscribe (it would send mail, I-08). Since P21.12 the header fields it needs reach the shipped app, also on
 a cached open; when the server refuses (`409`), the reader says that this sender offers no verified one-click unsubscribe
 (`apps/client/tests/app-unsubscribe.test.tsx`). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
@@ -659,7 +677,7 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
 
 ### Unsubscribe
 
-- One-click unsubscribe is offered only when RFC 8058 headers and a safe HTTPS POST target exist; never for suspected spam/phishing.
+- One-click unsubscribe is offered only when RFC 8058 headers and a safe HTTPS POST target exist; never for suspected spam/phishing. A dialog names the server before anything is sent.
 
 ### Remote content and links
 

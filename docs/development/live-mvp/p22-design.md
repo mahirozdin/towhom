@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-26 — P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-26 — P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -419,11 +419,12 @@ neither place is added here first, in both languages; the implementer does not i
 | `mail.compose.formatMore` | More formatting | Diğer biçimler |
 | `time.date`, `time.clock`, `time.returns`, `time.sends` | Date, Time, Returns to your inbox on {time}., Will be sent on {time}. | Tarih, Saat, {time} tarihinde gelen kutunuza döner., {time} tarihinde gönderilir. |
 | `mail.preview.previous`, `.next`, `.pdfTitle`, `.pdfBody`, `.none`, `.program` | Previous file, Next file, PDF is not previewed here, Save it and open it with the PDF reader on your device., No preview, This file is a program | Önceki ek, Sonraki ek, PDF burada önizlenmez, Kaydedip cihazınızdaki PDF okuyucuyla açın., Önizleme yok, Bu dosya bir program |
+| `mail.attachments.saveNamed` | Save {name} | {name} dosyasını kaydet |
 | `mail.tree.entries` | {count} messages | {count} ileti |
 | `reminders.scheduled.message` | Scheduled message | Zamanlanmış ileti |
 | `mail.empty.starred`, `.sent` | No starred messages., No sent messages. | Yıldızlı ileti yok., Gönderilmiş ileti yok. |
 | `mail.reader.to`, `.others` | To: {recipients}, {names} and {count} others | Kime: {recipients}, {names} ve {count} kişi |
-| `mail.reader.emptyHint` | {keys} to move, {open} to open | {keys} ile gezin, {open} ile aç |
+| `mail.reader.emptyHint.move`, `.open` (joined by a comma) | {keys} to move, {open} to open | {keys} ile gezin, {open} ile aç |
 | `mail.search.tryRemoving` | Try removing the "{filter}" filter. | "{filter}" filtresini kaldırmayı deneyin. |
 | `mail.compose.changeSubject` | Change subject | Konuyu değiştir |
 | `time.snoozeTitle`, `time.sendTitle` | When should it come back?, When should it be sent? | Ne zaman geri gelsin?, Ne zaman gönderilsin? |
@@ -931,7 +932,7 @@ CSS: all of §5, the menu, date and file preview parts of §9b.
   Remote images: a neutral notice with "Load images".
 - **b.** Reader pane without an open message (`mail/unsent`, `mail/empty`, `mail/error` at 1440; after the start and
   after the last message was archived): `.pane-empty` with icon `mail`, `mail.reader.none` as heading and the hint
-  `mail.reader.emptyHint` with the present bindings of `nav.next`, `nav.previous` and `nav.open`. A command without a
+  `mail.reader.emptyHint.*` with the present bindings of `nav.next`, `nav.previous` and `nav.open`. A command without a
   binding is left out of the hint. No hint with a coarse pointer. Layout `one` has no empty reader pane.
 - **b.** Conversation: collapsed messages 52 px; more than four → the first and the last two stay, the rest is behind
   one button that opens them all. Focus goes to the first of the opened ones.
@@ -950,6 +951,22 @@ CSS: all of §5, the menu, date and file preview parts of §9b.
   the confirmation. Bytes are asked for only when a file is opened; the next file is not loaded ahead. Leaving a file
   cancels its request.
 - **c.** In the card a click on the file opens the preview; the icon saves. For a program both open the warning.
+
+**As built** (what this text left open)
+
+- More also ends with "Back to the list" (`close-reader`) from 640 px up: the way out of an open message had only the key `U`
+  otherwise, and every command has a control on the screen (UX-06).
+- Follow up uses the same menu and dialog. Its menu has a caption, because its button is More, and its sentence is
+  `reminders.status.waiting`: "returns to your inbox" would be wrong.
+- Details and Show source each open one panel over the text and take the focus; the same entry closes it.
+- A `Reply-To` that differs, alone, is a neutral note: many newsletters have one, and "may not be who they appear to be" would
+  be a false alarm. With a misleading name both sentences stand in the one warning.
+- The previous and next buttons are `aria-disabled` at the ends of the list, not `disabled`: the focus would fall to the page.
+- The files stand after the text, as drawn. "Leaving a file cancels its request" is about the preview; a save that the user
+  started goes on, and the card shows how it ends.
+- With more than three recipients the first two are named; `cc` stands in Details.
+- `E/reader-pane.spec.ts` with its harness holds the real-browser cases; the bar over a composer has only the way back until
+  P22.05a.
 
 **First red tests**
 
@@ -1356,7 +1373,7 @@ CSS: §10, the empty and skeleton parts of §4.
   `layout.ts` 4.1 KB, the English and Turkish texts 26.2 and 28.3 KB. Both languages are in the entry.
 - Levers, in this order: workspace, settings and narrow CSS and 54 icons outside the entry (P22.01); onboarding as a
   lazy chunk (done in P22.01a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
-  passes 165,000 B. The limit itself is not raised.
+  passes 165,000 B. The limit itself is not raised. After P22.04: 164,974 B; texts that nothing used any more were taken out for it.
 - A comfortable row has more elements than today (avatar, dot, date, icons): keep `Row` memoized, do not render the
   avatar and the snippet in compact, pass `accountLabel`, `today` and `rowHeight` as stable values, and read no layout
   during render.

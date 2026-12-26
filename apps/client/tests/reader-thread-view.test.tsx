@@ -8,11 +8,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MessageReaderView, type MessageReaderViewProps } from '../src/features/mail/MessageReader';
+import { MessageReader, MessageReaderView, type MessageReaderViewProps } from '../src/features/mail/MessageReader';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import { pendingImportance } from '../src/store/importance';
 import type { StoredMessage } from '../src/store/localStore';
+import { type MailStoreCaller, unavailableBodySource } from '../src/store/mailbox';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined;
@@ -75,5 +76,21 @@ describe('who is in it (P22.04)', () => {
     act(() => root?.unmount());
     await render({ message: message(1), participants: to('deniz@example.org'), account: { label: 'Gmail', index: 0 } });
     expect(line()).toBe('To: deniz@example.org');
+  });
+
+  it('a message that opened before its header fields came gets its recipients when they do', async () => {
+    let people: { role: 'to'; address: string }[] = [];
+    const store = { call: async (method: string) => (method === 'getParticipants' ? people : method === 'getBody' ? { kind: 'text', text: 'x' } : []) } as unknown as MailStoreCaller;
+    host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+    const show = (m: StoredMessage) => act(async () => {
+      root?.render(<I18nProvider locale="en"><MessageReader message={m} account={ACCOUNT} store={store} bodySource={unavailableBodySource} /></I18nProvider>);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await show({ ...message(1), envelope: null });
+    expect(host.querySelector('.reader-to')?.textContent).toBe('deniz@example.org');
+    people = to('deniz@example.org');
+    await show(message(1));
+    expect(line()).toBe('To: you');
   });
 });

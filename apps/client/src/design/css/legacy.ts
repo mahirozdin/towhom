@@ -7,17 +7,10 @@ export const legacyCss = `
 :where(.workspace-reader > .composer) { padding-inline: var(--density-row-padding-x); }
 :where(.recipient-field) { position: relative; display: inline-block; max-inline-size: 100%; }
 :where(.recipient-suggestions) { position: absolute; z-index: 1; inset-block-start: 100%; inset-inline-start: 0; min-inline-size: 100%; max-inline-size: 80vw; margin: 0; padding: 0; list-style: none; background: var(--color-surface-raised); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
-:where(.attachments, .explorer, .contact-history) { display: grid; row-gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); }
-:where(.attachments-title) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
-:where(.attachment-list, .contact-list, .contact-messages) { display: grid; row-gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-:where(.attachment) { display: grid; row-gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); min-inline-size: 0; }
-:where(.attachment-head) { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); min-inline-size: 0; }
-:where(.attachment-name) { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; min-inline-size: 0; }
-:where(.attachment-meta, .attachment-context, .explorer-note, .contact-summary, .contact-address) { font-size: var(--font-size-xs); color: var(--color-text-muted); margin: 0; overflow-wrap: anywhere; }
-:where(.attachment-warning) { margin: 0; font-size: var(--font-size-sm); color: var(--color-danger); }
-:where(.attachment-actions, .attachment-confirm, .explorer-form) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-:where(.attachment-status) { margin: 0; font-size: var(--font-size-sm); }
-:where(.attachment-preview) { inline-size: 100%; block-size: 20rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); }
+:where(.explorer, .contact-history) { display: grid; row-gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); }
+:where(.contact-list, .contact-messages) { display: grid; row-gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+:where(.explorer-note, .contact-summary, .contact-address) { font-size: var(--font-size-xs); color: var(--color-text-muted); margin: 0; overflow-wrap: anywhere; }
+:where(.explorer-form) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 :where(.contact-name, .contact-subject) { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
 :where(.contact-roles, .contact-mailbox) { font-size: var(--font-size-xs); color: var(--color-accent-text); }
 :where(.smart-boxes) { display: grid; row-gap: var(--space-3); padding-block-end: var(--space-3); }
@@ -36,7 +29,6 @@ export const legacyCss = `
 :where(.box-clarify) { margin-inline: var(--density-row-padding-x); padding: var(--space-2); border: 1px solid var(--color-warning); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
 :where(:is(.composer, .ai-panel) button:not([class^="btn"])) { font: inherit; color: inherit; min-block-size: var(--density-control); }
 :where(.contact-history h4) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
-:where(.attachment-confirm p) { margin: 0; font-size: var(--font-size-sm); }
 :where(.explorer-form label) { display: flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-sm); }
 :where(.contact-list button, .contact-messages button) { display: grid; inline-size: 100%; text-align: start; row-gap: var(--space-1); padding: var(--space-2); font: inherit; color: inherit; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); cursor: pointer; }
 :where(.settings button, .smart-boxes button) { min-block-size: var(--density-control); }

@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { OFFLINE_SCOPES, isNarrower, type MailboxScope, type OfflineScope, type ScopeChange } from '../../store/offlineScope';
-import { formatSize } from './Attachments';
+import { formatSize } from './formatSize';
 
 type ScopeStep =
   | { step: 'idle' }

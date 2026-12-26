@@ -6,7 +6,7 @@
 //   * a preview happens only on click, only for raster images and plain text, only when the bytes really are what the
 //     name/type claim (signature check), within the size bound, inside a sandboxed frame under the reader CSP; text is
 //     escaped; anything else is refused with a reason and never shown;
-//   * an executable is marked, has no preview, and is saved only after a confirmation; nothing is ever opened — saving
+//   * the preview is a dialog (P22.04); an executable is marked, has no preview, and is saved only from its warning there; nothing is ever opened — saving
 //     hands the cleaned name and the bytes to the saver;
 //   * an unavailable backend is stated (EN and TR);
 //   * the explorer and the contacts view read the store with the user's filters, show the message each file came with,
@@ -126,6 +126,7 @@ describe('preview checks (pure)', () => {
 });
 
 describe('an attachment in the UI', () => {
+  const DIALOG = '[role="dialog"].file-preview';
   it('previews an image on click inside a sandboxed frame; one fetch serves preview and save', async () => {
     const s = services({ 2: PNG });
     const { el, click } = await render(<AttachmentItem meta={meta('2', 'photo.png', 'image/png', 2048)} at={AT} services={s.services} />);
@@ -134,18 +135,21 @@ describe('an attachment in the UI', () => {
     expect(el.querySelector('.attachment-meta')?.textContent).toBe('Image · 2 kB');
     expect(el.querySelector('iframe')).toBeNull();
     await click('[data-action="attachment-preview"]');
+    expect(el.querySelector(`${DIALOG} h2`)?.textContent).toBe('photo.png');
+    expect(el.querySelector(`${DIALOG} [data-action="file-next"]`)).toBeNull(); // the only one
     const frame = el.querySelector('iframe.attachment-preview');
     expect(frame?.getAttribute('sandbox')).toBe('allow-same-origin');
     expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(frame?.getAttribute('srcdoc')).toContain('src="data:image/png;base64,');
     expect(frame?.getAttribute('srcdoc')).toContain(READER_CSP);
     expect(frame?.getAttribute('title')).toBe('Preview of photo.png');
-    await click('[data-action="attachment-save"]');
+    await click(`${DIALOG} [data-action="attachment-save"]`);
     expect(s.saved).toEqual([['photo.png', PNG.length]]);
-    expect(el.querySelector('[data-save]')?.getAttribute('data-save')).toBe('saved');
+    expect(el.querySelector(`${DIALOG} [role="status"]`)?.textContent).toBe('Saved. ToWhom does not open saved files.');
     expect(s.fetched).toEqual(['2']);
-    await click('[data-action="attachment-preview"]');
+    await click('[data-action="file-close"]');
     expect(el.querySelector('iframe')).toBeNull();
+    expect(el.querySelector('.attachment')?.getAttribute('data-save')).toBe('saved');
   });
 
   it('refuses a program disguised as an image and never shows it', async () => {
@@ -154,7 +158,9 @@ describe('an attachment in the UI', () => {
     await click('[data-action="attachment-preview"]');
     expect(el.querySelector('iframe')).toBeNull();
     expect(el.querySelector('[data-refused]')?.getAttribute('data-refused')).toBe('mismatch');
-    expect(el.querySelector('[data-refused]')?.textContent).toBe("No preview: the file's content does not match its type. You can still save it.");
+    expect(el.querySelector('[data-refused] p')?.textContent).toBe("No preview: the file's content does not match its type. You can still save it.");
+    await click('[data-refused] [data-action="attachment-save"]');
+    expect(s.saved).toEqual([['photo.png', MZ.length]]);
   });
 
   it('an executable is marked, has no preview and is saved only after a confirmation; nothing opens it', async () => {
@@ -162,22 +168,23 @@ describe('an attachment in the UI', () => {
     const { el, click } = await render(<AttachmentItem meta={meta('4', 'Fatura.pdf‮exe.scr', 'application/pdf')} at={AT} services={s.services} />);
     expect(el.querySelector('.attachment')?.getAttribute('data-kind')).toBe('executable');
     expect(el.querySelector('.attachment-name')?.textContent).toBe('Fatura.pdfexe.scr');
-    expect(el.querySelector('[data-warning="executable"]')?.textContent).toContain('ToWhom never opens it');
-    expect(el.querySelector('[data-action="attachment-preview"]')).toBeNull();
-    expect([...el.querySelectorAll('button')].map((b) => b.getAttribute('data-action'))).toEqual(['attachment-save']);
-    await click('[data-action="attachment-save"]');
-    expect(s.fetched).toEqual([]);
-    expect(el.querySelector('.attachment-confirm')?.textContent).toContain('Save Fatura.pdfexe.scr? It can run programs on your device.');
-    await click('[data-action="attachment-save-cancel"]');
-    expect(el.querySelector('.attachment-confirm')).toBeNull();
+    // the file and its icon both lead to the warning
+    for (const action of ['attachment-preview', 'attachment-save']) {
+      await click(`.attachment [data-action="${action}"]`);
+      expect(el.querySelector(`${DIALOG} [data-warning="executable"]`)?.textContent).toContain('ToWhom never opens it');
+      expect(document.activeElement?.getAttribute('data-action')).toBe('attachment-save-cancel');
+      expect(s.fetched).toEqual([]);
+      await click('[data-action="attachment-save-cancel"]');
+      expect(el.querySelector(DIALOG)).toBeNull();
+    }
     expect(s.saved).toEqual([]);
-    await click('[data-action="attachment-save"]');
+    await click('.attachment [data-action="attachment-save"]');
     await click('[data-action="attachment-save-confirm"]');
     expect(s.saved).toEqual([['Fatura.pdfexe.scr', MZ.length]]);
     expect(el.querySelector('iframe')).toBeNull();
   });
 
-  it('previews text escaped, refuses PDF previews, and states an unavailable server in Turkish', async () => {
+  it('previews text escaped, asks for no PDF, and states an unavailable server in Turkish', async () => {
     const s = services({ 5: new TextEncoder().encode('<b>kalın değil</b>'), 6: new AttachmentUnavailableError() });
     const { el, click } = await render(
       <ul>
@@ -186,11 +193,17 @@ describe('an attachment in the UI', () => {
         <AttachmentItem meta={meta('7', 'Kasım.pdf', 'application/pdf')} at={AT} services={s.services} />
       </ul>, 'tr');
     await click('[data-part-id="5"] [data-action="attachment-preview"]');
-    expect(el.querySelector('[data-part-id="5"] iframe')?.getAttribute('srcdoc')).toContain('&#60;b&#62;kalın değil&#60;/b&#62;');
-    expect(el.querySelector('[data-part-id="5"] iframe')?.getAttribute('data-preview-kind')).toBe('text');
+    expect(el.querySelector(`${DIALOG} iframe`)?.getAttribute('srcdoc')).toContain('&#60;b&#62;kalın değil&#60;/b&#62;');
+    expect(el.querySelector(`${DIALOG} iframe`)?.getAttribute('data-preview-kind')).toBe('text');
+    await click('[data-action="file-close"]');
     await click('[data-part-id="6"] [data-action="attachment-preview"]');
-    expect(el.querySelector('[data-part-id="6"] [role="alert"]')?.textContent).toBe('Bu dosya şu anda sunucudan alınamıyor.');
-    expect(el.querySelector('[data-part-id="7"] [data-action="attachment-preview"]')).toBeNull();
+    expect(el.querySelector(`${DIALOG} [role="alert"] p`)?.textContent).toBe('Bu dosya şu anda sunucudan alınamıyor.');
+    await click('[data-action="attachment-retry"]');
+    expect(s.fetched).toEqual(['5', '6', '6']);
+    await click('[data-action="file-close"]');
+    await click('[data-part-id="7"] [data-action="attachment-preview"]');
+    expect(el.querySelector(`${DIALOG} h3`)?.textContent).toBe('PDF burada önizlenmez');
+    expect(s.fetched).toEqual(['5', '6', '6']);
     expect(el.querySelector('[data-part-id="7"] .attachment-meta')?.textContent).toMatch(/^PDF · /);
   });
 });

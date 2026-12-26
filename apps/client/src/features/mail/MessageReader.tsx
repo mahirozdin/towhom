@@ -653,7 +653,8 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     })();
     return () => ctrl.abort();
   }, [store, bodySource, accountId, messageId, attempt]);
-  const { remoteOnly } = message;
+  // also when the header fields of a message that opened without them arrive: who it is to stands in its head (P22.04)
+  const { remoteOnly, envelope } = message;
   const tries = remoteOnly ? attempt : 0;
   useEffect(() => {
     let live = true;
@@ -663,7 +664,7 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     return () => {
       live = false;
     };
-  }, [store, readEnvelope, accountId, messageId, remoteOnly, tries]);
+  }, [store, readEnvelope, accountId, messageId, remoteOnly, tries, envelope]);
   const retry = () => {
     setState({ step: 'skeleton' });
     setAttempt((n) => n + 1);

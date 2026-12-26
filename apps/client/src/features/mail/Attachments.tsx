@@ -1,164 +1,72 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// One attachment with its actions (P11.08, UX-11; flow in attachmentFiles.ts), used by the reader's attachment list,
-// the attachment explorer and a contact's files. The name is the cleaned display name (store/attachments.ts), shown
-// as React text. Actions run only on a click:
-//   - Preview (raster images and plain text only): bytes through the backend, checked again, shown in a sandboxed
-//     frame under the reader CSP; a mismatch or an oversized file is refused with a reason, never shown;
-//   - Save: handed to the platform as a download; an executable first asks for confirmation, is never previewed and
-//     is never opened by the app (there is no "open" action at all).
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+// The files of a message as cards (P11.08, UX-11; P22.04), used by the reader, the attachment explorer and a contact's files.
+// The name is the cleaned display name (store/attachments.ts), shown as React text. Nothing is asked for before a click:
+//   - a click on the file opens the preview dialog (FilePreview.tsx), where a program shows its warning;
+//   - the icon saves: the bytes are handed to the platform as a download and never opened. For a program it opens the warning.
+import { type ReactNode, useMemo, useState, useSyncExternalStore } from 'react';
+import { IconButton } from '../../design/controls/IconButton';
+import { Icon } from '../../design/Icon';
+import { download } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
-import { attachmentKind, displayFilename, previewKind, type AttachmentMeta } from '../../store/attachments';
-import {
-  AttachmentOfflineError, AttachmentUnavailableError, PREVIEW_SANDBOX, buildPreview, defaultAttachmentServices, previewDocument, saveName,
-  type AttachmentRef, type AttachmentServices, type Preview,
-} from './attachmentFiles';
+import type { AttachmentMeta } from '../../store/attachments';
+import { type AttachmentRef, type AttachmentServices, defaultAttachmentServices } from './attachmentFiles';
+import { FilePreview, SaveStatus, kindIcon } from './FilePreview';
+import { type FileTransfer, useTransfers } from './fileTransfer';
+import { formatSize } from './formatSize';
 
-type PreviewStep =
-  | { readonly step: 'closed' }
-  | { readonly step: 'loading' }
-  | { readonly step: 'shown'; readonly preview: Preview }
-  | { readonly step: LoadFailure };
-
-/** Why the bytes did not come. */
-type LoadFailure = 'unavailable' | 'offline' | 'failed';
-const FAILURE_TEXT = {
-  unavailable: 'mail.attachments.unavailable', offline: 'mail.attachments.offline', failed: 'mail.attachments.failed',
-  notSaved: 'mail.attachments.notSaved',
-} as const;
-
-/** `notSaved`: the bytes came, but the platform could not write the file. */
-type SaveStep = 'idle' | 'confirm' | 'saving' | 'saved' | 'notSaved' | LoadFailure;
-
-/** File size in the UI locale (B, kB, MB, GB; decimal units). */
-export function formatSize(bytes: number, locale: string): string {
-  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte'] as const;
-  let v = Math.max(0, bytes);
-  let u = 0;
-  while (v >= 1000 && u < units.length - 1) {
-    v /= 1000;
-    u++;
-  }
-  return new Intl.NumberFormat(locale, { style: 'unit', unit: units[u], unitDisplay: 'short', maximumFractionDigits: u === 0 ? 0 : 1 }).format(v);
-}
-
-export interface AttachmentItemProps {
-  meta: AttachmentMeta;
-  /** Where the bytes come from (account, message, part). */
-  at: Omit<AttachmentRef, 'partId'>;
-  services?: AttachmentServices;
+interface CardProps {
+  file: FileTransfer;
+  /** The dialog shows this file now: it says how a save goes. */
+  inDialog: boolean;
+  onOpen(): void;
   /** Extra line under the name (the explorer shows the message it came with). */
   context?: ReactNode;
   onOpenMessage?(): void;
 }
 
-export function AttachmentItem({ meta, at, services = defaultAttachmentServices, context, onOpenMessage }: AttachmentItemProps) {
+function AttachmentCard({ file, inDialog, onOpen, context, onOpenMessage }: CardProps) {
   const t = useT();
   const locale = useLocale();
-  const name = displayFilename(meta.filename);
-  const shown = name || t('mail.attachments.noName');
-  const kind = attachmentKind(meta);
-  const canPreview = previewKind(meta) !== 'none';
-  const [preview, setPreview] = useState<PreviewStep>({ step: 'closed' });
-  const [save, setSave] = useState<SaveStep>('idle');
-  const bytes = useRef<Promise<Uint8Array> | null>(null);
-  const ctrl = useRef<AbortController | null>(null);
-  useEffect(() => () => ctrl.current?.abort(), []);
-  const ref: AttachmentRef = { accountId: at.accountId, messageId: at.messageId, partId: meta.partId };
-  const load = (): Promise<Uint8Array> => {
-    if (!bytes.current) {
-      ctrl.current = new AbortController();
-      const p = services.source(ref, ctrl.current.signal).then((r) => r.bytes);
-      bytes.current = p;
-      p.catch(() => {
-        if (bytes.current === p) bytes.current = null;
-      });
-    }
-    return bytes.current;
-  };
-  const failure = (e: unknown): LoadFailure => (e instanceof AttachmentOfflineError ? 'offline'
-    : e instanceof AttachmentUnavailableError || (e instanceof Error && e.name === 'AttachmentUnavailableError') ? 'unavailable' : 'failed');
-  const openPreview = () => {
-    if (preview.step === 'loading' || preview.step === 'shown') {
-      setPreview({ step: 'closed' });
-      return;
-    }
-    setPreview({ step: 'loading' });
-    load().then(
-      (b) => setPreview({ step: 'shown', preview: buildPreview(meta, b) }),
-      (e: unknown) => setPreview({ step: failure(e) }),
-    );
-  };
-  const doSave = () => {
-    setSave('saving');
-    load().then(
-      async (b) => {
-        const outcome = await Promise.resolve().then(() => services.save(saveName(meta.filename), b)).catch(() => 'unsupported' as const);
-        // The user closed the save dialog: nothing happened, Save is there again.
-        setSave(outcome === 'cancelled' ? 'idle' : outcome === 'unsupported' ? 'notSaved' : 'saved');
-      },
-      (e: unknown) => setSave(failure(e)),
-    );
-  };
-  // The confirmation takes Save's place and gives it back: the focus goes along, first to the harmless choice.
-  const item = useRef<HTMLLIElement>(null);
-  const shift = (step: SaveStep, focus: string) => {
-    flushSync(() => setSave(step));
-    item.current?.querySelector<HTMLElement>(`[data-action="${focus}"]`)?.focus();
-  };
-  const shownPreview = preview.step === 'shown' && preview.preview.kind !== 'refused' ? preview.preview : null;
-  const doc = useMemo(() => (shownPreview ? previewDocument(shownPreview, shown) : null), [shownPreview, shown]);
-  const open = preview.step === 'loading' || preview.step === 'shown';
+  const { preview, save } = useSyncExternalStore(file.subscribe, file.snapshot);
+  const name = file.name || t('mail.attachments.noName');
+  const program = file.kind === 'executable';
   return (
-    <li ref={item} tabIndex={-1} className="attachment" data-kind={kind} data-part-id={meta.partId} data-preview={preview.step} data-save={save}>
-      <div className="attachment-head">
-        <span className="attachment-name" dir="auto">{shown}</span>
-        <span className="attachment-meta">{t('mail.attachments.kindSize', { kind: t(`mail.attachments.kind.${kind}`), size: formatSize(meta.size, locale) })}</span>
-      </div>
+    <li className="attachment" data-kind={file.kind} data-part-id={file.meta.partId} data-preview={preview.step} data-save={save}>
+      <button type="button" className="attachment-open" data-action="attachment-preview" aria-haspopup="dialog" title={name} onClick={onOpen}>
+        <Icon of={kindIcon(file.kind)} />
+        <span className="attachment-text">
+          <span className="attachment-name" dir="auto">{name}</span>{' '}
+          <span className="attachment-meta" {...(program ? { 'data-tone': 'danger' } : {})}>{t('mail.attachments.kindSize', { kind: t(`mail.attachments.kind.${file.kind}`), size: formatSize(file.meta.size, locale) })}</span>
+        </span>
+      </button>
+      <IconButton icon={download} data-action="attachment-save" label={t('mail.attachments.saveNamed', { name })} tooltip="end" busy={save === 'saving'}
+        {...(program ? { 'aria-haspopup': 'dialog' as const } : {})} onClick={program ? onOpen : file.save} />
       {context ? <div className="attachment-context">{context}</div> : null}
-      {kind === 'executable' ? (
-        <p className="attachment-warning" role="note" data-warning="executable">{t('mail.attachments.executable')}</p>
-      ) : null}
-      <div className="attachment-actions">
-        {canPreview ? (
-          <button type="button" data-action="attachment-preview" aria-expanded={open} onClick={openPreview}>
-            {t(open ? 'mail.attachments.hidePreview' : 'mail.attachments.preview')}
-          </button>
-        ) : null}
-        {save !== 'confirm' ? (
-          <button type="button" data-action="attachment-save" disabled={save === 'saving'}
-            onClick={() => (kind === 'executable' ? shift('confirm', 'attachment-save-cancel') : doSave())}>{t('mail.attachments.save')}</button>
-        ) : null}
-        {onOpenMessage ? <button type="button" data-action="attachment-open-message" onClick={onOpenMessage}>{t('mail.attachments.openMessage')}</button> : null}
-      </div>
-      {save === 'confirm' ? (
-        <div className="attachment-confirm" role="group" aria-label={t('mail.attachments.save')}>
-          <p>{t('mail.attachments.saveConfirm', { name: shown })}</p>
-          <button type="button" data-action="attachment-save-confirm" onClick={() => {
-            item.current?.focus();
-            doSave();
-          }}>{t('mail.attachments.saveAnyway')}</button>
-          <button type="button" data-action="attachment-save-cancel" onClick={() => shift('idle', 'attachment-save')}>{t('mail.attachments.cancel')}</button>
-        </div>
-      ) : null}
-      {save === 'saving' ? <p role="status" className="attachment-status">{t('mail.attachments.saving')}</p> : null}
-      {save === 'saved' ? <p role="status" className="attachment-status">{t('mail.attachments.saved')}</p> : null}
-      {save in FAILURE_TEXT ? (
-        <p role="alert" className="attachment-status">{t(FAILURE_TEXT[save as keyof typeof FAILURE_TEXT])}</p>
-      ) : null}
-      {preview.step === 'loading' ? <p role="status" className="attachment-status">{t('mail.attachments.loading')}</p> : null}
-      {preview.step in FAILURE_TEXT ? (
-        <p role="alert" className="attachment-status">{t(FAILURE_TEXT[preview.step as LoadFailure])}</p>
-      ) : null}
-      {preview.step === 'shown' && preview.preview.kind === 'refused' ? (
-        <p role="note" className="attachment-status" data-refused={preview.preview.reason}>{t(`mail.attachments.refused.${preview.preview.reason}`)}</p>
-      ) : null}
-      {doc ? (
-        <iframe className="attachment-preview" title={t('mail.attachments.previewTitle', { name: shown })} sandbox={PREVIEW_SANDBOX}
-          referrerPolicy="no-referrer" srcDoc={doc} data-preview-kind={shownPreview?.kind} />
-      ) : null}
+      {onOpenMessage ? <button type="button" className="btn btn-link" data-action="attachment-open-message" onClick={onOpenMessage}>{t('mail.attachments.openMessage')}</button> : null}
+      {inDialog ? null : <SaveStatus step={save} className="attachment-status" />}
     </li>
+  );
+}
+
+export interface AttachmentItemProps extends Pick<CardProps, 'context' | 'onOpenMessage'> {
+  meta: AttachmentMeta;
+  /** Where the bytes come from (account, message, part). */
+  at: Omit<AttachmentRef, 'partId'>;
+  services?: AttachmentServices;
+}
+
+/** One file on its own: beside it are files of other messages, so its dialog holds only this one. */
+export function AttachmentItem({ meta, at, services = defaultAttachmentServices, ...card }: AttachmentItemProps) {
+  const [open, setOpen] = useState(false);
+  const files = useTransfers(useMemo(() => [meta], [meta]), at.accountId, at.messageId, services);
+  return (
+    <>
+      {files.map((f) => <AttachmentCard key={f.meta.partId} file={f} inDialog={open} onOpen={() => {
+        f.open();
+        setOpen(true);
+      }} {...card} />)}
+      {open ? <li className="attachment-dialog"><FilePreview files={files} start={0} onClose={() => setOpen(false)} /></li> : null}
+    </>
   );
 }
 
@@ -169,16 +77,22 @@ export interface AttachmentListProps {
 }
 
 /** The files of one message in the reader (inline parts are part of the body, not listed). */
-export function AttachmentList({ attachments, at, services }: AttachmentListProps) {
+export function AttachmentList({ attachments, at, services = defaultAttachmentServices }: AttachmentListProps) {
   const t = useT();
-  const files = attachments.filter((a) => a.inline !== true);
+  const [open, setOpen] = useState<number | null>(null);
+  const files = useTransfers(useMemo(() => attachments.filter((a) => a.inline !== true), [attachments]), at.accountId, at.messageId, services);
   if (files.length === 0) return null;
+  const title = t('mail.attachments.title', { count: String(files.length) });
   return (
-    <section className="attachments" aria-label={t('mail.attachments.title', { count: String(files.length) })} data-count={files.length}>
-      <h3 className="attachments-title">{t('mail.attachments.title', { count: String(files.length) })}</h3>
+    <section className="attachments" aria-label={title} data-count={files.length}>
+      <h3 className="attachments-title">{title}</h3>
       <ul className="attachment-list">
-        {files.map((a) => <AttachmentItem key={a.partId} meta={a} at={at} {...(services ? { services } : {})} />)}
+        {files.map((f, i) => <AttachmentCard key={f.meta.partId} file={f} inDialog={open !== null} onOpen={() => {
+          f.open();
+          setOpen(i);
+        }} />)}
       </ul>
+      {open !== null && files[open] ? <FilePreview files={files} start={open} onClose={() => setOpen(null)} /> : null}
     </section>
   );
 }

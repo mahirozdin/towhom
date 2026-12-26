@@ -3,7 +3,7 @@
 // with its actions, commands, reminders, files and remote content over the real store Worker (an in-memory "public computer"
 // profile). Messages: `text` (a text to two people, with files of every kind of preview), `news` (a 1200 px wide HTML
 // newsletter with blocked images and one-click unsubscribe), `spoof` (a sender's name that shows another address), `long` (the
-// last of nine messages of one conversation). All data is invented. Query parameters: `locale=tr`, `theme=dark`,
+// last of nine messages of one conversation). All data is invented. Query parameters: `locale=tr`, `theme=dark|system`,
 // `contrast=more`, `density=compact`, `dir=rtl`, `textScale=0.85…2`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -136,7 +136,7 @@ globalThis.open = (() => null) as typeof globalThis.open;
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
 applyAppearance(document.documentElement, {
-  theme: params.get('theme') === 'dark' ? 'dark' : 'light', contrast: params.get('contrast') === 'more' ? 'more' : 'standard',
+  theme: params.get('theme') === 'dark' ? 'dark' : params.get('theme') === 'system' ? 'system' : 'light', contrast: params.get('contrast') === 'more' ? 'more' : 'standard',
   density: params.get('density') === 'compact' ? 'compact' : 'comfortable', motion: 'reduced', textScale: Number(params.get('textScale') ?? '1'),
 });
 document.documentElement.lang = locale;

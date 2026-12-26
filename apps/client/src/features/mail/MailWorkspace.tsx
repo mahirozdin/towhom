@@ -1237,9 +1237,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const openKeys = cmd.keysOf('nav.open');
   const stepKeys = [cmd.keysOf('nav.next'), cmd.keysOf('nav.previous')].filter((k) => k !== undefined).join(' / ');
   /** The keys that lead to a message, as they are set now; a command without one is not named. */
-  const emptyHint = stepKeys !== '' && openKeys !== undefined ? t('mail.reader.emptyHint', { keys: stepKeys, open: openKeys })
-    : stepKeys !== '' ? t('mail.reader.emptyHint.move', { keys: stepKeys })
-      : openKeys !== undefined ? t('mail.reader.emptyHint.open', { open: openKeys }) : null;
+  const emptyHint = [
+    ...(stepKeys === '' ? [] : [t('mail.reader.emptyHint.move', { keys: stepKeys })]), ...(openKeys === undefined ? [] : [t('mail.reader.emptyHint.open', { open: openKeys })]),
+  ].join(', ');
   /** The place of the open message in the list on screen. */
   const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
   /** Lists over every mailbox name the mailbox of a row when there are several. */
@@ -1441,7 +1441,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <div className="pane-empty">
               <Icon of={mail} />
               <h2>{t('mail.reader.none')}</h2>
-              {emptyHint === null ? null : <p>{emptyHint}</p>}
+              {emptyHint === '' ? null : <p>{emptyHint}</p>}
             </div>
           )}
         </section>
