@@ -1163,7 +1163,8 @@ CSS: §8, `.lock-screen` of §9.
 - **b.** Other providers: found settings are filled in, an error stands under its own field, the confirmation box
   appears only when a host needs it.
 - **b.** Step 4: "Open inbox" is active at once and is the one primary button; connection state and percent; a refused
-  password is replaced here. A secondary link "Connect another mailbox" (`onboarding.done.another`, today on the last
+  password is replaced here. The percentage shows only while the server has a backfill plan; nothing here sets one, so without
+  it there is no line that waits for it. A secondary link "Connect another mailbox" (`onboarding.done.another`, today on the last
   page) goes to step 3 with an empty form while the first mailbox keeps syncing; Back there returns to step 4. The
   questions about offline mail and notifications are gone: Settings and the question of P22.02b have them.
 - **b.** On a server with `classification` or `ai`, step 4 also has a quiet link to the present introduction and AI

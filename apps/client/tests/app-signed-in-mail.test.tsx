@@ -95,15 +95,13 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     await b.click('No');
     await b.click('Yes, it is on');
     await b.click('I copied the app password');
-    await b.click('I understand, continue');
     await b.type('#gmail-secret', 'abcd efgh ijkl mnop');
     const before = b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length;
     await b.submit('#gmail-secret');
-    await b.until(() => (b.el.textContent ?? '').includes('Step 4 of 5'));
+    await b.until(() => (b.el.textContent ?? '').includes('Step 4 of 4'));
     await b.settle();
     expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);
     await b.click('Continue to your inbox');
-    await b.click('Finish');
     await b.until(() => b.tree().includes(ACC2));
     expect(b.tree()).toEqual([ACC2]);
     expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);

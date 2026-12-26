@@ -57,6 +57,7 @@ export interface WebScope {
       estimate?(): Promise<{ quota?: number; usage?: number }>;
     } | undefined;
     locks?: LocksLike | undefined;
+    clipboard?: { writeText(text: string): Promise<void> } | undefined;
   } | undefined;
   PushManager?: unknown;
   Notification?: {
@@ -294,6 +295,16 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       if (!['https:', 'http:', 'mailto:'].includes(parsed.protocol) || !scope.open) return false;
       scope.open(parsed.href, '_blank', 'noopener,noreferrer');
       return true;
+    },
+
+    async copyText(text) {
+      try {
+        if (!scope.navigator?.clipboard) return false;
+        await scope.navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     authRedirectUri() {

@@ -10,8 +10,7 @@
 import { type ReactNode, Suspense, lazy } from 'react';
 import { AuthPage } from '../features/signin/AuthPage';
 import { SignInScreen } from '../features/signin/SignInScreen';
-import { SignedInView } from '../features/signin/SignedInView';
-import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import { type SignedInOnboarding, SignedInView } from '../features/signin/SignedInView';
 import type { AppLockStore } from '../features/security/deviceSecurity';
 import type { Shell } from '../features/shell/shell';
 import { useT } from '../i18n/I18nProvider';
@@ -65,7 +64,7 @@ export interface AppShellProps {
   /** The mail area for the signed-in view (P10.14): workspace with Screener and action views, custom boxes, Settings. */
   mail?: ((shell: Shell) => ReactNode) | undefined;
   /** Onboarding wiring for the signed-in view (P12.06). */
-  onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
+  onboarding?: SignedInOnboarding | undefined;
   /** This tab only received a mailbox sign-in redirect and has no session of its own. */
   mailboxReturned?: boolean;
 }

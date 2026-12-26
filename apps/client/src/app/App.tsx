@@ -71,7 +71,7 @@ import { I18nProvider, useLoadedLocale } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, announcesNewMail } from '../features/settings/notificationMode';
-import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import type { SignedInOnboarding } from '../features/signin/SignedInView';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
 import type { Shell } from '../features/shell/shell';
@@ -81,7 +81,6 @@ import {
   AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
 } from '../features/security/deviceSecurity';
 import { type MailboxCallback, parseMailboxCallback, startMailboxSignIn } from '../features/onboarding/mailboxConnect';
-import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
 import { PageReloadRequired, connectToServer, keepBackend } from '../session/connect';
 import { HandshakeError, type ServerIdentity, offers } from '../session/handshake';
@@ -992,7 +991,7 @@ export function App({
     forgetConsentRequest(pending);
     (navigate ?? ((u: string) => globalThis.location.assign(u)))(url);
   }, [pending, navigate]);
-  /** From the user's click, in onboarding or in the shell's question (P22.02). */
+  /** From the user's click in the shell's question (P22.02). */
   const enableNotifications = useCallback(async (): Promise<boolean> => {
     if (!server || !api) return false;
     // Background push when this server and surface offer it (registered in the session's organization); else a
@@ -1021,22 +1020,19 @@ export function App({
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
   ) : undefined;
-  const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
+  const onboarding = useMemo<SignedInOnboarding | undefined>(() => {
     if (!server || !api) return undefined;
     return {
       api,
       openExternal: (url) => surface.openExternalLink(url),
+      copyText: (text) => surface.copyText(text),
       redirectUri: surface.authRedirectUri(),
       pending,
       onConnected: () => kickMail(),
-      defaultScope: defaultOfflineScope(surface.capabilities),
-      notificationsAvailable: surface.capabilities.notifications,
-      announcesNewMail: announcesNewMail(server),
       classification: offers(server, 'classification'),
       ai: offers(server, 'ai'),
-      enableNotifications,
     };
-  }, [server, api, surface, pending, kickMail, enableNotifications]);
+  }, [server, api, surface, pending, kickMail]);
   const organizationId = mailStore?.organizationId;
   const reconnector = useMemo(() => {
     if (!signedIn || !api) return null;

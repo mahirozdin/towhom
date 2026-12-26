@@ -38,7 +38,7 @@ export const authCss = `
 .page-text h3 { font-weight: var(--font-weight-semibold); }
 .page-text ol { padding-inline-start: 1.5rem; list-style: decimal; }
 @media (max-width: 39.9375rem) {
-  .auth-top { min-block-size: 3.5rem; padding-inline: 1.25rem; }
+  .auth-top { flex-wrap: wrap; min-block-size: 3.5rem; padding-inline: 1.25rem; }
   .signin-column { align-content: start; padding-block: 2rem 3rem; }
   .auth-shell > .signin { align-content: start; padding-block: 2rem 3rem; }
   :is(.signin, .page-text) h1 { font-size: calc(var(--font-size-3xl) * 0.867); }

@@ -59,9 +59,10 @@ is no in-app appearance setting.
 1. **Server.** The sign-in screen names the server with "Change" beside it ([ADR-0035](../adr/0035-onboarding-four-steps.md): in the column, no longer at the top right). Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Details under **Sign-in screen** below.
 2. **Create account / sign in** on that backend (OIDC or the backend's built-in auth; passkeys evaluated). There is no accountless or serverless mode. (I-12)
 3. **Connect a mailbox:** pick a provider preset or "Other (IMAP/JMAP)". Guided credential flow per preset ([provider authentication](../architecture/providers.md)), plain-language explanation of what the backend stores and what it does not. (I-06, I-10)
-4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
-5. **Important and All Inbox** introduced; first category explanation; VIP senders; pending classification is always visible, never silently hidden.
-6. **Optional AI setup:** BYOK key or AI plan trial, with data-transfer consent. Nothing sends automatically. (I-08; [commercial model](commercial-model.md))
+4. **First sync:** the inbox can be opened at once; the newest page loads without blocking, the state of the mailbox and the progress of history coverage are visible. Nothing after this step is required.
+
+Four steps instead of the six of the blueprint ([ADR-0035](../adr/0035-onboarding-four-steps.md)): the offline scope is in Settings, notifications are asked for when the first
+new mail arrives, the introduction and AI (BYOK or the plan's trial, with data-transfer consent; nothing sends automatically, I-08) are links in step 4.
 
 **Sign-in screen (P6.06, P22.06):** one column: a title, a sentence, the server, "public computer" with its explanation and one button.
 "Continue in your browser" runs the handshake and goes on in the browser with its answer: one click for the official cloud and for a
@@ -76,12 +77,15 @@ same page. In code: `features/signin/SignInScreen.tsx`, `AuthPage.tsx`; locked b
 `sign-in.test.tsx`, `sign-in-stale.test.tsx` and, with axe at 1280, 390 and 360 px, `e2e/a11y.spec.ts`.
 
 **Onboarding in code (P12.06):** `apps/client/src/features/onboarding/`, mounted in the signed-in view (steps 1–2 are
-the sign-in screen) with "Step n of 6". **Step 3** (`ConnectMailbox.tsx`, `presets.ts`, `mailboxConnect.ts`): picker
-Gmail, Google Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail, Other. Gmail/Workspace run the G-08 guided
-flow (`gmailFlow.ts`: Advanced Protection dead end, 2-Step Verification, Workspace admin block with a ready message,
-16 letters with spaces ignored, account-password hint); iCloud/Yahoo/Fastmail name where the app password is made. The
-credential note (vault on the server, never on the device or in logs, revocable, deleted on disconnect) is shown before
-every password field; the secret goes once in the `POST /v1/accounts` body and the field is cleared. Microsoft presets
+the sign-in screen) with "Step n of 4". Every screen (`Screen.tsx`, P22.06) has the way back at the same place, the server and "Sign out"; the way
+back keeps what was typed except a password; step 4 has none, because the mailbox is connected. **Step 3** (`ConnectMailbox.tsx`, `guides.tsx`, `OtherGuide.tsx`, `presets.ts`, `mailboxConnect.ts`): a card per provider that
+says how its sign-in works (app password, sign-in at Microsoft, password), with a note on what the server keeps and what not:
+Gmail, Google Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail, Thundermail, Other. Gmail/Workspace run the G-08 guided
+flow, one question per screen (`gmailFlow.ts`: Advanced Protection dead end, 2-Step Verification, Workspace admin block with a ready message
+to copy, three numbered steps to the app password, 16 letters with spaces ignored, account-password hint); iCloud/Yahoo/Fastmail name where the app password is made. The
+credential note (vault on the server, never on the device or in logs, revocable, deleted on disconnect) stands directly above
+every password field; the password can be shown; it goes once in the `POST /v1/accounts` body and the field is cleared with it. After a refusal the address
+stays, the empty field has the focus, and Gmail offers the steps again. Microsoft presets
 have no password field: connect with `oauth2`, `POST …/oauth/authorize` with the surface's redirect URI, the https
 authorization URL opens outside the app, and the step continues when the account's connection state (snapshot) leaves
 `auth_required`; callback error codes (admin consent, denied, mismatch, transient) and `503` (not configured on this
@@ -90,17 +94,15 @@ without a session that receives one says it can be closed. Other: a provider's o
 the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a preset (Workspace / Microsoft 365 by MX)
 or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
 outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
-found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
-state (mail that arrives before the first sync ended reads as arriving, not as signing in; a refused password is
-replaced here, P20.13) and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
-the backfill plan; notifications asked in context (only where the surface can show them; on a server that does not sort mail the text
-promises every new message, only while the app is open, and the button turns on the same switch as in Settings, P21.09); all skippable. **Step 5**:
-Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
-(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. **What the server lacks is
-not introduced (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** without the `classification`
-flag step 5 introduces All Inbox only, and without the `ai` flag there is no step 6 and the count is "of 5". Locked by
+found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). An error stands under its own field. **Step 4** (`Onboarding.tsx`): "Continue to your inbox" is the
+first and only primary button and works at once; below it the mailbox with its state (mail that arrives before the first sync ended reads as arriving, not as signing in; a
+refused password is replaced here, P20.13) and, while the server loads older mail by a plan, the percentage (`GET …/backfill`, never 100 % while running). "Connect another mailbox"
+goes to step 3 with an empty form while the first one keeps syncing; Back there returns to step 4. **What the server lacks is
+not mentioned (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** only with the `classification`
+flag step 4 links to the introduction (Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
+consent only on an explicit click). Locked by
 `apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
-Electron the shipped app runs steps 1–6 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
+Electron the shipped app runs steps 1–4 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
 P12.09); devices are MV-03; MV-02 usability is still owner-run.
 
 <sub>Blueprint §3.2</sub>
@@ -421,7 +423,7 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
   removed.
 - **Mail** is the workspace with the Screener (UX-10) and the action views (UX-08); **Custom boxes** (UX-07) open in its
   place from the mailbox tree. **Settings** opens from the foot of the sidebar and holds the device list, the app lock, the
-  approval queue (UX-16) and "Sign out"; onboarding without a mailbox has "Sign out" in its head.
+  approval queue (UX-16) and "Sign out"; onboarding has "Sign out" in its head too.
 - **Back to mail** finds everything where it was: the open message, ticks, search and the row of the list, with the focus
   on what had it. While another screen shows, no key, timer or request of the mail runs. A composer is saved and closed
   before, and opens again with its text, its focused field and a chosen send time; one that nobody typed in opens again

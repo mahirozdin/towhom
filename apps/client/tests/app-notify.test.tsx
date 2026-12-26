@@ -264,27 +264,6 @@ describe('what it says and does (P21.09b)', () => {
   }, TIMEOUT);
 });
 
-describe('onboarding (P21.09b)', () => {
-  it('"Turn on notifications" says when it works, asks, and switches it on', async () => {
-    const app = await start({ on: false, permission: 'default' });
-    await app.addAccount();
-    await app.click('Gmail');
-    await app.type('#gmail-email', 'ayse@gmail.com');
-    await app.submit('#gmail-email');
-    for (const b of ['No', 'Yes, it is on', 'I copied the app password', 'I understand, continue']) await app.click(b);
-    await app.type('#gmail-secret', 'abcd efgh ijkl mnop');
-    await app.submit('#gmail-secret');
-    const step = () => app.el.querySelector('.onboarding-notify')?.textContent ?? '';
-    await app.until(() => step() !== '');
-    expect(step()).toContain('New mail is not announced while it is closed.');
-    await app.click('Turn on notifications');
-    await app.settle();
-    expect(app.state.asked).toBe(1);
-    expect(step()).toContain('Notifications are on.');
-    expect(await app.device.call('getSetting', 'notify.new_mail')).toBe(true);
-  }, TIMEOUT);
-});
-
 describe('the switch in Settings (P21.09b)', () => {
   const box = 'input[name="notify-new-mail"]';
   const text = (app: Awaited<ReturnType<typeof start>>) => app.el.querySelector('#settings-notifications')?.textContent ?? '';

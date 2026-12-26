@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The screens before a session (P22.06): `state` = one of STATES. They run on the styles the app has at that moment, which
+// The screens before a session and onboarding (P22.06): `state` = one of STATES; the test presses its way from there. They run on the styles the app has at that moment, which
 // are the tokens and the rules of the entry. Query: state, theme, dir, textScale, locale.
 import { type ReactNode, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -13,7 +13,8 @@ import type { McpConsentSource } from '../../src/features/mcp/mcpConsent';
 import { AppLockGate } from '../../src/features/security/AppLockGate';
 import { AppLockStore } from '../../src/features/security/deviceSecurity';
 import { AccountDeletionInfo } from '../../src/features/settings/AccountDeletionInfo';
-import type { AccountSummary } from '../../src/generated/api';
+import { Onboarding, type OnboardingProps } from '../../src/features/onboarding/Onboarding';
+import type { AccountSummary, ConnectionState } from '../../src/generated/api';
 import type { Locale } from '../../src/i18n';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import '../../src/i18n/all';
@@ -53,6 +54,35 @@ const consent: McpConsentSource = {
   approve: async () => '', deny: async () => '',
 };
 
+/** Onboarding against a server that refuses the first password and takes the next one. `connection` is the mailbox's state. */
+function onboarding(connection: ConnectionState = 'connected', over: Partial<OnboardingProps> = {}): ReactNode {
+  let tries = 0;
+  const state = () => ({ ...account('a-1', 'gmail'), connection_state: connection });
+  const api = {
+    connectAccount: async (o: { body: { auth_method: string } }) => {
+      if (o.body.auth_method === 'oauth2') return { account: { ...state(), connection_state: 'auth_required' }, next: 'oauth_authorization' };
+      if (tries++ === 0) throw Object.assign(new Error('refused'), { name: 'ApiError', status: 400 });
+      return { account: state(), next: 'none' };
+    },
+    discoverAccountSettings: async () => ({
+      result: 'imap', provider_preset: 'other', source: 'guess', confirm: true,
+      servers: { imap: { host: 'imap.kiyidernegi.example', port: 993, security: 'implicit_tls' }, smtp: { host: 'smtp.kiyidernegi.example', port: 465, security: 'implicit_tls' } },
+    }),
+    authorizeAccountOAuth: async () => ({ authorization_url: 'https://login.example/authorize', purpose: 'connect', expires_in: 600 }),
+    getAccountSnapshot: async () => ({ account: { ...state(), ...(params.get('wait') ? { connection_state: 'auth_required' } : {}) }, folders: [], messages: [], cursor: 'c' }),
+    getBackfill: async () => ({ account_id: 'a-1', status: 'running', stage: 'recent', stage_done: 70, stage_total: 100, stages_done: 0, stages_total: 2, fetched: 70, skipped: 0 }),
+    getAiConsent: async () => ({ granted: false, version: '1' }),
+    setAiConsent: async (o: { body: { granted: boolean } }) => ({ granted: o.body.granted, version: '1' }),
+    getEntitlements: async () => ({ managed_ai_credits: true, ai_trial_days: 7 }),
+  } as unknown as OnboardingProps['api'];
+  return (
+    <div className="onboarding-screen">
+      <Onboarding api={api} openExternal={() => Promise.resolve(true)} copyText={() => Promise.resolve(true)} redirectUri="https://app.example/auth/callback"
+        classification ai server="posta.kuzeyatolye.example" onSignOut={() => undefined} onFinish={() => undefined} {...over} />
+    </div>
+  );
+}
+
 async function locked(): Promise<ReactNode> {
   const store = new AppLockStore(localStorage, 'harness', 1_000);
   await store.enable('2468');
@@ -74,6 +104,9 @@ const STATES: Record<string, () => ReactNode | Promise<ReactNode>> = {
   consent: () => <McpConsent source={consent} navigate={() => undefined} onClose={() => undefined} />,
   returned: () => shell({ mailboxReturned: true }),
   locked,
+  onboarding: () => onboarding(),
+  'onboarding-add': () => onboarding('connected', { back: { go: () => undefined, label: 'shell.backToSettings' } }),
+  'onboarding-refused': () => onboarding('auth_required'),
 };
 
 const container = document.getElementById('root');

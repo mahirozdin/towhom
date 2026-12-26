@@ -96,7 +96,7 @@ describe('which screen (P22.02a)', () => {
     expect(again.el.querySelector('[data-screen="mail"]')).not.toBeNull();
   }, TIMEOUT);
 
-  it('without an account only onboarding shows, and it stays until "Finish" although the scan stored the account', async () => {
+  it('without an account only onboarding shows, and it stays until the inbox is opened although the scan stored the account', async () => {
     const app = hands(await openApp(world({ accounts: [] })));
     expect(app.screen()).toEqual(['onboarding']);
     expect(app.has('.workspace')).toBe(false);
@@ -113,10 +113,13 @@ describe('which screen (P22.02a)', () => {
     expect(app.has('[data-step="first-inbox"]')).toBe(true);
     expect(app.has('.workspace')).toBe(false);
     await app.click('Continue to your inbox');
-    await app.click('Finish');
     await app.shown('[data-screen="mail"] .workspace');
     expect(app.screen()).toEqual(['mail']);
     expect(app.has('.onboarding')).toBe(false);
+    await unmount();
+    const again = await signedIn(app.store, app.seen, app.net, connectivity());
+    await again.until(() => again.el.querySelector(SCREEN) !== null);
+    expect(again.el.querySelector('[data-screen]')?.getAttribute('data-screen')).toBe('mail');
   }, TIMEOUT);
 
   it('a Microsoft account stored before its approval leaves the page that waits for it', async () => {
@@ -167,7 +170,12 @@ describe('which screen (P22.02a)', () => {
     await app.toSettings();
     await app.press('[data-action="add-account"]');
     expect(app.screen()).toEqual(['onboarding']);
-    expect(app.has('[data-action="sign-out"]')).toBe(false);
+    // the way out is in the head of every screen, the way back at the same place
+    expect(app.has('.auth-top [data-action="sign-out"]')).toBe(true);
+    expect(app.el.querySelector('[data-action="onboarding-back"]')?.textContent).toBe('Back to Settings');
+    await app.press('[data-preset="gmail"]');
+    await app.press('[data-action="onboarding-back"]');
+    expect(app.has('[data-connect="pick"]')).toBe(true);
     await app.press('[data-action="onboarding-back"]');
     expect(app.screen()).toEqual(['settings']);
     await app.tap('[data-action="mailbox-disconnect"]');

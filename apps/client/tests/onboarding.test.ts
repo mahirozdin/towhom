@@ -14,7 +14,6 @@ import {
   AuthorizationUrlError,
   MAILBOX_OAUTH_KEY,
   aiTrialDays,
-  backfillPlanFor,
   connectMailbox,
   connectProblem,
   coveragePercent,
@@ -22,7 +21,7 @@ import {
   startMailboxSignIn,
   type OnboardingApi,
 } from '../src/features/onboarding/mailboxConnect';
-import { presetForAddress, presetOption } from '../src/features/onboarding/presets';
+import { type PresetKey, presetForAddress, presetOption } from '../src/features/onboarding/presets';
 import { ApiError, type Backfill, type Entitlements } from '../src/generated/api';
 
 const apiError = (status: number) =>
@@ -56,6 +55,9 @@ describe('presets by address', () => {
     expect(presetForAddress('x@localhost')).toBeNull();
     expect(presetForAddress('x y@gmail.com')).toBeNull();
   });
+  it('a preset this client does not know asks for a password, like Other', () => {
+    expect(presetOption('generic' as PresetKey)).toMatchObject({ key: 'other', method: 'password' });
+  });
   it('Microsoft presets sign in with OAuth only; Gmail and iCloud with an app password over IMAP', () => {
     expect(presetOption('outlook_com').method).toBe('oauth2');
     expect(presetOption('microsoft_365').method).toBe('oauth2');
@@ -67,20 +69,17 @@ describe('presets by address', () => {
 });
 
 describe('guided Gmail flow (G-08)', () => {
-  it('personal account: address → Advanced Protection → 2SV → create → storage note → password → ready', () => {
+  it('personal account: address → Advanced Protection → 2SV → create → password → ready', () => {
     let s = run([{ type: 'email', value: ' ayse@gmail.com ' }]);
     expect(s).toMatchObject({ screen: 'advancedProtection', kind: 'personal', email: 'ayse@gmail.com' });
     s = run([{ type: 'answer', value: 'no' }, { type: 'answer', value: 'yes' }, { type: 'answer', value: 'created' }], s);
-    expect(s.screen).toBe('storageNote');
-    s = run([{ type: 'answer', value: 'accept' }], s);
     expect(s.screen).toBe('enterPassword');
     s = run([{ type: 'submit', value: 'abcd efgh ijkl mnop' }], s);
     expect(s).toMatchObject({ screen: 'ready', secret: 'abcdefghijklmnop' });
   });
-  it('the password field is never reached without the storage note', () => {
+  it('a password counts only on its own screen', () => {
     const s = run([{ type: 'email', value: 'a@gmail.com' }, { type: 'answer', value: 'no' }, { type: 'answer', value: 'yes' }]);
     expect(stepGmail(s, { type: 'submit', value: 'abcdefghijklmnop' })).toBe(s);
-    expect(stepGmail(s, { type: 'answer', value: 'accept' })).toBe(s);
   });
   it('Advanced Protection is a dead end; 2SV off leads to turning it on', () => {
     expect(run([{ type: 'email', value: 'a@gmail.com' }, { type: 'answer', value: 'yes' }]).screen).toBe('blockedAdvancedProtection');
@@ -120,7 +119,6 @@ function fakeApi(over: Partial<OnboardingApi> = {}): OnboardingApi {
     authorizeAccountOAuth: vi.fn(async () => ({ authorization_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1', purpose: 'connect', expires_in: 600 } as const)),
     getAccountSnapshot: vi.fn(),
     getBackfill: vi.fn(),
-    setBackfillPlan: vi.fn(),
     getAiConsent: vi.fn(),
     setAiConsent: vi.fn(),
     getEntitlements: vi.fn(),
@@ -197,12 +195,6 @@ describe('first inbox and AI setup data', () => {
     expect(coveragePercent(bf({ stages_done: 3, stage_done: 100, stage_total: 100 }))).toBe(99);
     expect(coveragePercent(bf({ stages_total: 0 }))).toBeNull();
     expect(coveragePercent(bf({ status: 'done', stages_done: 4 }))).toBe(100);
-  });
-  it('the offline scope becomes the backfill plan', () => {
-    const now = new Date('2026-12-13T12:00:00Z');
-    expect(backfillPlanFor(30, now)).toEqual({ recent_since: '2026-11-13T12:00:00.000Z', full_archive: false });
-    expect(backfillPlanFor(7, now)).toEqual({ recent_since: '2026-12-06T12:00:00.000Z', full_archive: false });
-    expect(backfillPlanFor('full', now)).toEqual({ recent_since: '2026-11-13T12:00:00.000Z', full_archive: true });
   });
   it('an AI trial is offered only when the plan has one with managed AI', () => {
     const e = { managed_ai_credits: true, ai_trial_days: 7 } as Entitlements;

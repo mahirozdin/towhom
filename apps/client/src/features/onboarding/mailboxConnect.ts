@@ -10,8 +10,7 @@
 //     opened outside the app (system browser); the backend's callback returns to the surface's redirect URI with
 //     account_id, the client's state and result or error. The authoritative outcome is the account's connection
 //     state (GET …/snapshot), so the web — where the provider page opens in another tab — just checks again;
-//   * first inbox: history backfill progress (GET …/backfill) and the offline-scope choice as the backfill plan
-//     (PUT …/backfill);
+//   * first sync: history backfill progress (GET …/backfill);
 //   * optional AI: the member's data-transfer consent (GET/POST /v1/ai/consent) and the plan's AI trial
 //     (GET /v1/entitlements). Nothing here sends mail or starts an AI request (I-08).
 import type {
@@ -25,7 +24,6 @@ import type {
   MailProtocol,
 } from '../../generated/api';
 import type { KeyValueStorage } from '../../session/serverAddress';
-import { type OfflineScope, scopeCutoff } from '../../store/offlineScope';
 import type { PresetOption } from './presets';
 
 export type OnboardingApi = Pick<
@@ -35,7 +33,6 @@ export type OnboardingApi = Pick<
   | 'authorizeAccountOAuth'
   | 'getAccountSnapshot'
   | 'getBackfill'
-  | 'setBackfillPlan'
   | 'getAiConsent'
   | 'setAiConsent'
   | 'getEntitlements'
@@ -233,16 +230,6 @@ export function coveragePercent(b: Backfill): number | null {
   if (b.stages_total <= 0) return null;
   const stage = b.stage_total > 0 ? Math.min(1, b.stage_done / b.stage_total) : 0;
   return Math.max(0, Math.min(99, Math.floor(((b.stages_done + stage) / b.stages_total) * 100)));
-}
-
-/** The backfill plan for an offline-scope choice: the window back to the scope's cutoff; all mail = full archive. */
-export function backfillPlanFor(scope: OfflineScope, now: Date): { recent_since: string; full_archive: boolean } {
-  const cutoff = scopeCutoff(scope, now) ?? (scopeCutoff(30, now) as string);
-  return { recent_since: cutoff, full_archive: scope === 'full' };
-}
-
-export function chooseHistory(api: OnboardingApi, accountId: string, scope: OfflineScope, now: Date = new Date()): Promise<Backfill> {
-  return api.setBackfillPlan({ accountId, idempotencyKey: newKey(), body: backfillPlanFor(scope, now) });
 }
 
 /** The plan's AI trial length in days, when the plan has one and managed AI. */

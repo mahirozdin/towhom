@@ -2,8 +2,8 @@
 // The guided Gmail / Google Workspace app-password flow (P12.06; the G-08 prototype in spikes/G-08 made product,
 // docs/benchmarks/g08-gmail-app-password.md). A pure state machine: the screen renders the current step. Branches
 // follow docs/architecture/providers.md#authentication-reality: app passwords need 2-Step Verification, are not
-// available under Advanced Protection, and a Workspace admin can block them. The storage note always comes before the
-// password field (ADR-0009, I-10). The flow ends in `ready` with the normalized app password, which the connect step
+// available under Advanced Protection, and a Workspace admin can block them. The storage note stands directly above the
+// password field, on the same screen (ADR-0009 as amended by ADR-0035, I-10). The flow ends in `ready` with the normalized app password, which the connect step
 // sends straight to the backend vault; nothing here keeps it anywhere else.
 
 export type GmailScreen =
@@ -13,7 +13,6 @@ export type GmailScreen =
   | 'enableTwoStep'
   | 'createPassword'
   | 'missingAppPasswords'
-  | 'storageNote'
   | 'enterPassword'
   | 'ready'
   | 'blockedAdvancedProtection'
@@ -64,9 +63,8 @@ const ANSWERS: Partial<Record<GmailScreen, Record<string, Target>>> = {
   advancedProtection: { yes: 'blockedAdvancedProtection', no: 'twoStep' },
   twoStep: { yes: 'createPassword', no: 'enableTwoStep' },
   enableTwoStep: { done: 'createPassword', cannot: (s) => (s.kind === 'workspace' ? 'blockedAdmin' : null) },
-  createPassword: { created: 'storageNote', missing: (s) => (s.kind === 'workspace' ? 'blockedAdmin' : 'missingAppPasswords') },
+  createPassword: { created: 'enterPassword', missing: (s) => (s.kind === 'workspace' ? 'blockedAdmin' : 'missingAppPasswords') },
   missingAppPasswords: { retry: 'twoStep', restart: 'email' },
-  storageNote: { accept: 'enterPassword' },
   blockedAdvancedProtection: { restart: 'email' },
   blockedAdmin: { restart: 'email' },
 };

@@ -99,6 +99,8 @@ export interface PlatformAdapter {
    * Returns false when nothing was opened (blocked scheme, popup refused).
    */
   openExternalLink(url: string): Promise<boolean>;
+  /** Puts a plain text on the clipboard, after a click (P22.06); false = it could not, so the text is selected instead. */
+  copyText(text: string): Promise<boolean>;
   /** Exact redirect URI this surface receives the sign-in code on (web: the page origin's /auth/callback). */
   authRedirectUri(): string;
   /**

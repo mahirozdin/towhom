@@ -4,13 +4,13 @@
 // in Chromium, Firefox and WebKit (journeys.spec.ts) and in the Electron shell (journeys-electron.spec.ts), all four in
 // verify:smoke (playwright.surfaces.config.ts); iOS, Android and the desktop OSes other than Linux are MV-03.
 // Expected:
-//   * sign-in + connect, in the shipped app (index.html → src/main.tsx): the start page reaches the backend; Connect
-//     verifies the server; "Continue in your browser" opens the server's authorize URL with this surface's platform,
+//   * sign-in + connect, in the shipped app (index.html → src/main.tsx): the start page reaches the backend;
+//     "Continue in your browser" verifies the server and opens the server's authorize URL with this surface's platform,
 //     device ID, PKCE S256 and exact redirect URI; the redirect back (web: /auth/callback, Electron: the
 //     towhom://auth/callback deep link) is redeemed once at POST /v1/auth/token with the verifier; the signed-in view
 //     shows the official server and this device in the device list; onboarding connects an iCloud mailbox with its
-//     app password (the password goes once to POST /v1/accounts, with the session's bearer token) and runs steps
-//     4 → 6 to the end; sign-out revokes the session at the backend (DELETE /v1/sessions/current) and returns to the
+//     app password (the password goes once to POST /v1/accounts, with the session's bearer token) and opens the
+//     inbox from step 4; sign-out revokes the session at the backend (DELETE /v1/sessions/current) and returns to the
 //     sign-in screen; nothing else is requested and no page error happens;
 //   * read → compose → send, on the mail screen over the real store, runtime and body source (e2e/harness/journey.tsx,
 //     because the shipped app opens no mail session yet: TODO P8.33 / P12.13): the snapshot fills the list; opening a
@@ -186,22 +186,19 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   expect(fake.tokenBodies[0]).toMatchObject({ grant_type: 'authorization_code', code: CODE, redirect_uri: surface.redirectUri(page) });
   expect(fake.tokenBodies[0]?.['code_verifier']?.length ?? 0).toBeGreaterThanOrEqual(43);
   // onboarding step 3: iCloud with an app password, sent once with the session's token
-  await expect(signedIn).toContainText('Step 3 of 6');
-  await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click();
+  await expect(signedIn).toContainText('Step 3 of 4');
+  await page.locator('[data-preset="icloud"]').click();
   await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
   await page.locator('#password-secret').fill('abcd-efgh-ijkl-mnop');
   await page.locator('#password-secret').press('Enter');
-  await expect(signedIn).toContainText('Step 4 of 6');
+  await expect(signedIn).toContainText('Step 4 of 4');
   expect(fake.connects).toEqual([{
     body: { provider_preset: 'icloud', protocol: 'imap', email: 'ayse.yilmaz@icloud.com', auth_method: 'app_password', secret: 'abcd-efgh-ijkl-mnop' },
     bearer: `Bearer ${ACCESS}`,
   }]);
-  // steps 4 → 6, skipping what is optional
+  // the password was accepted: one click to the inbox
+  await expect(page.locator('#password-secret')).toHaveCount(0);
   await page.getByRole('button', { name: 'Continue to your inbox', exact: true }).click();
-  await expect(signedIn).toContainText('Step 5 of 6');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(signedIn).toContainText('Step 6 of 6');
-  await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
   await expect(page.locator('.onboarding')).toHaveCount(0);
   expect(fake.connects).toHaveLength(1);
   // P8 review r1: the mail runtimes learn the connected mailbox from the account list and start syncing it.

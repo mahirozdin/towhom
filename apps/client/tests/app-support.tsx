@@ -363,7 +363,8 @@ export async function mount(app: React.ReactElement) {
   root = r;
   await act(async () => r.render(<StrictMode>{app}</StrictMode>));
   const el = host;
-  const button = (text: string) => [...el.querySelectorAll('button')].find((x) => x.textContent?.trim() === text);
+  /** A button by its text; the card of a provider by the provider's name. */
+  const button = (text: string) => [...el.querySelectorAll('button')].find((x) => (x.querySelector('.preset-text b') ?? x).textContent?.trim() === text);
   const click = (text: string) => act(async () => {
     const b = button(text);
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);

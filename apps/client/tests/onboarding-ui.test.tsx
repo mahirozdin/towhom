@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P12.06 acceptance — onboarding journeys (blueprint §3.2 steps 3–6; docs/product/ux.md#onboarding-flow) end to end
 // against a fake backend API (the generated client's operations):
-//   * step 3: Gmail through the guided app-password flow — the storage note is shown before the password field, the
+//   * step 3: Gmail through the guided app-password flow — the storage note stands directly above the password field, the
 //     app password goes once to POST /v1/accounts and is cleared from the field; Microsoft through sign-in in the
 //     system browser — no password field, connect with oauth2, the authorization URL opened outside the app, the
 //     flow continues when the server's connection state leaves auth_required; Microsoft not configured on the server,
 //     a refused consent, an already connected address; Other (P12.12): known domain → that preset without any lookup;
 //     otherwise the backend's autodiscovery — a preset by MX, IMAP / JMAP servers in the settings form (confirmation
 //     before the password when a host is outside the domain or guessed), or the manual form when it finds nothing;
-//   * step 4: the inbox can be opened at once (nothing waits for history), coverage shown, offline scope and
-//     notifications asked in context and skippable;
-//   * step 5: Important, All Inbox, categories, VIP and visible pending classification;
-//   * step 6: AI is optional; consent only on an explicit click; skipping sends nothing;
-//   * "Step n of 6" in English and Turkish; a tab that only got a mailbox redirect says it can be closed.
+//   * step 4: the inbox can be opened at once (nothing waits for history), coverage shown;
+//   * a tab that only got a mailbox redirect says it can be closed.
+// P22.06b (ADR-0035, docs/development/live-mvp/p22-design.md): "Step n of 4", nothing required after the password; the way
+// back is on every screen and keeps what was typed except a password; a refused password empties its field, which takes the
+// focus; one more mailbox from step 4; the introduction and AI are links; no request sets a plan or a consent by itself.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
@@ -51,7 +51,6 @@ function fakeApi(states: ConnectionState[] = ['pending'], over: Partial<{ [K in 
       return { account: account({ protocol: 'imap', provider_preset: 'gmail', connection_state: s }), folders: [], messages: [], cursor: 'c' };
     }),
     getBackfill: vi.fn<OnboardingApi['getBackfill']>(async () => ({ account_id: 'acc-1', status: 'running', stage: 'recent', stage_done: 50, stage_total: 100, stages_done: 0, stages_total: 2, fetched: 10, skipped: 0 })),
-    setBackfillPlan: vi.fn<OnboardingApi['setBackfillPlan']>(async () => ({ account_id: 'acc-1', status: 'running', stage_done: 0, stage_total: 0, stages_done: 0, stages_total: 1, fetched: 0, skipped: 0 })),
     getAiConsent: vi.fn<OnboardingApi['getAiConsent']>(async () => ({ granted: false, version: '1' })),
     setAiConsent: vi.fn<OnboardingApi['setAiConsent']>(async (o) => ({ granted: o.body.granted, version: '1' })),
     getEntitlements: vi.fn<OnboardingApi['getEntitlements']>(async () => ({ managed_ai_credits: true, ai_trial_days: 7 }) as Entitlements),
@@ -75,11 +74,8 @@ function baseProps(api: OnboardingApi, over: Partial<Props> = {}): Props {
     api,
     openExternal: vi.fn(async () => true),
     redirectUri: 'https://app.example/auth/callback',
-    defaultScope: 30,
-    notificationsAvailable: true,
     classification: true,
     ai: true,
-    enableNotifications: vi.fn(async () => true),
     pollMs: 20,
     onFinish: vi.fn(),
     ...over,
@@ -104,7 +100,10 @@ async function rerender(props: Props) {
 const el = () => host as HTMLElement;
 const text = () => el().textContent ?? '';
 async function click(label: string | RegExp) {
-  const b = [...el().querySelectorAll('button')].find((x) => (typeof label === 'string' ? x.textContent === label : label.test(x.textContent ?? '')));
+  const b = [...el().querySelectorAll('button')].find((x) => {
+    const name = x.getAttribute('aria-label') ?? (x.querySelector('.preset-text b') ?? x).textContent ?? '';
+    return typeof label === 'string' ? name === label : label.test(name);
+  });
   if (!b) throw new Error(`no button ${String(label)} in: ${text()}`);
   await act(async () => b.click());
 }
@@ -133,26 +132,43 @@ async function submit(selector: string) {
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
 describe('onboarding journey — Gmail', () => {
-  it('steps 3 → 6: guided app password, first inbox, intro, optional AI', async () => {
-    const api = fakeApi(['pending']);
+  const toPassword = async (address = 'ayse@gmail.com') => {
+    await click('Gmail');
+    await type('#gmail-email', address);
+    await submit('#gmail-email');
+    await click('No');
+    await click('Yes, it is on');
+    await click('I copied the app password');
+  };
+
+  it('guided app password, then one click to the inbox', async () => {
+    const api = fakeApi(['pending', 'connected']);
     const props = baseProps(api);
     await render(props);
-    expect(text()).toContain('Step 3 of 6');
-    expect(text()).toContain('Other (IMAP/JMAP)');
+    expect(text()).toContain('Step 3 of 4');
+    expect(text()).toContain('What it does not keep');
+    expect(el().querySelector('[data-preset="gmail"]')?.textContent).toContain('App password');
+    expect(el().querySelector('[data-preset="outlook_com"]')?.textContent).toContain('Sign in with Microsoft');
+    expect(el().querySelector('[data-preset="thundermail"]')?.textContent).toMatch(/Password$/);
+    expect(el().querySelector('[data-action="onboarding-back"]')).toBeNull();
     await click('Gmail');
     await type('#gmail-email', 'ayse@gmail.com');
     await submit('#gmail-email');
     await click('No');
     await click('Yes, it is on');
-    expect(el().querySelector('a[href="https://myaccount.google.com/apppasswords"]')).not.toBeNull();
+    const steps = [...el().querySelectorAll('.steps > li')];
+    expect(steps).toHaveLength(3);
+    expect(steps[0]?.querySelector('a')?.getAttribute('href')).toBe('https://myaccount.google.com/apppasswords');
+    expect(el().querySelector('input')).toBeNull();
     await click('I copied the app password');
-    // The note before any password field.
-    expect(el().querySelector('[data-note="credential"]')?.textContent).toContain('never stored on this device');
-    expect(el().querySelector('input[type="password"]')).toBeNull();
-    await click('I understand, continue');
+    // The note and the field are one screen, the note first.
+    const note = el().querySelector('[data-note="credential"]');
+    const field = el().querySelector('input[type="password"]');
+    expect(note?.textContent).toContain('never stored on this device');
+    expect(note && field && note.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await type('#gmail-secret', 'Gizli-Şifre2024!');
     await submit('#gmail-secret');
-    expect(text()).toContain('looks like your Google account password');
+    expect(document.getElementById('gmail-secret-error')?.textContent).toContain('looks like your Google account password');
     expect(api.connectAccount).not.toHaveBeenCalled();
     await type('#gmail-secret', 'abcd efgh ijkl mnop');
     await submit('#gmail-secret');
@@ -161,44 +177,146 @@ describe('onboarding journey — Gmail', () => {
       provider_preset: 'gmail', protocol: 'imap', email: 'ayse@gmail.com', auth_method: 'app_password', secret: 'abcdefghijklmnop',
     });
 
-    // Step 4: the inbox can be opened at once.
-    expect(text()).toContain('Step 4 of 6');
+    expect(text()).toContain('Step 4 of 4');
     await wait(5);
     expect(el().querySelector('[data-coverage]')?.getAttribute('data-coverage')).toBe('25');
     expect(el().querySelector('[data-connection]')?.getAttribute('data-connection')).toBe('pending');
-    const select = el().querySelector<HTMLSelectElement>('#onboarding-scope');
-    expect(select?.value).toBe('30');
-    await act(async () => {
-      if (select) {
-        select.value = '7';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    });
-    await click('Use this');
-    expect(api.setBackfillPlan).toHaveBeenCalledTimes(1);
-    expect(api.setBackfillPlan.mock.calls[0]?.[0]).toMatchObject({ accountId: 'acc-1', body: { full_archive: false } });
-    expect(text()).toContain('Saved.');
-    await click('Turn on notifications');
-    expect(props.enableNotifications).toHaveBeenCalledTimes(1);
-    expect(text()).toContain('Notifications are on.');
+    expect(el().querySelector('h1')?.textContent).toBe('Your inbox is on its way');
+    expect(text()).toContain('ayse@gmail.com');
+    expect(el().querySelector('select, fieldset')).toBeNull();
+    expect(el().querySelector('[data-action="onboarding-back"]')).toBeNull();
+    for (let i = 0; i < 20 && !text().includes('Your mailbox is connected'); i++) await wait(20);
+    expect(el().querySelector('h1')?.textContent).toBe('Your mailbox is connected');
+    expect(el().querySelectorAll('.btn-primary')).toHaveLength(1);
+    expect(el().querySelector('.onboarding button')?.textContent).toBe('Continue to your inbox');
     await click('Continue to your inbox');
+    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'gmail', address: 'ayse@gmail.com' });
+    expect(api.setAiConsent).not.toHaveBeenCalled();
+    expect(api.getAiConsent).not.toHaveBeenCalled();
+  });
 
-    // Step 5.
-    expect(text()).toContain('Step 5 of 6');
+  it('without a backfill there is no percentage and no promise of one', async () => {
+    const api = fakeApi(['connected'], { getBackfill: async () => ({ account_id: 'acc-1', status: 'none', stage_done: 0, stage_total: 0, stages_done: 0, stages_total: 0, fetched: 0, skipped: 0 }) });
+    await render(baseProps(api));
+    await toPassword();
+    await type('#gmail-secret', 'abcdefghijklmnop');
+    await submit('#gmail-secret');
+    await wait(5);
+    expect(el().querySelector('[data-coverage], progress')).toBeNull();
+  });
+
+  it('Back from the password keeps the address and empties the password; Back to the start keeps the address too', async () => {
+    await render(baseProps(fakeApi()));
+    await toPassword();
+    await type('#gmail-secret', 'abcd efgh');
+    await click('Show password');
+    const secret = () => el().querySelector<HTMLInputElement>('#gmail-secret');
+    expect(secret()?.type).toBe('text');
+    await click('Back');
+    expect(el().querySelector('[data-guide="gmail"]')?.getAttribute('data-screen')).toBe('createPassword');
+    expect(document.activeElement).toBe(el().querySelector('h1'));
+    await click('I copied the app password');
+    expect([secret()?.value, secret()?.type]).toEqual(['', 'password']);
+    expect(value('#gmail-address')).toBe('ayse@gmail.com');
+    for (let i = 0; i < 4; i++) await click('Back');
+    expect(value('#gmail-email')).toBe('ayse@gmail.com');
+    await click('Back');
+    expect(el().querySelector('[data-connect="pick"]')).not.toBeNull();
+    await click('Gmail');
+    expect(value('#gmail-email')).toBe('ayse@gmail.com');
+  });
+
+  it('a refused password: the address stays, the empty field has the focus, the steps are one click away', async () => {
+    const api = fakeApi(['pending'], { connectAccount: async () => { throw apiError(400); } });
+    await render(baseProps(api));
+    await toPassword();
+    await type('#gmail-secret', 'abcdefghijklmnop');
+    await click('Show password');
+    await click('Connect mailbox');
+    const secret = el().querySelector<HTMLInputElement>('#gmail-secret');
+    expect(el().querySelector('[role="alert"]')?.textContent).toContain('Your server did not accept these details');
+    expect([secret?.value, secret?.type]).toEqual(['', 'password']);
+    expect(document.activeElement).toBe(secret);
+    expect(value('#gmail-address')).toBe('ayse@gmail.com');
+    expect(el().innerHTML).not.toContain('abcdefghijklmnop');
+    await click('Show the steps');
+    expect(el().querySelector('.steps')).not.toBeNull();
+    expect(el().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('the password is out of the page while it is on its way, and a second press sends nothing', async () => {
+    let answer: (e: unknown) => void = () => undefined;
+    const api = fakeApi(['pending'], { connectAccount: () => new Promise((_, reject) => { answer = reject; }) });
+    await render(baseProps(api));
+    await toPassword();
+    await type('#gmail-secret', 'abcdefghijklmnop');
+    await click('Connect mailbox');
+    expect(text()).toContain('Connecting…');
+    expect(value('#gmail-secret')).toBe('');
+    await submit('#gmail-secret');
+    expect(api.connectAccount).toHaveBeenCalledTimes(1);
+    // An answer to a try that was left says nothing on the next screen.
+    for (let i = 0; i < 5; i++) await click('Back');
+    await click('iCloud Mail');
+    await act(async () => answer(apiError(400)));
+    expect(el().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('one more mailbox from step 4: an empty form, a way back, and the first mailbox keeps syncing', async () => {
+    let n = 0;
+    const real = fakeApi().connectAccount;
+    const api = fakeApi(['connected'], {
+      connectAccount: async (o) => {
+        const r = await real(o);
+        return { ...r, account: { ...r.account, account_id: `acc-${++n}` } };
+      },
+    });
+    const onConnected = vi.fn();
+    const props = baseProps(api, { onConnected });
+    await render(props);
+    await toPassword();
+    await type('#gmail-secret', 'abcdefghijklmnop');
+    await submit('#gmail-secret');
+    await click('Connect another mailbox');
+    expect(text()).toContain('Step 3 of 4');
+    await click('Back');
+    expect(text()).toContain('Step 4 of 4');
+    expect(text()).toContain('ayse@gmail.com');
+    await click('Connect another mailbox');
+    await click('Gmail');
+    expect(value('#gmail-email')).toBe('');
+    await click('Back');
+    await click('iCloud Mail');
+    await type('#password-email', 'ali@icloud.com');
+    await type('#password-secret', 'abcd-efgh');
+    await submit('#password-secret');
+    expect(text()).toContain('Step 4 of 4');
+    expect(text()).toContain('ali@icloud.com');
+    expect(onConnected.mock.calls.map((c) => c[0].accountId)).toEqual(['acc-1', 'acc-2']);
+    await click('Continue to your inbox');
+    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-2', preset: 'icloud', address: 'ali@icloud.com' });
+  });
+
+  it('the introduction and AI are links of step 4; consent only on an explicit click', async () => {
+    const api = fakeApi(['connected']);
+    const props = baseProps(api);
+    await render(props);
+    await toPassword();
+    await type('#gmail-secret', 'abcdefghijklmnop');
+    await submit('#gmail-secret');
+    await click('How ToWhom sorts your mail');
     expect(text()).toContain('All Inbox always shows every message');
     expect(text()).toContain('Mark a sender as always important');
     expect(text()).toContain('It is never hidden.');
-    await click('Continue');
-
-    // Step 6: nothing until an explicit choice.
-    expect(text()).toContain('Step 6 of 6');
+    await click('Back');
+    await click('AI features (optional)');
     await wait(5);
     expect(text()).toContain('7-day AI trial');
     expect(api.setAiConsent).not.toHaveBeenCalled();
     await click('Allow AI processing');
     expect(api.setAiConsent).toHaveBeenCalledWith(expect.objectContaining({ body: { granted: true } }));
-    await click('Finish');
-    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'gmail' });
+    await click('Continue to your inbox');
+    expect(props.onFinish).toHaveBeenCalledTimes(1);
   });
 
   it('step 4 does not say "signing in" once mail has arrived, and replaces a refused password (P20.13)', async () => {
@@ -241,49 +359,27 @@ describe('onboarding journey — Gmail', () => {
     expect(text()).toContain('Your mail is arriving.');
   });
 
-  it('a server without a decision model and AI: five steps, the last one introduces All Inbox (P21.11)', async () => {
+  it('a server without a decision model and AI says nothing about either (P21.11)', async () => {
     const api = fakeApi(['connected']);
     const props = baseProps(api, { classification: false, ai: false });
-    await render(props);
-    expect(text()).toContain('Step 3 of 5');
-    await click('iCloud Mail');
-    await type('#password-email', 'ali@icloud.com');
-    await type('#password-secret', 'abcd-efgh-ijkl-mnop');
-    await submit('#password-secret');
-    expect(text()).toContain('Step 4 of 5');
-    await click('Continue to your inbox');
-    expect(text()).toContain('Step 5 of 5');
-    expect(text()).toContain('All Inbox shows every message.');
-    expect(text()).not.toMatch(/Important|VIP|categor|Needs review|AI/);
-    expect(document.activeElement?.textContent).toBe('Step 5 of 5');
-    await click('Finish');
-    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'icloud' });
-    expect(api.getAiConsent).not.toHaveBeenCalled();
-    expect(api.getEntitlements).not.toHaveBeenCalled();
-  });
-
-  it('skipping step 4 and step 6 changes nothing on the server', async () => {
-    const api = fakeApi(['connected']);
-    const props = baseProps(api, { notificationsAvailable: false });
     await render(props);
     await click('iCloud Mail');
     await type('#password-email', 'ali@icloud.com');
     await type('#password-secret', 'abcd-efgh-ijkl-mnop');
     await submit('#password-secret');
     expect(api.connectAccount.mock.calls[0]?.[0].body).toMatchObject({ provider_preset: 'icloud', auth_method: 'app_password', secret: 'abcd-efgh-ijkl-mnop' });
-    expect(text()).toContain('cannot show notifications');
+    expect(text()).toContain('Step 4 of 4');
+    expect(text()).not.toMatch(/Important|VIP|categor|Needs review|AI/);
     await click('Continue to your inbox');
-    await click('Continue');
-    await click('Skip for now');
-    expect(api.setBackfillPlan).not.toHaveBeenCalled();
-    expect(api.setAiConsent).not.toHaveBeenCalled();
-    expect(props.enableNotifications).not.toHaveBeenCalled();
-    expect(props.onFinish).toHaveBeenCalledWith({ accountId: 'acc-1', preset: 'icloud' });
+    expect(props.onFinish).toHaveBeenCalledTimes(1);
+    expect(api.getAiConsent).not.toHaveBeenCalled();
+    expect(api.getEntitlements).not.toHaveBeenCalled();
   });
 
   it('a Workspace admin block gives a ready message with the address; an already connected mailbox is said so', async () => {
     const api = fakeApi(['pending'], { connectAccount: vi.fn(async () => { throw apiError(409); }) });
-    await render(baseProps(api));
+    const copyText = vi.fn(async () => true);
+    await render(baseProps(api, { copyText }));
     await click('Google Workspace');
     await type('#gmail-email', 'ali@firma.com.tr');
     await submit('#gmail-email');
@@ -291,22 +387,61 @@ describe('onboarding journey — Gmail', () => {
     await click('No, or I am not sure');
     await click('I am not allowed to turn it on');
     expect(el().querySelector('[data-admin-message]')?.textContent).toContain('ali@firma.com.tr');
+    await click('Copy message');
+    expect(copyText).toHaveBeenCalledWith(el().querySelector('[data-admin-message]')?.textContent);
+    expect(text()).toContain('Copied');
+    copyText.mockResolvedValue(false);
+    await click('Copy message');
+    expect(globalThis.getSelection()?.toString()).toBe(el().querySelector('[data-admin-message]')?.textContent);
+    expect(text()).not.toContain('Copied');
     await click('Start over');
-    await type('#gmail-email', 'ali@firma.com.tr');
+    expect(value('#gmail-email')).toBe('ali@firma.com.tr');
     await submit('#gmail-email');
     await click('No');
     await click('Yes, it is on');
     await click('I copied the app password');
-    await click('I understand, continue');
     await type('#gmail-secret', 'abcdefghijklmnop');
     await submit('#gmail-secret');
     expect(text()).toContain('This mailbox is already connected.');
     expect(el().querySelector<HTMLInputElement>('#gmail-secret')?.value).toBe('');
-    expect(text()).toContain('Step 3 of 6');
+    expect(text()).toContain('Step 3 of 4');
+  });
+});
+
+describe('a personal Gmail account', () => {
+  it('gets no answer that leads nowhere: only an admin can forbid 2-Step Verification', async () => {
+    await render(baseProps(fakeApi()));
+    await click('Gmail');
+    await type('#gmail-email', 'ayse@gmail.com');
+    await submit('#gmail-email');
+    await click('No');
+    await click('No, or I am not sure');
+    expect(text()).toContain('It is on now');
+    expect(text()).not.toContain('I am not allowed to turn it on');
   });
 });
 
 describe('onboarding journey — Microsoft', () => {
+  it('Back while it waits keeps the address; the same address goes on with the same account, another one starts anew', async () => {
+    const api = fakeApi(['auth_required']);
+    await render(baseProps(api, { pollMs: 10_000 }));
+    await click('Outlook.com / Hotmail');
+    await type('#ms-email', 'mehmet@outlook.com');
+    await submit('#ms-email');
+    expect(el().querySelector('[data-waiting="microsoft"]')).not.toBeNull();
+    await click('Back');
+    await click('Outlook.com / Hotmail');
+    expect(value('#ms-email')).toBe('mehmet@outlook.com');
+    await submit('#ms-email');
+    expect(api.connectAccount).toHaveBeenCalledTimes(1);
+    expect(api.authorizeAccountOAuth).toHaveBeenCalledTimes(2);
+    await click('Back');
+    await click('Outlook.com / Hotmail');
+    await type('#ms-email', 'baska@outlook.com');
+    await submit('#ms-email');
+    expect(api.connectAccount).toHaveBeenCalledTimes(2);
+  });
+
   it('signs in at Microsoft outside the app and continues when the server confirms', async () => {
     const api = fakeApi(['auth_required', 'auth_required', 'pending']);
     const props = baseProps(api);
@@ -322,8 +457,8 @@ describe('onboarding journey — Microsoft', () => {
     expect(api.authorizeAccountOAuth.mock.calls[0]?.[0]).toMatchObject({ accountId: 'acc-1', body: { redirect_uri: 'https://app.example/auth/callback' } });
     expect(props.openExternal).toHaveBeenCalledWith('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x');
     expect(el().querySelector('[data-waiting="microsoft"]')).not.toBeNull();
-    for (let i = 0; i < 20 && !text().includes('Step 4 of 6'); i++) await wait(20);
-    expect(text()).toContain('Step 4 of 6');
+    for (let i = 0; i < 20 && !text().includes('Step 4 of 4'); i++) await wait(20);
+    expect(text()).toContain('Step 4 of 4');
   });
 
   it('Microsoft not set up on this server, and a refused admin consent from the redirect', async () => {
@@ -344,7 +479,7 @@ describe('onboarding journey — Microsoft', () => {
     const cb: MailboxCallback = { accountId: 'acc-1', state: 'mbx.1', error: 'oauth_admin_consent_required', ours: true };
     await rerender({ ...props, callback: cb });
     expect(text()).toContain('administrator has to approve ToWhom');
-    expect(text()).toContain('Step 3 of 6');
+    expect(text()).toContain('Step 3 of 4');
   });
 });
 
@@ -420,7 +555,7 @@ describe('onboarding journey — Other (IMAP/JMAP)', () => {
         smtp: { host: 'smtp.hoster.example', port: 587, security: 'starttls' },
       },
     });
-    expect(text()).toContain('Step 4 of 6');
+    expect(text()).toContain('Step 4 of 4');
   });
 
   it('when discovery is unavailable the settings are entered by hand (JMAP, relay port refused)', async () => {
@@ -442,8 +577,17 @@ describe('onboarding journey — Other (IMAP/JMAP)', () => {
     expect(text()).toContain('Port 25 is for servers passing mail to each other');
     expect(api.connectAccount).not.toHaveBeenCalled();
 
+    expect(document.getElementById('other-smtp-port-error')?.textContent).toContain('Port 25');
+
     await choose('#other-protocol', 'jmap');
     await type('#other-jmap-host', 'JMAP.ev.example.');
+    // The way back and forth keeps what was typed by hand, without a new lookup.
+    await click('Back');
+    expect(value('#other-email')).toBe('ev@ev.example');
+    await submit('#other-email');
+    expect(value('#other-jmap-host')).toBe('JMAP.ev.example.');
+    expect(value('#other-secret')).toBe('');
+    expect(api.discoverAccountSettings).toHaveBeenCalledTimes(1);
     await type('#other-secret', 'parola');
     await submit('#other-secret');
     expect(api.connectAccount.mock.calls[0]?.[0].body).toEqual({
@@ -530,7 +674,7 @@ describe('onboarding journey — Other (IMAP/JMAP)', () => {
 describe('localization and the redirect tab', () => {
   it('Turkish', async () => {
     await render(baseProps(fakeApi()), 'tr');
-    expect(text()).toContain('Adım 3 / 6');
+    expect(text()).toContain('Adım 3 / 4');
     expect(text()).toContain('Diğer (IMAP/JMAP)');
   });
   it('a tab without a session that received a mailbox redirect says it can be closed', async () => {

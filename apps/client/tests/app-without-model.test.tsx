@@ -194,20 +194,17 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     expect(app.el.querySelector('[data-box-notice="failed"]')).not.toBeNull();
   }, TIMEOUT);
 
-  it('onboarding introduces All Inbox and ends there: five steps, no AI', async () => {
+  it('onboarding ends at the first sync: no introduction, no AI', async () => {
     const app = await open();
     await app.addAccount();
     app.seen.length = 0; // Settings looked for an earlier consent
-    expect(text(app)).toContain('Step 3 of 5');
+    expect(text(app)).toContain('Step 3 of 4');
     await toIntro(app);
-    expect(text(app)).toContain('Step 4 of 5');
+    expect(text(app)).toContain('Step 4 of 4');
     expect(text(app)).toContain('Your newest mail appears first. Older mail arrives while you work.');
     expect(promised(app)).toEqual([]);
+    expect(app.el.querySelector('[data-action="onboarding-intro"], [data-action="onboarding-ai"]')).toBeNull();
     await app.click('Continue to your inbox');
-    expect(text(app)).toContain('Step 5 of 5');
-    expect(text(app)).toContain('All Inbox shows every message. ToWhom moves nothing at your provider unless you do.');
-    expect(promised(app)).toEqual([]);
-    await app.click('Finish');
     expect(app.el.querySelector('.onboarding')).toBeNull();
     expect(app.el.querySelector('[data-screen="mail"]')).not.toBeNull();
     expect(aiRequests(app)).toEqual([]);
@@ -250,7 +247,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     expect(title(app)).toBe('All Inbox');
     expect(views(app)).toEqual(['all', 'starred', 'sent']);
     await app.addAccount();
-    expect(text(app)).toContain('Step 3 of 5');
+    expect(text(app)).toContain('Step 3 of 4');
   }, TIMEOUT);
 });
 
@@ -265,14 +262,14 @@ describe('a server that offers both (P21.11)', () => {
     expect(views(app)).toEqual(['all', 'starred', 'sent', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
     expect(app.el.querySelector('[data-library="boxes"]')).not.toBeNull();
     await app.addAccount();
-    expect(text(app)).toContain('Step 3 of 6');
+    expect(text(app)).toContain('Step 3 of 4');
     await toIntro(app);
-    await app.click('Continue to your inbox');
+    await app.press('[data-action="onboarding-intro"]');
     expect(text(app)).toContain('Mark a sender as always important');
-    await app.click('Continue');
-    expect(text(app)).toContain('Step 6 of 6');
+    await app.press('[data-action="onboarding-back"]');
+    await app.press('[data-action="onboarding-ai"]');
     expect(text(app)).toContain('AI features (optional)');
-    await app.press('[data-step="ai"] .onboarding-next');
+    await app.press('[data-step="ai"] [data-action="open-inbox"]');
     await openSettings(app);
     expect(text(app)).not.toContain('Automatic sorting is off');
     expect(text(app)).not.toContain('This server does not offer AI.');
@@ -286,9 +283,8 @@ describe('a server that offers both (P21.11)', () => {
     expect(title(app)).toBe('All Inbox');
     await app.addAccount();
     await toIntro(app);
-    await app.click('Continue to your inbox');
-    expect(text(app)).toContain('Step 5 of 6');
-    await app.click('Continue');
+    expect(app.el.querySelector('[data-action="onboarding-intro"]')).toBeNull();
+    await app.press('[data-action="onboarding-ai"]');
     expect(text(app)).toContain('AI features (optional)');
     expect(text(app)).not.toContain('Important');
   }, TIMEOUT);

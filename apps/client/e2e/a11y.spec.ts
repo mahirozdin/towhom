@@ -106,6 +106,89 @@ for (const state of ['default', 'remembered', 'server', 'checking', 'setup', 're
   });
 }
 
+// P22.06: every screen of onboarding, reached with the keyboard alone, with axe and no sideways scrolling on each.
+for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&theme=dark', 390], ['&locale=tr', 390], ['&locale=tr&textScale=2', 360]] as const) {
+  test(`axe and keyboard: onboarding${query} at ${width}px (P22.06)`, async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width, height: 800 });
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const start = async (state: string) => {
+      await page.goto(`/e2e/harness/auth.html?state=${state}${query}`);
+      await expect(page.locator('h1')).toBeFocused({ timeout: 20_000 });
+    };
+    const looksGood = async (what: string) => {
+      expect(await serious(page), what).toEqual([]);
+      expect(await page.evaluate(() => document.querySelector('.onboarding-screen') === null ? 0
+        : (document.querySelector('.onboarding-screen') as HTMLElement).scrollWidth - innerWidth), what).toBeLessThanOrEqual(0);
+    };
+    const press = async (selector: string) => {
+      await page.locator(selector).first().focus();
+      await page.keyboard.press('Enter');
+    };
+    const fill = async (selector: string, value: string) => {
+      await page.locator(selector).fill(value);
+      await page.keyboard.press('Enter');
+    };
+    const guide = (screen: string) => expect(page.locator(`[data-screen="${screen}"]`)).toBeVisible();
+
+    await start('onboarding-add');
+    await looksGood('providers');
+    await press('[data-preset="gmail"]');
+    await guide('email');
+    await fill('#gmail-email', 'deniz');
+    await looksGood('a wrong address');
+    await fill('#gmail-email', 'deniz.aksoy@gmail.com');
+    await guide('advancedProtection');
+    await looksGood('question');
+    await press('.onboarding-answers button:nth-child(2)');
+    await press('.onboarding-answers button:nth-child(2)');
+    await guide('enableTwoStep');
+    await looksGood('turn on 2-Step Verification');
+    await press('.page-actions button');
+    await guide('createPassword');
+    await looksGood('steps');
+    await press('.page-actions button');
+    await guide('enterPassword');
+    await fill('#gmail-secret', 'abcd efgh ijkl mnop');
+    await expect(page.locator('[data-action="show-steps"]')).toBeVisible();
+    await expect(page.locator('#gmail-secret')).toBeFocused();
+    await expect(page.locator('#gmail-secret')).toHaveValue('');
+    await looksGood('refused');
+    await fill('#gmail-secret', 'abcd efgh ijkl mnop');
+    await expect(page.locator('[data-step="first-inbox"] [data-connection="connected"]')).toBeVisible();
+    await looksGood('first sync');
+    await press('[data-action="onboarding-intro"]');
+    await looksGood('introduction');
+    await press('[data-action="onboarding-back"]');
+    await press('[data-action="onboarding-ai"]');
+    await looksGood('AI');
+
+    await start('onboarding');
+    await press('[data-preset="google_workspace"]');
+    await fill('#gmail-email', 'deniz@okul.example');
+    await press('.onboarding-answers button:nth-child(2)');
+    await press('.onboarding-answers button:nth-child(1)');
+    await press('.page-actions .btn-link');
+    await guide('blockedAdmin');
+    await press('[data-action="copy-admin-message"]');
+    await looksGood('admin');
+    await start('onboarding');
+    await press('[data-preset="microsoft_365"]');
+    await looksGood('Microsoft');
+    await start('onboarding');
+    await press('[data-preset="icloud"]');
+    await looksGood('app password');
+    await start('onboarding');
+    await press('[data-preset="other"]');
+    await fill('#other-email', 'iletisim@kiyidernegi.example');
+    await fill('#other-smtp-host', '');
+    await expect(page.locator('#other-smtp-host-error')).toBeVisible();
+    await looksGood('servers');
+    expect(errors).toEqual([]);
+  });
+}
+
 test('axe and keyboard: data of an ended session goes only after the question (P22.06)', async ({ page }) => {
   await harness(page, 'auth', '?state=expired&locale=tr');
   const remove = page.locator('[data-action="local-data-remove"]');
@@ -434,8 +517,8 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
 }
 
 const NAMES = {
-  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', finish: 'Finish', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
-  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', finish: 'Bitir', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
 } as const;
 for (const locale of ['en-GB', 'tr-TR'] as const) {
   test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
@@ -456,14 +539,13 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     };
     await page.goto('/');
     await press(names.go);
-    await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click({ timeout: 20_000 });
+    await page.locator('[data-preset="icloud"]').click({ timeout: 20_000 });
     await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
     await page.locator('#password-secret').fill('abcd-efgh-ijkl-mnop');
     await page.keyboard.press('Enter');
-    await press(names.open);
-    await expect(page.locator('[data-step="intro"]')).toBeVisible();
+    await expect(page.locator('[data-step="first-inbox"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
-    await press(names.finish);
+    await press(names.open);
     await expect(page.locator('#workspace-list-title')).toHaveText(names.all, { timeout: 45_000 });
     expect(await serious(page)).toEqual([]);
     await press(names.boxes);

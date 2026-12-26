@@ -6,16 +6,21 @@
 // left, although the account enters the store while it still needs the screen. After that only "Add account" opens it, or
 // the removal of the last account.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { AuthPage } from './AuthPage';
 import { AppLockGate } from '../security/AppLockGate';
 import type { AppLockStore } from '../security/deviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ServerIdentity } from '../../session/handshake';
 import type { OnboardingProps } from '../onboarding/Onboarding';
+import type { Back } from '../onboarding/Screen';
 import type { Shell, ShellScreen } from '../shell/shell';
 
 /** Its own chunk (P22.01): only a member without a connected mailbox needs it (entry bundle budget, §16.1). */
 const Onboarding = lazy(() => import('../onboarding/Onboarding').then((m) => ({ default: m.Onboarding })));
+
+/** What the app gives onboarding; the shell adds the server, the way back and the way out. */
+export type SignedInOnboarding = Omit<OnboardingProps, 'onFinish' | 'server' | 'onSignOut' | 'back'>;
 
 /** How long the app opens before it says that this takes long and offers the way out. */
 const SLOW_MS = 10_000;
@@ -33,8 +38,8 @@ export interface SignedInViewProps {
   /** A sign-in that failed while this session went on (P20.03), until dismissed. */
   notice?: MessageKey | null;
   onDismissNotice?(): void;
-  /** Onboarding steps 3–6 (without onFinish). */
-  onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
+  /** Onboarding steps 3 and 4. */
+  onboarding?: SignedInOnboarding | undefined;
   /** The app lock of this server; omitted in "public computer" mode. */
   appLock?: AppLockStore | undefined;
   /** How many mailboxes this session has; null = not known yet. */
@@ -74,6 +79,13 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
   const show = useCallback((to: 'mail' | 'settings') => setPlace(to), []);
   const addAccount = useCallback(() => setFlow('add'), []);
   const lockChanged = useCallback(() => setLockRevision((r) => r + 1), []);
+  const backToSettings = useMemo<Back>(() => ({
+    label: 'shell.backToSettings',
+    go: () => {
+      setFlow(null);
+      setPlace('settings');
+    },
+  }), []);
   const canAdd = onboarding !== undefined;
   const shell = useMemo<Shell | null>(() => (screen === null ? null
     : { screen, show, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, canAdd, addAccount, onSignOut, lockChanged]);
@@ -94,27 +106,20 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
         ) : null}
         {flow !== null ? (
           <div className="onboarding-screen">
-            <header className="screen-head">
-              <span className="wordmark">{t('app.name')}</span>
-              <span className="spacer" />
-              {flow === 'add' ? (
-                <button type="button" className="btn btn-quiet" data-action="onboarding-back" onClick={() => {
-                  setFlow(null);
-                  setPlace('settings');
-                }}>{t('shell.backToSettings')}</button>
-              ) : (
-                <button type="button" className="btn btn-quiet" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button>
-              )}
-            </header>
             {onboarding ? (
-              <Suspense fallback={null}>
-                <Onboarding {...onboarding} onFinish={() => {
-                  setFlow(null);
-                  setPlace('mail');
-                  setFinished(true);
-                }} />
+              <Suspense fallback={opening}>
+                <Onboarding {...onboarding} server={server.official ? t('signin.server.official') : server.name} onSignOut={onSignOut}
+                  back={flow === 'add' ? backToSettings : undefined} onFinish={() => {
+                    setFlow(null);
+                    setPlace('mail');
+                    setFinished(true);
+                  }} />
               </Suspense>
-            ) : <p>{t('session.noMailbox')}</p>}
+            ) : (
+              <AuthPage end={<button type="button" className="btn btn-quiet" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button>}>
+                <p className="page-text">{t('session.noMailbox')}</p>
+              </AuthPage>
+            )}
           </div>
         ) : null}
         {/* While one more mailbox is added the mail area stays, so that the way back leads to the same place. */}

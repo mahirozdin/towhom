@@ -152,24 +152,24 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
     it(`onboarding provider step (${locale})`, async () => {
       const pending = () => new Promise<never>(() => {});
       const api = Object.fromEntries(
-        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'setBackfillPlan', 'getAiConsent', 'setAiConsent', 'getEntitlements']
+        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'getAiConsent', 'setAiConsent', 'getEntitlements']
           .map((k) => [k, vi.fn(pending)]),
       ) as unknown as OnboardingApi;
       const el = await mount(
-        <Onboarding api={api} classification ai openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
-          notificationsAvailable enableNotifications={vi.fn(async () => true)} onFinish={vi.fn()} />, locale);
+        <Onboarding api={api} classification ai openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback"
+          onFinish={vi.fn()} />, locale);
       expect(el.querySelectorAll('button').length).toBeGreaterThan(1);
       expect(await serious(el)).toEqual([]);
     });
 
-    it(`a server without a decision model: the introduction and the boxes from before (P21.11, ${locale})`, async () => {
+    it(`the introduction, and the boxes from before a server without a decision model (P21.11, ${locale})`, async () => {
       const box = { id: 'b-1', name: 'Faturalar', version: 1, status: 'active' as const, labels: [], definition: {} };
       const el = await mount(
         <>
-          <InboxIntro classification={false} last onContinue={vi.fn()} />
+          <InboxIntro back={{ go: vi.fn() }} onOpen={vi.fn()} />
           <RemainingBoxes boxes={[box, { ...box, id: 'b-2', name: 'Okul' }]} remove={vi.fn(async () => undefined)} />
         </>, locale);
-      expect(el.querySelectorAll('button')).toHaveLength(3);
+      expect(el.querySelectorAll('button')).toHaveLength(4);
       expect(await serious(el)).toEqual([]);
     });
 
