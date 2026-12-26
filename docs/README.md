@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-26 — P20.27, P20.00, P17.12, P17.07, P17.06
+> Last updated: 2026-12-24 — P20.00, P17.12, P17.07, P17.06
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -55,7 +55,6 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | If you are asking… | Look at |
 |---|---|
 | Which threats and controls exist; how does the credential vault work; how do auth and access work? | [security/threat-model.md](security/threat-model.md) |
-| What did the separate security reviews of phase P20 (session, sealed record, sending, mailbox password) find, and what is still open? | [security/review-p20.md](security/review-p20.md) |
 | What do we claim about privacy, consent, encryption (not E2EE) and provider/store compliance? | [security/privacy-compliance.md](security/privacy-compliance.md) |
 
 ## Self-hosting
