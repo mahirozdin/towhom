@@ -11,6 +11,8 @@
 // P16.12: the same worker is the web app-shell cache (`src/sync/appShellWorker.ts`): a production build defines
 // `__TOWHOM_APP_SHELL__` (the hashed build files, vite.config.ts); the dev server's worker has none and caches nothing.
 import { resolveLocale, translate } from './i18n';
+// A service worker cannot load a chunk later, and it is a file of its own: every language is in it.
+import './i18n/all';
 import { decodeWakeUp, wakeUpNotification } from './sync/push';
 import { WAKE_UP_MESSAGE } from './platform/wakeUpMessage';
 import { handlePush, type ServiceWorkerScopeLike } from './sync/pushWorker';

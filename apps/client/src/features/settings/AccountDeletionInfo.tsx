@@ -9,7 +9,7 @@ import { DELETION_DEADLINE_DAYS } from './accountData';
 export function AccountDeletionInfo() {
   const t = useT();
   return (
-    <section className="account-deletion-info" data-account-deletion="web" aria-labelledby="account-deletion-title">
+    <section className="page-text account-deletion-info" data-account-deletion="web" aria-labelledby="account-deletion-title">
       <h2 id="account-deletion-title">{t('accountDeletion.title')}</h2>
       <p>{t('accountDeletion.intro')}</p>
       <h3>{t('accountDeletion.stepsTitle')}</h3>

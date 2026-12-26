@@ -8,6 +8,7 @@
 // approval queue (`approvals`). P10.14: and the mail area once the session's store is open (`mail`). P22.02: the signed-in
 // view shows one screen at a time; the devices and the approval queue are in the mail area's Settings.
 import { type ReactNode, Suspense, lazy } from 'react';
+import { AuthPage } from '../features/signin/AuthPage';
 import { SignInScreen } from '../features/signin/SignInScreen';
 import { SignedInView } from '../features/signin/SignedInView';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
@@ -34,6 +35,10 @@ export interface AppShellProps {
   /** Why the last sign-in failed after the browser returned. */
   signInError?: MessageKey | null;
   initialAddress: string;
+  /** The name of the build's own server when this device knows it as self-hosted (P22.06). */
+  defaultServer?: string | null;
+  /** What the page says above the sign-in: how to delete an account, or that a consent request waits. */
+  above?: ReactNode;
   /** Check `initialAddress` at once (the page reloaded for it, P16 review r1). */
   autoConnect?: boolean;
   connect(input: string): Promise<ServerIdentity>;
@@ -68,14 +73,18 @@ export interface AppShellProps {
 function MailboxReturned() {
   const t = useT();
   return (
-    <section className="mailbox-returned" data-mailbox-callback="returned" aria-labelledby="mailbox-returned-title">
-      <h1 id="mailbox-returned-title">{t('onboarding.callback.title')}</h1>
-      <p>{t('onboarding.callback.body')}</p>
-    </section>
+    <AuthPage>
+      <section className="signin" data-mailbox-callback="returned" aria-labelledby="mailbox-returned-title">
+        <div>
+          <h1 id="mailbox-returned-title">{t('onboarding.callback.title')}</h1>
+          <p className="lead">{t('onboarding.callback.body')}</p>
+        </div>
+      </section>
+    </AuthPage>
   );
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, autoConnect, connect, signIn, signOut, lockOut, startLocked, onUnlocked, dismissNotice, signOutQuestion, sessionEnded, removeLocalData, leftBehind, onboarding, mailboxReturned, appLock, accounts = null, mail }: AppShellProps) {
+export function AppShell({ session, signedIn, signInError, initialAddress, defaultServer, above, autoConnect, connect, signIn, signOut, lockOut, startLocked, onUnlocked, dismissNotice, signOutQuestion, sessionEnded, removeLocalData, leftBehind, onboarding, mailboxReturned, appLock, accounts = null, mail }: AppShellProps) {
   if (session) {
     return (
       <Suspense fallback={null}>
@@ -86,9 +95,12 @@ export function AppShell({ session, signedIn, signInError, initialAddress, autoC
   if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onLockout={lockOut} question={signOutQuestion} startLocked={startLocked ?? false} {...(onUnlocked ? { onUnlocked } : {})} notice={signInError ?? null} {...(dismissNotice ? { onDismissNotice: dismissNotice } : {})} onboarding={onboarding} appLock={appLock} accounts={accounts} mail={mail} />;
   if (mailboxReturned) return <MailboxReturned />;
   return (
+    <AuthPage>
+    {above}
     <SignInScreen
       key={signInError ?? ''}
       initialAddress={initialAddress}
+      defaultServer={defaultServer ?? null}
       autoConnect={autoConnect ?? false}
       connect={connect}
       signIn={signIn}
@@ -97,5 +109,6 @@ export function AppShell({ session, signedIn, signInError, initialAddress, autoC
       leftBehind={leftBehind ?? false}
       removeLocalData={removeLocalData}
     />
+    </AuthPage>
   );
 }

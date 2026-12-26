@@ -409,8 +409,6 @@ export async function signedIn(store: MailRuntimeStore, seen: Seen[], net: Net, 
   const live = o.webSocket ? { webSocket: o.webSocket } : {};
   const start = surface('/', o.adapter);
   const a = await mount(<Shown adapter={start.adapter} fetch={backend(seen, net)} localStore={() => store} connectivity={c.events} {...live} />);
-  await a.click('Connect');
-  await a.settle();
   if (o.publicComputer) await a.press('input[data-signin="public-computer"]');
   await a.click('Continue in your browser');
   await a.settle();

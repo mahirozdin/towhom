@@ -2,7 +2,10 @@
 // The lock screen (P12.07): covers the signed-in app after the chosen idle time and after a reload, until the passcode is
 // typed. Logic and storage: deviceSecurity.ts.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from '../../design/Icon';
+import { Field } from '../../design/controls/Field';
 import { trapTab } from '../../design/focusTrap';
+import { lock } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
 import { type AppLockStore, MAX_UNLOCK_ATTEMPTS, idleExpired } from './deviceSecurity';
 
@@ -34,6 +37,7 @@ export function AppLockGate({ store, onLockout, revision = 0, startLocked = fals
   const [code, setCode] = useState('');
   const [wrong, setWrong] = useState(() => store?.wrongCodes() ?? 0);
   const [checking, setChecking] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
   const last = useRef(now());
   const record = store?.load() ?? null;
   const idle = record?.idleMinutes ?? null;
@@ -80,35 +84,35 @@ export function AppLockGate({ store, onLockout, revision = 0, startLocked = fals
       const n = Math.max(wrong + 1, used);
       setWrong(n);
       if (n >= MAX_UNLOCK_ATTEMPTS) onLockout();
+      else field.current?.focus();
     });
   };
 
   return (
-    <section className="app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title" data-app-lock="locked"
+    <section className="lock-screen app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title" data-app-lock="locked"
       onKeyDown={(e) => trapTab(e, e.currentTarget)}>
+      <Icon of={lock} />
       <h1 id="app-lock-title">{t('security.lock.lockedTitle')}</h1>
       {state === 'unreadable' ? (
-        <p>
-          {t('security.lock.lockedUnreadable')}{' '}
-          <button type="button" autoFocus onClick={onLockout}>{t('security.lock.signOut')}</button>
-        </p>
+        <>
+          <p className="lead">{t('security.lock.lockedUnreadable')}</p>
+          <button type="button" className="btn btn-primary" autoFocus onClick={onLockout}>{t('security.lock.signOut')}</button>
+        </>
       ) : (
-      <>
-      <form onSubmit={unlock}>
-        <label>
-          {t('security.lock.passcode')}{' '}
-          <input type="password" autoComplete="current-password" autoFocus value={code} onChange={(e) => setCode(e.target.value)} />
-        </label>
-        <button type="submit" disabled={checking || code.length === 0}>{t('security.lock.unlock')}</button>
-      </form>
-      {wrong > 0 && (
-        <p role="alert">{t('security.lock.wrong', { left: Math.max(0, MAX_UNLOCK_ATTEMPTS - wrong) })}</p>
-      )}
-      <p>
-        {t('security.lock.forgot')}{' '}
-        <button type="button" onClick={onLockout}>{t('security.lock.signOut')}</button>
-      </p>
-      </>
+        <>
+          <form onSubmit={unlock}>
+            <Field label={t('security.lock.passcode')}
+              error={wrong > 0 ? t('security.lock.wrong', { left: Math.max(0, MAX_UNLOCK_ATTEMPTS - wrong) }) : null}>
+              {(input) => (
+                <input {...input} ref={field} className="input" type="password" autoComplete="current-password" autoFocus value={code}
+                  onChange={(e) => setCode(e.target.value)} />
+              )}
+            </Field>
+            <button type="submit" className="btn btn-primary btn-block" disabled={checking || code.length === 0}>{t('security.lock.unlock')}</button>
+          </form>
+          <p className="field-hint">{t('security.lock.forgot')}</p>
+          <button type="button" className="btn btn-link" onClick={onLockout}>{t('security.lock.signOut')}</button>
+        </>
       )}
     </section>
   );

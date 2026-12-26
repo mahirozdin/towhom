@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The screens before a session (P22.06): `state` = one of STATES. They run on the styles the app has at that moment, which
+// are the tokens and the rules of the entry. Query: state, theme, dir, textScale, locale.
+import { type ReactNode, StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AppShell, type AppShellProps } from '../../src/app/AppShell';
+import { applyAppearance } from '../../src/design/appearance';
+import { entryCss } from '../../src/design/css/entry';
+import { installStyles } from '../../src/design/install';
+import { buildStylesheet } from '../../src/design/stylesheet';
+import { McpConsent, McpConsentSignIn } from '../../src/features/mcp/McpConsent';
+import type { McpConsentSource } from '../../src/features/mcp/mcpConsent';
+import { AppLockGate } from '../../src/features/security/AppLockGate';
+import { AppLockStore } from '../../src/features/security/deviceSecurity';
+import { AccountDeletionInfo } from '../../src/features/settings/AccountDeletionInfo';
+import type { AccountSummary } from '../../src/generated/api';
+import type { Locale } from '../../src/i18n';
+import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
+import { HandshakeError, type ServerIdentity } from '../../src/session/handshake';
+
+const params = new URLSearchParams(globalThis.location.search);
+const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
+applyAppearance(document.documentElement, {
+  theme: params.get('theme') === 'dark' ? 'dark' : 'light', motion: 'reduced', textScale: Number(params.get('textScale') ?? '1'),
+});
+document.documentElement.dir = params.get('dir') === 'rtl' ? 'rtl' : 'ltr';
+document.documentElement.lang = locale;
+installStyles('tokens', buildStylesheet());
+installStyles('entry', entryCss);
+
+const HOST = 'https://posta.kuzeyatolye.example';
+const own = {
+  address: { kind: 'custom', address: HOST }, endpoint: { origin: HOST, httpBase: HOST, wsBase: HOST.replace('https', 'wss') },
+  instanceId: HOST, name: 'Kuzey Atölye', official: false, apiVersion: '1', features: [], webPush: false, mobilePush: 'none',
+} as unknown as ServerIdentity;
+const shell = (over: Partial<AppShellProps> = {}) => (
+  <AppShell session={null} initialAddress={HOST} connect={() => Promise.resolve(own)} signIn={() => undefined} {...over} />
+);
+const account = (id: string, preset: string): AccountSummary => ({
+  account_id: id, kind: 'personal', protocol: 'imap', provider_preset: preset, connection_state: 'connected', revision: 1,
+});
+const consent: McpConsentSource = {
+  load: async () => ({
+    client_name: 'Örnek Asistan', redirect_uri: 'http://127.0.0.1:43117/callback', requested_scopes: ['mail:search', 'mail:draft', 'mail:send'],
+    grantable_scopes: ['mail:search', 'mail:draft', 'mail:send'], resource: `${HOST}/mcp`, expires_at: '2026-12-18T10:10:00.000Z',
+  }),
+  organizations: async () => [
+    { organization_id: 'o-1', kind: 'personal', name: 'Deniz Aksoy', role: 'owner' }, { organization_id: 'o-2', kind: 'company', name: 'Kuzey Atölye', role: 'member' },
+  ],
+  accounts: async () => [account('a-1', 'gmail'), account('a-2', 'fastmail')],
+  address: async (id) => (id === 'a-1' ? 'deniz.aksoy@gmail.example' : 'deniz@kuzeyatolye.example'),
+  approve: async () => '', deny: async () => '',
+};
+
+async function locked(): Promise<ReactNode> {
+  const store = new AppLockStore(localStorage, 'harness', 1_000);
+  await store.enable('2468');
+  store.countWrong();
+  return <AppLockGate store={store} startLocked onLockout={() => undefined}>{null}</AppLockGate>;
+}
+
+const STATES: Record<string, () => ReactNode | Promise<ReactNode>> = {
+  default: () => shell({ initialAddress: '' }),
+  remembered: () => shell(),
+  server: () => shell({ initialAddress: '', autoConnect: true, connect: () => Promise.reject(new HandshakeError('incompatible', 'x')) }),
+  checking: () => shell({ autoConnect: true, connect: () => new Promise(() => undefined) }),
+  setup: () => shell({ autoConnect: true }),
+  refused: () => shell({ signInError: 'signin.error.expired' }),
+  expired: () => shell({ sessionEnded: 'signin.expired.body', leftBehind: true, removeLocalData: () => Promise.resolve(true) }),
+  revoked: () => shell({ sessionEnded: 'signin.ended.revokedKept', leftBehind: true, removeLocalData: () => Promise.resolve(true) }),
+  deletion: () => shell({ above: <AccountDeletionInfo /> }),
+  'consent-first': () => shell({ above: <McpConsentSignIn /> }),
+  consent: () => <McpConsent source={consent} navigate={() => undefined} onClose={() => undefined} />,
+  returned: () => shell({ mailboxReturned: true }),
+  locked,
+};
+
+const container = document.getElementById('root');
+if (!container) throw new Error('#root element missing');
+const content = await STATES[params.get('state') ?? 'default']?.();
+createRoot(container).render(
+  <StrictMode>
+    <I18nProvider locale={locale}><main id="app-root" data-seeded="true">{content}</main></I18nProvider>
+  </StrictMode>,
+);

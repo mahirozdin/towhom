@@ -154,7 +154,7 @@ export interface SignInSurface {
    */
   completeSignIn(fake: ProductBackend): Promise<void>;
   /**
-   * Called once the start page reached the backend, before Connect. Android (P12.14): stand in for the system browser
+   * Called once the start page reached the backend, before the sign-in. Android (P12.14): stand in for the system browser
    * view by recording what the app asks the Browser plugin to open.
    */
   beforeSignIn?(page: Page): Promise<void>;
@@ -168,8 +168,7 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   await expect(page.locator('#app-root')).toHaveAttribute('data-backend', 'ok', { timeout: 20_000 });
   await surface.beforeSignIn?.(page);
 
-  // sign-in: verify the (official) server, continue in the system browser
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  // sign-in: one click verifies the (official) server and continues in the system browser
   await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await surface.completeSignIn(fake);
   await expect.poll(() => fake.authorize?.href ?? '', { timeout: 15_000 }).not.toBe('');

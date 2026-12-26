@@ -20,6 +20,7 @@ import * as icons from '../../src/design/icons/entry';
 import { archive, folder, star, trash2 } from '../../src/design/icons/mail';
 import type { Locale } from '../../src/i18n';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';

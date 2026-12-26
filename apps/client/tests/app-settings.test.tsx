@@ -212,8 +212,6 @@ async function signedIn(
 ) {
   const start = surface('/');
   const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} localStore={() => store} />);
-  await a.click('Connect');
-  await a.settle();
   if (opts.publicComputer) await a.press('[data-signin="public-computer"]');
   await a.click('Continue in your browser');
   await a.settle();
@@ -305,7 +303,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
     expect(del[0]?.org).toBe(ORG);
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
     expect(b.el.querySelector('.settings')).toBeNull();
-    expect(b.button('Connect')).toBeDefined();
+    expect(b.button('Continue in your browser')).toBeDefined();
     await b.until(() => dev.log.includes('signOut delete'));
     expect(dev.log).toContain('signOut delete');
   });

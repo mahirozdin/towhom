@@ -628,10 +628,10 @@ describe('web adapter system browser', () => {
   });
 });
 
-function view(state: SignInState, locale: Locale = 'en', address = '') {
+function view(state: SignInState, locale: Locale = 'en', editing = false) {
   return renderToStaticMarkup(
     <I18nProvider locale={locale}>
-      <SignInView state={state} address={address} onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} />
+      <SignInView state={state} address="" editing={editing} onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} />
     </I18nProvider>,
   );
 }
@@ -642,20 +642,21 @@ describe('sign-in screen', () => {
     const states: SignInState[] = [{ step: 'idle' }, { step: 'checking' }, { step: 'verified', server: srv }, { step: 'error', message: 'signin.error.unreachable' }];
     for (const st of states) {
       for (const loc of ['en', 'tr'] as const) {
-        const html = view(st, loc);
-        expect(html).toContain('id="signin-server-address"');
-        expect(html).not.toMatch(/type="password"|autocomplete="(current|new)-password"/i);
+        for (const html of [view(st, loc), view(st, loc, true)]) {
+          expect(html).not.toMatch(/type="password"|autocomplete="(current|new)-password"/i);
+        }
+        expect(view(st, loc)).not.toContain('id="signin-server-address"');
+        expect(view(st, loc, true)).toContain('id="signin-server-address"');
       }
     }
-    expect(view({ step: 'idle' })).toContain('placeholder="Official ToWhom cloud"');
-    expect(view({ step: 'idle' }, 'tr')).toContain('placeholder="Resmî ToWhom bulutu"');
+    expect(view({ step: 'idle' }, 'en', true)).toContain('placeholder="Official ToWhom cloud"');
+    expect(view({ step: 'idle' }, 'tr', true)).toContain('placeholder="Resmî ToWhom bulutu"');
   });
 
   it('shows the verified instance identity and the continue-in-browser action', async () => {
     const srv = await verified();
     const html = view({ step: 'verified', server: srv });
     expect(html).toContain('Self-hosted server: Acme Mail');
-    expect(html).toContain(`API version ${API_VERSION}`);
     expect(html).toContain('Continue in your browser');
     expect(view({ step: 'verified', server: srv }, 'tr')).toContain('Kendi sunucunuz: Acme Mail');
   });

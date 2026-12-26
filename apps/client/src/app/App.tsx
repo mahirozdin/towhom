@@ -67,7 +67,7 @@
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { applyAppearance, currentAppearance, readAppearance, subscribeAppearance } from '../design/appearance';
-import { I18nProvider } from '../i18n/I18nProvider';
+import { I18nProvider, useLoadedLocale } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, announcesNewMail } from '../features/settings/notificationMode';
@@ -90,6 +90,7 @@ import { type SessionRead, type SessionRecord, SessionRecords, type StoredSessio
 import {
   type KeyValueStorage, type ServerAddress, ServerAddressStore, addressText, endpointFor, parseServerAddress,
 } from '../session/serverAddress';
+import { webStorage } from '../session/webStorage';
 import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
@@ -119,14 +120,6 @@ const McpConsentSignIn = lazy(() => import('../features/mcp/McpConsent').then((m
 
 /** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
 const SERVICE_WORKER_URL = '/sw.js';
-
-function webStorage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
-  try {
-    return globalThis[kind] ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** The official backend's instance ID (REST base) on this page; undefined when it cannot be resolved here. */
 function officialInstanceId(pageOrigin: string): string | undefined {
@@ -207,7 +200,7 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
 
 /** The sign-in screen's line about the session that just ended; null when the user ended it here. What a wipe did follows. */
 function endedMessage(end: SessionEnd, publicComputer: boolean): MessageKey | null {
-  if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.ended.expired';
+  if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.expired.body';
   if (end === 'revoked') return 'signin.ended.revoking';
   return end === 'lockout' ? 'signin.ended.lockout' : null;
 }
@@ -362,13 +355,15 @@ export function App({
     async (input: string) => {
       setResumeCheck(false);
       try {
-        return await connectToServer(input, {
+        const verified = await connectToServer(input, {
           store: addresses,
           pageOrigin,
           admit: (origin) => surface.admitBackend(origin),
           remembered: (origin) => surface.rememberBackend(origin),
           ...(fetchFn ? { fetch: fetchFn } : {}),
         });
+        if (verified.address.kind === 'official') addresses.saveDefaultServer(verified.official ? null : verified.name);
+        return verified;
       } catch (e) {
         // The surface admitted the origin for the next load: reload once and check it there. An address the page
         // was already reloaded for fails here instead (no reload loop).
@@ -665,7 +660,7 @@ export function App({
 
   const chosenLocale = useSyncExternalStore(subscribeAppearance, currentAppearance, currentAppearance).locale;
   const browserLocale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
-  const locale = chosenLocale ?? browserLocale;
+  const locale = useLoadedLocale(chosenLocale ?? browserLocale);
   // The running mail runtimes read it here: as a dependency of their effect it would close and reopen the store.
   const localeNow = useRef(locale);
   useEffect(() => {
@@ -1080,8 +1075,6 @@ export function App({
             onUseHere={() => actions.current.useHere()} />
         ) : (
         <>
-        {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
-        {consentRequest && !signedIn ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
         {consentSource ? (
           // P20.03: a restored session answers no consent request before the app lock's passcode either.
           <AppLockGate store={appLock} startLocked={startLocked} onUnlocked={unlocked} onLockout={lockOut}>
@@ -1096,7 +1089,14 @@ export function App({
             mailboxReturned={mailboxReturned}
             signedIn={server}
             signInError={signInError}
-            initialAddress={resumeAddress ?? addressText(addresses.load())}
+            initialAddress={resumeCheck && resumeAddress !== null ? resumeAddress : addressText(addresses.load())}
+            defaultServer={addresses.defaultServer()}
+            above={
+              <>
+                {deletionPage ? <AccountDeletionInfo /> : null}
+                {consentRequest ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
+              </>
+            }
             autoConnect={resumeCheck}
             connect={connect}
             appLock={appLock}

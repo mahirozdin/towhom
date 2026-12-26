@@ -65,13 +65,15 @@ async function mount() {
   });
   const el = host;
   const field = () => el.querySelector<HTMLInputElement>('#signin-server-address');
-  const type = (value: string) =>
-    act(async () => {
+  const type = async (value: string) => {
+    await act(async () => el.querySelector<HTMLElement>('[data-action="server-change"]')?.click());
+    await act(async () => {
       const i = field();
       if (!i) throw new Error('missing address input');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(i, value);
       i.dispatchEvent(new Event('input', { bubbles: true }));
     });
+  };
   const check = () =>
     act(async () => {
       const b = el.querySelector<HTMLButtonElement>('form.signin-server button[type="submit"]');
@@ -115,7 +117,7 @@ describe('sign-in screen ignores a stale server handshake (P6.12)', () => {
     await s.answer(s.calls[0], new HandshakeError('not_towhom', 'x'));
     expect(s.step()).toBe('idle');
     expect(s.el.querySelector('[role="alert"]')).toBeNull();
-    expect(s.field()?.getAttribute('aria-invalid')).toBe('false');
+    expect(s.field()?.hasAttribute('aria-invalid')).toBe(false);
   });
 
   it('when A answers after B was checked, only B decides — whichever finishes first', async () => {

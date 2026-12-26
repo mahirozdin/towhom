@@ -21,7 +21,7 @@ describe('stored appearance in the real app (P22.01a)', () => {
   it('a stored language wins over an English browser; theme, density and text size apply', async () => {
     store({ locale: 'tr', theme: 'dark', density: 'compact', textScale: 1.2 });
     const app = await mount(<App adapter={surface('/').adapter} fetch={backend([], { online: true })} connectivity={connectivity().events} />);
-    expect(app.button('Bağlan')).toBeDefined();
+    expect(app.button('Tarayıcıda devam et')).toBeDefined();
     const html = document.documentElement;
     expect([html.lang, html.dataset['theme'], html.dataset['density'], html.style.getPropertyValue('--text-scale')]).toEqual(['tr', 'dark', 'compact', '1.2']);
     expect(currentAppearance()).toMatchObject({ theme: 'dark', density: 'compact', textScale: 1.2, locale: 'tr' });
@@ -31,7 +31,7 @@ describe('stored appearance in the real app (P22.01a)', () => {
     vi.spyOn(globalThis.navigator, 'languages', 'get').mockReturnValue(['tr-TR']);
     store({ locale: 'de' });
     const app = await mount(<App adapter={surface('/').adapter} fetch={backend([], { online: true })} connectivity={connectivity().events} />);
-    expect(app.button('Bağlan')).toBeDefined();
+    expect(app.button('Tarayıcıda devam et')).toBeDefined();
     expect(document.documentElement.lang).toBe('tr');
   });
 

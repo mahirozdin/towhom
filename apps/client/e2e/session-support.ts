@@ -91,7 +91,6 @@ export type CompleteSignIn = (fake: SessionBackend) => Promise<void>;
 
 /** Signs in through the shipped screens; the mailbox's mail is listed afterwards. */
 export async function signIn(page: Page, fake: SessionBackend, complete: CompleteSignIn = async () => undefined): Promise<void> {
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await complete(fake);
   await expectMail(page);

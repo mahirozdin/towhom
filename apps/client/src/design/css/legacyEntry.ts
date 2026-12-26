@@ -3,8 +3,6 @@
 // would turn their buttons, headings and lists into plain text, so it is taken back here for them only. The task that
 // redraws a screen deletes it from the list (docs/development/live-mvp/p22-design.md), and P22.08 deletes the file.
 const SCREENS = [
-  '.signin', '.signin-left-behind', '.signin-ended', '.app-lock', '.mailbox-returned', '.account-deletion-info', // P22.06
-  '.mcp-consent', '.mcp-consent-signin', '.onboarding',
   '.mail-toolbar', '.unified-views', '.smart-boxes', '.explorer', '.contact-history', // behind flags or in no screen: P22.08
   '.ai-panel', // behind a flag: P22.08
   '.settings', '.device-security', '[data-approvals]', '.plan-panel', '.working-hours', // P22.07
@@ -18,5 +16,4 @@ export const legacyEntryCss = `
   margin: revert; padding: revert; border: revert; background: revert; font-size: revert; font-weight: revert; list-style: revert; text-align: revert;
 }
 :where(${SCREENS}) :where(button, select):where(:not(${NEW})) { min-block-size: 1.5rem; }
-:where(.onboarding button) { min-block-size: var(--density-control); }
 `;

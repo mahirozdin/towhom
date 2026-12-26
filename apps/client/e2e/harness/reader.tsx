@@ -12,6 +12,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MessageReader } from '../../src/features/mail/MessageReader';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';

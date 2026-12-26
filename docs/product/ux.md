@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -56,12 +56,24 @@ is no in-app appearance setting.
 
 ## Onboarding flow
 
-1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Implemented in P6.06 (no password field; refusals: not HTTPS, invalid, credentials/query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API version) — [client → sign-in](../architecture/client.md#client-rules). P16.10: on a self-hosted server an optional **Setup code** field takes the one-time [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code) of a fresh instance (never on the official cloud, never stored).
+1. **Server.** The sign-in screen names the server with "Change" beside it ([ADR-0035](../adr/0035-onboarding-four-steps.md): in the column, no longer at the top right). Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Details under **Sign-in screen** below.
 2. **Create account / sign in** on that backend (OIDC or the backend's built-in auth; passkeys evaluated). There is no accountless or serverless mode. (I-12)
 3. **Connect a mailbox:** pick a provider preset or "Other (IMAP/JMAP)". Guided credential flow per preset ([provider authentication](../architecture/providers.md)), plain-language explanation of what the backend stores and what it does not. (I-06, I-10)
 4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
 5. **Important and All Inbox** introduced; first category explanation; VIP senders; pending classification is always visible, never silently hidden.
 6. **Optional AI setup:** BYOK key or AI plan trial, with data-transfer consent. Nothing sends automatically. (I-08; [commercial model](commercial-model.md))
+
+**Sign-in screen (P6.06, P22.06):** one column: a title, a sentence, the server, "public computer" with its explanation and one button.
+"Continue in your browser" runs the handshake and goes on in the browser with its answer: one click for the official cloud and for a
+server this device verified before. A server that is new to the device is shown first, with the open field for its **setup code** (the
+one-time [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code), P16.10; never stored, never on the official cloud); this
+includes the server a self-hosted web client comes from, whose name is then kept like an address. On a server known before the field is
+behind "I have a setup code". "Change" opens the address with "Connect"; a failed check opens it too, with the reason under the field
+(not HTTPS, invalid, credentials or query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API
+version) and the typed address kept. An address changed meanwhile drops the answer to the earlier one, so no browser opens for it.
+No password field exists here. The lock screen, the consent page, the account deletion page and the tab a mailbox sign-in ended in use the
+same page. In code: `features/signin/SignInScreen.tsx`, `AuthPage.tsx`; locked by `apps/client/tests/sign-in-screen.test.tsx`,
+`sign-in.test.tsx`, `sign-in-stale.test.tsx` and, with axe at 1280, 390 and 360 px, `e2e/a11y.spec.ts`.
 
 **Onboarding in code (P12.06):** `apps/client/src/features/onboarding/`, mounted in the signed-in view (steps 1–2 are
 the sign-in screen) with "Step n of 6". **Step 3** (`ConnectMailbox.tsx`, `presets.ts`, `mailboxConnect.ts`): picker
@@ -220,11 +232,12 @@ waiting for sync, cancellable on this device ([scheduled send](../architecture/s
 mail data on this device. When drafts, mails waiting to be sent or mail actions not done yet would be lost, a dialog names
 their numbers and the subjects of the first five waiting mails first (P22.02; "Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
 they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
-session that expired or was left at the lock screen the sign-in screen says that the drafts are still here, and after a
+session that expired the sign-in screen has its own title and says that the mail, drafts and unsent messages are locked on the device
+(P22.06; no numbers, because the store is closed); after the lock screen it says that the drafts are still here, and after a
 remote sign-out that the session's data was removed. It says so only once that is true (P20.18): when the data could not be
 removed, after a sign-out here too, it says that and points to "Remove data from this device"; the next start tries again
 by itself. While data of an earlier session is on the device it offers "Remove
-data from this device", confirmed first. In code: `features/signin/SignOutQuestion.tsx`, `features/signin/SignInScreen.tsx`
+data from this device", confirmed in a dialog first ("Keep it" has the focus, Escape keeps it). In code: `features/signin/SignOutQuestion.tsx`, `features/signin/SignInScreen.tsx`
 (`LeftBehindData`); locked by `apps/client/tests/app-mail-runtimes.test.tsx` and `app-settings.test.tsx`.
 
 **Staying signed in, tabs, public computer (P20.03):** after a reload or restart the mail is there without a sign-in, also

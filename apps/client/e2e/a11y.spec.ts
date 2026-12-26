@@ -91,6 +91,32 @@ for (const [name, query, width] of SCREENS) {
   });
 }
 
+// P22.06: the screens before a session. Each at both widths, in both languages and themes, and once at 360 px with twice the text.
+for (const state of ['default', 'remembered', 'server', 'checking', 'setup', 'refused', 'expired', 'revoked', 'deletion', 'consent-first', 'consent', 'returned', 'locked']) {
+  test(`axe: ${state} before a session (P22.06)`, async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390], ['&locale=tr&textScale=2', 360], ['&dir=rtl', 360]] as const) {
+      await page.setViewportSize({ width, height: 800 });
+      const errors = await harness(page, 'auth', `?state=${state}${query}`);
+      await expect(page.locator('h1')).toBeVisible();
+      expect(await serious(page), query).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${query} at ${width}`).toBeLessThanOrEqual(0);
+      expect(errors).toEqual([]);
+    }
+  });
+}
+
+test('axe and keyboard: data of an ended session goes only after the question (P22.06)', async ({ page }) => {
+  await harness(page, 'auth', '?state=expired&locale=tr');
+  const remove = page.locator('[data-action="local-data-remove"]');
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[role="alertdialog"] [data-autofocus]')).toBeFocused();
+  expect(await serious(page)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+});
+
 for (const query of ['', '?locale=tr&theme=dark', '?dir=rtl&textScale=2']) {
   test(`axe and keyboard: open menu, search menu, dialog and tooltip${query} (P22.01)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -340,7 +366,6 @@ for (const [locale, theme] of [['en-GB', 'light'], ['tr-TR', 'dark']] as const) 
     page.on('pageerror', (e) => errors.push(e.message));
     const names = NAMES[locale];
     await page.goto('/');
-    await page.getByRole('button', { name: names.connect, exact: true }).click();
     await page.getByRole('button', { name: names.go, exact: true }).click();
     const rows = page.locator('.inbox-row');
     await expect(rows).toHaveCount(3, { timeout: 45_000 });
@@ -409,8 +434,8 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
 }
 
 const NAMES = {
-  'en-GB': { connect: 'Connect', go: 'Continue in your browser', open: 'Continue to your inbox', finish: 'Finish', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
-  'tr-TR': { connect: 'Bağlan', go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', finish: 'Bitir', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', finish: 'Finish', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', finish: 'Bitir', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
 } as const;
 for (const locale of ['en-GB', 'tr-TR'] as const) {
   test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
@@ -430,7 +455,6 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
       await page.keyboard.press('Enter');
     };
     await page.goto('/');
-    await press(names.connect);
     await press(names.go);
     await page.getByRole('button', { name: 'iCloud Mail', exact: true }).click({ timeout: 20_000 });
     await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
@@ -469,7 +493,6 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
     const names = NAMES[locale];
     await page.goto('/');
-    await page.getByRole('button', { name: names.connect, exact: true }).click();
     await page.getByRole('button', { name: names.go, exact: true }).click();
     const rows = page.locator('.inbox-row');
     await expect(rows).toHaveCount(3, { timeout: 45_000 });

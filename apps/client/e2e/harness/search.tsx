@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
 import { type ServerSearchRequest, type ServerSearchSource, unavailableServerSearch } from '../../src/features/mail/mailSearch';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';

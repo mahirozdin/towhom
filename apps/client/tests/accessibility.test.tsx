@@ -140,7 +140,11 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
     for (const state of states) {
       it(`sign-in (${state.step}, ${locale})`, async () => {
         const el = await mount(
-          <SignInView state={state} address="mail.example.org" onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} />, locale);
+            <SignInView state={state} address="mail.example.org" onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}}
+              onPublicComputerChange={() => {}} onSetupCodeChange={() => {}} notice={state.step === 'idle' ? 'signin.expired.body' : undefined} />, locale);
+        expect(await serious(el)).toEqual([]);
+        await act(async () => root?.render(<I18nProvider locale={locale}>
+          <SignInView state={state} address="mail.example.org" editing onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} /></I18nProvider>));
         expect(await serious(el)).toEqual([]);
       });
     }

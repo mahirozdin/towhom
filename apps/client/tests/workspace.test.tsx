@@ -32,7 +32,7 @@ describe('client workspace (P4.02)', () => {
     // P6.07: the root mounts the app shell inside #app-root (sign-in until a session exists). P20.03: on a surface that
     // can hold a session or another tab, the first render is neutral, because neither has been looked for yet.
     expect(renderToStaticMarkup(<App adapter={createWebAdapter({})} />))
-      .toMatch(/^<main id="app-root" data-backend="checking"><section class="signin"[^]*<\/main>$/);
+      .toMatch(/^<main id="app-root" data-backend="checking"><div class="auth-shell">[^]*<section class="signin"[^]*<\/main>$/);
     const locks = { request: async () => undefined };
     expect(renderToStaticMarkup(<App adapter={createWebAdapter({ navigator: { locks } })} />))
       .toMatch(/^<main id="app-root" data-backend="checking"><p class="lock-screen" role="status" data-start="starting">[^<]+<\/p><\/main>$/);

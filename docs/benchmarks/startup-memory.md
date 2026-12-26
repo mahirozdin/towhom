@@ -1,6 +1,6 @@
 # Start-up and desktop memory benches
 
-> Last updated: 2026-12-24 — P20.03, P17.35, P17.26, P17.24 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-26 — P22.06, P20.03, P17.35, P17.26, P17.24 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P17.12, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the web cold-load, web/desktop warm-start and Electron memory benches, their setup, their regression gate and baseline, and the numbers measured on the development host
 
 **Question:** how long does the web app take from a cold first load to being usable, how long does the web app or the
@@ -40,7 +40,7 @@ hold idle and with a thread and the composer open — and does a change make any
 
 | Metric | Surfaces | What is timed | Samples | [TARGET] p95 |
 |---|---|---|---:|---:|
-| `coldLoad` | Chromium, Firefox, WebKit | a new browser context per sample (no HTTP cache, worker or storage) loads `/` → the sign-in address field and its button are in the DOM and enabled, a frame painted them and the first task after that frame ran; from navigation start | 15 | 2.5 s |
+| `coldLoad` | Chromium, Firefox, WebKit | a new browser context per sample (no HTTP cache, worker or storage) loads `/` → the sign-in button "Continue in your browser" is in the DOM and enabled (until P22.06: the address field and its button), a frame painted it and the first task after that frame ran; from navigation start | 15 | 2.5 s |
 | `warmStart` | Chromium, Firefox | the context that holds the worker and the store: close the tab, wait 1 s, open the harness in a new tab → the cached inbox's newest rows painted (same frame + task rule); from navigation start | 15 | 1 s |
 | `warmStart` | Electron | relaunch the shell on the same profile → the cached inbox's newest rows painted; from just before the process is spawned (wall clock) | 10 | 1 s |
 | `memoryIdle` | Electron | sum of the working sets of every process `app.getAppMetrics()` reports (browser, GPU, renderer, utility), inbox shown, 3 s with nothing happening; median of three readings 500 ms apart | 10 | 300 MB |

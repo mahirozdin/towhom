@@ -18,7 +18,6 @@ async function open(page: Page, width: number, extra = 0): Promise<SessionBacken
   await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
   await page.setViewportSize({ width, height: 800 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
   return fake;

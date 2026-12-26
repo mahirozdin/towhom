@@ -14,6 +14,7 @@ import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
 import type { WorkspaceReminders } from '../../src/features/reminders/Reminders';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { Participant } from '../../src/store/localStore';

@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-26 — P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-26 — P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -435,7 +435,7 @@ neither place is added here first, in both languages; the implementer does not i
 | `commands.shortcuts.group.navigation`, `.writing`, `.message` | Navigation, Writing, Message | Gezinme, Yazma, İleti |
 | `signin.server.change`, `signin.server.own`, `signin.setup.have` | Change, Change it if you run your own server, I have a setup code | Değiştir, Kendi sunucunuz varsa değiştirin, Kurulum kodum var |
 | `signin.expired.title`, `.body`, `.note` | Sign in again, Your session expired. Your mail, drafts and unsent messages are locked on this device., Sign in with the same account to pick up where you left off. | Yeniden giriş yapın, Oturumunuzun süresi doldu. Postalarınız, taslaklarınız ve gönderilmemiş iletileriniz bu cihazda kilitli duruyor., Aynı hesapla girince kaldığınız yerden açılır. |
-| `onboarding.secret.show`, `.hide`, `.spaces`, `onboarding.copy`, `.showSteps` | Show password, Hide password, Spaces do not matter., Copy message, Show the steps | Şifreyi göster, Şifreyi gizle, Boşluklar önemli değil., İletiyi kopyala, Adımları göster |
+| `onboarding.secret.show`, `.hide`, `.spaces`, `onboarding.copy`, `.copied`, `.showSteps` | Show password, Hide password, Spaces do not matter., Copy message, Copied, Show the steps | Şifreyi göster, Şifreyi gizle, Boşluklar önemli değil., İletiyi kopyala, Kopyalandı, Adımları göster |
 | `onboarding.method.appPassword`, `.microsoft`, `.password` | App password, Sign in with Microsoft, Password | Uygulama şifresi, Microsoft ile giriş, Şifre |
 | `onboarding.presetHint.google_workspace`, `.microsoft_365`, `.fastmail`, `.other` | Work or school address at Google, Your organization's Microsoft account, @fastmail.com and your own domain, Server settings are looked up for you | Google'daki iş ya da okul adresi, Kuruluşunuzun Microsoft hesabı, @fastmail.com ve kendi alan adınız, Sunucu ayarları otomatik aranır |
 | `onboarding.keep.title`, `.details`, `.password`, `.notTitle`, `.not` | What your server keeps, Message details such as sender, subject and date, Your password, only in the encrypted vault, What it does not keep, Message text and attachments | Sunucunuzda ne durur, Gönderen, konu ve tarih gibi ileti bilgileri, Şifreniz, yalnız şifreli kasada, Ne durmaz, İleti metinleri ve ekler |
@@ -1138,7 +1138,8 @@ CSS: §8, `.lock-screen` of §9.
 - **a.** The sign-in column: title, one sentence, server summary with "Change", public computer with its hint, one
   primary button. The server address stays in the column (owner decision), not at the top right.
 - **a.** One click: "Continue in your browser" runs `connect` and then `signIn` with its answer. It does this for the
-  official server and for a custom server that this device verified before. A failed check opens the edit form with the
+  official server and for a custom server that this device verified before. The build's own server counts as custom when it
+  says that it is self-hosted: the first time it is shown with its setup code field (ADR-0035). A failed check opens the edit form with the
   error under the field and the typed address kept. A newer edit drops a late answer, as today (P6.12). The reload that
   a shell needs to admit an origin (P16.26) comes back to the same form.
 - **a.** "Change" opens the address form with "Connect". On a server verified in this page load the setup code field is
@@ -1379,7 +1380,8 @@ CSS: §10, the empty and skeleton parts of §4.
   `layout.ts` 4.1 KB, the English and Turkish texts 26.2 and 28.3 KB. Both languages are in the entry.
 - Levers, in this order: workspace, settings and narrow CSS and 54 icons outside the entry (P22.01); onboarding as a
   lazy chunk (done in P22.01a); the language that is not in use as a lazy chunk. The last one is taken only when the entry
-  passes 165,000 B. The limit itself is not raised. After P22.04: 164,974 B; texts that nothing used any more were taken out for it. After P22.05: 164,997 B; texts that said the same twice are one key now.
+  passes 165,000 B. The limit itself is not raised. After P22.04: 164,974 B; texts that nothing used any more were taken out for it. After P22.05: 164,997 B; texts that said the same twice are one key now. P22.06a passed the line
+  (166,811 B) and took the last lever: 138,536 B with Turkish as a chunk of its own.
 - A comfortable row has more elements than today (avatar, dot, date, icons): keep `Row` memoized, do not render the
   avatar and the snippet in compact, pass `accountLabel`, `today` and `rowHeight` as stable values, and read no layout
   during render.

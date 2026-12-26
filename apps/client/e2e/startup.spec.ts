@@ -45,7 +45,7 @@ async function coldLoads(browser: Browser, origin: string, errors: string[]): Pr
       page.on('pageerror', (e) => errors.push(`cold load: ${e.message}`));
       await page.goto(`${origin}/`);
       const ms = await interactiveMs(page);
-      await expect(page.locator('#signin-server-address')).toBeVisible();
+      await expect(page.locator('[data-action="signin-continue"]')).toBeVisible();
       if (i >= WARMUP) out.push(ms);
     } finally {
       await context.close();

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useT } from '../src/i18n/I18nProvider';
 import { LOCALES, catalogues, resolveLocale, translate } from '../src/i18n';
 
@@ -111,5 +111,18 @@ describe('no literal UI strings lint (P4.08)', { timeout: 30_000 }, () => {
       '  );\n' +
       '}\n';
     expect(await lintRules(code)).toEqual([]);
+  });
+});
+
+describe('a language is a chunk of its own (P22.06)', () => {
+  it('only English is there at first; loading adds Turkish, and until then the texts are English', async () => {
+    vi.resetModules();
+    const fresh = await import('../src/i18n');
+    expect([fresh.hasLocale('en'), fresh.hasLocale('tr')]).toEqual([true, false]);
+    expect(fresh.translate('tr', 'signin.title')).toBe('Sign in to ToWhom');
+    await fresh.loadLocale('en');
+    expect(fresh.hasLocale('tr')).toBe(false);
+    await fresh.loadLocale('tr');
+    expect(fresh.translate('tr', 'signin.title')).toBe("ToWhom'a giriş yap");
   });
 });

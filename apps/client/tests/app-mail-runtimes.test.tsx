@@ -823,8 +823,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     const c = connectivity();
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -878,8 +876,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     const c = connectivity();
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -948,8 +944,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     }) as typeof fetch;
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={fetchFn} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -978,8 +972,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
     /** Signs in from the sign-in screen of the still open app. */
     const signIn = async () => {
-      await b.click('Connect');
-      await b.settle();
       await b.click('Continue in your browser');
       await b.settle();
       const again = new URL(back.assigned.at(-1) ?? '').searchParams.get('state') ?? '';
@@ -1050,7 +1042,7 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     await act(async () => x.c.online());
     await x.b.settle();
     expect(x.b.el.querySelector('[data-session="signed-in"]')).toBeNull();
-    expect(x.b.el.querySelector('[data-session-ended]')?.textContent).toContain('Your drafts are still on this device');
+    expect(x.b.el.querySelector('[data-session-ended]')?.textContent).toContain('Your mail, drafts and unsent messages are locked on this device');
     expect(x.refreshes).toHaveLength(1);
     expect(x.dev.log).toEqual([OPEN, 'close']);
     await kept(x.dev);
@@ -1173,8 +1165,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
       const fetchFn = backend([], { online: true });
       const start = surface('/');
       const a = await mount(<SlowApp adapter={start.adapter} fetch={fetchFn} localStore={() => dev.store} />);
-      await a.click('Connect');
-      await a.settle();
       await a.click('Continue in your browser');
       await a.settle();
       const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -1322,8 +1312,6 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     const c = connectivity();
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net, [account(ACC2)])} localStore={() => dev.store} connectivity={c.events} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';

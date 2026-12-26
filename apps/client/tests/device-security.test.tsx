@@ -497,7 +497,6 @@ describe('device security in the shipped app', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
     const box = a.el.querySelector('input[data-signin="public-computer"]') as HTMLInputElement;
     expect(box).not.toBeNull();
     expect(box.checked).toBe(false);
@@ -538,7 +537,6 @@ describe('device security in the shipped app', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
     await a.click('Continue in your browser');
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
     await act(async () => root?.unmount());
@@ -570,7 +568,6 @@ describe('device security in the shipped app', () => {
     } as unknown as MailRuntimeStore;
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} localStore={() => store} />);
-    await a.click('Connect');
     await a.click('Continue in your browser');
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
     await act(async () => root?.unmount());
@@ -611,7 +608,6 @@ describe('device security in the shipped app', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
     await a.click('Continue in your browser');
     const authorize = new URL(start.assigned[0] ?? '');
     expect(authorize.searchParams.get('device_id')).toBe(localStorage.getItem(DEVICE_ID_KEY));

@@ -27,7 +27,6 @@ export const workspaceCss = `
 :is(.mail-list, .mail-detail) { background: var(--color-bg); }
 .workspace-sidebar { overflow: visible; }
 .sidebar-head { display: flex; align-items: center; flex: none; min-block-size: 3.25rem; padding-inline: 1.5rem 0.75rem; }
-.wordmark { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); letter-spacing: -0.01em; }
 .sidebar-compose { flex: none; padding: 0.25rem 1rem 0.75rem; }
 .sidebar-scroll { flex: 1 1 auto; min-block-size: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--color-border-strong) transparent; }
 .sidebar-foot { display: flex; align-items: center; flex: none; gap: 0.25rem; min-block-size: var(--density-control); padding: 0.25rem 0.75rem 0 1.5rem; font-size: var(--font-size-xs); color: var(--color-text-muted); }

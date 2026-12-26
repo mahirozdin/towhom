@@ -461,8 +461,6 @@ export class Device {
 
   /** From the sign-in form to the authorization page; returns the login's state. */
   async leaveToSignIn(start: Tab, publicComputer = false): Promise<string> {
-    await start.click('Connect');
-    await settle();
     if (publicComputer) {
       await act(async () => (start.el.querySelector('input[data-signin="public-computer"]') as HTMLInputElement).click());
     }

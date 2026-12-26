@@ -2,9 +2,10 @@
 // Localization core (P4.08, I-14). Every user-facing string lives in locales/en.json and locales/tr.json as a
 // flat "dotted.key": "text" map; English is the reference and the fallback. Key parity, empty values and
 // {placeholder} names are gated by `npm run i18n:check`; literal JSX strings are rejected by the client lint.
+// P22.06: only English is in the entry (bundle budget); another language is a chunk that `loadLocale` fetches before the
+// first render. ./all.ts has every language at once, for the tests and the e2e harnesses.
 import en from './locales/en.json';
 import { DEFAULT_LOCALE, LOCALES, type Locale } from './locale';
-import trJson from './locales/tr.json';
 
 export { DEFAULT_LOCALE, LOCALES, type Locale };
 
@@ -12,10 +13,21 @@ export type MessageKey = keyof typeof en;
 export type Catalogue = Readonly<Record<string, string>>;
 export type Params = Readonly<Record<string, string | number>>;
 
-// Compile-time parity: a key missing from tr.json fails `tsc` here as well as the i18n:check gate.
-const tr: Record<MessageKey, string> = trJson;
+const loaded: Partial<Record<Locale, Catalogue>> = { en };
+/** The texts by language; one that is not loaded yet is missing, and `translate` falls back to English. */
+export const catalogues = loaded as Readonly<Record<Locale, Catalogue>>;
 
-export const catalogues: Readonly<Record<Locale, Catalogue>> = { en, tr };
+/** Compile-time parity: a key missing from a language fails `tsc` where it is added, as well as the i18n:check gate. */
+export function addCatalogue(locale: Locale, texts: Record<MessageKey, string>): void {
+  loaded[locale] = texts;
+}
+
+export const hasLocale = (locale: Locale): boolean => loaded[locale] !== undefined;
+
+/** Fetches the texts of a language once; a failed load can be tried again. */
+export async function loadLocale(locale: Locale): Promise<void> {
+  if (!hasLocale(locale)) addCatalogue('tr', (await import('./locales/tr.json')).default);
+}
 
 const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
@@ -26,7 +38,7 @@ export function translate(
   params?: Params,
   cats: Readonly<Record<Locale, Catalogue>> = catalogues,
 ): string {
-  const text = cats[locale][key] ?? cats[DEFAULT_LOCALE][key] ?? key;
+  const text = cats[locale]?.[key] ?? cats[DEFAULT_LOCALE][key] ?? key;
   if (!params) return text;
   return text.replace(PLACEHOLDER, (whole, name: string) => {
     const v = params[name];

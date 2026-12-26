@@ -361,7 +361,7 @@ function ServerSettings({ server, checkServer, onSwitchServer }: Pick<SettingsPr
       <form className="settings-server" onSubmit={submit}>
         <label htmlFor="settings-server-address">{t('settings.server.change')}</label>
         <input id="settings-server-address" type="url" inputMode="url" autoComplete="url" spellCheck={false} value={address}
-          placeholder={t('signin.server.placeholder')} aria-describedby="settings-server-hint" aria-invalid={state.step === 'error'}
+          placeholder={t('signin.server.official')} aria-describedby="settings-server-hint" aria-invalid={state.step === 'error'}
           onChange={(e) => {
             current.current++;
             setAddress(e.target.value);

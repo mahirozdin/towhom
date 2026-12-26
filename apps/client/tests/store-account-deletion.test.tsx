@@ -200,8 +200,6 @@ describe('the official mobile apps reach account deletion in Settings (S-04)', {
       const seen: Seen[] = [];
       const m = mobile(platform);
       const a = await mount(<App adapter={m.adapter} fetch={backend(seen)} localStore={() => dev.store} />);
-      await a.click('Connect');
-      await a.settle();
       await a.click('Continue in your browser');
       await a.settle();
       const authorize = new URL(m.opened[0] ?? '');
@@ -223,7 +221,7 @@ describe('the official mobile apps reach account deletion in Settings (S-04)', {
       expect(del[0]?.org).toBe(ORG);
       expect(del[0]?.key).toBeTruthy();
       expect(a.el.querySelector('[data-session="signed-in"]')).toBeNull();
-      expect(a.button('Connect')).toBeDefined();
+      expect(a.button('Continue in your browser')).toBeDefined();
       await a.until(() => dev.log.includes('signOut delete'));
       expect(dev.log).toContain('signOut delete');
     });
@@ -255,7 +253,7 @@ describe('the public web deletion link for the Play listing (S-04)', () => {
     expect(steps[1]).toContain('Your data');
     expect(steps[2]).toContain('Delete my account');
     // The sign-in follows on the same page.
-    expect(a.button('Connect')).toBeDefined();
+    expect(a.button('Continue in your browser')).toBeDefined();
   });
 
   it('is not shown on the app root', async () => {
@@ -263,6 +261,6 @@ describe('the public web deletion link for the Play listing (S-04)', () => {
     const a = await mount(<App adapter={web('/')} fetch={backend([])} />);
     await a.settle();
     expect(a.el.querySelector('[data-account-deletion]')).toBeNull();
-    expect(a.button('Connect')).toBeDefined();
+    expect(a.button('Continue in your browser')).toBeDefined();
   });
 });

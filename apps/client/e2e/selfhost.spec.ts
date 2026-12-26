@@ -129,7 +129,8 @@ test('web: the official web client signs in with the bootstrap code, connects St
 
   await page.goto(`${SERVER}/`);
   await expect(page.locator('#app-root')).toHaveAttribute('data-backend', 'ok', { timeout: 30_000 });
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  // the server this page comes from is new to this browser: it is shown first, with the field for the setup code
+  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   const setup = page.locator('#signin-setup-code');
   await expect(setup).toBeVisible({ timeout: 20_000 });
   await setup.fill(CODE);
@@ -213,12 +214,13 @@ test('electron: the desktop shell signs in to the custom server through the deep
       return policy.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === 'connect-src')?.slice(1) ?? [];
     });
     expect(await connectSrc()).toEqual(["'self'"]);
+    await win.locator('[data-action="server-change"]').click();
     await win.locator('#signin-server-address').fill(`${SERVER}/api`);
     await win.getByRole('button', { name: 'Connect', exact: true }).click();
     // the shell admits the entered server's origin, the page reloads once and checks it by itself
     await expect(win.getByRole('button', { name: 'Continue in your browser', exact: true })).toBeVisible({ timeout: 30_000 });
     expect(await connectSrc()).toEqual(["'self'", serverOrigin, serverOrigin.replace(/^https:/, 'wss:')]);
-    await expect(win.locator('#signin-server-address')).toHaveValue(`${SERVER}/api`);
+    await expect(win.locator('.signin-server')).toContainText(new URL(SERVER).host);
     await win.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
 
     // the system browser: server → identity provider → server callback → towhom://auth/callback
@@ -278,7 +280,8 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
   page.on('pageerror', (e) => errors.push(e.message));
 
   await page.goto(`${SERVER}/`);
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
+  await expect(page.locator('#signin-setup-code')).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
 

@@ -11,14 +11,22 @@
 // the decision are that organization's. P14.32: an organization whose mailbox lookup fails is left out. P21.12: a
 // mailbox is named by its own address, asked for once the form shows; the form does not wait for it. Logic: mcpConsent.ts.
 import { type FormEvent, useEffect, useState } from 'react';
+import { FieldError } from '../../design/controls/Field';
+import { Notice } from '../../design/controls/Notice';
+import { keyRound } from '../../design/icons/entry';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AccountSummary, McpAuthorization, OrganizationMembership } from '../../generated/api';
+import { consentCss } from '../../design/css/consent';
+import { installStyles } from '../../design/install';
+import { AuthPage } from '../signin/AuthPage';
 import { GRANT_EXPIRY_DAYS, type GrantExpiry, expiryFrom } from '../developer/developerSettings';
 import {
   type ConsentProblem, type McpConsentSource, approveInvalid, consentProblem, initialScopes, isHighRisk, mailboxLabels,
   redirectHost,
 } from './mcpConsent';
+
+installStyles('consent', consentCss);
 
 export interface McpConsentProps {
   source: McpConsentSource;
@@ -78,19 +86,22 @@ export function McpConsent({ source, navigate, onClose, now = () => new Date() }
   }, [source, round]);
 
   return (
-    <section className="mcp-consent" data-mcp-consent="root" aria-labelledby="mcp-consent-title">
+    <AuthPage>
+    <section className="page-text mcp-consent" data-mcp-consent="root" aria-labelledby="mcp-consent-title">
       <h1 id="mcp-consent-title">{t('mcpConsent.title')}</h1>
       {screen.step === 'loading' ? <p>{t('mcpConsent.loading')}</p> : null}
       {screen.step === 'leaving' ? <p role="status">{t('mcpConsent.leaving')}</p> : null}
       {screen.step === 'failed' ? (
         <div role="alert" data-mcp-consent="problem" data-problem={screen.problem}>
           <p>{t(PROBLEM[screen.problem])}</p>
+          <div className="page-actions">
           {screen.problem === 'failed' ? (
-            <button type="button" data-action="consent-retry" onClick={() => { setScreen({ step: 'loading' }); setRound((r) => r + 1); }}>
+            <button type="button" className="btn btn-secondary" data-action="consent-retry" onClick={() => { setScreen({ step: 'loading' }); setRound((r) => r + 1); }}>
               {t('mcpConsent.retry')}
             </button>
           ) : null}
-          <button type="button" data-action="consent-close" onClick={onClose}>{t('mcpConsent.close')}</button>
+          <button type="button" className="btn btn-primary" data-action="consent-close" onClick={onClose}>{t('mcpConsent.close')}</button>
+          </div>
         </div>
       ) : null}
       {screen.step === 'ready' ? (
@@ -99,6 +110,7 @@ export function McpConsent({ source, navigate, onClose, now = () => new Date() }
           onGone={(problem) => setScreen({ step: 'failed', problem })} />
       ) : null}
     </section>
+    </AuthPage>
   );
 }
 
@@ -183,11 +195,14 @@ function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
   };
 
   const scopeBox = (s: string) => (
-    <label key={s} data-scope={s} data-high-risk={isHighRisk(s) ? 'true' : undefined}>
-      <input type="checkbox" name="consent-scope" value={s} checked={scopes.includes(s)}
+    <label key={s} className="check-row" data-scope={s} data-high-risk={isHighRisk(s) ? 'true' : undefined}>
+      <input type="checkbox" className="checkbox" name="consent-scope" value={s} checked={scopes.includes(s)}
         onChange={(e) => toggle(setScopes, s, e.currentTarget.checked)} />
-      <code dir="ltr">{s}</code>{' '}<span>{t(`developer.scope.${s}` as MessageKey)}</span>
-      {isHighRisk(s) ? <>{' '}<strong data-mcp-consent="high-risk-mark">{t('mcpConsent.highRiskMark')}</strong></> : null}
+      <span>
+        <span>{t(`developer.scope.${s}` as MessageKey)}</span>
+        <code dir="ltr">{s}</code>
+        {isHighRisk(s) ? <strong data-mcp-consent="high-risk-mark">{t('mcpConsent.highRiskMark')}</strong> : null}
+      </span>
     </label>
   );
 
@@ -223,9 +238,9 @@ function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
         </fieldset>
       ) : null}
       {orgs.length > 1 ? (
-        <>
+        <div className="field">
           <label htmlFor="mcp-consent-organization">{t('mcpConsent.organization')}</label>
-          <select id="mcp-consent-organization" data-mcp-consent="organization" value={orgId} disabled={busy}
+          <select id="mcp-consent-organization" className="input" aria-describedby="mcp-consent-organization-note" data-mcp-consent="organization" value={orgId} disabled={busy}
             onChange={(e) => {
               const id = e.target.value;
               setOrgId(id);
@@ -237,22 +252,23 @@ function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
               <option key={org.organization_id} value={org.organization_id} dir="auto">{org.name}</option>
             ))}
           </select>
-          <p>{t('mcpConsent.organizationNote')}</p>
-        </>
+          <p id="mcp-consent-organization-note" className="field-hint">{t('mcpConsent.organizationNote')}</p>
+        </div>
       ) : null}
       <fieldset data-mcp-consent="accounts">
         <legend>{t('mcpConsent.mailboxes')}</legend>
         {accounts.length === 0 ? <p>{t('developer.noMailboxes')}</p> : null}
         {accounts.map((a) => (
-          <label key={a.account_id}>
-            <input type="checkbox" name="consent-account" value={a.account_id} checked={chosen.includes(a.account_id)}
+          <label key={a.account_id} className="check-row">
+            <input type="checkbox" className="checkbox" name="consent-account" value={a.account_id} checked={chosen.includes(a.account_id)}
               onChange={(e) => toggle(setChosen, a.account_id, e.currentTarget.checked)} />
             <span dir="auto">{labels.get(a.account_id)}</span>
           </label>
         ))}
       </fieldset>
+      <div className="field">
       <label htmlFor="mcp-consent-expiry">{t('mcpConsent.expiry')}</label>
-      <select id="mcp-consent-expiry" value={expiry === null ? 'never' : String(expiry)}
+      <select id="mcp-consent-expiry" className="input" aria-describedby="mcp-consent-expiry-note" value={expiry === null ? 'never' : String(expiry)}
         onChange={(e) => setExpiry(e.target.value === 'never' ? null : (Number(e.target.value) as GrantExpiry))}>
         {GRANT_EXPIRY_DAYS.map((d) => (
           <option key={String(d)} value={d === null ? 'never' : String(d)}>
@@ -260,13 +276,16 @@ function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
           </option>
         ))}
       </select>
-      <p>{t('mcpConsent.revokeNote')}</p>
-      {invalid ? <p role="alert" data-mcp-consent="invalid">{t(invalid)}</p> : null}
-      {problem ? <p role="alert" data-mcp-consent="problem" data-problem={problem}>{t(PROBLEM[problem])}</p> : null}
-      <button type="submit" data-action="consent-approve" disabled={busy}>{t('mcpConsent.approve')}</button>
-      <button type="button" data-action="consent-deny" disabled={busy} onClick={() => decided(source.deny(), false)}>
+      <p id="mcp-consent-expiry-note" className="field-hint">{t('mcpConsent.revokeNote')}</p>
+      </div>
+      {invalid ? <div data-mcp-consent="invalid"><FieldError id="mcp-consent-invalid">{t(invalid)}</FieldError></div> : null}
+      {problem ? <div data-mcp-consent="problem" data-problem={problem}><Notice tone="danger">{t(PROBLEM[problem])}</Notice></div> : null}
+      <div className="page-actions">
+      <button type="submit" className="btn btn-primary" data-action="consent-approve" disabled={busy}>{t('mcpConsent.approve')}</button>
+      <button type="button" className="btn btn-secondary" data-action="consent-deny" disabled={busy} onClick={() => decided(source.deny(), false)}>
         {t('mcpConsent.deny')}
       </button>
+      </div>
     </form>
   );
 }
@@ -274,5 +293,5 @@ function ConsentForm({ auth, orgs, source, now, onDecided, onGone }: {
 /** Above the sign-in while a consent request waits for a signed-in member. */
 export function McpConsentSignIn() {
   const t = useT();
-  return <p className="mcp-consent-signin" data-mcp-consent="sign-in" role="status">{t('mcpConsent.signInFirst')}</p>;
+  return <div className="page-text" data-mcp-consent="sign-in"><Notice icon={keyRound}>{t('mcpConsent.signInFirst')}</Notice></div>;
 }
