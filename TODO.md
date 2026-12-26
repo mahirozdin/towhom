@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) (park: park/towhom-202612261633-P20) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.17 |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.18 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -719,7 +719,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** `apps/client/src/features/shell/useMailNotices.ts:99`: X unread, `Z` before it is saved, X and Y unread, then Y read: Y is saved first and ends unread (major). Kaynak: P22 faz review.
 - [x] **P22.15 — What is typed never acts on mail and never sends by accident.** Letters typed right after Reply act as shortcuts and can archive the message; Enter in Subject sends; a chosen send time sounds final. [Points](docs/development/live-mvp/p22-walk.md#p2215--what-is-typed-never-acts-on-mail-and-never-sends-by-accident).
 - [x] ⛓P22.15 **P22.16 — A large attachment: Send says what it does, and the time to undo starts after the save.** Send looks frozen while a large file is stored, and the time to undo runs out meanwhile. [Points](docs/development/live-mvp/p22-walk.md#p2216--a-large-attachment-send-says-what-it-does-and-the-time-to-undo-starts-after-the-save). Kritik yol.
-- [ ] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** After a snooze, Undo takes back an older action; Delete in Trash reports success; J and K are dead in some lists. [Points](docs/development/live-mvp/p22-walk.md#p2217--undo-and-the-keys-always-mean-the-last-action).
+- [x] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** After a snooze, Undo takes back an older action; Delete in Trash reports success; J and K are dead in some lists. [Points](docs/development/live-mvp/p22-walk.md#p2217--undo-and-the-keys-always-mean-the-last-action).
 - [ ] ⛓P22.16 **P22.18 — The composer in daily use.** Send jumps on a phone; Reply all writes to oneself; a reopened reply loses its form. [Points](docs/development/live-mvp/p22-walk.md#p2218--the-composer-in-daily-use).
 - [ ] **P22.19 — First sign-in and settings say what happened.** A refused password shows no visible reason in "Other (IMAP)"; typed signatures are lost. [Points](docs/development/live-mvp/p22-walk.md#p2219--first-sign-in-and-settings-say-what-happened).
 - [ ] **P22.20 — Phone: gestures, targets and heads.** Swipes do nothing on a touch screen; small targets; broken words. [Points](docs/development/live-mvp/p22-walk.md#p2220--phone-gestures-targets-and-heads).

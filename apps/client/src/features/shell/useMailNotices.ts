@@ -3,14 +3,32 @@
 // workspace, so it stays while another screen shows; a workspace that stands alone keeps one of its own. One notice at a
 // time, the latest: an action, a deleted draft and a scheduled message (P22.15) take each other's place. Undo is there from the moment the
 // action begins (P22.12): before it is saved it is kept, and takes that action back once it is saved. Saves and undos that
-// share a message run in the order they were asked for (P22.13).
+// share a message run in the order they were asked for (P22.13). A snooze and a follow-up are such actions too (P22.17): the
+// server keeps them, so they are told once it took them, and Undo ends them there (Reminders.tsx).
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MailboxFolder } from '../../store/mailboxes';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { OpenDrafts } from '../../composer/openDrafts';
 import type { DeletedDraft } from '../mail/DraftsView';
 import type { ActionNotice } from '../mail/MailActions';
+import type { ReminderKind } from '../../sync/reminders';
 import { type ActionRequest, type BatchResult, type UndoResult, undoBatch } from '../mail/mailActions';
+
+/** A snooze or a follow-up the user asked for (P22.17). */
+export interface ReminderRequest {
+  kind: ReminderKind;
+  at: Date;
+  /** Ends it, for how many messages, and brings back what was there before; it waits until the server took it. Never rejects. */
+  takeBack(): Promise<{ undone: number; notUndone: number }>;
+}
+
+export type ReminderNotice =
+  | { phase: 'done' | 'undoing'; request: ReminderRequest }
+  | { phase: 'undone'; request: ReminderRequest; undone: number; notUndone: number };
+
+/** What Undo can take back. */
+type Undoable = ActionRequest | ReminderRequest;
+const isReminder = (r: Undoable): r is ReminderRequest => 'takeBack' in r;
 
 export interface MailNotices {
   action: ActionNotice | null;
@@ -21,6 +39,8 @@ export interface MailNotices {
   undoFailed: boolean;
   /** When the message scheduled last will be sent (ms), while its notice stands (P22.15). */
   scheduled: number | null;
+  /** The snooze or follow-up made last, while its notice stands (P22.17). */
+  reminded: ReminderNotice | null;
   /** P21.10: the last action can be taken back, also before it is saved and after its notice closed. */
   canUndo: boolean;
   begin(request: ActionRequest, total: number, folders: readonly MailboxFolder[]): void;
@@ -31,13 +51,18 @@ export interface MailNotices {
   save(request: ActionRequest, messageIds: readonly string[], run: () => Promise<BatchResult>): Promise<SavedAction>;
   settled(request: ActionRequest, saved: SavedAction): void;
   /** Takes an action back, once: the one a notice names, which may be older than the last one (P22-R0-1); else the last one. */
-  undo(request?: ActionRequest): void;
+  undo(request?: Undoable): void;
+  /** A snooze or a follow-up was asked for: from now on it is the last action. `made`: for how many messages the server took it. */
+  remind(request: ReminderRequest, made: Promise<number>): void;
+  /** Something without an Undo came last (a snooze ended in its list): `undo` has nothing older to take back. */
+  forget(): void;
   dismissAction(): void;
   draftDeleted(draft: DeletedDraft): void;
   undoDrafts(): void;
   dismissDrafts(): void;
   sendScheduled(at: number): void;
   dismissScheduled(): void;
+  dismissReminded(): void;
   /** The lists that show the messages of an undone action: called with their IDs before the notice says what was done. */
   onUndone(refresh: (messageIds: readonly string[]) => Promise<void>): void;
 }
@@ -82,11 +107,12 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   const [deleted, setDeleted] = useState(NO_DRAFTS);
   const [undoFailed, setUndoFailed] = useState(false);
   const [scheduled, setScheduled] = useState<number | null>(null);
+  const [reminded, setReminded] = useState<ReminderNotice | null>(null);
   /** What `Z` takes back. */
-  const last = useRef<ActionRequest | null>(null);
+  const last = useRef<Undoable | null>(null);
   /** An action by its request, as long as a notice or `last` holds it. */
   const steps = useRef(new WeakMap<ActionRequest, Step>());
-  const takenBack = useRef(new WeakSet<ActionRequest>());
+  const takenBack = useRef(new WeakSet<Undoable>());
   /** The saves and undos that have not ended, in the order they were asked for. */
   const turns = useRef(new Set<Turn>());
   const refresh = useRef<(messageIds: readonly string[]) => Promise<void>>(async () => undefined);
@@ -103,6 +129,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       setDeleted(NO_DRAFTS);
       setUndoFailed(false);
       setScheduled(null);
+      setReminded(null);
       setAction({ notice: { phase: 'saving', request, total }, folders });
     });
   }, []);
@@ -149,8 +176,27 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     const nothing = result.queued.length === 0;
     update((n) => ((n.phase === 'saving' || (n.phase === 'undoing' && nothing)) && n.request === request ? { phase: 'done', result } : n));
   }, [update, report]);
-  const undo = useCallback((asked?: ActionRequest) => {
+  const endReminder = useCallback((request: ReminderRequest) => {
+    if (takenBack.current.has(request)) return;
+    takenBack.current.add(request);
+    if (last.current === request) {
+      last.current = null;
+      setCanUndo(false);
+    }
+    setAction(null);
+    setDeleted(NO_DRAFTS);
+    setUndoFailed(false);
+    setScheduled(null);
+    setReminded({ phase: 'undoing', request });
+    void request.takeBack().then((r) => setReminded((n) => (n?.request !== request ? n
+      : r.undone + r.notUndone === 0 ? null : { phase: 'undone', request, ...r }))); // the server took nothing: that is said over the list
+  }, []);
+  const undo = useCallback((asked?: Undoable) => {
     const request = asked ?? last.current;
+    if (request && isReminder(request)) {
+      endReminder(request);
+      return;
+    }
     const step = request && steps.current.get(request);
     if (!step || takenBack.current.has(request) || step.result?.queued.length === 0) return;
     takenBack.current.add(request);
@@ -159,6 +205,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       setCanUndo(false);
     }
     setScheduled(null);
+    setReminded(null);
     setAction((a) => ({ folders: a?.folders ?? NO_FOLDERS, notice: { phase: 'undoing', request } }));
     if (!step.result && sharing(step.turn.messageIds).at(-1) === step.turn) {
       step.dropped = true;
@@ -171,7 +218,29 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       queued.current?.(queuedAccounts(result));
       report(result, undone);
     });
-  }, [store, report, sharing, inTurn]);
+  }, [store, report, sharing, inTurn, endReminder]);
+  const remind = useCallback((request: ReminderRequest, made: Promise<number>) => {
+    last.current = request; // at once, as `begin`; it is told once the server took it, because the row waits for that too
+    setCanUndo(true);
+    void made.then((count) => {
+      if (last.current !== request) return;
+      if (count === 0) {
+        last.current = null;
+        setCanUndo(false);
+        return;
+      }
+      setAction(null);
+      setDeleted(NO_DRAFTS);
+      setUndoFailed(false);
+      setScheduled(null);
+      setReminded({ phase: 'done', request });
+    });
+  }, []);
+  const forget = useCallback(() => {
+    last.current = null;
+    setCanUndo(false);
+    setReminded(null);
+  }, []);
   const dismissAction = useCallback(() => setAction(null), []);
 
   useEffect(() => {
@@ -185,6 +254,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setUndoFailed(false);
     setAction(null);
     setScheduled(null);
+    setReminded(null);
     setDeleted((all) => [...all, draft]);
   }, []);
   /** Takes the place of the others; `Z` still takes back the last action. */
@@ -192,9 +262,11 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setAction(null);
     setDeleted(NO_DRAFTS);
     setUndoFailed(false);
+    setReminded(null);
     setScheduled(at);
   }, []);
   const dismissScheduled = useCallback(() => setScheduled(null), []);
+  const dismissReminded = useCallback(() => setReminded(null), []);
   const undoDrafts = useCallback(() => {
     setDeleted(NO_DRAFTS);
     void Promise.all(deleted.map((d) => store.call('restoreDraft', d.draftId).catch(() => false))).then((back) => {
@@ -211,7 +283,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   }, []);
 
   return useMemo(() => ({
-    action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, scheduled, canUndo,
-    begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, onUndone,
-  }), [action, deleted, undoFailed, scheduled, canUndo, begin, save, settled, undo, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, onUndone]);
+    action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, scheduled, reminded, canUndo,
+    begin, save, settled, undo, remind, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, dismissReminded, onUndone,
+  }), [action, deleted, undoFailed, scheduled, reminded, canUndo, begin, save, settled, undo, remind, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, dismissReminded, onUndone]);
 }

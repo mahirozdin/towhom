@@ -3,7 +3,7 @@
 // files and their preview.
 
 /** A menu stands under its own button and never leaves the bar; its place among the controls is known by counting. */
-const under = [2, 3, 4, 5, 6].map((n) => `.reader-bar :is(.mail-actions, .reader-tools) > .menu-layer:nth-child(${n + 1}) { --at: ${n}; }`).join('\n');
+const under = [1, 2, 3, 4, 5, 6].map((n) => `.reader-bar :is(.mail-actions, .reader-tools) > .menu-layer:nth-child(${n + 1}) { --at: ${n}; }`).join('\n');
 
 export const readerCss = `
 .reader-bar { --bar-gap: 0.125rem; --bar-start: 1.25rem; position: relative; display: flex; align-items: center; flex: none; gap: var(--bar-gap); min-block-size: 3.75rem; padding-inline: var(--bar-start) 0.75rem; }
@@ -19,7 +19,9 @@ ${under}
 .reader-scroll:focus-visible { outline-offset: -2px; }
 .reader { max-inline-size: 45rem; margin-inline: auto; padding: 0.25rem 2rem 1.5rem; }
 .reader > h2 { margin-block-end: 1.25rem; font-size: var(--font-size-2xl); line-height: 1.34; font-weight: var(--font-weight-semibold); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
-.reader > h2:focus-visible, .reader-panel:focus-visible { outline-offset: 0.25rem; }
+/* the subject stands at the upper edge of a box that scrolls: a frame around it would be cut */
+.reader > h2:focus-visible { outline-offset: -2px; }
+.reader-panel:focus-visible { outline-offset: 0.25rem; }
 .reader-actions { margin-block-end: 1rem; }
 .reader-remote-only { max-inline-size: 45rem; margin-inline: auto; padding: 0.25rem 2rem 0.75rem; }
 .reader > .reader-message, .reader-thread > li { border-block-start: 1px solid var(--color-border); }

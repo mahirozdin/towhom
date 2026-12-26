@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -195,7 +195,11 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
   older is undone. Pressed before the action is saved, `Z` or Undo takes that action back once it is saved (P22.12).
   Undo on a notice takes back the action that notice names. Actions and undos on the same message are done in the order
-  they were asked for, so the later one is the last word (P22.13).
+  they were asked for, so the later one is the last word (P22.13). A snooze and a follow-up are actions like the others
+  (P22.17, [Mail actions and undo](#mail-actions-and-undo)). After "Unsnooze" or "Stop waiting" in their list `Z` has nothing to take back.
+- **Lists of entries (P22.17).** In Snoozed and Follow-ups `J` / `K` open the next or previous message and `O` the current one.
+  In Drafts they go to a row and `O` opens it. In Scheduled and Not sent they go to a row; there is nothing to open, so the hint
+  of the empty reader does not name `O`.
 - **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; an answer opens at
   once, also while its original is still being read ([below](#compose)). Until its field has the focus no single key is a command (P22.15). No key
   changes a message that the composer covers ([Compose](#compose) says what each key does beside one). `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
@@ -207,7 +211,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
   "Writing" and "Message".
 
-Locked by `apps/client/tests/app-commands.test.tsx` and the P21.10 cases of `apps/client/e2e/a11y.spec.ts`.
+Locked by `apps/client/tests/app-commands.test.tsx`, `apps/client/tests/app-last-action.test.tsx` and the P21.10 cases of `apps/client/e2e/a11y.spec.ts`.
 
 **UX-09 in code (P12.04):** `apps/client/src/features/reminders/` wired into the mail workspace (`reminders` prop:
 a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
@@ -474,7 +478,7 @@ head has the title (the `h1`), the account filter in a list over several mailbox
 button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
-its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px list and reader with the
+its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon), 640–1023 px list and reader with the
 sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
 it and gives the focus back), < 640 px one pane at a time ([Phone](#phone)). Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
 extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and twelve screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
@@ -690,7 +694,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 P22.02, `apps/client/src/features/shell/`: one place on every screen says what became of an action and what becomes of a send,
 under the sidebar from 1024 px, across the bottom below that. It has a row of its own and covers no row, field or subject.
 
-- At most two cards: the newest mail action, deleted draft or scheduled message (P22.15), and the [outgoing sends](#screens-and-acceptance-criteria).
+- At most two cards: the newest mail action, snooze or follow-up (P22.17), deleted draft or scheduled message (P22.15), and the [outgoing sends](#screens-and-acceptance-criteria).
   Undo works on every screen.
 - A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
   that is not read out shows the rest. A partial result, a refused undo and the line about unsent messages stay until the user
@@ -745,6 +749,13 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
 ### Mail actions and undo
 
 - Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
+- **Snooze and follow-up (P22.17)** are told once the server took them: "Snoozed until {time}" or "Waiting for a reply until
+  {time}", with Undo. Undo and `Z` end it, or bring back the time it had before; pressed before the server answered, they wait
+  for it. A refused one leaves nothing for `Z`. Of several messages only those the server took leave the list, and a line over
+  the list counts the rest. An Undo that failed says so and stays.
+- **Archive and Delete are offered only where they change something (P22.17):** no Delete in Trash, no Archive for a message
+  that is already archived. Their keys do nothing there, and in a mixed selection only the messages that move are counted.
+- Shift with a second checkbox gives the rows between the state that one gets (P22.17).
 - Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
 - New mail, an action or an undo never empties the list and never moves the row being read; at the very top of the list new mail is visible at once (P21.08). Another selection or search starts at the top.
 

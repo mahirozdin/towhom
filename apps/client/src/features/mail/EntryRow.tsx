@@ -23,7 +23,7 @@ export interface EntryRowProps {
   date?: string | undefined;
   account?: RowAccount | undefined;
   current?: boolean;
-  /** Omitted = the row cannot be opened. */
+  /** Omitted = the row cannot be opened; J and K still go to it (P22.17). */
   onOpen?: (() => void) | undefined;
   className?: string;
   itemClassName?: string;
@@ -55,7 +55,7 @@ export function EntryRow({ name, subject, line, state = false, date, account, cu
   const short = subject === undefined ? { 'data-short': true } : {};
   return (
     <li className={itemClassName ? `inbox-item ${itemClassName}` : 'inbox-item'} {...(below ? { 'data-below': true } : {})} style={{ minHeight: rowHeight() }} {...data}>
-      {onOpen ? <button type="button" className={classes} {...short} aria-current={current} onClick={onOpen}>{cells}</button> : <div className={classes} {...short}>{cells}</div>}
+      {onOpen ? <button type="button" className={classes} {...short} aria-current={current} onClick={onOpen}>{cells}</button> : <div className={classes} tabIndex={-1} {...short}>{cells}</div>}
       {children ? <span className="inbox-aside">{children}</span> : null}
     </li>
   );

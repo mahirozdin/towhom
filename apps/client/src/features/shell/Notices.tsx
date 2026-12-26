@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The one place that says what became of things (P22.02, docs/product/ux.md "Notices"): the newest mail action, deleted
-// draft or scheduled message and the outgoing sends, at most two cards. It stands beside the workspace, so it is there on every screen, and in a
+// draft, snooze, follow-up or scheduled message and the outgoing sends, at most two cards. It stands beside the workspace, so it is there on every screen, and in a
 // row of the grid of its own, so it covers nothing. The question about notifications waits until no card is there.
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
@@ -10,7 +10,7 @@ import { useLocale, useT } from '../../i18n/I18nProvider';
 import { DraftNoticeBar } from '../mail/DraftsView';
 import { ActionNoticeBar, noticeRequest } from '../mail/MailActions';
 import { useLeaveAfter } from './useLeaveAfter';
-import type { MailNotices } from './useMailNotices';
+import type { MailNotices, ReminderNotice } from './useMailNotices';
 
 export interface NoticesProps {
   notices: MailNotices;
@@ -41,15 +41,40 @@ function ScheduledNotice({ at, closeAfterMs = 10_000, onShow, onDismiss }: { at:
   );
 }
 
+/** "Snoozed until …" or "Waiting for a reply until …", and what became of its Undo (P22.17). */
+function ReminderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }: { notice: ReminderNotice; closeAfterMs?: number | undefined; onUndo(): void; onDismiss(): void }) {
+  const t = useT();
+  const locale = useLocale();
+  const card = useRef<HTMLDivElement>(null);
+  const { phase, request } = notice;
+  // what did not work stays until the user has seen it, as after a mail action
+  const leaves = closeAfterMs > 0 && (phase === 'done' || (phase === 'undone' && notice.notUndone === 0)) ? closeAfterMs : null;
+  const { held } = useLeaveAfter(card, leaves, notice, onDismiss);
+  const text = phase === 'undoing' ? t('mail.actions.undoing')
+    : phase === 'undone' ? notice.notUndone === 0 ? t('mail.actions.undone')
+      : notice.undone === 0 ? t('mail.actions.undoFailed') : t('mail.actions.undoPartial', { done: notice.undone, total: notice.undone + notice.notUndone })
+      : t(request.kind === 'snooze' ? 'reminders.status.until' : 'reminders.status.waiting', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeStyle: 'short' }).format(request.at) });
+  return (
+    <div className="mail-notice" ref={card} data-notice={request.kind} data-phase={phase}>
+      <p role="status" className="mail-notice-text">{text}</p>
+      <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
+      {phase === 'done' ? <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button></div> : null}
+      {leaves === null ? null : <span key={phase} className="mail-notice-time" aria-hidden="true" data-held={held} style={{ animationDuration: `${leaves}ms` }} />}
+    </div>
+  );
+}
+
 export function Notices({ notices, closeAfterMs, outgoing, onScheduled, prompt }: NoticesProps) {
   const [sends, setSends] = useState(false);
-  const { action, deleted, undoFailed, scheduled } = notices;
+  const { action, deleted, undoFailed, scheduled, reminded } = notices;
   // the notice on screen may be older than the last action: its Undo names its own (P22-R0-1)
   const card = action ? (
     <ActionNoticeBar notice={action} folders={notices.folders} onUndo={() => notices.undo(noticeRequest(action))} onDismiss={notices.dismissAction}
       {...(closeAfterMs === undefined ? {} : { closeAfterMs })} />
   ) : deleted.length > 0 || undoFailed ? (
     <DraftNoticeBar deleted={deleted} failed={undoFailed} onUndo={notices.undoDrafts} onDismiss={notices.dismissDrafts} />
+  ) : reminded ? (
+    <ReminderNoticeBar notice={reminded} closeAfterMs={closeAfterMs} onUndo={() => notices.undo(reminded.request)} onDismiss={notices.dismissReminded} />
   ) : scheduled !== null ? (
     <ScheduledNotice at={scheduled} closeAfterMs={closeAfterMs} onDismiss={notices.dismissScheduled} onShow={() => {
       notices.dismissScheduled();

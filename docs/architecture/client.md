@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-26 — P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-26 — P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -189,7 +189,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
   the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)); one pressed before
   the action is saved waits for it (`useMailNotices.ts`, P22.12) and runs before the outbox is told to send. A save
-  or an undo waits for every earlier unfinished one that shares a message (`inTurn`, P22.13). The
+  or an undo waits for every earlier unfinished one that shares a message (`inTurn`, P22.13). A snooze or a follow-up is the
+  last action there too (`remind`, P22.17); its undo is a request to the server (`Reminders.tsx`). `movedBy` drops the messages
+  an archive, a delete or a move would leave where they are. The
   mark-read preference (`mail.markRead` setting: at once — default, after 3 s, never) applies on open; bodies open
   cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
   `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell

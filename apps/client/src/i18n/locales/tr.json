@@ -923,6 +923,7 @@
   "plan.trial": "Bu planın {days} günlük deneme süresi var.",
   "reminders.loadFailed": "Hatırlatmalar yüklenemedi. Sunucuda saklanıyorlar; daha sonra yeniden deneyin.",
   "reminders.actionFailed": "Bu değişiklik yapılamadı. Hiçbir şey değişmedi; yeniden deneyin.",
+  "reminders.actionPartial": "{total} iletinin {failed} tanesi değiştirilemedi. Yeniden deneyin.",
   "reminders.action.snooze": "Ertele",
   "reminders.action.followup": "Takip et",
   "reminders.picker.snoozeTitle": "{count} iletiyi şu zamana kadar ertele",
