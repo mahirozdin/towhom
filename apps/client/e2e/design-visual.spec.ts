@@ -5,7 +5,7 @@
 // (html-corpus.spec.ts). Baselines are Chromium on Linux; after a wanted change update the named file only
 // (`playwright test e2e/design-visual.spec.ts --update-snapshots -g "<name>"`), look at it and say why in the commit.
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, type Mailbox, BOXES, TIME_ZONE, openDesign, row } from './design-support';
+import { DesignBackend, type Mailbox, BOXES, TIME_ZONE, openDesign, row, settled } from './design-support';
 import { test } from './network-change';
 
 const press = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).first().click();
@@ -111,6 +111,7 @@ async function shoot(page: Page, s: Screen, phone: boolean, file: string, look: 
   // nothing under the pointer, no blinking edge of the last click
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.fonts.ready);
+  await settled(page, fake);
   await expect(page).toHaveScreenshot(`${file}.png`, { animations: 'disabled', caret: 'hide', ...(s.mask ? { mask: [page.locator(s.mask)] } : {}) });
 }
 

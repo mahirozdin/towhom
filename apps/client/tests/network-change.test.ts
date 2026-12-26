@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The e2e page loads again when the host's network changed under it (e2e/network-change.ts): Chromium cancels the
 // requests in flight with ERR_NETWORK_CHANGED whenever an interface appears (a Docker network of the self-host e2e, or
-// of another project on the machine), and a page that lost one module never starts. Any other failure is the page's own
-// and must stay a failure.
+// of another project on the machine), and a page that lost one module never starts. That holds for a load the test asked
+// for and for one the page makes itself (the way back from the sign-in). Any other failure is the page's own and must stay
+// a failure.
 import { EventEmitter } from 'node:events';
 import type { Page } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
@@ -31,17 +32,23 @@ function fakePage(loads: Load[]) {
     afterLoad?.();
     afterLoad = null;
     return Promise.resolve();
-  } });
-  return { page: ridesOutNetworkChange(page as unknown as Page), urls, emitter: page };
+  }, isClosed: () => false });
+  const wrapped = ridesOutNetworkChange(page as unknown as Page);
+  const idle = page.listenerCount('requestfailed');
+  /** The page loads by itself and loses a file. */
+  const loses = (errorText: string, resourceType = 'script', url = '/m.js') =>
+    page.emit('requestfailed', { resourceType: () => resourceType, url: () => url, failure: () => ({ errorText }) });
+  return { page: wrapped, urls, emitter: page, idle, loses };
 }
 const CHANGED = 'net::ERR_NETWORK_CHANGED';
+const settle = () => new Promise((resolve) => { setTimeout(resolve, 20); });
 
 describe('ridesOutNetworkChange', () => {
   it('loads once when nothing went wrong', async () => {
-    const { page, urls, emitter } = fakePage([{}]);
+    const { page, urls, emitter, idle } = fakePage([{}]);
     expect(await page.goto('/a')).toBe('response 1');
     expect(urls).toEqual(['/a']);
-    expect(emitter.listenerCount('requestfailed')).toBe(0);
+    expect(emitter.listenerCount('requestfailed')).toBe(idle);
   });
 
   it('loads again when a module of the page was cancelled by a network change', async () => {
@@ -51,10 +58,11 @@ describe('ridesOutNetworkChange', () => {
   });
 
   it('loads again when a module still in flight at the load event was cancelled', async () => {
-    const { page, urls, emitter } = fakePage([{ late: CHANGED }, { late: 'net::ERR_ABORTED' }]);
+    const { page, urls, emitter, idle } = fakePage([{ late: CHANGED }, { late: 'net::ERR_ABORTED' }]);
     await page.goto('/a');
     expect(urls).toEqual(['/a', '/a']);
-    expect(emitter.eventNames().filter((n) => emitter.listenerCount(n) > 0)).toEqual([]);
+    expect(emitter.listenerCount('requestfailed')).toBe(idle);
+    expect(['request', 'requestfinished'].map((n) => emitter.listenerCount(n))).toEqual([0, 0]);
   });
 
   it('loads again when the document itself was cancelled, and on a reload', async () => {
@@ -70,6 +78,36 @@ describe('ridesOutNetworkChange', () => {
     const blocked = fakePage([{ failed: ['net::ERR_ABORTED', 'csp', 'net::ERR_FAILED'] }, {}]);
     await blocked.page.goto('/a');
     expect([refused.urls, blocked.urls]).toEqual([['/a'], ['/a']]);
+  });
+
+  it('loads the page again when a load of its own lost a part, until one is whole', async () => {
+    const { page, urls, loses } = fakePage([{}, { failed: [CHANGED] }, {}]);
+    await page.goto('/a');
+    loses(CHANGED);
+    loses(CHANGED); // one change cancels everything in flight
+    await settle();
+    expect(urls).toEqual(['/a', '(reload)', '(reload)']);
+    loses(CHANGED, 'fetch', '/assets/sqlite3.wasm');
+    await settle();
+    expect(urls).toHaveLength(4);
+  });
+
+  it('leaves a load of the page alone when it lost a call to the backend or failed by itself', async () => {
+    const { page, urls, loses } = fakePage([{}]);
+    await page.goto('/a');
+    loses(CHANGED, 'fetch', '/api/v1/me');
+    loses('net::ERR_FAILED');
+    loses('net::ERR_ABORTED');
+    await settle();
+    expect(urls).toEqual(['/a']);
+  });
+
+  it('lets that load finish before the test loads another page', async () => {
+    const { page, urls, loses } = fakePage([{}, {}, {}]);
+    loses(CHANGED);
+    await page.goto('/b');
+    await settle();
+    expect(urls).toEqual(['(reload)', '/b']);
   });
 
   it('gives up with the reason when the network never settles', async () => {

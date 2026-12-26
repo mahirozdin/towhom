@@ -103,7 +103,8 @@ install. A
 red lane does not stop the other functional lanes and prints every failed test's error block (up to 80 lines each, a cut is
 marked, colour codes are removed; P17.30, P17.34); the `@timing` scenarios then run at once, the benches do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
-[network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only. Measured 2026-12-22 in two groups:
+[network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only, also when the
+page itself had started the load (back from the sign-in). A visual baseline of the app waits with `settled` until the screen shows what the fake server holds. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
 
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the

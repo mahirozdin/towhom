@@ -605,7 +605,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
 
     await page.keyboard.press('j');
     await page.keyboard.press('j');
-    expect(await openRow()).toBe(ids[1]);
+    await expect.poll(openRow).toBe(ids[1]);
     expect(await serious(page, '.workspace-reader')).toEqual([]);
     // back to the list: the focus is on the row, with a ring
     await page.keyboard.press('u');
@@ -620,6 +620,8 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.press('e');
     await expect(rows).toHaveCount(2);
     await expect.poll(() => fake.mail.b.messages.get(ids[1] ?? '')?.folder_ids).toEqual([fake.mail.archive]);
+    // the server may know of it before the list was read again; from then on there is something to undo
+    await expect(page.locator('.mail-notice [data-action="undo"]')).toBeVisible();
     await page.keyboard.press('z');
     await expect(rows).toHaveCount(3);
 

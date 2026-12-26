@@ -193,8 +193,12 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
   // the server's page sends the browser back by itself; a network change of the host can cancel that (network-change.ts)
   await page.waitForURL((url) => !url.pathname.includes('/auth/authorize') && fake.session.authorize !== null, { timeout: 5_000 }).catch(() => page.goto(fake.session.callback()));
   if (fake.boxes.length === 0) return;
-  // a mailbox is called by its provider until its address was read
-  const named = () => expect(page.locator('.inbox-account, .tree-mailbox-name').filter({ hasText: /^(google_workspace|gmail|fastmail)$/ })).toHaveCount(0, { timeout: 20_000 });
+  // a mailbox is called by its provider until its address was read; where the boxes stand beside the list, each has to be there
+  const named = async () => {
+    const beside = await page.locator('.workspace').getAttribute('data-layout') === 'three';
+    if (beside) await expect(page.locator('.tree-mailbox-name')).toHaveCount(fake.boxes.length, { timeout: 20_000 });
+    await expect(page.locator('.inbox-account, .tree-mailbox-name').filter({ hasText: /^(google_workspace|gmail|fastmail)$/ })).toHaveCount(0, { timeout: 20_000 });
+  };
   if (fake.boxes.every((x) => x.mails.size === 0)) {
     await expect(page.locator('.mail-list .pane-empty')).toBeVisible({ timeout: 45_000 });
     return named();
@@ -207,6 +211,37 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
     return waits;
   }, { timeout: 30_000, intervals: [100, 500] }).toBe(0);
   await named();
+}
+
+/** Waits until the screen shows what the server holds: an opened message is read there, the rows and the unread counts say
+ * so, and no sync runs. A picture taken before shows how fast the machine is. */
+export async function settled(page: Page, fake: DesignBackend): Promise<void> {
+  await expect.poll(() => {
+    const unread = Object.fromEntries(fake.boxes.flatMap(({ b }) => [...b.messages.values()].map((m) => [m.message_id, !m.flags.seen])));
+    const boxes = fake.boxes.map(({ b }) => {
+      const inbox = [...b.folders.values()].find((f) => f.role === 'inbox')?.folder_id ?? '';
+      return { account: b.accountId, unread: [...b.messages.values()].filter((m) => !m.flags.seen && m.folder_ids.includes(inbox)).length };
+    });
+    return page.evaluate((server) => {
+      const open: string[] = [];
+      // the mail behind the settings stands still until it shows again
+      const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].filter((el) => el.checkVisibility());
+      const count = (el: Element | null | undefined) => Number(el?.querySelector('.tree-count')?.textContent ?? 0);
+      for (const el of all('.reader-message')) if (server.unread[el.dataset['messageId'] ?? '']) open.push('the open message is unread on the server');
+      for (const { dataset: d } of all('.inbox-row[data-message-id]')) {
+        if (d['pending'] === 'true' || d['unread'] !== String(server.unread[d['messageId'] ?? ''])) open.push(`row ${d['messageId'] ?? ''}`);
+      }
+      for (const el of all('.tree-item[data-view="all"]')) if (count(el) !== server.boxes.reduce((n, x) => n + x.unread, 0)) open.push('the count of all inboxes');
+      for (const { account, unread: n } of server.boxes) {
+        for (const el of all(`.tree-section[data-account="${account}"]`)) {
+          const shown = el.querySelector('.tree-mailbox[aria-expanded="true"]') ? el.querySelector('[data-role="inbox"]') : el.querySelector('.tree-mailbox');
+          if (count(shown) !== n) open.push(`the count of ${account}`);
+        }
+      }
+      for (const el of all('[data-sync-status]')) if (['loading', 'syncing'].includes(el.dataset['syncStatus'] ?? '')) open.push('a sync');
+      return open;
+    }, { unread, boxes });
+  }, { timeout: 20_000 }).toEqual([]);
 }
 
 export const row = (page: Page, subject: string) => page.locator('.inbox-row', { has: page.locator('.inbox-subject', { hasText: subject }) }).first();

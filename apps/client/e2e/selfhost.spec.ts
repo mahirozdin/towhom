@@ -369,6 +369,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
       return state;
     }, { timeout: 180_000, intervals: [500] }).toBe('connected');
     expect([...seen].sort()).toEqual(['connected', 'degraded']);
+    await page.locator('[data-library="scheduled"]').click(); // the Inbox is open; a list of its own since P22.03
     await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
     expect(serverLogins('auth.failed')).toHaveLength(1);
     console.log(`selfhost password: refusal shown after ${shownAfter} s with 1 refused login in the server log; the new password resumed the same account; a cut network showed "Sync problems" after ${degradedAfter} s and all was well again after ${Math.round((Date.now() - cutAt) / 1000)} s`);
