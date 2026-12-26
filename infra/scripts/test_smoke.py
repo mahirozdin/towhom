@@ -363,6 +363,11 @@ case "$name" in
     [ "$name" != "$RED_LANE" ] ;;
 esac
 """
+# P22 review r2: a developer's dev server may be running in this checkout, and Vite then refuses a second one unless it is
+# told to go on (its process lock). The smoke has its own port and backend, so it must start all the same.
+VITE = SERVER.replace("args = sys.argv[1:]\n", """args = sys.argv[1:]
+if '--bypass-lock' not in args: sys.exit('Error: Found another Vite dev process for this project')
+""")
 for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surfaces bench', 'feedback'), ('surfaces bench selfhost', 'surfaces-2'),
                        ('surfaces bench', 'perf-webkit')):
     with tempfile.TemporaryDirectory() as root:
@@ -373,7 +378,7 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
         for path, body in (
                 (os.path.join(stubs, 'cargo'), f'#!/usr/bin/env bash\n[ "$1" != metadata ] || echo \'{{"target_directory":"{root}/target"}}\'\n'),
                 (api, SERVER),
-                (os.path.join(root, 'apps/client/node_modules/.bin/vite'), SERVER),
+                (os.path.join(root, 'apps/client/node_modules/.bin/vite'), VITE),
                 (os.path.join(root, 'apps/client/node_modules/.bin/playwright'), PLAYWRIGHT),
                 (os.path.join(root, 'apps/shell-electron/node_modules/.bin/install-electron'), '#!/bin/sh\n'),
                 (os.path.join(root, 'infra/compose/e2e/run.sh'),

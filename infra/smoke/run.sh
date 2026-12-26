@@ -189,8 +189,10 @@ start_server towhom-smoke-api -- env -u DATABASE_URL -u DATABASE_URL_FILE \
 wait_http "$API_URL/health" 30 '"status":"ok"' || smoke_fail "towhom-api did not answer $API_URL/health within 30 s"
 echo "smoke: backend healthy at $API_URL (fake-provider stub)"
 
+# --bypass-lock: Vite refuses a second dev server of one checkout, and a developer's may be running; this one has its own
+# port and backend.
 start_server towhom-smoke-web -- env "PATH=$PATH" "TOWHOM_API_URL=$API_URL" \
-  "$CLIENT/node_modules/.bin/vite" "$CLIENT" --host 127.0.0.1 --port "$WEB_PORT" --strictPort ||
+  "$CLIENT/node_modules/.bin/vite" "$CLIENT" --host 127.0.0.1 --port "$WEB_PORT" --strictPort --bypass-lock ||
   smoke_fail "could not start the web client"
 wait_http "$WEB_URL/" 60 'id="root"' || smoke_fail "the web client did not serve $WEB_URL/ within 60 s"
 wait_http "$WEB_URL/api/health" 15 '"status":"ok"' || smoke_fail "the web client does not proxy /api to the backend"
