@@ -5,7 +5,8 @@
 //   * the sender is the name of the header, else the address; the whole header and subject are in `title`;
 //   * the avatar has the first letters of the first two words in the app's language, one for an address;
 //   * the date is the time today, "Yesterday", day and month this year, else with the year; the whole date is in `title`;
-//   * the mailbox is its name before the @, or the whole address when two mailboxes share that name.
+//   * the mailbox is its name before the @, or the whole address when two mailboxes share that name;
+//   * a list that comes after an error is measured: as many rows as the pane is high (P22.10).
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -190,5 +191,33 @@ describe('compact rows (P22.03a)', () => {
     const el = await show(msg({ snippet: 'Ekte.' }));
     expect(el.querySelector('.avatar, .inbox-snippet')).toBeNull();
     expect(el.querySelector<HTMLElement>('li')?.style.height).toBe('48px');
+  });
+});
+
+describe('rows after an error (P22.10)', () => {
+  it('fills the pane, not the height assumed before it was measured', async () => {
+    let tell: () => void = () => undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly told: () => void) {}
+      observe() { tell = this.told; }
+      disconnect() { tell = () => undefined; }
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(3000);
+    host = document.createElement('div');
+    document.body.append(host);
+    const r = createRoot(host);
+    root = r;
+    const items = Array.from({ length: 100 }, (_, i) => ({ ...msg(), messageId: `m-${i}` }));
+    const list = (rows: StoredMessage[], error: boolean) => act(async () => r.render(
+      <I18nProvider locale="en">
+        <InboxList state={{ items: rows, hasMore: false, loading: false, error }} selectedId={null} onOpen={() => undefined} onLoadMore={() => undefined} viewportHeight={100} />
+      </I18nProvider>));
+    await list([], true);
+    expect(host.querySelector('.inbox-error')).not.toBeNull();
+    await list(items, false);
+    await act(async () => tell());
+    expect(host.querySelectorAll('.inbox-row').length).toBeGreaterThanOrEqual(Math.floor(3000 / 76));
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 });

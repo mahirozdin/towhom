@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -731,6 +731,7 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 | Sign-in needed | The address of the mailbox; an inbox without rows is then not called empty | Reconnect |
 | No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
 | Search, not started | What is searched | none |
+| Search that could not run | The same as a list that cannot be read, never "no result" | Try again (runs the search again) |
 | No result | The filters by name; without a filter, to check the spelling | Remove filters (the words stay) |
 | Text of a message | Its own sentence for offline, not available and failed; reply and archive stay | Try again |
 | File preview | The same three; Save stays | Try again |

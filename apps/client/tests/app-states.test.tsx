@@ -7,6 +7,7 @@
 //   * a list that is read for longer than 200 ms shows rows of the row height, a shorter wait nothing, and never over rows;
 //   * a list that cannot be read says that the mail is safe on the server and is read again on request; rows that are
 //     there stay; offline names the number of waiting changes; the composer says what Send does then;
+//   * a search that could not run says that, never that nothing was found, and runs again on request (P22.10);
 //   * a search without a result names the filters and takes them off, keeping the words;
 //   * a text or file that is not there leaves reply, archive and save usable.
 import { act } from 'react';
@@ -181,6 +182,31 @@ describe('a list that cannot be read (P22.08b)', () => {
     await app.tap('[data-action="list-retry"]');
     await app.shown('[data-action="list-retry"]', false);
     expect(app.el.querySelectorAll('.inbox-row')).toHaveLength(2);
+  }, TIMEOUT);
+
+  it('a first search that fails is not "no results", and Try again runs it (P22.10)', async () => {
+    const app = await start();
+    await app.shown('.inbox-row');
+    app.fault.fail.add('searchMail');
+    await app.openSearch();
+    await app.type('#mail-search-text', 'Konu');
+    await app.press('[data-action="search"]');
+    await app.shown('.mail-list .pane-empty');
+    const failed = { title: 'Messages cannot be shown', text: 'The copy on this device could not be read. Your mail is safe on the server.', actions: ['Try again'] };
+    expect(app.state()).toEqual(failed);
+    // still broken: it goes on saying so
+    await app.tap('[data-action="list-retry"]');
+    expect(app.state()).toEqual(failed);
+    app.fault.fail.clear();
+    await app.tap('[data-action="list-retry"]');
+    await app.shown('[data-action="list-retry"]', false);
+    await app.shown('.inbox-row');
+    expect(app.el.querySelectorAll('.inbox-row')).toHaveLength(3);
+    // one that ran and found nothing says that
+    await app.type('#mail-search-text', 'bulunmaz');
+    await app.press('[data-action="search"]');
+    await app.shown('.mail-list .pane-empty');
+    expect(app.state()).toMatchObject({ title: 'No messages match this search.', actions: [] });
   }, TIMEOUT);
 
   it('reminders that could not be loaded are asked for again', async () => {

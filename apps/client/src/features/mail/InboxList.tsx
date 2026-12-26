@@ -77,7 +77,9 @@ export function InboxList({
   useLayoutEffect(() => {
     if (box.current && box.current.scrollTop !== held.current.top) box.current.scrollTop = held.current.top;
   }, []);
-  const empty = state.items.length === 0 && !state.loading && !state.hasMore;
+  // P22.10: a list that could not be read is not an empty one.
+  const failed = state.items.length === 0 && state.error;
+  const empty = !failed && state.items.length === 0 && !state.loading && !state.hasMore;
   // As many rows as the pane is high, also after the window grew.
   useEffect(() => {
     const el = box.current;
@@ -90,7 +92,7 @@ export function InboxList({
     const seen = new ResizeObserver(measure);
     seen.observe(el);
     return () => seen.disconnect();
-  }, [viewportHeight, empty]);
+  }, [viewportHeight, empty, failed]);
   const laidOut = useRef(row);
   useLayoutEffect(() => {
     const before = laidOut.current;
@@ -144,10 +146,10 @@ export function InboxList({
     setScrollTop(e.currentTarget.scrollTop);
     setHeight(e.currentTarget.clientHeight || viewportHeight);
   };
+  if (failed) return <ListError onRetry={onRetry} />;
   if (empty) {
     return nothing ?? <StateView icon={inbox} title={t('mail.inbox.empty')} className="inbox-empty" data={{ 'data-inbox': 'empty' }} />;
   }
-  if (state.items.length === 0 && state.error) return <ListError onRetry={onRetry} />;
   return (
     <div ref={box} className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
       {...(selection && selection.selected.size > 0 ? { 'data-selecting': true } : {})}>
