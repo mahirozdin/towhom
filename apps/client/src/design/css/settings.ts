@@ -114,8 +114,4 @@ ${preview('dark')}
   .settings-nav { padding-inline: 0.5rem; }
 }
 @media (max-width: 63.9375rem) { .settings { padding: 0; } .settings-content { border-radius: 0; } }
-@media (max-width: 39.9375rem) {
-  .settings { display: block; overflow: auto; }
-  .settings-page { padding: 1.25rem 1.25rem 3rem; }
-}
 `;

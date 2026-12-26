@@ -106,7 +106,7 @@ ${WIDE} .mail-notice > .tooltip-anchor { grid-column: 3; grid-row: 1; }
 /* The folder menu lies under the whole bar, not under its button: so it fits into the narrowest list. */
 .mail-actions { position: relative; }
 .mail-actions > .menu-layer { position: static; }
-.mail-actions > .menu-layer > .menu { inset-inline-start: 0.5rem; inline-size: min(20rem, calc(100% - 1rem)); }
+@media (min-width: 40rem) { .mail-actions > .menu-layer > .menu { inset-inline-start: 0.5rem; inline-size: min(20rem, calc(100% - 1rem)); } }
 
 .workspace[data-drawer="open"] > .workspace-sidebar { position: fixed; z-index: 45; inset-block: 0; inset-inline-start: 0; inline-size: 18rem; padding-block: 0.5rem; background: var(--color-app); box-shadow: var(--shadow-pop); animation: slide var(--motion-slow) var(--easing-standard); }
 .drawer-scrim { position: fixed; inset: 0; z-index: 44; background: var(--color-scrim); }

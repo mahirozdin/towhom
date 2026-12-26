@@ -37,7 +37,7 @@ export function MessageAi({ source, store, message, onReplyDraft }: MessageAiPro
   const subject = useMemo(() => ({ kind: 'messages' as const, accountId: message.accountId, messageIds: ids }), [message.accountId, ids]);
   return (
     <div className="reader-ai">
-      <button type="button" data-action="ai-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{t('ai.open')}</button>
+      <button type="button" className="btn btn-link" data-action="ai-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{t('ai.open')}</button>
       {open ? (
         <AiPanel source={source} subject={subject} sourceLabels={labels} defaultLanguage={locale}
           onApply={(a) => a.kind === 'reply' && onReplyDraft(a.body)} />

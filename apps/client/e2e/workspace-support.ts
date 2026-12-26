@@ -94,7 +94,7 @@ export const SCENARIOS: Scenario[] = [
       await page.locator('.tree-item[data-folder-id="a-junk"]').click();
       await expect.poll(() => rowIds(page)).toEqual(['a6']);
       await page.locator('.tree-item[data-folder-id="a-tr"]').click();
-      await expect(page.locator('.inbox-empty')).toHaveText('This folder is empty at your provider.');
+      await expect(page.locator('.inbox-empty h2')).toHaveText('This folder is empty at your provider.');
 
       // collapse: list + reader only
       await page.locator('[data-action="toggle-sidebar"]').click();
@@ -133,7 +133,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'one pane: a navigation stack with Back buttons, no gesture needed; Turkish',
+    name: 'one pane: boxes, list and message one after the other with a button for each way, no gesture needed; Turkish',
     run: async (page, url) => {
       await page.setViewportSize({ width: 390, height: 780 });
       const errors = await open(page, url('?locale=tr'));
@@ -148,8 +148,9 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('#workspace-reader-back')).toBeFocused();
       await page.locator('[data-action="back"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'list');
-      await expect(page.locator('#workspace-list-title')).toBeFocused();
-      await page.locator('[data-action="back"]').click();
+      // Back leads to the row that was opened (P22.08); the bar under the list to the boxes
+      await expect(page.locator('.inbox-row[data-message-id="a1"]')).toBeFocused();
+      await page.locator('.list-bar [data-action="boxes"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'nav');
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
       await expect(page.locator('[data-section="focus"] .tree-heading')).toHaveText('Odak');

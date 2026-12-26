@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Narrow layouts of the mail area: 1024 to 1279, two panes and one pane (P22.02, P22.08).
+// Narrow layouts of the mail area: 1024 to 1279, two panes and one pane (P22.02), and everything of a phone (P22.08): it is the
+// last of the mail styles, so that it needs no more weight than what it changes. On a phone menus and dialogs are sheets from
+// the lower edge, the palette and the file preview fill the screen, a control is 48 px and what is smaller to the eye has a hit
+// area of 44 px.
 import { grid } from './workspace';
 
 export const narrowCss = `
@@ -20,9 +23,69 @@ export const narrowCss = `
 @media (max-width: 47.9375rem) { .workspace[data-layout="two"] .pane-title { font-size: var(--font-size-md); } }
 .workspace[data-layout="one"] { --density-control: 3rem; }
 .workspace[data-layout="one"] .pane-header { padding-inline: 1.25rem 0.5rem; }
+.list-bar { position: sticky; inset-block-end: 0; z-index: 3; display: flex; flex: none; flex-wrap: wrap; gap: 0.5rem; margin-block-start: auto; padding: 0.375rem 0.75rem max(0.375rem, env(safe-area-inset-bottom)); border-block-start: 1px solid var(--color-border); background: var(--color-surface); }
+.list-bar > .btn { flex: 1 1 auto; min-inline-size: 0; }
+.workspace[data-layout="one"] .composer-row[data-field="to"] > .chips { flex: 1 1 calc(100% - 4.75rem * var(--text-scale)); }
+.workspace[data-layout="one"] .composer-row[data-field="to"] > .btn-link { margin-inline: 0 1rem; }
+.workspace[data-layout="one"] .composer-about { padding-inline-start: 1rem; }
+.workspace[data-layout="one"] .mail-actions-bulk { gap: 0; padding-inline: 0.25rem; }
 .workspace[data-layout="one"] :is(.tree-item, .tree-mailbox) { min-block-size: 3rem; font-size: var(--font-size-md); }
 .workspace[data-layout="one"] .filter-chip { min-block-size: 2.75rem; }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-row { grid-template-rows: calc(1.375rem * var(--text-scale)) calc(1.25rem * var(--text-scale)) minmax(calc(1.1875rem * var(--text-scale)), auto); }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-sender { font-size: var(--font-size-md); line-height: calc(1.375rem * var(--text-scale)); }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-subject { font-size: var(--font-size-base); line-height: calc(1.25rem * var(--text-scale)); }
+@media (max-width: 39.9375rem) {
+  :is(.signed-in, .dialog-backdrop) { --density-control: 3rem; }
+  .signed-in { padding-block-start: env(safe-area-inset-top); }
+  .shell-notices:not(:empty) { padding-block-end: env(safe-area-inset-bottom); }
+  .input { font-size: max(1rem, var(--font-size-base)); }
+  .switch::after { content: ""; position: absolute; inset: -0.625rem 0; }
+  :is(.notice > .btn, .inbox-aside > .btn, .filter-chip, .reader-more-messages, .sync-foot):not(.btn-link) { min-block-size: 2.75rem; }
+  .notice > .btn:not(.btn-link) { margin-block: 0; }
+  :is(.mail-notice, .outgoing) .btn { min-block-size: 2.75rem; }
+  :is(.mail-notice, .outgoing) .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
+  .search-input > .tooltip-anchor > .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
+  .search-input > .tooltip-anchor { inset-inline-end: 0; }
+  .search-input > .input { padding-inline-end: 3rem; }
+  .composer :is(.composer-signature, .composer-quote) summary { display: list-item; min-block-size: 2.75rem; line-height: 2.75rem; }
+  /* 36 px to the eye: the clear edge belongs to the chip, and its two buttons reach over it */
+  .chip { min-block-size: 2.75rem; border-block: 0.25rem solid transparent; border-radius: 1.375rem; background-clip: padding-box; }
+  .chip-name { min-block-size: 2.75rem; margin-block: -0.25rem; line-height: 2.75rem; }
+  .chip-remove { inline-size: 2.25rem; block-size: 2.75rem; margin-block: -0.25rem; }
+  .chip-remove:hover { background: none; }
+  .chips > input, .command-palette-input input, .mail-search-filters .check-row { min-block-size: 2.75rem; }
+
+  /* A press beside a sheet closes it and reaches nothing under it: it lands on the scrim, which belongs to the sheet. */
+  .menu-layer:has(> .menu)::before { content: ""; position: fixed; inset: 0; z-index: 47; background: var(--color-scrim); }
+  .menu-layer.menu-layer > .menu.menu { position: fixed; z-index: 48; inset: auto 0 0; inline-size: 100%; max-inline-size: none; max-block-size: 85dvh; overflow: auto; padding: 0.75rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 1.25rem 1.25rem 0 0; }
+  .menu-item { min-block-size: 3rem; }
+  :is(.menu-item, .command-palette-option) kbd { display: none; }
+  .menu > .menu-caption { max-inline-size: none; }
+  .menu-search > [role="listbox"] { max-block-size: 50dvh; }
+  .dialog-backdrop { place-items: end stretch; padding: 0; }
+  .dialog { inline-size: 100%; max-block-size: 92dvh; padding: 1.5rem 1.25rem max(1.5rem, env(safe-area-inset-bottom)); border-end-start-radius: 0; border-end-end-radius: 0; }
+  .dialog-actions .btn { flex: 1 1 auto; white-space: normal; }
+  .dialog-backdrop:has(> .file-preview) { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); background: var(--color-surface-raised); }
+  .file-preview { inline-size: 100%; block-size: 100%; border-radius: 0; box-shadow: none; }
+  .command-palette-backdrop { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); background: var(--color-surface-raised); }
+  .command-palette { inline-size: 100%; block-size: 100%; border-radius: 0; box-shadow: none; }
+  .command-palette-list { flex: 1; }
+  .command-palette-option { min-block-size: 3rem; }
+  .shortcut-settings-table :is(th, td) { overflow-wrap: anywhere; }
+  .shortcut-actions .btn { display: block; margin-block: 0.5rem; margin-inline: auto 0; text-align: end; }
+  .command-palette-foot { display: none; }
+
+  .settings { display: block; padding: 0; }
+  .settings[data-stage="section"] { background: var(--color-bg); }
+  .settings-nav { block-size: 100%; padding: 0.25rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)); }
+  .settings-nav .tree-item { min-block-size: 3rem; font-size: var(--font-size-md); }
+  .settings-content { block-size: 100%; border-radius: 0; }
+  .settings-up { margin: 0.25rem 0.75rem 0; }
+  .settings-page { padding: 0.75rem 1.25rem max(2.5rem, env(safe-area-inset-bottom)); }
+  .settings-row-control:not(:has(> :is(.switch, .btn-icon):only-child)) { flex: 1 1 100%; justify-content: flex-start; }
+  .settings-row:has(> .settings-row-control > :is(.switch, .btn-icon):only-child) { flex-wrap: nowrap; }
+  .settings-row:has(> .settings-row-control > :is(.switch, .btn-icon):only-child):has(> .settings-row-after) { flex-wrap: wrap; }
+  .settings-row:has(> .settings-row-control > :is(.switch, .btn-icon):only-child) > div:first-child { flex: 1 1 0; }
+  .settings-row-control > .input:not([type="time"]) { flex: 1 1 100%; inline-size: 100%; }
+}
 `;

@@ -59,15 +59,15 @@ export function RemainingBoxes({ boxes, remove }: RemainingBoxesProps) {
       <header className="pane-header">
         <h2 id="smart-boxes-title" className="pane-title" tabIndex={-1} ref={heading}>{t('boxes.title')}</h2>
       </header>
-      <p className="boxes-intro">{t('boxes.remaining.intro')}</p>
-      {notice ? <p role="status" className="boxes-notice" data-box-notice={notice}>{t(`boxes.notice.${notice}`)}</p> : null}
-      {boxes === null ? <p className="boxes-empty">{t('boxes.loading')}</p>
-        : boxes.length === 0 ? <p className="boxes-empty">{t('boxes.empty')}</p> : (
+      <p className="box-text">{t('boxes.remaining.intro')}</p>
+      {notice ? <p role="status" className="notice" data-box-notice={notice}>{t(`boxes.notice.${notice}`)}</p> : null}
+      {boxes === null ? <p className="box-text">{t('boxes.loading')}</p>
+        : boxes.length === 0 ? <p className="box-text">{t('boxes.empty')}</p> : (
           <ul className="box-list">
             {boxes.map((box) => (
               <li key={box.id} className="box-item" data-box-id={box.id}>
                 <span className="box-name" dir="auto">{box.name}</span>{' '}
-                <button type="button" data-action="box-delete" disabled={busy}
+                <button type="button" className="btn btn-danger" data-action="box-delete" disabled={busy}
                   aria-label={t('boxes.remaining.deleteLabel', { name: box.name })} onClick={() => onDelete(box)}>{t('boxes.delete')}</button>
               </li>
             ))}

@@ -82,7 +82,7 @@ describe('the lists of the tree (P22.03c)', () => {
     expect(app.has('.reminder-item .inbox-row[aria-current="true"]')).toBe(true);
     await app.press('.reminder-item [data-action="cancel-reminder"]');
     await app.shown('.reminder-item', false);
-    expect(app.text('.reminder-empty')).toBe('Nothing is snoozed.');
+    expect(app.text('.reminders .inbox-empty h2')).toBe('Nothing is snoozed.');
     await app.press('.tree-item[data-view="all"]');
     await app.shown(ROW('m-a'));
   }, TIMEOUT);
@@ -110,7 +110,7 @@ describe('the lists of the tree (P22.03c)', () => {
     await app.shown('.reminder-item[data-status="waiting"]');
     await app.press('.reminder-item [data-action="cancel-reminder"]');
     await app.shown('.reminder-item', false);
-    expect(app.text('.reminder-empty')).toBe('No follow-ups.');
+    expect(app.text('.reminders .inbox-empty h2')).toBe('No follow-ups.');
     await app.press('.tree-item[data-view="all"]');
     expect(app.has('[data-library="followups"]')).toBe(false);
   }, TIMEOUT);
@@ -134,7 +134,7 @@ describe('the lists of the tree (P22.03c)', () => {
     await app.press('[data-library="snoozed"]');
     await app.until(() => app.el.querySelector('.reminders [role="alert"]') !== null);
     expect(app.el.querySelector('.reminders [role="alert"]')?.textContent).toContain('could not be loaded');
-    expect(app.el.querySelector('.reminder-empty')).toBeNull();
+    expect(app.el.querySelector('.reminders .inbox-empty h2')).toBeNull();
   }, TIMEOUT);
 
   it('the working hours are in Settings with what is stored', async () => {

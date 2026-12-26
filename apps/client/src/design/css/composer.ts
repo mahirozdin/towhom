@@ -103,7 +103,7 @@ export const composerCss = `
   /* the subject has a line of its own: it is never cut away */
   .composer-about { order: 1; flex: 1 1 100%; max-inline-size: none; margin-inline: 0 0.625rem; padding-block-end: 0.375rem; }
 }
-.workspace[data-layout="one"] .composer-head { min-block-size: 3.5rem; padding-inline: 1.25rem 0.5rem; border-block-end: 1px solid var(--color-border); }
+.workspace[data-layout="one"] .composer-head { min-block-size: 3.5rem; padding-inline: 0.25rem 0.5rem; border-block-end: 1px solid var(--color-border); }
 .workspace[data-layout="one"] :is(.composer-body, .composer-rich-root, .composer-row :is(input, select)) { font-size: max(1rem, var(--font-size-reading)); }
 .workspace[data-layout="one"] .composer-actions { padding: 0.25rem 0.5rem max(0.25rem, env(safe-area-inset-bottom)); }
 `;

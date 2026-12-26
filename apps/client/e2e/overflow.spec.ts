@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P22.08 — nothing scrolls sideways and nothing sticks out (docs/development/live-mvp/p22-design.md, docs/product/ux.md "Phone").
+// jsdom has no layout, so this is proven in a browser: the shipped app over design-support.ts with what breaks a layout (a
+// word without a place to break, a 64-character address part, more than a hundred ticked rows), and the harnesses of Settings
+// and the screens before a session. On every screen, at every width where the layout or a measure changes:
+//   * the page and its panes are no wider than they are given;
+//   * no text or control leaves its pane, bar, menu or dialog, no two controls of a bar lie on each other;
+//   * text that is cut has its whole text in `title`, or is a line of a list row;
+//   * below 640 px a finger meets every control on at least 44 px of height.
+// Also at text size 2, which is what a zoom of 200 % does to the text; 200 % zoom itself is half the width (640 and 195 px).
+import { expect, type Page } from '@playwright/test';
+import { DesignBackend, LONG_BOXES, TIME_ZONE, openDesign } from './design-support';
+import { walk } from './design-walk';
+import { test } from './network-change';
+
+const WIDTHS = [360, 390, 639, 640, 800, 1023, 1024, 1279, 1280, 1440];
+
+/** What is wrong with the page as it stands. */
+const faults = (page: Page) => page.evaluate(() => {
+  const out: string[] = [];
+  const name = (x: Element) => `${x.tagName.toLowerCase()}${x.id ? `#${x.id}` : ''}.${[...x.classList].join('.')}[${(x as HTMLElement).dataset['action'] ?? ''}] "${(x.textContent ?? '').trim().slice(0, 30)}"`;
+  // a sheet, dialog or palette lies over the rest
+  const top = [...document.querySelectorAll('.dialog, .file-preview, .command-palette, .menu, .workspace[data-drawer="open"] > .workspace-sidebar')].at(-1);
+  const root = top ?? document.body;
+  if (document.documentElement.scrollWidth > innerWidth) out.push(`the page is ${document.documentElement.scrollWidth} px wide`);
+  const seen = (x: Element) => {
+    const r = x.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && getComputedStyle(x).visibility === 'visible' && !x.closest('.visually-hidden, [hidden], [inert]') && x.checkVisibility();
+  };
+  const BOXES = '.workspace-pane, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .mail-search, .mail-search-filters, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
+  for (const x of [root, ...root.querySelectorAll(BOXES)]) if (x !== document.body && seen(x) && x.scrollWidth > x.clientWidth + 1) out.push(`${name(x).slice(0, 60)} holds ${x.scrollWidth} px in ${x.clientWidth}`);
+  const BARS = '.reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .dialog-actions, .mail-search-row, .auth-top, .sidebar-foot';
+  for (const x of root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a, p, h1, h2, h3, h4, b, label, time, .badge, .notice, .chip, .attachment, .avatar')) {
+    if (!seen(x) || x.closest('.deliveries')) continue;
+    const r = x.getBoundingClientRect();
+    const box = x.parentElement?.closest(`${BARS}, ${BOXES}, .notice, .chip, .attachment, .panel, .settings-row`) ?? document.body;
+    const b = box === document.body ? new DOMRect(0, 0, innerWidth, innerHeight) : box.getBoundingClientRect();
+    if (r.left < b.left - 1 || r.right > b.right + 1) out.push(`${name(x)} leaves ${name(box).slice(0, 40)}`);
+    const s = getComputedStyle(x);
+    if (x.matches('button, a, .badge') && s.overflow === 'visible' && x.scrollWidth > x.clientWidth + 1 && s.display !== 'inline' && !x.matches('.btn-link')) out.push(`${name(x)} is too small for its text`);
+  }
+  for (const x of root.querySelectorAll<HTMLElement>('*')) {
+    if (x.childElementCount > 0 || !x.textContent?.trim() || !seen(x)) continue;
+    const s = getComputedStyle(x);
+    const cut = (s.overflowX !== 'visible' && x.scrollWidth > x.clientWidth + 1) || (s.overflowY === 'hidden' && x.scrollHeight > x.clientHeight + 2);
+    if (cut && !x.closest('[title], .inbox-row, .sidebar-foot, .scroll, pre, select, .unified-filter') && !x.matches('textarea')) out.push(`${name(x)} is cut without a title`);
+  }
+  for (const bar of root.querySelectorAll(BARS)) {
+    const all = [...bar.querySelectorAll('button')].filter((x) => seen(x) && !x.closest('.menu')).map((x) => [x, x.getBoundingClientRect()] as const);
+    for (const [i, [x, a]] of all.entries()) for (const [y, b] of all.slice(i + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) out.push(`${name(x)} lies on ${name(y)}`);
+  }
+  if (innerWidth < 640) {
+    // a control is met by the finger where it, its label or what is in it lies under it
+    for (const x of root.querySelectorAll<HTMLElement>('button:not(.btn-link, :disabled), input:not(:disabled, [type="file"]), select:not(:disabled), summary')) {
+      if (!seen(x)) continue;
+      const row = x.closest('label') ?? x;
+      const r = row.getBoundingClientRect();
+      if (r.height >= 44 || r.width < 2) continue;
+      const at = r.top + r.height / 2;
+      if (at < 24 || at > innerHeight - 24) continue;
+      const hit = [-21, 21].every((y) => {
+        const el = document.elementFromPoint(r.left + r.width / 2, at + y);
+        return el !== null && (row.contains(el) || el.closest('.inbox-select-hit') !== null);
+      });
+      const covered = !row.contains(document.elementFromPoint(r.left + r.width / 2, at));
+      if (!hit && !covered) out.push(`${name(x)} is ${Math.round(r.height)} px high`);
+    }
+  }
+  return [...new Set(out)].slice(0, 12);
+});
+
+const LOOKS: [string, string, 'ltr' | 'rtl', number, number[]][] = [
+  ['EN', 'en-GB', 'ltr', 1, WIDTHS], ['TR', 'tr-TR', 'ltr', 1, WIDTHS], ['EN, right to left', 'en-GB', 'rtl', 1, WIDTHS],
+  // 1280 and 390 px, and what is left of 1280 at a zoom of 200 %
+  ['TR, text size 2', 'tr-TR', 'ltr', 2, [1280, 640, 390]],
+];
+for (const [what, locale, dir, textScale, widths] of LOOKS) {
+  for (const half of [0, 1]) {
+    const mine = widths.filter((_, i) => i % 2 === half);
+    test.describe(`${what}, ${mine.join(', ')} px`, () => {
+      test.use({ actionTimeout: 10_000, locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: mine[0] as number, height: 900 } });
+      test('the mail: nothing sticks out', async ({ page }) => {
+        test.setTimeout(300_000);
+        const errors: string[] = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await openDesign(page, new DesignBackend(LONG_BOXES(), true), textScale === 1 ? {} : { v: 1, textScale });
+        const wrong: Record<string, string[]> = {};
+        for (const width of mine) {
+          await page.setViewportSize({ width, height: 900 });
+          await expect(page.locator('.workspace')).toHaveAttribute('data-layout', width < 640 ? 'one' : width < 1024 ? 'two' : 'three');
+          await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
+          await walk(page, width, async (name) => {
+            await page.waitForTimeout(30);
+            const found = await faults(page);
+            if (found.length > 0) wrong[`${name} at ${width}`] = found;
+          });
+        }
+        expect(wrong).toEqual({});
+        expect(errors).toEqual([]);
+      });
+    });
+  }
+}
+
+const PAGES = ['accounts', 'appearance', 'reading', 'signature', 'notifications', 'privacy', 'devices', 'agents', 'server'];
+for (const [what, query, widths] of [
+  ['EN', 'locale=en', WIDTHS], ['TR', 'locale=tr', WIDTHS], ['EN, right to left', 'locale=en&dir=rtl', WIDTHS], ['TR, text size 2', 'locale=tr&textScale=2', [1280, 640, 390]],
+] as const) {
+  test(`Settings, ${what}: nothing sticks out`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.goto(`/e2e/harness/settings.html?${query}`);
+    await expect(page.locator('.settings')).toBeVisible({ timeout: 20_000 });
+    const wrong: Record<string, string[]> = {};
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      const check = async (name: string) => {
+        const found = await faults(page);
+        if (found.length > 0) wrong[`${name} at ${width}`] = found;
+      };
+      await expect(page.locator('.settings > *')).toHaveCount(width < 640 ? 1 : 2);
+      const back = async () => {
+        if (width < 640 && await page.locator('[data-action="settings-pages"]').count() > 0) await page.locator('[data-action="settings-pages"]').click();
+      };
+      await back();
+      await check('the pages');
+      for (const name of PAGES) {
+        await page.locator(`[data-settings-page="${name}"]`).click();
+        await expect(page.locator('.settings-content .settings-row, .settings-content textarea').first()).toBeVisible();
+        await check(name);
+        if (name === 'accounts') {
+          await page.locator('[data-account-id="a-3"] [data-action="account-manage"]').click();
+          await expect(page.locator('[data-sender-status="unverified"]')).toBeVisible();
+          await check('one account');
+          await page.locator('[data-action="mailbox-disconnect"]').click();
+          await check('disconnect');
+          await page.keyboard.press('Escape');
+        }
+        if (name === 'agents') {
+          await page.locator('[data-action="grant-new"]').click();
+          await check('a token');
+          await page.keyboard.press('Escape');
+        }
+        await back();
+      }
+    }
+    expect(wrong).toEqual({});
+  });
+
+  test(`before a session, ${what}: nothing sticks out`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const wrong: Record<string, string[]> = {};
+    for (const state of ['default', 'server', 'setup', 'expired', 'consent', 'locked', 'onboarding', 'onboarding-add']) {
+      await page.goto(`/e2e/harness/auth.html?state=${state}&${query}`);
+      await expect(page.locator('h1')).toBeVisible({ timeout: 20_000 });
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        const found = await faults(page);
+        if (found.length > 0) wrong[`${state} at ${width}`] = found;
+      }
+    }
+    expect(wrong).toEqual({});
+  });
+}
+
+test('360 px: the message field of the composer is at least 320 px wide', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openDesign(page, new DesignBackend());
+  await page.locator('.list-bar [data-action="compose"]').click();
+  expect((await page.locator('#composer-body').boundingBox())?.width).toBeGreaterThanOrEqual(320);
+});

@@ -81,6 +81,22 @@ export function useSyncHealth(): SyncHealthState | null {
   return useContext(SyncHealthContext);
 }
 
+const onConnection = (fn: () => void) => {
+  globalThis.addEventListener('online', fn);
+  globalThis.addEventListener('offline', fn);
+  return () => {
+    globalThis.removeEventListener('online', fn);
+    globalThis.removeEventListener('offline', fn);
+  };
+};
+
+/** No connection: the browser says so, or the last sync got no answer. */
+export function useOffline(): boolean {
+  const health = useSyncHealth();
+  const cut = useSyncExternalStore(onConnection, () => globalThis.navigator?.onLine === false, () => false);
+  return cut || health?.level === 'offline';
+}
+
 export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKey, now = () => new Date(), onChanged, children }: SyncHealthProps & { children: ReactNode }) {
   const t = useT();
   const locale = useLocale();

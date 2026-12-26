@@ -93,7 +93,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
           <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key} {...o.data}
             onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)}>
             {o.icon ? <Icon of={o.icon} /> : null}
-            <span className="menu-text" dir="auto">{o.label}{o.hint ? <small>{o.hint}</small> : null}</span>
+            <span className="menu-text" dir="auto" title={o.label}>{o.label}{o.hint ? <small>{o.hint}</small> : null}</span>
           </li>
         ))}
       </ul>

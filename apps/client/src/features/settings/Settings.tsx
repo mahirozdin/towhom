@@ -13,6 +13,7 @@
 //   - Agent access: the approval queue first (P14.03), then tokens, MCP and webhooks (UX-15, features/developer; ADR-0020);
 //   - Server (ServerSettings.tsx): the server in use, the switch to another one, and the plan (P15.06). A server that does not
 //     sort mail is said so here (P21.11, ADR-0030).
+// On a phone (P22.08) the menu is a screen of its own (`data-stage`), and a page leads back to it.
 // `data-section` marks what a page holds; no section is on two pages. Sign out is at the end of the menu.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon, type IconShape } from '../../design/Icon';
@@ -40,6 +41,8 @@ import { AiNotOffered, AiSettings, TelemetrySettings } from './PrivacySettings';
 import { type ReadingOptions, ReadingSettings } from './ReadingSettings';
 import { ServerSettings } from './ServerSettings';
 import { SignatureSettings } from './SignatureSettings';
+import { paneLayout } from '../mail/layout';
+import { useWidth } from '../mail/useWidth';
 import type { AccountDataSource, ByokSource } from './accountData';
 import type { NewMailSwitch } from './notificationMode';
 import { Row, Section } from './parts';
@@ -148,6 +151,11 @@ export function Settings(props: SettingsProps) {
   const [chosen, setChosen] = useState<SettingsPage>(props.page ?? 'accounts');
   const [account, setAccount] = useState<string | null>(null);
   const [turn, setTurn] = useState(0);
+  // P22.08: a phone shows the list of pages first, then one page alone
+  const phone = paneLayout(useWidth()) === 'one';
+  const [stage, setStage] = useState<'nav' | 'section'>('nav');
+  const menu = useRef<HTMLElement>(null);
+  const [left, setLeft] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLDivElement>(null);
 
@@ -168,6 +176,9 @@ export function Settings(props: SettingsProps) {
     if (content.current) content.current.scrollTop = 0;
     heading.current?.focus();
   }, [turn]);
+  useEffect(() => {
+    if (left > 0) menu.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+  }, [left]);
 
   const changed = useCallback(() => {
     setReload((n) => n + 1);
@@ -181,14 +192,16 @@ export function Settings(props: SettingsProps) {
   const go = (to: SettingsPage) => {
     setChosen(to);
     setAccount(null);
+    setStage('section');
     setTurn((n) => n + 1);
     onPage?.(to);
   };
   const waiting = props.waiting ?? 0;
 
   return (
-    <div className="settings">
-      <nav className="settings-nav" aria-label={t('settings.nav')}>
+    <div className="settings" data-stage={stage}>
+      {phone && stage === 'section' ? null : <nav className="settings-nav" aria-label={t('settings.nav')} ref={menu}>
+        {phone ? <h1 id="settings-title" className="visually-hidden" tabIndex={-1}>{t('shell.openSettings')}</h1> : null}
         {props.onBack ? <button type="button" className="btn btn-quiet" data-action="settings-back" onClick={props.onBack}><Icon of={arrowLeft} />{t('shell.backToMail')}</button> : null}
         <ul className="tree-items">
           {pages.map((p) => (
@@ -205,8 +218,14 @@ export function Settings(props: SettingsProps) {
         </ul>
         <span className="spacer" />
         {props.onSignOut ? <button type="button" className="btn btn-quiet" data-action="sign-out" onClick={props.onSignOut}><Icon of={logOut} />{t('session.signOut')}</button> : null}
-      </nav>
-      <div className="settings-content" ref={content}>
+      </nav>}
+      {phone && stage === 'nav' ? null : <div className="settings-content" ref={content}>
+        {phone ? (
+          <button type="button" className="btn btn-quiet settings-up" data-action="settings-pages" onClick={() => {
+            setStage('nav');
+            setLeft((n) => n + 1);
+          }}><Icon of={arrowLeft} />{t('shell.backToSettings')}</button>
+        ) : null}
         <div className="settings-page" data-page={page} role="region" aria-labelledby="settings-title">
           <h1 id="settings-title" tabIndex={-1} ref={heading}>{t(PAGE[page].title)}</h1>
           {page === 'accounts' ? (
@@ -221,7 +240,7 @@ export function Settings(props: SettingsProps) {
                       : page === 'agents' ? <AgentPage {...props} accounts={accounts.map((a) => ({ id: a.accountId, label: label(a.accountId) }))} />
                         : <ServerPage {...props} mailboxes={data ? accounts.length : null} />}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

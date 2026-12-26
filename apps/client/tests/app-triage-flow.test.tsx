@@ -47,8 +47,8 @@ async function start(o: { mails?: Mail[]; junk?: boolean; two?: boolean; width?:
   };
   const show = async (selector: string) => {
     if (o.width !== undefined) {
-      await shown('[data-action="back"]');
-      await app.press('[data-action="back"]');
+      await shown('[data-action="boxes"]');
+      await app.press('[data-action="boxes"]');
     }
     await shown(selector);
     await app.press(selector);

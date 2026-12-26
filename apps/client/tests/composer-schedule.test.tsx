@@ -296,7 +296,7 @@ describe('the Scheduled view lists a send still on this device as waiting for sy
     name: 'scheduled', load: 'ready', reminders: [], sends: [], pushAvailable: false, now: new Date('2026-12-17T20:00:00Z'), currentId: null,
     waiting: [{ draftId: D1, accountId: ACC, sendAt: '2026-12-18T06:00:00.000Z' }],
     store: { call: async () => null } as unknown as MailStoreCaller,
-    onOpen: () => undefined, onCancel: () => undefined, onCancelSend: () => undefined, onCancelWaiting: () => undefined,
+    onOpen: () => undefined, onCancel: () => undefined, onCancelSend: () => undefined, onRetry: () => undefined, onCancelWaiting: () => undefined,
   };
 
   it('shows it with Cancel, which takes it back on this device', async () => {

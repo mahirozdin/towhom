@@ -7,13 +7,18 @@
 // button ("Why important?"); the plain per-account list passes none of them.
 // P21.08: when rows arrive or leave above, the first visible row stays where it is (virtualList.ts).
 // P22.02: behind another screen the list stays in the page; its place is written back when it shows again.
+// P22.08: without rows it says why: empty (`empty`), being read (rows without text, ListSkeleton.tsx) or not readable (ListError).
 // P11.06: an optional selection checkbox per row and a "Starred" marker on flagged rows.
 import { type ReactNode, type UIEvent, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { currentAppearance, rowHeight, subscribeAppearance } from '../../design/appearance';
+import { StateView } from '../../design/controls/StateView';
+import { inbox } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { PagerState } from '../../store/mailbox';
 import { InboxRowView } from './InboxRow';
+import { ListError } from './listStates';
+import { ListSkeleton } from './ListSkeleton';
 import type { RowMarks } from './markMatches';
 import type { RowAccount } from './rowAccount';
 import { useToday } from './rowDate';
@@ -40,8 +45,10 @@ export interface InboxListProps {
   showImportance?: boolean;
   /** A control rendered next to each row button (outside it: buttons do not nest). */
   rowAside?(message: StoredMessage): ReactNode;
-  /** Text when the list is empty (default: the plain inbox text). */
-  emptyText?: string;
+  /** What stands in place of the rows when there are none (default: the plain inbox text). */
+  empty?: ReactNode;
+  /** P22.08: reads the list again after it could not be read. */
+  onRetry?(): void;
   /** P11.06: a checkbox before each row this device holds selects it for a batch action (omitted = no selection). */
   selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage): void };
   /** P11.07: a short marker of where a row came from (search results the server added); null = none. */
@@ -55,7 +62,7 @@ export interface InboxListProps {
 }
 
 export function InboxList({
-  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, emptyText, selection, rowBadge, marks, start = null, onVisible,
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, start = null, onVisible,
 }: InboxListProps) {
   const t = useT();
   const today = useToday();
@@ -138,21 +145,21 @@ export function InboxList({
     setHeight(e.currentTarget.clientHeight || viewportHeight);
   };
   if (empty) {
-    return <p className="inbox-empty" data-inbox="empty">{emptyText ?? t('mail.inbox.empty')}</p>;
+    return nothing ?? <StateView icon={inbox} title={t('mail.inbox.empty')} className="inbox-empty" data={{ 'data-inbox': 'empty' }} />;
   }
+  if (state.items.length === 0 && state.error) return <ListError onRetry={onRetry} />;
   return (
     <div ref={box} className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
       {...(selection && selection.selected.size > 0 ? { 'data-selecting': true } : {})}>
-      <ul aria-label={t('mail.inbox.label')} style={{ height: range.total }}>
+      {state.items.length === 0 ? <ListSkeleton /> : <ul aria-label={t('mail.inbox.label')} style={{ height: range.total }}>
         {rendered.map((m, i) => (
           <Row key={m.messageId} message={m} index={range.start + i} height={row} compact={compact} today={today} setSize={state.hasMore ? -1 : state.items.length}
             current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}
             {...(selection && !m.remoteOnly ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
             {...(account ? { account } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} {...(marks ? { marks } : {})} />
         ))}
-      </ul>
-      {state.loading ? <p role="status">{t('mail.inbox.loading')}</p> : null}
-      {state.error ? <p role="alert">{t('mail.inbox.error')}</p> : null}
+      </ul>}
+      {state.loading && state.items.length > 0 ? <p role="status">{t('mail.inbox.loading')}</p> : null}
     </div>
   );
 }

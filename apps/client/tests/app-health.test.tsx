@@ -55,7 +55,7 @@ describe('sync health in the shipped app (P21.02c)', () => {
     await app.archive('m-b');
     await app.shown(level('offline'));
     await app.until(() => app.has('.sync-health-waiting'));
-    expect(app.text('.sync-health-waiting')).toBe('1 changes waiting to be sent.');
+    expect(app.text('.sync-health-waiting')).toBe('Changes waiting to be sent: 1.');
     expect(app.has(row('m-b'))).toBe(false);
 
     await act(() => new Promise((res) => setTimeout(res, 1_100))); // the pause before the next try

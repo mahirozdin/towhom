@@ -86,7 +86,8 @@ describe('Starred (P22.03c)', () => {
     for (const id of ['m-1', 'n-1', 'm-2', 'm-3']) await app.press(`[data-select="${id}"]`);
     await app.onTicked('unstar');
     await app.until(() => app.rows().length === 0);
-    expect(app.el.querySelector('.inbox-empty')?.textContent).toBe('No starred messages.');
+    await app.until(() => app.el.querySelector('.inbox-empty') !== null);
+    expect(app.el.querySelector('.inbox-empty h2')?.textContent).toBe('No starred messages.');
   }, TIMEOUT);
 });
 

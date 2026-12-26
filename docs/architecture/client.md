@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-26 — P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-26 — P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -243,8 +243,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   data-first-paint>` at the end of `<head>`; the policy stays its first element. The script is an emitted file, so the
   app-shell precache has it for an offline start; the dev server answers the path itself.
 - **Styles.** `src/design/css/entry.ts` is in the entry, `css/mail.ts` comes with the mail area's chunk; `installStyles()`
-  adds each once. `css/legacy.ts` and `css/legacyEntry.ts` hold the look of screens P22 has not redrawn yet, without
-  selector weight. The onboarding screens are a chunk of their own (entry budget). `css/auth.ts` has the screens before a session.
+  adds each once. `css/narrow.ts` is the last of them: the rules of a phone need no more weight than what they change.
+  `apps/client/tests/css-classes.test.ts` fails on a class without a rule that is not a listed hook, and on an inline colour. The onboarding screens are a chunk of their own (entry budget). `css/auth.ts` has the screens before a session.
 - **Languages.** Only the English texts are in the entry; Turkish is a chunk (P22.06, entry budget). `main.tsx` waits for
   the language in use before the first render, `useLoadedLocale` for one chosen later; until it is here the app is in
   English. The app-shell precache has the chunk for an offline start. The service worker cannot load a chunk and has

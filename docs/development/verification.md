@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-25 — P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-26 — P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -115,7 +115,9 @@ second free port, proxying the same-origin `/api` prefix to that backend (I-03) 
 backend-up run executes every spec in `apps/client/e2e/`: since P6.10 also
 [e2e/offline.spec.ts](../../apps/client/e2e/offline.spec.ts), E04's offline round trip on the web page and in the
 Electron shell (its own `app://` test build, a virtual X display on Linux; the fake provider answers `/v1/*` through
-Playwright request routing until the backend serves sync and actions). Since P11.05 the flow also runs the reader corpus
+Playwright request routing until the backend serves sync and actions). Since P22.08 also `overflow.spec.ts` (nothing sticks out at ten
+widths, about 5 min), `states.spec.ts` (axe on every state and, at 390 px, on every screen) and `design-visual.spec.ts` (53 baselines of
+the shipped app; `--update-snapshots` only for a wanted change, with the reason in the commit). Since P11.05 the flow also runs the reader corpus
 gate (`apps/client/playwright.corpus.config.ts`, [tests/html-corpus/](../../tests/html-corpus/README.md)): golden-corpus
 structure + visual regression and the escape probes with their controls in Chromium, Firefox, WebKit and the Electron
 shell (Firefox/WebKit are installed into the shared Playwright cache when missing; WebKit's missing host libraries come

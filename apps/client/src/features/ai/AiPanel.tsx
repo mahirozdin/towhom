@@ -118,7 +118,7 @@ export function AiPanel({ source, subject, sourceLabels, currentDraft, onApply, 
         <h3>{t('ai.title')}</h3>
         <p>{t('ai.consent.text')}</p>
         {consent === 'failed' ? <p role="alert">{t('ai.consent.failed')}</p> : null}
-        <button type="button" data-action="ai-consent" onClick={() => decide(true)}>{t('ai.consent.allow')}</button>
+        <button type="button" className="btn btn-primary" data-action="ai-consent" onClick={() => decide(true)}>{t('ai.consent.allow')}</button>
       </section>
     );
   }
@@ -128,28 +128,28 @@ export function AiPanel({ source, subject, sourceLabels, currentDraft, onApply, 
       <h3>{t('ai.title')}</h3>
       <div role="radiogroup" aria-label={t('ai.feature.label')} className="ai-features">
         {features.map((f) => (
-          <label key={f}>
-            <input type="radio" name="ai-feature" value={f} checked={feature === f} onChange={() => setFeature(f)} />
+          <label key={f} className="check-row">
+            <input type="radio" className="radio" name="ai-feature" value={f} checked={feature === f} onChange={() => setFeature(f)} />
             <span>{t(`ai.feature.${f}`)}</span>
           </label>
         ))}
       </div>
       {feature !== 'summary' ? (
-        <label>
+        <label className="field">
           <span>{t('ai.instruction')}</span>
-          <textarea name="ai-instruction" rows={2} maxLength={2000} value={instruction} dir="auto"
+          <textarea className="input" name="ai-instruction" rows={2} maxLength={2000} value={instruction} dir="auto"
             onChange={(e) => setInstruction(e.currentTarget.value)} />
         </label>
       ) : null}
       {feature === 'translate' || feature === 'reply_draft' ? (
-        <label>
+        <label className="field">
           <span>{t('ai.language')}</span>
-          <input type="text" name="ai-language" value={language} maxLength={35} onChange={(e) => setLanguage(e.currentTarget.value)} />
+          <input type="text" className="input" name="ai-language" value={language} maxLength={35} onChange={(e) => setLanguage(e.currentTarget.value)} />
         </label>
       ) : null}
-      <label>
+      <label className="field">
         <span>{t('ai.model')}</span>
-        <select name="ai-model" value={modelId} onChange={(e) => setModelId(e.currentTarget.value)}>
+        <select className="input" name="ai-model" value={modelId} onChange={(e) => setModelId(e.currentTarget.value)}>
           <option value="">{t('ai.model.auto')}</option>
           {models.map((m) => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}
         </select>
@@ -159,7 +159,7 @@ export function AiPanel({ source, subject, sourceLabels, currentDraft, onApply, 
           ? t('ai.credits.managed', { ceiling: note.outputCeiling, input: note.inputPer1k })
           : t(`ai.credits.${note.kind}`)}
       </p>
-      <button type="button" data-action="ai-run" disabled={run.step === 'running'} onClick={() => start(false)}>
+      <button type="button" className="btn btn-primary" data-action="ai-run" disabled={run.step === 'running'} onClick={() => start(false)}>
         {t('ai.run')}
       </button>
       <div aria-live="polite">
@@ -169,7 +169,7 @@ export function AiPanel({ source, subject, sourceLabels, currentDraft, onApply, 
           <div role="alert" data-problem={run.problem}>
             <p>{t(`ai.problem.${run.problem}`)}</p>
             {run.problem === 'needs_permission'
-              ? <button type="button" data-action="ai-allow-switch" onClick={() => start(true)}>{t('ai.allowSwitch')}</button>
+              ? <button type="button" className="btn btn-secondary" data-action="ai-allow-switch" onClick={() => start(true)}>{t('ai.allowSwitch')}</button>
               : null}
           </div>
         ) : null}
@@ -192,7 +192,7 @@ export function AiPanel({ source, subject, sourceLabels, currentDraft, onApply, 
               : t('ai.credits.byok')}
           </p>
           {draftFeature && onApply ? (
-            <button type="button" data-action="ai-apply" disabled={run.applied} onClick={apply}>
+            <button type="button" className="btn btn-secondary" data-action="ai-apply" disabled={run.applied} onClick={apply}>
               {t(run.candidate.feature === 'reply_draft' ? 'ai.apply.reply' : 'ai.apply.draft')}
             </button>
           ) : <p data-part="read-only">{t('ai.readOnly')}</p>}
@@ -200,7 +200,7 @@ export function AiPanel({ source, subject, sourceLabels, currentDraft, onApply, 
           {run.refused ? <p role="alert" data-refused={run.refused}>{t(`ai.refused.${run.refused}`)}</p> : null}
         </article>
       ) : null}
-      <button type="button" data-action="ai-withdraw" onClick={() => decide(false)}>{t('ai.consent.withdraw')}</button>
+      <button type="button" className="btn btn-link" data-action="ai-withdraw" onClick={() => decide(false)}>{t('ai.consent.withdraw')}</button>
     </section>
   );
 }

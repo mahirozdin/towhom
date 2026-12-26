@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-24 — P21.01, P17.29, P17.28
+> Last updated: 2026-12-26 — P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -192,8 +192,11 @@ and their records: [load and chaos](../benchmarks/load-and-chaos.md).
 - Playwright end-to-end on Chromium, WebKit and Firefox.
 - The same end-to-end scenarios driven against the Electron build and the Capacitor builds on emulators and
   real devices.
-- Visual regression for light/dark/RTL/density.
-- Accessibility audits; keyboard-only journeys. Today (P12.08): axe-core in Playwright (`apps/client/e2e/a11y.spec.ts`,
+- Visual regression for light/dark/RTL/density. Today: `apps/client/e2e/{workspace,controls,design}-visual.spec.ts`; the last one (P22.08) takes twelve
+  screens of the shipped app over `e2e/design-support.ts` (fixed clock and time zone, invented mail).
+- Overflow (P22.08): `apps/client/e2e/overflow.spec.ts` walks every screen (`e2e/design-walk.ts`) at ten widths from 360 to 1440 px and
+  measures what leaves its pane, is cut without a title, lies on another control or is too low for a finger.
+- Accessibility audits; keyboard-only journeys. Today (P12.08): axe-core in Playwright (`apps/client/e2e/a11y.spec.ts`, `states.spec.ts`,
   Chromium in `verify:smoke`) and in jsdom (`apps/client/tests/accessibility.test.tsx`); see [ux.md](../product/ux.md).
   P17.07 adds the full-coverage, keyboard-only and focus-trap checks (`apps/client/tests/accessibility-audit.test.tsx`,
   the keyboard-only journey in `a11y.spec.ts`) and the screen-reader scripts of MV-04:

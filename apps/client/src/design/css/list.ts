@@ -17,7 +17,7 @@ export const listCss = `
 .unified-filter:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .action-window > .input { inline-size: auto; }
 .mail-actions-bulk { display: flex; align-items: center; flex: none; gap: 0.125rem; min-block-size: 3.75rem; padding: 0.25rem 0.75rem; border-block-end: 1px solid var(--color-border); }
-.mail-actions-count { margin-inline: 0.25rem 0.5rem; font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.mail-actions-count { margin-inline: 0.25rem 0.5rem; font-weight: var(--font-weight-semibold); min-inline-size: 0; }
 
 .inbox { flex: 1 1 auto; min-block-size: 0; block-size: 100%; overflow: auto; overflow-anchor: none; padding-inline: 0.5rem; }
 :is(.inbox, .entry-list) { scrollbar-width: thin; scrollbar-color: var(--color-border-strong) transparent; }
@@ -26,7 +26,7 @@ export const listCss = `
 .inbox-item { position: absolute; inset-inline: 0; display: flex; align-items: stretch; }
 .entry-list { flex: 1 1 auto; min-block-size: 0; overflow: auto; padding-inline: 0.5rem; }
 .entry-list > .inbox-item { position: relative; }
-.inbox-row { display: grid; flex: 1 1 0; min-inline-size: 0; grid-template-columns: 2.25rem minmax(0, 1fr) auto; grid-template-rows: ${line(1.25)} ${line(1.1875)} minmax(${line(1.125)}, auto); align-content: center; column-gap: 0.75rem; padding: 0 0.75rem; border-radius: var(--radius-md); }
+.inbox-row { display: grid; flex: 1 1 0; min-inline-size: 0; grid-template-columns: 2.25rem minmax(0, 1fr) auto; grid-template-rows: ${line(1.25)} ${line(1.1875)} minmax(${line(1.125)}, auto); align-content: center; column-gap: 0.75rem; padding: 0 var(--density-row-padding-x); border-radius: var(--radius-md); }
 .entry-list .inbox-row { padding-block: 0.375rem; }
 .inbox-row > * { min-inline-size: 0; }
 .inbox-item[data-below] { flex-wrap: wrap; align-content: center; }
@@ -82,7 +82,22 @@ export const listCss = `
 }
 .inbox-aside { display: flex; align-items: center; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem; max-inline-size: 50%; padding-inline-end: 0.25rem; }
 .screener-actions { display: inline-flex; gap: 0.25rem; }
-:is(.inbox-empty, .pane-empty) { padding: 1rem 1.25rem; color: var(--color-text-muted); }
+/* Where it has too little room its pane scrolls. */
+.pane-empty { display: grid; flex: 1 0 auto; align-content: center; justify-items: center; gap: 0.5rem; padding: 2rem; color: var(--color-text-muted); text-align: center; overflow-wrap: anywhere; }
+.pane-empty > .icon { inline-size: 2rem; block-size: 2rem; margin-block-end: 0.25rem; }
+.pane-empty > h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.pane-empty > p { max-inline-size: 22rem; font-size: var(--font-size-sm); }
+.pane-empty > .btn { margin-block-start: 0.5rem; white-space: normal; }
+/* As high as a row: the first rows take their place without a move. */
+.inbox-skeleton { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr); align-content: center; gap: 0.375rem 0.75rem; padding: 0 0.75rem; }
+.inbox-skeleton > :first-child { grid-row: 1 / 4; align-self: center; block-size: 2.25rem; border-radius: 50%; background: var(--color-current); }
+.inbox-skeleton > :nth-child(2) { inline-size: 40%; }
+.inbox-skeleton > :nth-child(4) { inline-size: 85%; }
+.inbox-skeleton:nth-child(3n) > :nth-child(2) { inline-size: 28%; }
+.inbox-skeleton:nth-child(2n) > :nth-child(3) { inline-size: 70%; }
+:root[data-density="compact"] .inbox-skeleton { grid-template-columns: 0.5rem minmax(0, 1fr); column-gap: 0.625rem; padding-inline: 0.625rem; }
+:root[data-density="compact"] .inbox-skeleton > :first-child { grid-row: 1 / 3; block-size: 0.5rem; }
+:root[data-density="compact"] .inbox-skeleton > :last-child { display: none; }
 
 :root[data-density="compact"] :is(.pane-header, .mail-actions-bulk) { min-block-size: 3rem; }
 :root[data-density="compact"] .inbox-row { grid-template-columns: 0.5rem minmax(0, 1fr) auto; grid-template-rows: ${line(1.125)} ${line(1.0625)} auto; column-gap: 0.625rem; padding-inline: 0.625rem; border-radius: 0.5rem; }

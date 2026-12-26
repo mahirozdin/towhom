@@ -8,6 +8,8 @@
 //     mailbox lists without Cancel. A send that waits on this device (P12.10) comes first and is cancelled here.
 //   - Snoozed says whether the server can notify this device (push) or the item only reappears in the list.
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
+import { StateView } from '../../design/controls/StateView';
+import { alarmClock, calendarClock, clock } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
 import type { LocalDraft } from '../../store/drafts';
@@ -15,7 +17,10 @@ import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { ReminderView, ScheduledSendView } from '../../sync/reminders';
 import { draftRecipients } from '../mail/DraftsView';
+import { EntryList } from '../mail/EntryList';
 import { EntryRow } from '../mail/EntryRow';
+import { ListError } from '../mail/listStates';
+import { ListSkeleton } from '../mail/ListSkeleton';
 import type { RowAccount } from '../mail/rowAccount';
 import { followupStatus, reasonKey, scheduledStatus } from './reminderTime';
 
@@ -42,6 +47,8 @@ export interface ReminderListsData {
   onCancelSend(operationId: string): void;
   /** Takes a waiting scheduled send back to an editable draft on this device. */
   onCancelWaiting(draftId: string): void;
+  /** Asks the server again after the lists could not be loaded. */
+  onRetry(): void;
 }
 
 export interface ReminderListProps extends ReminderListsData {
@@ -93,6 +100,7 @@ function useStored<T>(ids: readonly (string | null)[], read: (id: string) => Pro
 export function ReminderList(p: ReminderListProps) {
   const t = useT();
   const { name } = p;
+  const count = reminderCounts(p)[name];
   return (
     <section className="reminders" aria-labelledby="workspace-list-title" data-reminders={p.load} data-list={name}>
       {name === 'followups' ? null : (
@@ -100,26 +108,30 @@ export function ReminderList(p: ReminderListProps) {
           {name === 'scheduled' ? t('reminders.scheduled.capability') : p.pushAvailable ? t('reminders.snoozed.push') : t('reminders.snoozed.noPush')}
         </p>
       )}
-      {p.load === 'failed' ? <p role="alert" className="reminder-error">{t('reminders.loadFailed')}</p> : null}
+      {p.load === 'failed' && count > 0 ? <p role="alert" className="reminder-error">{t('reminders.loadFailed')}</p> : null}
       {name === 'scheduled' ? <ScheduledRows {...p} /> : <ReminderRows key={name} {...p} items={remindersOf(p.reminders, name === 'snoozed' ? 'snooze' : 'followup')} />}
     </section>
   );
 }
 
+const ICON = { snoozed: alarmClock, scheduled: calendarClock, followups: clock } as const;
+
 /** Nothing is said to be empty before it was read. */
-function Rows({ load, count, empty, children }: { load: ReminderLoad; count: number; empty: string; children: ReactNode }) {
-  if (count > 0) return <ul className="reminder-list entry-list" aria-labelledby="workspace-list-title">{children}</ul>;
-  return load === 'ready' ? <p className="inbox-empty reminder-empty">{empty}</p> : null;
+function Rows({ name, load, count, empty, onRetry, children }: { name: ReminderListName; load: ReminderLoad; count: number; empty: string; onRetry(): void; children: ReactNode }) {
+  const t = useT();
+  if (count > 0) return <EntryList list={name}>{children}</EntryList>;
+  if (load === 'failed') return <ListError text={t('reminders.loadFailed')} onRetry={onRetry} />;
+  return load === 'ready' ? <StateView icon={ICON[name]} title={empty} className="inbox-empty">{name === 'followups' ? t('reminders.followups.emptyBody') : null}</StateView> : <ListSkeleton />;
 }
 
-function ReminderRows({ items, name, load, store, now, account, currentId, onOpen, onCancel }: ReminderListProps & { items: readonly ReminderView[] }) {
+function ReminderRows({ items, name, load, store, now, account, currentId, onOpen, onCancel, onRetry }: ReminderListProps & { items: readonly ReminderView[] }) {
   const t = useT();
   const time = useTime();
   const read = useCallback((id: string) => store.call('getMessage', id), [store]);
   const messages = useStored(items.map((r) => r.messageId), read);
   if (messages === null) return null;
   return (
-    <Rows load={load} count={items.length} empty={name === 'snoozed' ? t('reminders.snoozed.empty') : t('reminders.followups.empty')}>
+    <Rows name={name} load={load} onRetry={onRetry} count={items.length} empty={name === 'snoozed' ? t('reminders.snoozed.empty') : t('reminders.followups.empty')}>
       {items.map((r) => {
         const m = r.messageId === null ? null : messages.get(r.messageId) ?? null;
         const from = parseMailbox(m?.envelope?.sender.trim() ?? '');
@@ -142,7 +154,7 @@ function ReminderRows({ items, name, load, store, now, account, currentId, onOpe
   );
 }
 
-function ScheduledRows({ sends, waiting, load, store, account, onCancelSend, onCancelWaiting }: ReminderListProps) {
+function ScheduledRows({ sends, waiting, load, store, account, onCancelSend, onCancelWaiting, onRetry }: ReminderListProps) {
   const t = useT();
   const time = useTime();
   const read = useCallback((id: string) => store.call('getDraft', id), [store]);
@@ -154,7 +166,7 @@ function ScheduledRows({ sends, waiting, load, store, account, onCancelSend, onC
     return d ? { name: draftRecipients(d) || t('mail.drafts.noRecipient'), subject: d.subject || t('mail.message.noSubject') } : { name: t('reminders.scheduled.message') };
   };
   return (
-    <Rows load={load} count={sends.length + waiting.length} empty={t('reminders.scheduled.empty')}>
+    <Rows name="scheduled" load={load} onRetry={onRetry} count={sends.length + waiting.length} empty={t('reminders.scheduled.empty')}>
       {waiting.map((w) => (
         <EntryRow key={`local-${w.draftId}`} itemClassName="reminder-item" data={{ 'data-draft-id': w.draftId, 'data-status': 'waiting_for_sync' }} {...about(w.draftId)}
           state line={<span className="reminder-state">{t('reminders.scheduled.waiting', { time: time(w.sendAt) })}</span>} account={account?.(w.accountId)}>

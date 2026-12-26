@@ -3,6 +3,5 @@
 // entry bundle whole (budget: `npm run bundle:check`).
 import { authCss } from './auth';
 import { baseCss } from './base';
-import { legacyEntryCss } from './legacyEntry';
 
-export const entryCss = [baseCss, legacyEntryCss, authCss].join('\n');
+export const entryCss = [baseCss, authCss].join('\n');

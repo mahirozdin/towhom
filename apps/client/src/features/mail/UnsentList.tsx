@@ -9,6 +9,7 @@ import type { LocalDraft } from '../../store/drafts';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { FailedSend } from './Composer';
 import { draftRecipients } from './DraftsView';
+import { EntryList } from './EntryList';
 import { EntryRow } from './EntryRow';
 import type { RowAccount } from './rowAccount';
 import { sendFailure } from './unsent';
@@ -38,7 +39,7 @@ export function UnsentList({ store, sends, account, onEdit }: UnsentListProps) {
     openDrafts.changed();
   };
   return (
-    <ul className="entry-list" aria-labelledby="workspace-list-title">
+    <EntryList list="unsent">
       {sends.map((d) => {
         const about = `${id}-${d.draftId}`;
         const failed = d.status === 'failed';
@@ -66,6 +67,6 @@ export function UnsentList({ store, sends, account, onEdit }: UnsentListProps) {
           </EntryRow>
         );
       })}
-    </ul>
+    </EntryList>
   );
 }

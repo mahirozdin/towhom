@@ -185,7 +185,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
           {...(sameSelection(selected, { kind: 'view', view: v.view }) ? { 'aria-current': 'page' as const } : {})} aria-describedby={hint}
           onClick={() => onSelect({ kind: 'view', view: v.view })}>
           <Icon of={VIEW_ICON[v.view] ?? inbox} />
-          <span className="tree-name">{t(VIEW_TITLE[v.view])}</span>
+          <span className="tree-name" title={t(VIEW_TITLE[v.view])}>{t(VIEW_TITLE[v.view])}</span>
           <span className="tree-badge visually-hidden" data-badge="view">{t('mail.tree.viewBadge')}</span>
           {count(v.count, kind, kind === 'review' ? 'mail.unified.reviewCount' : kind === 'screener' ? 'mail.screener.waitingCount' : undefined)}
         </button>
@@ -197,7 +197,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
       <button type="button" className="tree-item" data-kind="library" data-library={e} {...(e === 'unsent' ? { 'data-tone': 'danger' } : {})}
         {...(openEntry === e ? { 'aria-current': 'page' as const } : {})} onClick={() => onEntry?.(e)}>
         <Icon of={ENTRY_ICON[e]} />
-        <span className="tree-name">{t(ENTRY_TITLE[e])}</span>
+        <span className="tree-name" title={t(ENTRY_TITLE[e])}>{t(ENTRY_TITLE[e])}</span>
         {count(n, e, 'mail.tree.entries')}
       </button>
     </li>
@@ -205,7 +205,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
   const section = (name: string, title: MessageKey, hidden: boolean, hint: MessageKey | null, items: ReactNode) => (
     <section className="tree-section" data-section={name} aria-labelledby={`${id}-${name}`}>
       <h2 id={`${id}-${name}`} className={hidden ? 'tree-heading visually-hidden' : 'tree-heading'}>{t(title)}</h2>
-      {hint ? <p className="tree-hint visually-hidden" id={`${id}-${name}-hint`}>{t(hint)}</p> : null}
+      {hint ? <p className="visually-hidden" id={`${id}-${name}-hint`}>{t(hint)}</p> : null}
       <ul className="tree-items">{items}</ul>
     </section>
   );
@@ -235,7 +235,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
       {tree.smart.length > 0 ? section('smart', 'mail.tree.smart', false, 'mail.tree.smartHint', tree.smart.map((v) => view(v, `${id}-smart-hint`, 'smart'))) : null}
       {onEntry && tree.library.includes('boxes') ? section('library', 'mail.tree.library.title', false, null, entry('boxes')) : null}
       <h2 className="tree-heading">{t('mail.tree.accounts')}</h2>
-      <p className="tree-hint visually-hidden">{t('mail.tree.mailboxesHint')}</p>
+      <p className="visually-hidden">{t('mail.tree.mailboxesHint')}</p>
       {tree.mailboxes.map((m, i) => {
         const open = opened.has(m.accountId);
         const unread = m.folders.find((f) => f.role === 'inbox')?.unread ?? 0;
@@ -245,7 +245,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
             <h3>
               <button type="button" className="tree-mailbox" title={m.label} aria-expanded={open} aria-controls={`${id}-folders-${i}`} onClick={() => onToggleAccount?.(m.accountId)}>
                 <AccountDot index={i} />
-                <span id={`${id}-mb-${i}`} className="tree-mailbox-name">{m.label}</span>
+                <span id={`${id}-mb-${i}`} className="tree-mailbox-name" title={m.label}>{m.label}</span>
                 {m.connectionState === 'connected' ? null : (
                   <span className="tree-state"><Icon of={triangleAlert} small /><span className="visually-hidden">{t(`mail.tree.state.${m.connectionState}` as MessageKey)}</span></span>
                 )}
@@ -260,7 +260,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
                     {...(sameSelection(selected, { kind: 'folder', accountId: f.accountId, folderId: f.folderId }) ? { 'aria-current': 'page' as const } : {})}
                     onClick={() => onSelect({ kind: 'folder', accountId: f.accountId, folderId: f.folderId })}>
                     <Icon of={folderIcon(f.role)} />
-                    <span className="tree-name" dir="auto">{f.name}</span>
+                    <span className="tree-name" dir="auto" title={f.name}>{f.name}</span>
                     <span className="tree-badge visually-hidden" data-badge="folder">{t('mail.tree.folderBadge')}</span>
                     {count(f.unread, 'folder')}
                   </button>

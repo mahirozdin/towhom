@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P22.08 — the look of the shipped app (docs/development/live-mvp/p22-design.md "Visual regression"): the twelve screens a user
+// sees most, in light and dark, at 1440 × 900 and 390 × 844, and the compact list once. The app over design-support.ts: a fixed
+// clock and time zone, Turkish texts, invented mail. The body of the HTML message is masked: the corpus gate owns its rendering
+// (html-corpus.spec.ts). Baselines are Chromium on Linux; after a wanted change update the named file only
+// (`playwright test e2e/design-visual.spec.ts --update-snapshots -g "<name>"`), look at it and say why in the commit.
+import { expect, type Page } from '@playwright/test';
+import { DesignBackend, type Mailbox, BOXES, TIME_ZONE, openDesign, row } from './design-support';
+import { test } from './network-change';
+
+const press = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).first().click();
+const loaded = async (page: Page) => {
+  await expect(page.locator('.reader-frame').first()).toBeVisible();
+  await expect(page.locator('.skeleton-line')).toHaveCount(0);
+};
+
+interface Screen {
+  name: string;
+  /** Without it the app is not signed in by the test. */
+  boxes?: () => Mailbox[];
+  show(page: Page, phone: boolean, fake: DesignBackend): Promise<void>;
+  mask?: string;
+}
+const refused = (): Mailbox[] => BOXES().map((b, i) => (i === 1 ? { ...b, state: 'auth_required', mails: [] } : b));
+const toSettings = async (page: Page, phone: boolean, name: string) => {
+  if (phone) await press(page, '.list-bar [data-action="boxes"]');
+  await press(page, '[data-action="settings"]');
+  await press(page, `[data-settings-page="${name}"]`);
+};
+
+const SCREENS: Screen[] = [
+  { name: 'inbox', boxes: BOXES, async show(page, phone) {
+    if (phone) return; // the message itself is screen "reading"
+    await row(page, 'Sergi').click();
+    await loaded(page);
+  } },
+  { name: 'reading', boxes: BOXES, async show(page) {
+    await row(page, 'Sergi').click();
+    await loaded(page);
+    await press(page, '.reader-bar [data-action="move"]');
+  } },
+  { name: 'selection', boxes: BOXES, async show(page) {
+    for (const i of [1, 2, 4]) await page.locator('.inbox-select').nth(i).click();
+  } },
+  { name: 'html-message', boxes: BOXES, mask: '.reader-frame', async show(page) {
+    await row(page, 'faturanız').click();
+    await loaded(page);
+    await expect(page.locator('[data-remote="blocked"]')).toBeVisible();
+  } },
+  { name: 'new-message', boxes: BOXES, async show(page) {
+    await press(page, '[data-action="compose"]');
+    await page.locator('#composer-to').fill('marcus.hale@halelegal.example, priya@nairlighting.example,');
+    await page.locator('#composer-subject').fill('Payment schedule and dimmer count');
+    await page.locator('#composer-body').fill('Hi both,\n\nMarcus, the payment schedule in clause 7 works for us. Please go ahead with version 3.\n\nThanks,\nDeniz');
+    await page.locator('#composer-attach').setInputFiles({ name: 'olculer.txt', mimeType: 'text/plain', buffer: Buffer.alloc(120_000, 'x') });
+    await expect(page.locator('.composer .attachment')).toBeVisible();
+    await expect(page.locator('.composer-hint')).toBeVisible(); // saved
+  } },
+  { name: 'reply', boxes: BOXES, async show(page) {
+    await row(page, 'Sergi').click();
+    await loaded(page);
+    await press(page, '.reply-actions [data-action="reply"]');
+    await page.locator('#composer-body').fill('Selin merhaba, ikisi de tamam.');
+    await expect(page.locator('.composer-hint')).toBeVisible();
+  } },
+  { name: 'search', boxes: BOXES, async show(page) {
+    await press(page, '[data-action="search-open"]');
+    await page.locator('#mail-search-text').fill('kuzey');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.inbox-row mark').first()).toBeVisible();
+    await expect(page.locator('.mail-search-coverage[data-server="searching"]')).toHaveCount(0);
+  } },
+  { name: 'sign-in', async show(page) {
+    await expect(page.locator('[data-action="signin-continue"]')).toBeVisible();
+  } },
+  { name: 'providers', boxes: () => [], async show(page) {
+    await expect(page.locator('[data-preset="gmail"]')).toBeVisible();
+  } },
+  { name: 'gmail-password', boxes: () => [], async show(page) {
+    await press(page, '[data-preset="gmail"]');
+    await page.locator('#gmail-email').fill('deniz.aksoy@gmail.com');
+    await page.keyboard.press('Enter');
+    await press(page, '.onboarding-answers button:nth-child(2)');
+    await press(page, '.onboarding-answers button:nth-child(1)');
+    await expect(page.locator('[data-screen="createPassword"]')).toBeVisible();
+    await press(page, '.page-actions button');
+    await page.locator('#gmail-secret').fill('abcd efgh ijkl mnop');
+  } },
+  { name: 'settings-accounts', boxes: refused, async show(page, phone) {
+    await toSettings(page, phone, 'accounts');
+    await expect(page.locator('.settings-mailboxes li')).toHaveCount(3);
+  } },
+  { name: 'settings-appearance', boxes: BOXES, async show(page, phone) {
+    await toSettings(page, phone, 'appearance');
+  } },
+  { name: 'offline-empty', boxes: () => BOXES().map((b) => ({ ...b, mails: [] })), async show(page, _phone, fake) {
+    fake.online = false;
+    await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
+    await expect(page.locator('.sync-health[data-level="offline"]')).toBeVisible();
+    await expect(page.locator('.mail-list .pane-empty')).toBeVisible();
+  } },
+];
+
+test.use({ locale: 'tr-TR', timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
+
+async function shoot(page: Page, s: Screen, phone: boolean, file: string, look: Record<string, unknown> = {}): Promise<void> {
+  test.setTimeout(90_000);
+  const fake = new DesignBackend(s.boxes?.() ?? []);
+  await openDesign(page, fake, look, s.boxes !== undefined);
+  await s.show(page, phone, fake);
+  // nothing under the pointer, no blinking edge of the last click
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page).toHaveScreenshot(`${file}.png`, { animations: 'disabled', caret: 'hide', ...(s.mask ? { mask: [page.locator(s.mask)] } : {}) });
+}
+
+for (const s of SCREENS) {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      test(`${s.name}, ${theme}, ${width}`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width, height });
+        await shoot(page, s, width < 640, `${s.name}-${width}-${theme}`);
+      });
+    }
+  }
+}
+
+test('inbox, compact, light, 1440', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await shoot(page, SCREENS[0] as Screen, false, 'inbox-compact-1440-light', { v: 1, density: 'compact' });
+});

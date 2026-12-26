@@ -55,7 +55,7 @@ export function Screen({ step = 3, title, lead, back, aside, screen = title, dat
       ) : undefined}
       end={
         <>
-          {head.server ? <span className="server-id"><Icon of={serverIcon} /><span dir="auto">{head.server}</span></span> : null}
+          {head.server ? <span className="server-id" title={head.server}><Icon of={serverIcon} /><span dir="auto">{head.server}</span></span> : null}
           {head.onSignOut ? <button type="button" className="btn btn-quiet" data-action="sign-out" onClick={head.onSignOut}>{t('session.signOut')}</button> : null}
         </>
       }

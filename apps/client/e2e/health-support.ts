@@ -66,7 +66,7 @@ export const SCENARIOS: Scenario[] = [
       await page.locator('.workspace-reader .mail-actions [data-action="archive"]').click();
       await expect(page.locator('.inbox-row[data-message-id="a1"]')).toHaveCount(0);
       await expect.poll(() => h(page, (x) => x.actions())).toEqual([['set_read', 'acc-a', 'RETRY_WAIT'], ['archive', 'acc-a', 'QUEUED']]);
-      await expect(page.locator('.sync-health-waiting')).toHaveText('2 changes waiting to be sent.');
+      await expect(page.locator('.sync-health-waiting')).toHaveText('Changes waiting to be sent: 2.');
 
       // the server answers with an outage; Retry now tries again
       await h(page, (x) => x.setNetwork('down'));
@@ -74,7 +74,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(line(page)).toHaveAttribute('data-level', 'server_unavailable');
       await expect(page.locator('.sync-health-level')).toHaveText('The ToWhom server is not available.');
       await expect(page.locator('.sync-health-explain')).toHaveText(/Nothing is lost\.$/);
-      await expect(page.locator('.sync-health-waiting')).toHaveText('2 changes waiting to be sent.');
+      await expect(page.locator('.sync-health-waiting')).toHaveText('Changes waiting to be sent: 2.');
 
       // back: the waiting change is sent and accepted
       await h(page, (x) => x.setNetwork('ok'));

@@ -9,6 +9,8 @@
 // The views are read-only queries of the local store (importance.ts); nothing here changes provider state (I-07)
 // and no inference runs on the client (I-02).
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { StateView } from '../../design/controls/StateView';
+import { inbox, mail } from '../../design/icons/mail';
 import { type Translate, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { type InboxCounts, type InboxView, type MailboxAccount, isKnownReason } from '../../store/importance';
@@ -51,33 +53,33 @@ export interface UnifiedInboxHeaderProps {
 export function UnifiedInboxHeader({ view, counts, accounts, labels, accountFilter, onView, onFilter, onCompose }: UnifiedInboxHeaderProps) {
   const t = useT();
   return (
-    <nav className="mail-toolbar unified-toolbar">
-      <div className="unified-views" role="group" aria-label={t('mail.unified.viewsLabel')}>
-        <button type="button" data-view="important" aria-pressed={view === 'important'} onClick={() => onView('important')}>
+    <nav className="page-actions unified-toolbar">
+      <div className="page-actions" role="group" aria-label={t('mail.unified.viewsLabel')}>
+        <button type="button" className="btn btn-secondary" data-view="important" aria-pressed={view === 'important'} onClick={() => onView('important')}>
           {t('mail.unified.important')}
           {counts.importantUnread > 0 ? (
-            <span className="inbox-count" data-count="important-unread" aria-label={t('mail.unified.unread', { count: counts.importantUnread })}>
+            <span className="badge inbox-count" data-count="important-unread" aria-label={t('mail.unified.unread', { count: counts.importantUnread })}>
               {counts.importantUnread}
             </span>
           ) : null}
         </button>
-        <button type="button" data-view="review" aria-pressed={view === 'review'} onClick={() => onView('review')}>
+        <button type="button" className="btn btn-secondary" data-view="review" aria-pressed={view === 'review'} onClick={() => onView('review')}>
           {t('mail.unified.review')}
           {counts.review > 0 ? (
-            <span className="inbox-count" data-count="review" aria-label={t('mail.unified.reviewCount', { count: counts.review })}>
+            <span className="badge inbox-count" data-count="review" aria-label={t('mail.unified.reviewCount', { count: counts.review })}>
               {counts.review}
             </span>
           ) : null}
         </button>
       </div>
-      <label className="unified-filter">
+      <label className="field">
         <span>{t('mail.unified.accountFilter')}</span>
-        <select id="unified-account-filter" value={accountFilter ?? ''} onChange={(e) => onFilter(e.currentTarget.value === '' ? null : e.currentTarget.value)}>
+        <select className="input" id="unified-account-filter" value={accountFilter ?? ''} onChange={(e) => onFilter(e.currentTarget.value === '' ? null : e.currentTarget.value)}>
           <option value="">{t('mail.unified.allAccounts')}</option>
           {accounts.map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
         </select>
       </label>
-      {onCompose ? <button type="button" onClick={onCompose}>{t('mail.compose.new')}</button> : null}
+      {onCompose ? <button type="button" className="btn btn-primary" onClick={onCompose}>{t('mail.compose.new')}</button> : null}
     </nav>
   );
 }
@@ -100,9 +102,9 @@ export function WhyImportant({ message, view, onClose }: WhyImportantProps) {
   useEffect(() => close.current?.focus(), [message.messageId]);
   const title = view === 'important' ? t('mail.why.title') : t('mail.why.titleReview');
   return (
-    <section className="why-panel" role="region" aria-labelledby="why-title" data-why={message.messageId} onKeyDown={onKey}>
+    <section className="reader-panel why-panel" role="region" aria-labelledby="why-title" data-why={message.messageId} onKeyDown={onKey}>
       <h3 id="why-title">{title}</h3>
-      <p className="why-subject">{message.envelope?.subject || t('mail.message.noSubject')}</p>
+      <p>{message.envelope?.subject || t('mail.message.noSubject')}</p>
       {decision === 'important' && reasons.length > 0 ? (
         <ul className="why-reasons">
           {reasons.map((r) => (
@@ -124,7 +126,7 @@ export function WhyImportant({ message, view, onClose }: WhyImportantProps) {
         </>
       ) : null}
       {decision === 'pending' ? <p>{t('mail.why.pending')}</p> : null}
-      <p className="why-caveat">{t('mail.why.caveat')}</p>
+      <p className="muted">{t('mail.why.caveat')}</p>
       <button type="button" className="btn btn-secondary" ref={close} data-action="why-close" onClick={onClose}>{t('mail.why.close')}</button>
     </section>
   );
@@ -202,7 +204,7 @@ export function ImportantInbox({ store, bodySource, onArchive, refreshKey }: Imp
   } : undefined;
 
   if (accounts !== null && accounts.length === 0) {
-    return <p className="unified-empty" data-unified="no-accounts">{t('mail.unified.noAccounts')}</p>;
+    return <StateView icon={mail} title={t('mail.empty.accounts')} data={{ 'data-unified': 'no-accounts' }}>{t('mail.empty.accounts.body')}</StateView>;
   }
   return (
     <div className="mail unified" data-mail="ready" data-active-view={view} data-filter={active ?? 'all'}>
@@ -225,7 +227,8 @@ export function ImportantInbox({ store, bodySource, onArchive, refreshKey }: Imp
           }}
           {...(active === null && (accounts?.length ?? 0) > 1 ? { account } : {})}
           showImportance={view === 'review'}
-          emptyText={view === 'important' ? t('mail.unified.importantEmpty') : t('mail.unified.reviewEmpty')}
+          onRetry={() => void pager.refresh()}
+          empty={<StateView icon={inbox} title={view === 'important' ? t('mail.unified.importantEmpty') : t('mail.unified.reviewEmpty')} className="inbox-empty" data={{ 'data-inbox': 'empty' }} />}
           rowAside={(m) => (
             <button type="button" className="btn btn-link inbox-why" data-action="why" data-message-id={m.messageId}
               aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>

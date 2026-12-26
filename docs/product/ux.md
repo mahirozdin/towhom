@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -471,9 +471,8 @@ every provider-inbox message of the active mailboxes, any decision; a folder lis
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
 its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px list and reader with the
 sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
-it and gives the focus back), < 640 px a one-pane stack with Back buttons and focus moved to the
-incoming pane. Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
-extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`).
+it and gives the focus back), < 640 px one pane at a time ([Phone](#phone)). Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and twelve screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
 Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
@@ -696,6 +695,46 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
   answer, and either notification switch in Settings, is the last word.
 - Tests: `apps/client/tests/{app-notices,app-notify}.test.tsx`, `apps/client/e2e/shell.spec.ts`.
 
+### Phone
+
+Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
+
+- **One pane at a time:** boxes → list → message. Back shows the list at the same place with the focus on the row that was
+  opened; this holds for a search, for the lists that are not received mail (`EntryList.tsx`) and on the way back from
+  Settings. Choosing the box that is shown already also keeps its place; another box starts at its top.
+- **The bar under the list** leads to the boxes, the search and a new message. It takes its room from the list and covers no row.
+- **Composer:** alone on the screen. Close and Send are in its head, the send times in its bar, so the keyboard hides neither. It
+  has no smaller or larger size. Close keeps the draft and goes back to where the composer was opened. When a window
+  shrinks, a minimized draft is saved and closed, and an open composer fills the screen.
+- **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
+  and the file preview fill the screen. Shortcut keys are not shown in menus.
+- **Settings** is its list of pages first; a page leads back to it (`data-stage`).
+- **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px; text in a field is at least 16 px, because iOS
+  zooms into smaller text. The edges of the screen keep the insets of the device free.
+- Tests: `apps/client/tests/app-phone.test.tsx`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
+  Turkish, right to left and at text size 2; `e2e/states.spec.ts` runs axe on every screen at 390 px.
+
+### States
+
+What a pane shows without content (P22.08): an icon, what happened, one sentence, at most one main action
+(`design/controls/StateView.tsx`, `features/mail/listStates.tsx`). The boxes, the search and New message work in every state.
+
+| State | What it says | Action |
+|---|---|---|
+| Empty list | In the words of that list: inbox, folder, Starred, Sent, Drafts, Snoozed, Scheduled, Follow-ups | none |
+| First read of a list | Rows without text, as high as rows, after 200 ms; never over rows that are there | none |
+| The list cannot be read | The copy on the device failed, the mail is safe on the server. Rows that are there stay, under a notice | Try again |
+| Reminders cannot be loaded | They are kept on the server | Try again |
+| Offline | A neutral notice with the last sync and the number of waiting changes; reading and organizing go on. The composer says that Send queues the message | Retry now |
+| Sign-in needed | The address of the mailbox | Reconnect |
+| No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
+| Search, not started | What is searched | none |
+| No result | The filters by name; without a filter, to check the spelling | Remove filters (the words stay) |
+| Text of a message | Its own sentence for offline, not available and failed; reply and archive stay | Try again |
+| File preview | The same three; Save stays | Try again |
+
+Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.ts` and the baselines of `e2e/design-visual.spec.ts`.
+
 ### Mail actions and undo
 
 - Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
@@ -707,7 +746,7 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
 - **Beside the message (P22.05, `features/mail/Composer.tsx`, `design/css/composer.ts`).** Reply and Reply all open under the message, in the
   lower 52 % of the reader; the message scrolls above. A new message and a forward are a window over the lower end of the
   reader, which fills it below 1280 px. A reply gets the room of a window for its review, and while its rows and notices leave less than
-  128 px for the text; then it has its size back. One pane shows the composer alone.
+  128 px for the text; then it has its size back. One pane shows the composer alone ([Phone](#phone)).
 - **Minimized** the draft is a bar with its subject and is saved; the same text, field and cursor come back. There is one composer
   at a time: a second one saves and closes the first. Close, `Escape` and Delete draft (with Undo) are always there.
 - What a key or button does while a composer is open:
@@ -720,7 +759,7 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
   | `U` | saves and closes the composer | the same | the same | closes the message |
   | Another message or box | the draft is minimized | the same | the same | it stays |
 
-  In one pane, leaving the composer saves and closes it.
+  In one pane, leaving the composer saves and closes it, and Close goes back to where it was opened (P22.08).
 - **Rows.** From, To, Cc, Bcc and Subject share one label column. Cc and Bcc open by a link and stay open. In a reply the subject is
   text beside the title, with "Change subject".
 - **Recipients are chips.** A comma, a semicolon, `Enter`, `Tab`, a paste or leaving the field finishes one; `Enter` never sends. A chip shows

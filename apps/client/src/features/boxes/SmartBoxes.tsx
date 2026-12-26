@@ -184,15 +184,15 @@ export function SmartBoxes({ source, store }: SmartBoxesProps) {
     <section className="smart-boxes" aria-labelledby="smart-boxes-title" data-boxes={boxes === null ? 'loading' : 'ready'}>
       <header className="pane-header">
         <h2 id="smart-boxes-title" className="pane-title">{t('boxes.title')}</h2>
-        <span className="pane-spacer" />
-        <button type="button" data-action="box-new" disabled={busy || mode.kind !== 'list'}
+        <span className="spacer" />
+        <button type="button" className="btn btn-primary" data-action="box-new" disabled={busy || mode.kind !== 'list'}
           onClick={() => setMode({ kind: 'create' })}>{t('boxes.new')}</button>
       </header>
-      <p className="boxes-intro">{t('boxes.intro')}</p>
+      <p className="box-text boxes-intro">{t('boxes.intro')}</p>
       {notice ? (
-        <div className="boxes-notice" data-box-notice={notice.kind}>
-          <p role="status" className="mail-notice-text">{t(`boxes.notice.${notice.kind}`, { example: t('boxes.example.1') })}</p>
-          <button type="button" data-action="box-dismiss" onClick={() => setNotice(null)}>{t('boxes.notice.dismiss')}</button>
+        <div className="notice" data-box-notice={notice.kind}>
+          <p role="status" className="notice-text">{t(`boxes.notice.${notice.kind}`, { example: t('boxes.example.1') })}</p>
+          <button type="button" className="btn btn-quiet" data-action="box-dismiss" onClick={() => setNotice(null)}>{t('boxes.notice.dismiss')}</button>
         </div>
       ) : null}
       {mode.kind !== 'list' ? (
@@ -200,17 +200,17 @@ export function SmartBoxes({ source, store }: SmartBoxesProps) {
           busy={busy} onSubmit={(input) => void submit(input)} onCancel={() => setMode({ kind: 'list' })} />
       ) : null}
       {loadFailed ? (
-        <p className="boxes-empty" data-boxes-state="failed">
+        <p className="box-text" data-boxes-state="failed">
           {t('boxes.loadFailed')}{' '}
-          <button type="button" data-action="box-retry" onClick={() => void load()}>{t('boxes.retry')}</button>
+          <button type="button" className="btn btn-link" data-action="box-retry" onClick={() => void load()}>{t('boxes.retry')}</button>
         </p>
       ) : boxes === null ? (
-        <p className="boxes-empty" data-boxes-state="loading">{t('boxes.loading')}</p>
+        <p className="box-text" data-boxes-state="loading">{t('boxes.loading')}</p>
       ) : boxes.length === 0 ? (
-        <p className="boxes-empty" data-boxes-state="empty">{t('boxes.empty')}</p>
+        <p className="box-text" data-boxes-state="empty">{t('boxes.empty')}</p>
       ) : (
         <>
-          <p className="tree-hint" id="box-order-hint">{t('boxes.order.hint')}</p>
+          <p className="box-text" id="box-order-hint">{t('boxes.order.hint')}</p>
           <ol className="box-list" aria-label={t('boxes.order.label')} aria-describedby="box-order-hint">
             {boxes.map((box, i) => (
               <li key={box.id} className="box-item" data-box-id={box.id} data-status={box.status} draggable
@@ -234,9 +234,9 @@ export function SmartBoxes({ source, store }: SmartBoxesProps) {
                   <span className="box-name" dir="auto">{box.name}</span>
                   <span className="box-status">{t(`boxes.status.${box.status}`)}</span>
                 </button>
-                <button type="button" data-action="box-up" data-box-id={box.id} disabled={i === 0}
+                <button type="button" className="btn btn-quiet" data-action="box-up" data-box-id={box.id} disabled={i === 0}
                   aria-label={t('boxes.order.upLabel', { name: box.name })} onClick={() => reorder(box.id, i - 1)}>{t('boxes.order.up')}</button>
-                <button type="button" data-action="box-down" data-box-id={box.id} disabled={i === boxes.length - 1}
+                <button type="button" className="btn btn-quiet" data-action="box-down" data-box-id={box.id} disabled={i === boxes.length - 1}
                   aria-label={t('boxes.order.downLabel', { name: box.name })} onClick={() => reorder(box.id, i + 1)}>{t('boxes.order.down')}</button>
               </li>
             ))}
@@ -281,31 +281,31 @@ export function BoxForm({ editing, busy, onSubmit, onCancel }: BoxFormProps) {
   const descriptionProblem = shownProblems.find((p) => p.startsWith('description_'));
   return (
     <form className="box-form" data-box-form={editing ? 'edit' : 'create'} onSubmit={submit} noValidate>
-      <h3 className="box-form-title">{editing ? t('boxes.form.editTitle') : t('boxes.form.createTitle')}</h3>
+      <h3>{editing ? t('boxes.form.editTitle') : t('boxes.form.createTitle')}</h3>
       <label htmlFor={`${id}-name`}>{t('boxes.form.name')}</label>
-      <input id={`${id}-name`} name="box-name" value={name} dir="auto" autoComplete="off" disabled={busy}
+      <input id={`${id}-name`} className="input" name="box-name" value={name} dir="auto" autoComplete="off" disabled={busy}
         aria-invalid={nameProblem !== undefined} aria-describedby={nameProblem ? `${id}-name-problem` : undefined}
         onChange={(e) => setName(e.currentTarget.value)} />
       {nameProblem ? (
-        <p className="box-problem" id={`${id}-name-problem`} data-problem={nameProblem}>
+        <p className="settings-problem" id={`${id}-name-problem`} data-problem={nameProblem}>
           {t(`boxes.form.problem.${nameProblem}`, { max: NAME_MAX })}
         </p>
       ) : null}
       <label htmlFor={`${id}-description`}>{t('boxes.form.description')}</label>
-      <textarea id={`${id}-description`} name="box-description" value={description} dir="auto" rows={3} disabled={busy}
+      <textarea id={`${id}-description`} className="input" name="box-description" value={description} dir="auto" rows={3} disabled={busy}
         aria-invalid={descriptionProblem !== undefined} aria-describedby={`${id}-hint${descriptionProblem ? ` ${id}-description-problem` : ''}`}
         onChange={(e) => setDescription(e.currentTarget.value)} />
-      <p className="tree-hint" id={`${id}-hint`}>{t('boxes.form.descriptionHint', { example: t('boxes.example.1') })}</p>
+      <p className="field-hint" id={`${id}-hint`}>{t('boxes.form.descriptionHint', { example: t('boxes.example.1') })}</p>
       {descriptionProblem ? (
-        <p className="box-problem" id={`${id}-description-problem`} data-problem={descriptionProblem}>
+        <p className="settings-problem" id={`${id}-description-problem`} data-problem={descriptionProblem}>
           {t(`boxes.form.problem.${descriptionProblem}`, { max: DESCRIPTION_MAX })}
         </p>
       ) : null}
-      <div className="box-form-actions">
-        <button type="submit" data-action="box-submit" disabled={busy}>
+      <div className="page-actions">
+        <button type="submit" className="btn btn-primary" data-action="box-submit" disabled={busy}>
           {editing ? t('boxes.form.submitEdit') : t('boxes.form.submitCreate')}
         </button>
-        <button type="button" data-action="box-cancel" disabled={busy} onClick={onCancel}>{t('boxes.form.cancel')}</button>
+        <button type="button" className="btn btn-quiet" data-action="box-cancel" disabled={busy} onClick={onCancel}>{t('boxes.form.cancel')}</button>
       </div>
     </form>
   );
@@ -339,45 +339,45 @@ export function BoxPreviewPanel({ box, preview, failed, messages, busy, onRefres
       <header className="pane-header">
         <h3 id="box-preview-title" className="pane-title" dir="auto">{t('boxes.preview.title', { name: box.name })}</h3>
         <span className="box-status">{t(`boxes.status.${box.status}`)}</span>
-        <span className="pane-spacer" />
-        <button type="button" data-action="box-close" onClick={onClose}>{t('boxes.close')}</button>
+        <span className="spacer" />
+        <button type="button" className="btn btn-quiet" data-action="box-close" onClick={onClose}>{t('boxes.close')}</button>
       </header>
-      <p className="box-explain" data-box-explain>{t('boxes.explain', { description: first?.label ?? '' })}</p>
+      <p className="box-text" data-box-explain>{t('boxes.explain', { description: first?.label ?? '' })}</p>
       {more.length > 0 ? (
-        <p className="box-explain" data-box-explain-more>{t('boxes.explainMore', { labels: more.map((l) => l.label).join(' · ') })}</p>
+        <p className="box-text" data-box-explain-more>{t('boxes.explainMore', { labels: more.map((l) => l.label).join(' · ') })}</p>
       ) : null}
       {failed ? (
-        <p className="box-coverage" data-box-preview="failed">{t('boxes.previewFailed')}</p>
+        <p className="box-text" data-box-preview="failed">{t('boxes.previewFailed')}</p>
       ) : preview === null || coverage === undefined ? (
-        <p className="box-coverage" data-box-preview="loading">{t('boxes.previewLoading')}</p>
+        <p className="box-text" data-box-preview="loading">{t('boxes.previewLoading')}</p>
       ) : (
         <>
-          <p className="box-coverage" data-box-coverage={coverage.complete ? 'complete' : 'partial'}>
+          <p className="box-text" data-box-coverage={coverage.complete ? 'complete' : 'partial'}>
             {coverage.candidates === 0 ? t('boxes.coverage.none')
               : coverage.complete ? t('boxes.coverage.complete', { total: coverage.candidates })
                 : t('boxes.coverage.partial', { scored: coverage.scored, total: coverage.candidates })}
           </p>
-          {coverage.window_complete ? null : <p className="box-coverage" data-box-window="incomplete">{t('boxes.coverage.window')}</p>}
+          {coverage.window_complete ? null : <p className="box-text" data-box-window="incomplete">{t('boxes.coverage.window')}</p>}
           {preview.clarification ? (
-            <div className="box-clarify" data-box-clarify={preview.clarification} role="note">
+            <div className="notice box-clarify" data-tone="warning" data-box-clarify={preview.clarification} role="note">
               <p>{t(`boxes.clarify.${preview.clarification}`)}</p>
               <ul>
                 <li dir="auto">{t('boxes.example.1')}</li>
                 <li dir="auto">{t('boxes.example.2')}</li>
                 <li dir="auto">{t('boxes.example.3')}</li>
               </ul>
-              <button type="button" data-action="box-rephrase" disabled={busy} onClick={onEdit}>{t('boxes.clarify.rephrase')}</button>
+              <button type="button" className="btn btn-secondary" data-action="box-rephrase" disabled={busy} onClick={onEdit}>{t('boxes.clarify.rephrase')}</button>
             </div>
           ) : null}
-          <h4 className="box-matches-title">{t('boxes.matches.title')}</h4>
+          <h4>{t('boxes.matches.title')}</h4>
           {preview.matches.length === 0 ? (
-            <p className="boxes-empty" data-box-matches="none">{coverage.complete ? t('boxes.matches.none') : t('boxes.matches.noneYet')}</p>
+            <p className="box-text" data-box-matches="none">{coverage.complete ? t('boxes.matches.none') : t('boxes.matches.noneYet')}</p>
           ) : (
-            <ul className="box-matches">
+            <ul className="box-list">
               {preview.matches.map((m) => {
                 const msg = messages.get(m.message_id) ?? null;
                 return (
-                  <li key={m.message_id} className="box-match" data-message-id={m.message_id}>
+                  <li key={m.message_id} className="box-item box-match" data-message-id={m.message_id}>
                     {msg ? (
                       <>
                         <span className="inbox-sender" dir="auto">{msg.envelope?.sender || t('mail.message.noSender')}</span>
@@ -386,10 +386,10 @@ export function BoxPreviewPanel({ box, preview, failed, messages, busy, onRefres
                     ) : (
                       <span className="inbox-subject">{t('boxes.matches.notLocal')}</span>
                     )}
-                    <button type="button" data-action="box-why" data-message-id={m.message_id} aria-expanded={why === m.message_id}
+                    <button type="button" className="btn btn-link" data-action="box-why" data-message-id={m.message_id} aria-expanded={why === m.message_id}
                       onClick={() => setWhy(why === m.message_id ? null : m.message_id)}>{t('boxes.why.open')}</button>
                     {why === m.message_id ? (
-                      <p className="box-why" data-box-why={m.message_id}>{t('boxes.why.text', { score: percent(m.score) })}</p>
+                      <p className="box-text" data-box-why={m.message_id}>{t('boxes.why.text', { score: percent(m.score) })}</p>
                     ) : null}
                   </li>
                 );
@@ -398,13 +398,13 @@ export function BoxPreviewPanel({ box, preview, failed, messages, busy, onRefres
           )}
         </>
       )}
-      <div className="box-form-actions">
-        <button type="button" data-action="box-refresh" disabled={busy} onClick={onRefresh}>{t('boxes.refresh')}</button>
+      <div className="page-actions">
+        <button type="button" className="btn btn-secondary" data-action="box-refresh" disabled={busy} onClick={onRefresh}>{t('boxes.refresh')}</button>
         {box.status === 'draft' ? (
-          <button type="button" data-action="box-confirm" disabled={busy || preview === null} onClick={onConfirm}>{t('boxes.confirm')}</button>
+          <button type="button" className="btn btn-primary" data-action="box-confirm" disabled={busy || preview === null} onClick={onConfirm}>{t('boxes.confirm')}</button>
         ) : null}
-        <button type="button" data-action="box-edit" disabled={busy} onClick={onEdit}>{t('boxes.edit')}</button>
-        <button type="button" data-action="box-delete" disabled={busy} onClick={onDelete}>{t('boxes.delete')}</button>
+        <button type="button" className="btn btn-secondary" data-action="box-edit" disabled={busy} onClick={onEdit}>{t('boxes.edit')}</button>
+        <button type="button" className="btn btn-danger" data-action="box-delete" disabled={busy} onClick={onDelete}>{t('boxes.delete')}</button>
       </div>
     </section>
   );

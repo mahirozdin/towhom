@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P22.08 — one way through every screen of the mail in the shipped app, at any width: overflow.spec.ts measures each of them,
+// states.spec.ts runs axe on each of them on a phone.
+import { expect, type Page } from '@playwright/test';
+
+/** The screens of the mail over LONG_BOXES, one after the other, each left as it was found; `check` is told what is on screen. */
+export async function walk(page: Page, width: number, check: (what: string) => Promise<void>): Promise<void> {
+  const phone = () => page.evaluate(() => document.querySelector('.workspace')?.getAttribute('data-layout') === 'one');
+  const layout = await page.locator('.workspace').getAttribute('data-layout');
+  const click = (selector: string) => page.locator(selector).filter({ visible: true }).first().click();
+  const sidebar = async () => {
+    if (await phone()) await click('.list-bar [data-action="boxes"]');
+    else if (layout === 'two') await click('[data-action="toggle-sidebar"]');
+  };
+  const choose = async (selector: string) => {
+    await sidebar();
+    await click(`.workspace-sidebar ${selector}`);
+  };
+  const escape = () => page.keyboard.press('Escape');
+  await check('list');
+  await sidebar();
+  await check('boxes');
+  await click('.workspace-sidebar [data-view="all"]');
+
+  // a message with everything, its menus and a file
+  await page.locator('.inbox').evaluate((el) => { el.scrollTop = 0; });
+  await click('.inbox li[aria-posinset="1"] .inbox-row');
+  await expect(page.locator('.reader-frame').first()).toBeVisible();
+  await expect(page.locator('.attachment').first()).toBeAttached();
+  await check('message');
+  for (const name of ['move', 'snooze', 'more']) {
+    await click(`.reader-bar [data-action="${name}"]`);
+    await expect(page.locator('.reader-bar .menu')).toBeVisible();
+    await check(name);
+    if (name === 'snooze') {
+      await click('[data-action="reminder-pick"]');
+      await check('snooze, any time');
+    }
+    await escape();
+  }
+  await page.locator('.attachment-open').first().click();
+  await check('file');
+  await escape();
+
+  // an answer and a new message
+  await click('[data-action="reply-all"]');
+  await expect(page.locator('form.composer')).toBeVisible();
+  await check('answer');
+  await click('[data-action="composer-close"]');
+  await expect(page.locator('form.composer')).toHaveCount(0);
+  if (await phone()) {
+    await click('.reader-bar [data-action="back"]');
+    await click('.list-bar [data-action="compose"]');
+  } else if (layout === 'two') await click('.pane-header [data-action="compose"]');
+  else await click('.sidebar-compose [data-action="compose"]');
+  await page.locator('#composer-to').fill('deniz.aksoy@posta.example, cok-uzun-bir-adres-parcasi-koordinasyon@kiyidernegi.example, bozuk adres,');
+  await page.locator('[data-action="show-cc"]').click();
+  await page.locator('#composer-body').fill('Merhaba');
+  await check('new message');
+  await click('[data-action="schedule-open"]');
+  await check('send times');
+  await click('[data-action="schedule-pick"]');
+  await check('send time');
+  await escape();
+  await click('[data-action="format-more"]');
+  await check('formats');
+  await escape();
+  if (!await phone()) {
+    await click('[data-action="composer-minimize"]');
+    await check('minimized');
+  }
+  await click('[data-action="composer-delete"], .composer-min [data-action="composer-close"]');
+  if (await phone()) await expect(page.locator('.mail-list')).toBeVisible();
+  await expect(page.locator('form.composer')).toHaveCount(0);
+
+  // a hundred ticked rows, at the narrowest list of each layout; elsewhere one
+  const many = [360, 640, 1024, 390].includes(width) ? 100 : 1;
+  await page.locator('.inbox-select').first().click();
+  await page.locator('.inbox').evaluate(async (el, wanted) => {
+    const drawn = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    const ticked = () => Number(document.querySelector('.mail-actions-bulk')?.getAttribute('data-targets') ?? 0);
+    for (let step = 0; ticked() < wanted && step < 1500; step++) {
+      const next = el.querySelector<HTMLInputElement>('.inbox-select:not(:checked)');
+      if (next) next.click();
+      else el.scrollTop = (el.scrollTop + 300) % el.scrollHeight;
+      await drawn();
+    }
+  }, many);
+  await expect(page.locator('[data-count="selected"]')).toContainText(String(many));
+  await check(`${many} ticked`);
+  await click('.mail-actions-bulk [data-action="more"]');
+  await check('more on them');
+  await escape();
+  await click('[data-action="clear-selection"]');
+
+  // search: opened, its filters, results and none
+  if (await phone()) await click('.list-bar [data-action="search-open"]');
+  else {
+    if (layout === 'two') await click('[data-action="toggle-sidebar"]');
+    await click('.workspace-sidebar [data-action="search-open"]');
+  }
+  await check('search');
+  await click('[data-action="search-filters"]');
+  await check('filters');
+  await click('[data-action="search-filters"]');
+  await page.locator('#mail-search-text').fill('Konu');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.mail-search-coverage')).toBeVisible();
+  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  await check('results');
+  await click('[data-chip="files"]');
+  await expect(page.locator('[data-action="remove-filters"]')).toBeVisible();
+  await check('no result');
+  await click('[data-action="search-close"]');
+  await page.locator('#workspace-list-title').focus();
+  await page.keyboard.press('Control+k');
+  await check('palette');
+  await escape();
+  await page.keyboard.press('?');
+  await expect(page.locator('.shortcut-settings')).toBeVisible();
+  await check('shortcuts');
+  await escape();
+  await choose('[data-library="drafts"]');
+  await expect(page.locator('.mail-list .pane-empty, .draft-row').first()).toBeVisible();
+  await check('drafts');
+  await choose('[data-view="all"]');
+  await expect(page.locator('.inbox-row').first(), `${width} px`).toBeVisible();
+}

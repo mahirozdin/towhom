@@ -24,6 +24,7 @@ export const sidebarCss = `
 
 .mailbox-reconnect { display: grid; justify-items: start; gap: 0.5rem; padding: 0.25rem 0.75rem 0.5rem 2.375rem; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 [dir="rtl"] .mailbox-reconnect { padding-inline: 2.375rem 0.75rem; }
+.list-notice .mailbox-reconnect { padding: 0; }
 .mailbox-reconnect form { display: grid; justify-items: start; gap: 0.5rem; inline-size: 100%; }
 .mailbox-reconnect [role="alert"] { color: var(--color-danger); }
 
@@ -36,6 +37,7 @@ export const sidebarCss = `
 [data-level="syncing"] > .sync-dot { background: var(--color-text-muted); }
 .list-notice { flex: none; margin: 0 0.75rem 0.5rem; }
 .sync-health-status b { display: block; }
+.notice-actions { display: flex; flex-wrap: wrap; gap: 0 1rem; }
 .sync-health-details { display: grid; gap: 0.5rem; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .sync-health-details h3 { margin-block-start: 0.75rem; font-weight: var(--font-weight-semibold); }
 .sync-health-details ul { display: grid; gap: 0.375rem; }

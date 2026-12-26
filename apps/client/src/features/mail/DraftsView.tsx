@@ -5,9 +5,11 @@
 // provider's copy goes to its Trash (sync/draftDeletes.ts). A draft written in another mail program is in the provider's Drafts folder.
 import { IconButton } from '../../design/controls/IconButton';
 import { x } from '../../design/icons/entry';
-import { trash2 } from '../../design/icons/mail';
+import { StateView } from '../../design/controls/StateView';
+import { filePen, trash2 } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { LocalDraft } from '../../store/drafts';
+import { EntryList } from './EntryList';
 import { EntryRow } from './EntryRow';
 import type { RowAccount } from './rowAccount';
 
@@ -66,10 +68,10 @@ export function DraftList({ drafts, currentId, account, onOpen, onDelete }: Draf
   const t = useT();
   const locale = useLocale();
   if (drafts === null) return null;
-  if (drafts.length === 0) return <p className="inbox-empty">{t('mail.drafts.empty')}</p>;
+  if (drafts.length === 0) return <StateView icon={filePen} title={t('mail.drafts.empty')} className="inbox-empty">{t('mail.drafts.emptyBody')}</StateView>;
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   return (
-    <ul className="draft-list entry-list" aria-labelledby="workspace-list-title">
+    <EntryList list="drafts" className="draft-list">
       {drafts.map((d) => {
         const subject = d.subject || t('mail.message.noSubject');
         return (
@@ -80,6 +82,6 @@ export function DraftList({ drafts, currentId, account, onOpen, onDelete }: Draf
           </EntryRow>
         );
       })}
-    </ul>
+    </EntryList>
   );
 }

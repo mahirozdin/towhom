@@ -352,6 +352,7 @@ export function ways(el: HTMLElement) {
     /** Onboarding for one more mailbox. */
     async addAccount() {
       await openSettings();
+      await appears('[data-action="add-account"]'); // once the mailboxes were read
       await press('[data-action="add-account"]');
       await appears('.onboarding');
     },

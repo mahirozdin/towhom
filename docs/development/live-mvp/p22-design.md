@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-26 — P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-26 — P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -423,6 +423,10 @@ neither place is added here first, in both languages; the implementer does not i
 | `mail.tree.entries` | {count} messages | {count} ileti |
 | `reminders.scheduled.message` | Scheduled message | Zamanlanmış ileti |
 | `mail.empty.starred`, `.sent` | No starred messages., No sent messages. | Yıldızlı ileti yok., Gönderilmiş ileti yok. |
+| `mail.empty.starred.body`, `mail.empty.sent.body`, `mail.drafts.emptyBody` | Star a message to find it here again., What you send shows up here., What you write is kept here until you send it. | Bir iletiyi yıldızlayın, burada durur., Gönderdiğiniz iletiler burada görünür., Yazdıklarınız gönderilene kadar burada durur. |
+| `reminders.followups.emptyBody` | Choose "Follow up" in the menu of a message to be reminded when nobody answers. | Yanıt gelmezse hatırlatılması için bir iletinin menüsünden "Takip et"i seçin. |
+| `mail.empty.accounts`, `.body` | No active mailbox, Connect a mailbox to see your mail here. | Etkin posta kutusu yok, Postalarınızı burada görmek için bir posta kutusu bağlayın. |
+| `mail.search.tryRemovingMany`, `.tryWords` | Try removing a filter: {filters}., Check the spelling, or search with fewer words. | Bir filtreyi kaldırmayı deneyin: {filters}., Yazımı denetleyin ya da daha az sözcükle arayın. |
 | `mail.reader.to`, `.others` | To: {recipients}, {names} and {count} others | Kime: {recipients}, {names} ve {count} kişi |
 | `mail.reader.emptyHint.move`, `.open` (joined by a comma) | {keys} to move, {open} to open | {keys} ile gezin, {open} ile aç |
 | `mail.search.tryRemoving` | Try removing the "{filter}" filter. | "{filter}" filtresini kaldırmayı deneyin. |
@@ -503,7 +507,7 @@ controls, icons and menu behaviour, and a theme choice needs a place to live bef
   button:not(.tree-item):not(.inbox-row)` would beat `.btn`. Each task deletes its part. P22.08 asserts that the file is
   gone. As built there is a second one, `legacyEntry.ts`: screens without styles of their own keep the browser's look
   under the reset of `base.ts`. The task that redraws a screen takes it out of the list `SCREENS` there; P22.08 asserts
-  that both files are gone.
+  that both files are gone. Done in P22.08: what the design does not draw (D29) uses the shared controls and `css/extras.ts`.
 - **a.** `main.tsx` adds only tokens, `base` and `auth` to the page. The mail area chunk adds `workspace`, `settings`
   and `narrow` through `installStyles(id, css)` (`C/design/install.ts`, once per ID) when `mailArea.tsx` loads, before
   it renders.
@@ -1360,6 +1364,10 @@ CSS: §10, the empty and skeleton parts of §4.
 
 - No sideways scrolling from 360 px up; no element is covered by a bar or notice.
 - Each state says what happened, what is safe and what to do next, with at most one main action.
+- As built: the walk of the overflow spec runs in the shipped app over `E/design-support.ts` (invented mail, a fixed clock); `E/states.spec.ts`
+  has the axe cases of this task and `E/harness/states.html` the faults of the device's store. "Every state in the real app" of
+  `T/app-states.test.tsx` has one exception: without an active mailbox the app shows onboarding, so the state in the workspace is
+  mounted alone. The baseline `reading` (390: a message with its folder sheet) is added to the table: 53 images.
 - The baselines below exist and pass. Two independent reviewers look at real screenshots of the app for defects only; no
   open defect remains.
 

@@ -77,34 +77,34 @@ export function AttachmentExplorer({
       data-state={state.step}>
       {compact ? null : (
         <>
-          <h2 id="attachment-explorer-title" className="pane-title">{t('mail.attachments.explorer.title')}</h2>
+          <h2 id="attachment-explorer-title">{t('mail.attachments.explorer.title')}</h2>
           <p className="explorer-note">{t('mail.attachments.explorer.note')}</p>
           <form className="explorer-form" role="search" aria-label={t('mail.attachments.explorer.label')} onSubmit={submit}>
-            <input type="search" name="attachment-text" aria-label={t('mail.attachments.explorer.search')}
+            <input type="search" className="input" name="attachment-text" aria-label={t('mail.attachments.explorer.search')}
               placeholder={t('mail.attachments.explorer.placeholder')} value={text} dir="auto" onChange={(e) => setText(e.currentTarget.value)} />
-            <label>
+            <label className="field">
               <span>{t('mail.attachments.explorer.kind')}</span>
-              <select name="attachment-kind" value={kind} onChange={(e) => setKind(e.currentTarget.value as AttachmentKind | '')}>
+              <select className="input" name="attachment-kind" value={kind} onChange={(e) => setKind(e.currentTarget.value as AttachmentKind | '')}>
                 <option value="">{t('mail.attachments.explorer.allKinds')}</option>
                 {ATTACHMENT_KINDS.map((k) => <option key={k} value={k}>{t(`mail.attachments.kind.${k}`)}</option>)}
               </select>
             </label>
             {accounts.length > 1 ? (
-              <label>
+              <label className="field">
                 <span>{t('mail.attachments.explorer.mailbox')}</span>
-                <select name="attachment-account" value={accountId} onChange={(e) => setAccountId(e.currentTarget.value)}>
+                <select className="input" name="attachment-account" value={accountId} onChange={(e) => setAccountId(e.currentTarget.value)}>
                   <option value="">{t('mail.unified.allAccounts')}</option>
                   {accounts.map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
                 </select>
               </label>
             ) : null}
-            <button type="submit" data-action="attachment-search">{t('mail.attachments.explorer.submit')}</button>
+            <button type="submit" className="btn btn-secondary" data-action="attachment-search">{t('mail.attachments.explorer.submit')}</button>
           </form>
         </>
       )}
       {state.step === 'failed' ? <p role="alert">{t('mail.attachments.explorer.failed')}</p> : null}
       {state.step === 'ready' && state.items.length === 0 ? (
-        <p className="explorer-empty" role="status">{t(compact ? 'mail.contacts.noFiles' : 'mail.attachments.explorer.empty')}</p>
+        <p className="explorer-note explorer-empty" role="status">{t(compact ? 'mail.contacts.noFiles' : 'mail.attachments.explorer.empty')}</p>
       ) : null}
       {state.step === 'ready' && state.items.length > 0 ? (
         <ul className="attachment-list" data-count={state.items.length}>

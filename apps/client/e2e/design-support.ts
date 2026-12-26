@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P22.08 — the shipped app (index.html → src/main.tsx) with three invented mailboxes, for what only a real browser and real
+// text can show: the visual baselines (design-visual.spec.ts), overflow at every width (overflow.spec.ts) and axe over the
+// states (states.spec.ts). It answers the mail endpoints itself and leaves the sign-in to session-support.ts. The clock stands
+// at NOW; every name, address and text is invented (`.example`). `long` puts in what breaks a layout: a word without a place
+// to break, a 64-character address part and a five-digit count.
+import { expect, type Page, type Route } from '@playwright/test';
+import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta } from '../src/generated/api';
+import { FakeBackend, rng } from '../tests/sync-support';
+import { SessionBackend } from './session-support';
+
+/** 24 December 2026, 10:15 in Istanbul. */
+export const NOW = new Date('2026-12-24T07:15:00Z');
+export const TIME_ZONE = 'Europe/Istanbul';
+export const LONG_WORD = 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft';
+export const LONG_ADDRESS = `${'koordinasyon-ve-gonulluler-'.repeat(3).slice(0, 63)}x@uzun-bir-alan-adi.kiyidernegi.example`;
+
+interface Mail {
+  from: [name: string, address: string];
+  subject: string;
+  snippet: string;
+  /** Minutes before NOW. */
+  ago: number;
+  unread?: true;
+  star?: true;
+  files?: [name: string, type: string, size: number][];
+  text?: string;
+  html?: string;
+  headers?: { name: string; value: string }[];
+}
+export interface Mailbox { address: string; preset: string; state: ConnectionState; mails: Mail[] }
+
+const PLAIN = `Deniz merhaba,
+
+Güncel ölçüleri ekledim. Acil çıkış koridoru genişlediği için kuzey duvarı 40 cm kısaldı; büyük paneli iki parçaya böldük.
+
+Matbaa dosyaları cuma saat 12.00'de alıyor. Senden iki şeye onay bekliyorum:
+
+1. Kuzey duvarındaki panelin iki parça olması
+2. Giriş metninin 30 cm sola kayması
+
+Uygunsa kısa bir "tamam" yeterli.
+
+Sevgiler,
+Selin`;
+const HTML = `<table width="100%"><tr><td style="padding:24px;font-family:sans-serif"><img data-towhom-remote="0" alt="Liman Enerji" width="120" height="40">
+<h1 style="font-size:22px">Aralık faturanız hazır</h1><p>Tutar: <b>842,60 TL</b></p><p>Son ödeme tarihi 4 Ocak 2027.</p>
+<p><a href="https://liman.example/fatura" style="background:#0b57d0;color:#fff;padding:12px 20px">Faturayı görün</a></p></td></tr></table>`;
+
+const WORK: Mail[] = [
+  { from: ['Selin Arıkan', 'selin@arikanmimarlik.example'], subject: 'Sergi duvarı ölçüleri ve cuma teslimi', snippet: 'Güncel ölçüleri ekledim. Kuzey duvarı 40 cm kısaldı, cuma öğlene kadar onayın lazım.', ago: 34, unread: true, text: PLAIN,
+    files: [['Duvar-olculeri-v4.pdf', 'application/pdf', 2_400_000], ['kuzey-duvari.png', 'image/png', 860_000]] },
+  { from: ['Marcus Hale', 'marcus.hale@halelegal.example'], subject: 'Contract draft v3, two open points', snippet: 'Clause 7 is the only one legal still wants to discuss.', ago: 63, unread: true, star: true, files: [['Contract-draft-v3.docx', 'application/msword', 184_000]] },
+  { from: ['Priya Nair', 'priya@nairlighting.example'], subject: 'Re: Lighting plan for the north hall', snippet: 'Looks good to me. One question about the dimmer count.', ago: 131, unread: true },
+  { from: ['Emre Koçak', 'emre@kocakahsap.example'], subject: 'Marangoz teklifi geldi', snippet: 'Beklediğimizden biraz yüksek ama teslim süresi iki hafta kısa.', ago: 1200, star: true },
+  { from: ['Nordlys Studio', 'post@nordlys.example'], subject: 'Invoice 2026-118', snippet: 'Thank you for a great year. Payment terms are 30 days.', ago: 1300 },
+  { from: ['Oğuz Yıldırım', 'oguz@kuzeyatolye.example'], subject: 'Kargo depoya ulaştı', snippet: 'Üç koli de eksiksiz. Cam panelleri yarın sabah kontrol edeceğim.', ago: 1400 },
+  { from: ['Hannah Weiss', 'hannah@weissfoto.example'], subject: 'Photos from the opening', snippet: 'I picked the twelve best ones.', ago: 2900, star: true },
+  { from: ['Sofia Lindqvist', 'sofia@nordtalks.example'], subject: 'Speaker slot in March', snippet: 'We would love to have you on the second day.', ago: 4300 },
+];
+const HOME: Mail[] = [
+  { from: ['Ayşe Demirtaş', 'ayse.demirtas@posta.example'], subject: 'Cumartesi akşamı için yer ayırttım', snippet: 'Sekiz kişilik masa, saat yedi buçuk.', ago: 80, unread: true },
+  { from: ['Liman Enerji', 'fatura@liman.example'], subject: 'Aralık faturanız hazır', snippet: 'Son ödeme tarihi 4 Ocak 2027.', ago: 105, html: HTML },
+  { from: ['Dr. Leyla Şahin', 'randevu@sahinklinik.example'], subject: 'Kontrol randevunuz 6 Ocak 10:30', snippet: 'Değişiklik için bu iletiyi yanıtlayın.', ago: 2400 },
+  { from: ['Çınar Kitabevi', 'siparis@cinarkitabevi.example'], subject: 'Siparişiniz yola çıktı', snippet: 'Tahminî teslim 26 Aralık.', ago: 4100 },
+];
+const CLUB: Mail[] = [
+  { from: ['Kıyı Derneği', 'yonetim@kiyidernegi.example'], subject: 'Yönetim kurulu gündemi, 29 Aralık', snippet: 'Bütçe, gönüllü takvimi ve depo taşınması.', ago: 1100, unread: true },
+  { from: ['Zeynep Ulusoy', 'zeynep@kiyidernegi.example'], subject: 'Gönüllü listesi güncellendi', snippet: 'On dört kişi kesinleşti.', ago: 7000 },
+];
+export const BOXES = (): Mailbox[] => [
+  { address: 'deniz@kuzeyatolye.example', preset: 'google_workspace', state: 'connected', mails: WORK },
+  { address: 'deniz.aksoy@posta.example', preset: 'gmail', state: 'connected', mails: HOME },
+  { address: 'iletisim@kiyidernegi.example', preset: 'fastmail', state: 'connected', mails: CLUB },
+];
+/** What breaks a layout. */
+export const LONG_BOXES = (): Mailbox[] => [
+  { address: LONG_ADDRESS, preset: 'google_workspace', state: 'connected', mails: [
+    { from: [LONG_WORD, LONG_ADDRESS], subject: `${LONG_WORD} ${LONG_WORD}`, snippet: LONG_WORD.repeat(3), ago: 30, unread: true, star: true, text: `${LONG_WORD.repeat(4)}\n${PLAIN}`,
+      files: [[`${LONG_WORD}.pdf`, 'application/pdf', 2_400_000], ['kuzey-duvari.png', 'image/png', 860_000]],
+      headers: [{ name: 'List-Unsubscribe', value: '<https://posta.kiyidernegi.example/cik>' }] },
+    ...Array.from({ length: 110 }, (_, i): Mail => ({ from: [`Gönderen ${i} ${LONG_WORD}`, `g${i}@kiyidernegi.example`], subject: `Konu ${i} ${LONG_WORD}`, snippet: LONG_WORD, ago: 60 + i })),
+  ] },
+  { address: `x${LONG_ADDRESS}`.slice(2), preset: 'gmail', state: 'auth_required', mails: HOME },
+];
+
+export class DesignBackend {
+  readonly session = new SessionBackend();
+  readonly boxes: { b: FakeBackend; of: Mailbox; mails: Map<string, Mail> }[];
+  /** The text of a message answers with this status. */
+  bodyStatus: number | null = null;
+
+  constructor(boxes: Mailbox[] = BOXES(), readonly long = false) {
+    this.boxes = boxes.map((of, i) => {
+      const b = new FakeBackend(`acc-${i + 1}`, rng(7 + i));
+      b.idTag = `-${i + 1}`;
+      b.account = { ...b.account, provider_preset: of.preset, connection_state: of.state };
+      const inbox = b.addFolder('INBOX', 'inbox').folder_id;
+      for (const [name, role] of [['Taslaklar', 'drafts'], ['Gönderilmiş', 'sent'], ['Tüm Postalar', 'archive'], ['İstenmeyen', 'junk'], ['Çöp Kutusu', 'trash']] as const) b.addFolder(name, role);
+      b.addFolder('Faturalar');
+      b.addFolder(long ? LONG_WORD : 'Müşteriler');
+      const mails = new Map<string, Mail>();
+      for (const [n, m] of of.mails.entries()) {
+        // a draft names what it answers by a UUID, as the backend's IDs are
+        const id = `01900000-0000-7000-8000-${String((i + 1) * 100_000 + n).padStart(12, '0')}`;
+        const meta: MessageMeta = {
+          message_id: id, thread_id: `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
+          flags: { seen: m.unread !== true, flagged: m.star === true, answered: false, draft: false },
+        };
+        b.messages.set(id, meta);
+        mails.set(id, m);
+      }
+      return { b, of, mails };
+    });
+  }
+
+  get online(): boolean {
+    return this.session.online;
+  }
+  set online(on: boolean) {
+    this.session.online = on;
+  }
+
+  readonly handle = async (route: Route): Promise<void> => {
+    if (!this.online) return route.abort('internetdisconnected');
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^.*?(?=\/v1\/)/, '');
+    const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
+    if (path === '/v1/accounts' && req.method() === 'GET') return reply(200, { accounts: this.boxes.map((x) => x.b.account) });
+    if (path === '/v1/search') return reply(200, { hits: [], complete: true });
+    if (path === '/v1/actions' && req.method() === 'POST') {
+      const body = req.postDataJSON() as MailActionRequest;
+      const at = this.boxes.find((x) => x.b.accountId === body.account_id);
+      if (at) return reply(202, await at.b.createAction({ idempotencyKey: req.headers()['idempotency-key'] ?? '', body }));
+    }
+    const operationId = /^\/v1\/operations\/([^/]+)$/.exec(path)?.[1];
+    for (const { b } of operationId === undefined ? [] : this.boxes) {
+      const known = await b.getOperation({ operationId: operationId as string }).catch(() => null);
+      if (known) return reply(200, known);
+    }
+    const upload = this.session.mail.drafts.get(/^\/v1\/drafts\/([^/]+)\/attachments$/.exec(path)?.[1] ?? '');
+    if (upload) {
+      upload.revision += 1;
+      return reply(201, { draft_id: path.split('/')[3], account_id: upload.account_id, revision: upload.revision, held: false,
+        attachments: [{ part_id: '2', filename: decodeURIComponent(req.headers()['x-attachment-name'] ?? 'dosya'), content_type: 'text/plain', size: req.postDataBuffer()?.length ?? 0 }] });
+    }
+    const m = /^\/v1\/accounts\/([^/]+)\/(.+)$/.exec(path);
+    const box = this.boxes.find((x) => x.b.accountId === m?.[1]);
+    if (!m || !box) return this.session.handle(route);
+    const { b, of, mails } = box;
+    const q = (k: string) => url.searchParams.get(k);
+    if (m[2] === 'snapshot') return reply(200, await b.getAccountSnapshot({ accountId: b.accountId, ...(q('page_token') === null ? {} : { pageToken: q('page_token') as string }) }));
+    if (m[2] === 'changes') return reply(200, await b.getAccountChanges({ accountId: b.accountId, cursor: q('cursor') ?? '' }));
+    if (m[2] === 'sender-addresses') return reply(200, { declarable: true, addresses: [{ address: of.address, name: 'Deniz Aksoy', source: 'account', status: 'verified', usable: true }] });
+    if (m[2] === 'envelopes') {
+      const ids = (req.postDataJSON() as { message_ids: string[] }).message_ids;
+      return reply(200, { missing: ids.filter((id) => !mails.has(id)), envelopes: ids.flatMap((id) => {
+        const x = mails.get(id);
+        const [name = '', address = ''] = x?.from ?? [];
+        const attachments: AttachmentPart[] = (x?.files ?? []).map(([filename, content_type, size], i) => ({ part_id: `${i + 2}`, filename, content_type, size, inline: false }));
+        return x ? [{ message_id: id, subject: x.subject, sent_at: b.messages.get(id)?.received_at, from: [{ name, address }], sender: [], to: [{ name: 'Deniz Aksoy', address: of.address }], cc: [], bcc: [], reply_to: [],
+          snippet: x.snippet, attachments }] : [];
+      }) });
+    }
+    const part = /^messages\/([^/]+)\/(stream-grant|body)$/.exec(m[2] ?? '');
+    const x = mails.get(part?.[1] ?? '');
+    if (part && x) {
+      if (part[2] === 'stream-grant') return reply(200, { grant: 'g', url: `${path.replace(/stream-grant$/, 'body')}?grant=g`, expires_at: '2099-01-01T00:00:00Z' });
+      if (this.bodyStatus !== null) return reply(this.bodyStatus, { error: { code: 'unavailable', message: 'unavailable', retryable: true, request_id: 'req_design' } });
+      return reply(200, { kind: x.html ? 'html' : 'text', content: x.html ?? x.text ?? x.snippet, simplified: false, remote_images: x.html ? 1 : 0, inline: [], ...(x.headers ? { headers: x.headers } : {}) });
+    }
+    return this.session.handle(route);
+  };
+}
+
+/** Signs in and waits for the list. The page needs the time zone, the language and reduced motion from its context. */
+export async function openDesign(page: Page, fake: DesignBackend, look: Record<string, unknown> = {}, signsIn = true): Promise<void> {
+  await page.clock.setFixedTime(NOW);
+  // no key of the tests reaches a notification, and nobody was asked about them
+  await page.addInitScript((appearance) => {
+    if (Object.keys(appearance).length > 0) localStorage.setItem('towhom.appearance', JSON.stringify(appearance));
+  }, look);
+  await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+  await page.goto('/');
+  if (!signsIn) return;
+  await page.locator('[data-action="signin-continue"]').click();
+  // the server's page sends the browser back by itself; a network change of the host can cancel that (network-change.ts)
+  await page.waitForURL((url) => !url.pathname.includes('/auth/authorize') && fake.session.authorize !== null, { timeout: 5_000 }).catch(() => page.goto(fake.session.callback()));
+  if (fake.boxes.length === 0) return;
+  // a mailbox is called by its provider until its address was read
+  const named = () => expect(page.locator('.inbox-account, .tree-mailbox-name').filter({ hasText: /^(google_workspace|gmail|fastmail)$/ })).toHaveCount(0, { timeout: 20_000 });
+  if (fake.boxes.every((x) => x.mails.size === 0)) {
+    await expect(page.locator('.mail-list .pane-empty')).toBeVisible({ timeout: 45_000 });
+    return named();
+  }
+  await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
+  // the headers come after the list, and the files of the newest message after those
+  await expect.poll(async () => {
+    const waits = await page.locator('.inbox-subject', { hasText: /^\((no subject|konu yok)\)$/ }).count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
+    if (waits > 0) await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
+    return waits;
+  }, { timeout: 30_000, intervals: [100, 500] }).toBe(0);
+  await named();
+}
+
+export const row = (page: Page, subject: string) => page.locator('.inbox-row', { has: page.locator('.inbox-subject', { hasText: subject }) }).first();

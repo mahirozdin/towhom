@@ -73,6 +73,12 @@ select.input { appearance: none; padding-inline-end: 2.25rem; background: var(--
 :is(.checkbox, .radio, .switch):disabled { opacity: 0.5; cursor: default; }
 .check-row { display: flex; gap: 0.75rem; align-items: flex-start; }
 .check-row > span { display: grid; }
+@media (max-width: 39.9375rem) {
+  .check-row { min-block-size: 2.75rem; }
+  label.check-row { align-items: center; }
+  .check-row > .checkbox { position: relative; }
+  .check-row > .checkbox::after { content: ""; position: absolute; inset: -0.875rem; }
+}
 
 .notice { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.75rem 1rem; border-radius: var(--radius-md); background: var(--color-surface); font-size: var(--font-size-sm); }
 .notice > .icon { margin-block-start: 1px; color: var(--color-text-muted); }
@@ -96,15 +102,15 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.account-dot[data-dot="${n}"] { background: var
 ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--tint-${n}); color: var(--on-tint-${n}); }`).join('\n')}
 
 .menu { position: absolute; z-index: 40; min-inline-size: 15rem; padding: 0.375rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
-.menu-item { display: flex; align-items: center; gap: 0.75rem; inline-size: 100%; min-block-size: 2.25rem; padding: 0 0.625rem; border-radius: 0.5rem; white-space: nowrap; cursor: pointer; }
+.menu-item { display: flex; align-items: center; gap: 0.75rem; inline-size: 100%; min-block-size: 2.25rem; padding: 0.25rem 0.625rem; border-radius: 0.5rem; cursor: pointer; }
 .menu-item > .icon { color: var(--color-text-muted); }
 .menu-item:is(:hover, .hover, :focus-visible, [aria-selected="true"], [data-active]) { background: var(--color-current); }
 .menu-item:is(:disabled, [aria-disabled="true"]) { background: none; color: var(--color-text-muted); cursor: default; }
 .menu-item .spacer { min-inline-size: 1rem; }
 .menu-item:has(.menu-text small) { min-block-size: 3.25rem; }
-.menu-item > .menu-text { display: grid; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu-item > .menu-text { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }
 .menu-item small { font-size: var(--font-size-xs); color: var(--color-text-muted); }
-.menu-detail { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.menu-detail { white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .menu > .menu-caption { max-inline-size: 20rem; padding-block: 0.375rem; }
 .menu-separator { block-size: 1px; margin: 0.375rem; background: var(--color-border); }
 .menu-layer { position: relative; display: inline-flex; }

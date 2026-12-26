@@ -75,7 +75,8 @@ function FileBody({ file, name, onClose }: { file: FileTransfer; name: string; o
     return (
       <div className="file-preview-none" role="alert" data-preview-error={preview.step}>
         <Icon of={circleAlert} />
-        <p>{t(LOAD_TEXT[preview.step])}</p>
+        <h3>{t('mail.attachments.failed')}</h3>
+        {preview.step === 'failed' ? null : <p>{t(LOAD_TEXT[preview.step])}</p>}
         <div><button type="button" className="btn btn-secondary" data-action="attachment-retry" onClick={file.open}>{t('mail.attachments.retry')}</button></div>
       </div>
     );
@@ -111,6 +112,8 @@ export function FilePreview({ files, start, onClose }: FilePreviewProps) {
   const name = file.name || t('mail.attachments.noName');
   const place = `${at + 1} / ${files.length}`;
   const shown = preview.step === 'shown' && preview.preview.kind !== 'refused';
+  /** Beside a file that is shown, and beside one that could not be loaded: it may still be saved. */
+  const saves = shown || preview.step === 'unavailable' || preview.step === 'offline' || preview.step === 'failed';
   useFocusReturn(panel);
   useLayoutEffect(() => {
     (panel.current?.querySelector<HTMLElement>('[data-autofocus]') ?? panel.current?.querySelector<HTMLElement>('h2'))?.focus();
@@ -152,7 +155,7 @@ export function FilePreview({ files, start, onClose }: FilePreviewProps) {
             <p>{t('mail.attachments.kindSize', { kind: t(`mail.attachments.kind.${file.kind}`), size: formatSize(file.meta.size, locale) })}</p>
           </div>
           {files.length > 1 ? <>{step(-1)}<span className="file-preview-at">{place}</span>{step(1)}</> : null}
-          {shown ? (
+          {saves ? (
             <button type="button" className="btn btn-secondary" data-action="attachment-save" {...(save === 'saving' ? { 'aria-disabled': true } : {})} onClick={file.save}><Icon of={download} />{t('mail.attachments.save')}</button>
           ) : null}
           <span className="file-preview-close"><IconButton icon={x} data-action="file-close" label={t('commands.shortcuts.close')} tooltip="end" onClick={close} /></span>

@@ -188,7 +188,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   }, [store, reload]);
   const lists: ReminderListsData | null = config ? {
     load, reminders, sends, waiting: waiting.filter((w) => !sends.some((s) => s.draftId === w.draftId)), pushAvailable: config.pushAvailable, store, now: now(),
-    onCancel: cancel, onCancelSend: cancelSend, onCancelWaiting: cancelWaiting,
+    onCancel: cancel, onCancelSend: cancelSend, onCancelWaiting: cancelWaiting, onRetry: () => void reload(),
   } : null;
 
   const start = (kind: ReminderKind, messages: readonly StoredMessage[], at: ReminderBar) => {

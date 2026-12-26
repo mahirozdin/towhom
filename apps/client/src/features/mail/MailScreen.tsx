@@ -41,8 +41,8 @@ export function MailScreen({ store, accountId, folderId, bodySource, onArchive, 
   } : undefined;
   return (
     <div className="mail" data-mail="ready">
-      <nav className="mail-toolbar">
-        <button type="button" onClick={() => setComposing(true)}>{t('mail.compose.new')}</button>
+      <nav className="page-actions">
+        <button type="button" className="btn btn-primary" onClick={() => setComposing(true)}>{t('mail.compose.new')}</button>
       </nav>
       <section className="mail-list" aria-label={t('mail.inbox.label')}>
         <InboxList state={state} selectedId={open?.messageId ?? null} onOpen={(m) => {

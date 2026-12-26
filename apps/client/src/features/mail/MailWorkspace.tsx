@@ -63,10 +63,10 @@ import { type KeyboardEvent, memo, startTransition, useCallback, useContext, use
 import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
 import { Notice } from '../../design/controls/Notice';
+import { StateView } from '../../design/controls/StateView';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
-import { arrowLeft } from '../../design/icons/entry';
-import { forward, listFilter, mail, menu, reply, replyAll, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
+import { forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, send, settings as settingsIcon, squarePen, star } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
@@ -86,6 +86,7 @@ import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
 import { DraftList } from './DraftsView';
+import { EntryPlaceContext, EntryPlaces } from './EntryList';
 import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
 import { type AttachmentLister, loadReplyContext } from './replyContext';
@@ -97,6 +98,8 @@ import {
   markReadPreference, moveTargets, nextOpen, optimisticFlags, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
+import { NothingFound } from './listStates';
+import { folderIcon } from './MoveMenu';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList, type ListPlace } from './InboxList';
 import { rowMarks } from './markMatches';
@@ -109,6 +112,7 @@ import type { MessageTools } from './messageTools';
 import { MessageReader, type RemoteContentSources } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
+import { useWidth } from './useWidth';
 import { ReconnectNotices, SyncFoot, SyncHealthProvider, type SyncHealthProps, SyncProblem } from './SyncHealth';
 import { ScreenerNoticeBar, ScreenerRowActions, type ScreenerNotice } from './Screener';
 import type { ScreenerChoice } from '../../store/screener';
@@ -277,6 +281,8 @@ interface Composing {
   full?: boolean;
   /** A bar with the subject; the composer stays behind it. */
   min?: boolean;
+  /** One pane: what the user saw when it was opened; closing it goes back there (default: the message, else the list). */
+  from?: PaneStage;
 }
 
 /** What had the focus in the composer: the field and where in its text. */
@@ -289,25 +295,16 @@ interface Away {
 }
 
 /** What a composer that was closed for another screen has again. */
-const sizeOf = ({ under = false, full = false, min = false, failure }: Composing) => ({ under, full, min, failure });
+const sizeOf = ({ under = false, full = false, min = false, failure, from }: Composing) => ({ under, full, min, failure, ...(from ? { from } : {}) });
+
+/** A list by the name `data-selection` has for it. */
+const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : `folder:${s.folderId}`);
 
 function composerField(): ComposerField | null {
   const el = document.activeElement;
   if (!(el instanceof HTMLElement) || el.id === '' || !el.closest('form.composer')) return null;
   const text = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text') ? el : null;
   return { id: el.id, start: text?.selectionStart ?? null, end: text?.selectionEnd ?? null };
-}
-
-function useWidth(fixed: number | undefined): number {
-  const [width, setWidth] = useState(() => fixed ?? (typeof window === 'undefined' ? 1280 : window.innerWidth));
-  useEffect(() => {
-    if (fixed !== undefined) return undefined;
-    const update = () => setWidth(window.innerWidth);
-    update();
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, [fixed]);
-  return fixed ?? width;
 }
 
 export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting }: MailWorkspaceProps) {
@@ -404,8 +401,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
 
   if (drawer && layout !== 'two') setDrawer(false);
 
+  // P22.08: a window that became as narrow as a phone shows the composer alone, whatever its size was.
+  const [laidOut, setLaidOut] = useState(layout);
+  if (laidOut !== layout) {
+    setLaidOut(layout);
+    if (layout === 'one' && composing && !compose.min) setStage('reader');
   // P22.05: where the composer stands. One pane shows it alone; leaving that pane closes it.
-  if (composing && layout === 'one' && (compose.min || chosenStage !== 'reader')) setComposing(false);
+  } else if (composing && layout === 'one' && (compose.min || chosenStage !== 'reader')) setComposing(false);
   const frame: ComposerFrame | null = !composing ? null : compose.min ? 'min' : compose.full || layout === 'one' ? 'full' : compose.under && !roomy ? 'reply' : 'window';
   /** Nothing of the open message can be seen: no key changes it. */
   const covers = frame === 'full' || (frame === 'window' && width < WINDOW_PX);
@@ -440,8 +442,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
   const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  /** Where the list stood when the search took its place. */
-  const [place, setPlace] = useState<ListPlace | null>(null);
+  /** Where the list stood when the search, or in one pane another pane, took its place. */
+  const [place, setPlace] = useState<(ListPlace & { list: string }) | null>(null);
+  /** The same for the results of the search, in one pane. */
+  const [foundPlace, setFoundPlace] = useState<ListPlace | null>(null);
+  /** And for a list that is not made of received mail. */
+  const [entryPlaces] = useState(() => new EntryPlaces());
   const entry = searchOpen ? null : chosenEntry;
   const searching = searchOpen && query !== null;
   const marks = useMemo(() => (query === null ? undefined : rowMarks(query)), [query]);
@@ -487,6 +493,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [store, searches, serverSearch, query, refreshKey, metaKey]);
   const startSearch = (q: SearchQuery) => {
     setFound(null);
+    setFoundPlace(null);
     setSearchFailed(false);
     setSelected(new Set());
     setWhy(null);
@@ -542,8 +549,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const treePane = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!navigated || layout !== 'one') return;
-    if (stage === 'list') listHeading.current?.focus();
-    else if (stage === 'reader') readerHeading.current?.focus();
+    if (stage === 'list') {
+      if (!document.activeElement?.closest('.entry-list')) listHeading.current?.focus(); // else it is on its row already
+    } else if (stage === 'reader') readerHeading.current?.focus();
     else treePane.current?.querySelector<HTMLElement>('.tree-item[aria-current="page"]')?.focus();
   }, [stage, layout, navigated]);
   // P22.02: the drawer takes the focus to the current box and gives it back to its button.
@@ -585,6 +593,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   });
   // only state setters inside: stable, so the memoized panes keep their props across an action
   const go = useCallback((next: PaneStage) => {
+    const root = workspaceRoot.current;
+    const box = root?.dataset['layout'] === 'one' && next !== 'list' ? root.querySelector('.inbox') : null;
+    if (root && box) {
+      const stood = { items: rows.current, top: box.scrollTop };
+      if (root.dataset['search'] === 'active') setFoundPlace(stood);
+      else setPlace({ ...stood, list: root.dataset['selection'] ?? '' });
+    }
     setNavigated(true);
     setStage(next);
   }, []);
@@ -663,9 +678,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     paneTurn.current++;
     if (isSearch) endSearch();
     setSearchOpen(false);
-    setPlace(null);
+    setPlace((p) => (p?.list === listName(s) ? p : null));
     setEntry(null);
-    setSelection(s);
+    // on a phone the same box is the way back to its list, at the place where it stood; elsewhere it is read anew, from its top
+    setSelection((now) => (layout === 'one' && listName(now) === listName(s) ? now : s));
     if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
     setTaskNotice(null);
@@ -675,7 +691,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     tuck();
     setDrawer(false);
     go('list');
-  }, [go, tuck, chooseWindow, isSearch, endSearch, openAccounts, showAccounts]);
+  }, [go, layout, tuck, chooseWindow, isSearch, endSearch, openAccounts, showAccounts]);
   // P21.05: the drafts of this device, read again whenever one was saved, queued or deleted
   const openDrafts = useContext(OpenDraftsContext);
   const [draftTurn, setDraftTurn] = useState(0);
@@ -729,7 +745,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         setDraftTurn((n) => n + 1);
         return;
       }
-      startComposing({ draftId, accountId: draft.accountId, draft, failure });
+      startComposing({ draftId, accountId: draft.accountId, draft, failure, from: stage });
       go('reader');
     }, () => undefined);
   };
@@ -815,6 +831,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     el?.focus();
     if (field?.start != null && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.setSelectionRange(field.start, field.end);
   }, [composedId, answers]);
+  /** What shows once the composer is closed: one pane goes back to where it was opened. */
+  const under: PaneStage = layout === 'one' && compose.from !== undefined && compose.from !== 'reader' ? compose.from : open ? 'reader' : 'list';
   /** Send was pressed (P21.06): the composer closes and what was there before is back. A scheduled send stays shown. */
   const sendQueued = (d: LocalDraft) => {
     setLastSender(d.accountId);
@@ -822,7 +840,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (d.sendAt) return;
     paneTurn.current++;
     setComposing(false);
-    if (!open) go('list');
+    if (under !== 'reader') go(under);
   };
   const ownNotices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
   const notices = hostNotices ?? ownNotices;
@@ -1074,7 +1092,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const newMessage = () => {
     paneTurn.current++;
     setDrawer(false);
-    startComposing(sendFrom === null ? {} : { accountId: sendFrom });
+    startComposing({ from: stage, ...(sendFrom === null ? {} : { accountId: sendFrom }) });
     go('reader');
   };
   const targets = (): StoredMessage[] => {
@@ -1087,6 +1105,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const want = rowFocus.current;
     if (!want) return;
     rowFocus.current = null;
+    if (document.activeElement?.closest('.entry-list')) return;
     const row = [...(workspaceRoot.current?.querySelectorAll<HTMLElement>('.inbox-row') ?? [])].find((r) => r.dataset.messageId === want.messageId);
     (row ?? (want.orList ? listHeading.current : null))?.focus();
   });
@@ -1110,6 +1129,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** Back to the list: closes what the reader pane shows (in one pane as its Back button does). */
   const closeReader = () => {
     rowFocus.current = { messageId: lastRow.current, orList: true };
+    if (layout === 'one' && entry !== null) entryPlaces.goBack();
     if (layout !== 'one') {
       paneTurn.current++;
       setOpen(null);
@@ -1119,10 +1139,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** Saves and closes the composer; the message stays. */
   const closeComposer = () => {
     paneTurn.current++;
-    if (open) arrivalFocus.current = true;
+    if (under === 'reader') arrivalFocus.current = true;
     else {
-      rowFocus.current = { messageId: lastRow.current, orList: true };
-      go('list');
+      rowFocus.current = under === 'list' ? { messageId: lastRow.current, orList: true } : null;
+      if (layout === 'one' && entry !== null) entryPlaces.goBack();
+      go(under);
     }
     setComposing(false);
   };
@@ -1131,14 +1152,17 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const readerUsed = layout === 'one' ? stage === 'reader' : open !== null || (composing && !compose.min);
   const composerWindow: ComposerWindow | null = frame && {
     frame,
+    phone: layout === 'one',
     onMinimize: layout === 'one' ? undefined : tuck,
     onOpen: untuck,
     onResize: layout === 'one' || (frame === 'window' && width < WINDOW_PX) ? undefined : () => setCompose((c) => ({ ...c, full: !c.full })),
     onClose: closeComposer,
     onDelete: () => {
-      if (open) arrivalFocus.current = true;
-      else rowFocus.current = { messageId: lastRow.current, orList: true };
-      if (!open) go('list');
+      if (under === 'reader') arrivalFocus.current = true;
+      else {
+        rowFocus.current = under === 'list' ? { messageId: lastRow.current, orList: true } : null;
+        go(under);
+      }
       void deleteDraft({ draftId: compose.draftId });
     },
     onRoom: setRoomy,
@@ -1160,7 +1184,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (searchOpen) return;
     const at = document.activeElement;
     searchOpener.current = at instanceof HTMLElement && !at.closest('[role="dialog"]') ? at : null;
-    setPlace(entry === null && panes.list ? { items: state.items, top: workspaceRoot.current?.querySelector('.inbox')?.scrollTop ?? 0 } : null);
+    setPlace(entry === null && panes.list ? { list: listName(current), items: state.items, top: workspaceRoot.current?.querySelector('.inbox')?.scrollTop ?? 0 } : null);
     setSelected(new Set());
     setSearchOpen(true);
   };
@@ -1270,14 +1294,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
 
-  if (accounts !== null && accounts.length === 0) {
-    return <p className="unified-empty" data-unified="no-accounts">{t('mail.unified.noAccounts')}</p>;
-  }
-
+  const nobody = accounts !== null && accounts.length === 0;
   const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
   const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
-  const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
+  const inInbox = current.kind === 'folder' ? folder?.role === 'inbox' : current.view === 'all';
+  const emptyTitle = inInbox ? t('mail.empty.title') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
         : current.view === 'starred' ? t('mail.empty.starred')
@@ -1287,7 +1309,25 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             : current.view === 'action_required' ? t('mail.action.requiredEmpty')
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
-                  : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.workspace.allEmpty');
+                  : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.empty.title');
+  const emptyBody = inInbox ? t('mail.empty.body') : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
+    : current.kind === 'view' && current.view === 'sent' ? t('mail.empty.sent.body') : null;
+  const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : current.view === 'starred' ? star : current.view === 'sent' ? send : inbox;
+  /** The list again, after it could not be read; the button goes with it. */
+  const readAgain = () => {
+    listHeading.current?.focus();
+    if (searching) setMetaKey((n) => n + 1);
+    else void pager.refresh();
+  };
+  const removeFilters = () => {
+    const fields = { ...EMPTY_FIELDS, text: searched.fields.text };
+    setSearched((s) => ({ turn: s.turn + 1, fields }));
+    if (fields.text.trim() === '') {
+      setQuery(null);
+      setFound(null);
+    } else startSearch(fieldsToQuery(fields));
+    setSearchFocus((n) => n + 1);
+  };
   const keysProp = (command: CommandId) => {
     const keys = cmd.keysOf(command);
     return keys === undefined ? {} : { keys };
@@ -1363,9 +1403,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             </header>
           ) : searchOpen ? <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1> : (
           <header className="pane-header">
-            {layout === 'one' ? (
-              <IconButton icon={arrowLeft} data-action="back" label={t('mail.workspace.back')} onClick={() => go('nav')} />
-            ) : layout === 'two' || collapsed ? toggleSidebar : null}
+            {layout === 'two' || (layout === 'three' && collapsed) ? toggleSidebar : null}
             <h1 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto" title={title}>{title}</h1>
             {searching || entry !== null ? null : (
               <span className="pane-kind visually-hidden" data-kind={current.kind}>
@@ -1388,7 +1426,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               </label>
             ) : null}
             {!searching && entry === null && windowed ? <ActionWindowFilter view={windowed} days={dateWindow.days} onChange={chooseWindow} /> : null}
-            {sendFrom && !panes.sidebar ? (
+            {sendFrom && !panes.sidebar && layout !== 'one' ? (
               <IconButton icon={squarePen} data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} />
             ) : null}
           </header>
@@ -1412,31 +1450,38 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {searching && found ? <SearchCoverageBar view={found} labels={labels} /> : null}
           {searching && found && ai?.search ? <AiSearch key={JSON.stringify(found.query)} source={ai} view={found} labels={labels} /> : null}
           {!searching && screenerView ? (
-            <p className="screener-hint" data-screener-hint={screenerView}>
+            <p className="reminder-hint" data-screener-hint={screenerView}>
               {screenerView === 'screener' ? t('mail.screener.hint') : t('mail.screener.outHint')}
             </p>
           ) : null}
           {screenerNotice ? <ScreenerNoticeBar notice={screenerNotice} onDismiss={() => setScreenerNotice(null)} /> : null}
           {!searching && windowed ? (
-            <p className="screener-hint" data-action-hint={windowed}>
+            <p className="reminder-hint" data-action-hint={windowed}>
               {windowed === 'possibly_missed' ? t('mail.action.missedHint') : t('mail.action.hint')}
             </p>
           ) : null}
           {taskNotice ? <TaskCorrectionNoticeBar notice={taskNotice} onDismiss={() => setTaskNotice(null)} /> : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           {rem.problem}
-          {entry === 'unsent' ? (
+          {entry === null && state.error && state.items.length > 0 ? (
+            <div className="list-notice"><Notice tone="danger" action={<button type="button" className="btn btn-link" data-action="list-retry" onClick={readAgain}>{t('mail.reader.retry')}</button>}>{t('mail.listError.body')}</Notice></div>
+          ) : null}
+          {nobody ? (
+            <StateView icon={mail} title={t('mail.empty.accounts')} data={{ 'data-unified': 'no-accounts' }}>{t('mail.empty.accounts.body')}</StateView>
+          ) : entry === 'unsent' ? (
             <UnsentList store={store} sends={unsent ?? []} onEdit={openDraft} {...listAccount} />
           ) : entry !== null && entry !== 'drafts' ? rem.list(entry, { ...listAccount, currentId: openId ?? null, onOpen: openMessage }) : entry === 'drafts' ? (
             <DraftList drafts={draftList} currentId={composedId} onOpen={(id) => openDraft(id)} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
           ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : (
-          <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? (marks ? { marks } : {}) : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
+          <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? { start: foundPlace, ...(marks ? { marks } : {}) } : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { account } : {})}
             showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
             {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}
-            emptyText={emptyText}
+            onRetry={readAgain}
+            empty={searching ? <NothingFound fields={searched.fields} onRemoveFilters={removeFilters} />
+              : <StateView icon={emptyIcon} title={emptyTitle} className="inbox-empty" data={{ 'data-inbox': 'empty' }}>{emptyBody}</StateView>}
             {...(explains && !searching && current.kind === 'view' ? { rowAside: whyButton }
               : !searching && screenerView && screener ? { rowAside: screenerButtons }
                 : !searching && actionView ? { rowAside: correctButton } : {})} />
@@ -1446,6 +1491,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               {t('mail.search.junkTrash')}
             </button>
           ) : null}
+          {layout === 'one' ? (
+            <nav className="list-bar" aria-label={t('mail.bar.label')}>
+              <button type="button" className="btn btn-quiet" data-action="boxes" onClick={() => go('nav')}><Icon of={menu} />{t('mail.bar.boxes')}</button>
+              {search ? <button type="button" className="btn btn-quiet" data-action="search-open" onClick={openSearch}><Icon of={searchIcon} />{t('mail.bar.search')}</button> : null}
+              {sendFrom ? <button type="button" className="btn btn-primary" data-action="compose" onClick={newMessage}><Icon of={squarePen} />{t('mail.compose.new')}</button> : null}
+            </nav>
+          ) : null}
         </section>
       ) : null}
       {panes.reader ? (
@@ -1454,7 +1506,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {open ? (
             <ActionBar message={open} size={layout === 'one' ? 'phone' : width >= FULL_BAR_PX ? 'full' : 'short'} folders={folders}
               onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')}
-              reminders={rem.menu('reader', [open])} tools={tools} keysOf={cmd.keysOf} onBack={layout === 'one' ? () => go('list') : goBack}
+              reminders={rem.menu('reader', [open])} tools={tools} keysOf={cmd.keysOf} onBack={goBack}
               onPrevious={at > 0 ? () => step(-1) : null} onNext={entry === null && at < state.items.length - 1 ? () => step(1) : null}>
               {layout === 'one' ? <h2 id="workspace-reader-back" className="visually-hidden" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2> : null}
             </ActionBar>
@@ -1481,11 +1533,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               </div>}
             </>
           ) : (
-            <div className="pane-empty">
-              <Icon of={mail} />
-              <h2>{t('mail.reader.none')}</h2>
-              {emptyHint === '' ? null : <p>{emptyHint}</p>}
-            </div>
+            <StateView icon={mail} title={t('mail.reader.none')}>{emptyHint === '' ? null : emptyHint}</StateView>
           )}
           </div>
           {composing && composeFrom ? (
@@ -1511,5 +1559,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       {rem.dialog}
     </div>
   );
-  return health ? <SyncHealthProvider {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })}>{workspace}</SyncHealthProvider> : workspace;
+  const placed = <EntryPlaceContext value={entryPlaces}>{workspace}</EntryPlaceContext>;
+  return health ? <SyncHealthProvider {...health} store={store} labels={labels} onChanged={healthChanged} {...(refreshKey === undefined ? {} : { refreshKey })}>{placed}</SyncHealthProvider> : placed;
 }

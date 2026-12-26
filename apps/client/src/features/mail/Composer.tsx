@@ -69,7 +69,7 @@ import { Menu } from '../../design/controls/Menu';
 import { Notice } from '../../design/controls/Notice';
 import { Icon } from '../../design/Icon';
 import { check, x as cross } from '../../design/icons/entry';
-import { bold, calendar, calendarClock, chevronDown, clock, ellipsis, fileText, italic, list as listIcon, maximize2, minus, paperclip, send as sendIcon, sun, trash2 } from '../../design/icons/mail';
+import { bold, calendar, calendarClock, chevronDown, clock, ellipsis, fileText, italic, list as listIcon, maximize2, minus, paperclip, send as sendIcon, sun, trash2, wifiOff } from '../../design/icons/mail';
 import { type EditorState, type LexicalModule, type PendingFormat, RICH_LABEL, type RichEditorHandle, type RichEditorProps, type RichFormat, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
@@ -84,6 +84,7 @@ import { type SuggestedSendTime, sendTimeSuggestions } from '../../composer/sche
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
 import { attachFile, attachmentSizes } from '../../composer/attachments';
 import { customTime, localFields, shortTime } from '../reminders/reminderTime';
+import { useOffline } from './SyncHealth';
 import { sendFailure } from './unsent';
 import type { WorkingHoursView } from '../../sync/reminders';
 import type { SenderAddress } from '../../generated/api';
@@ -205,6 +206,8 @@ export type FailedSend = Pick<LocalDraft, 'resultCode'> & { status: 'failed' | '
 
 export interface ComposerWindow {
   frame: ComposerFrame;
+  /** One pane: Send stands beside Close in the head and the send times in the bar, so that no keyboard of a phone hides them. */
+  phone?: boolean;
   /** Absent = there is nothing beside it to look at (one pane). */
   onMinimize?: (() => void) | undefined;
   onOpen(): void;
@@ -395,15 +398,16 @@ function useTimeText(dateStyle: 'medium' | 'full' = 'medium') {
 
 const SEND_TIME_ICON = { workStart: clock, tomorrow: sun, nextWeek: calendar } as const;
 
-/** The arrow beside Send: suggested times, each with its real time on this device, and the way to any other (P22.05). A choice sends nothing. */
-function SendLater({ schedule, disabled, onPick }: { schedule: ComposerSchedule; disabled: boolean; onPick(): void }) {
+/** The arrow beside Send, on a phone a button of the bar: suggested times, each with its real time on this device, and the way to any other (P22.05). A choice sends nothing. */
+function SendLater({ schedule, disabled, alone, onPick }: { schedule: ComposerSchedule; disabled: boolean; alone: boolean; onPick(): void }) {
   const t = useT();
   const locale = useLocale();
   const opener = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   return (
     <span className="menu-layer">
-      <button ref={opener} type="button" className="btn btn-primary" data-action="schedule-open" disabled={disabled} aria-label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon of={chevronDown} small /></button>
+      {alone ? <IconButton ref={opener} icon={calendarClock} data-action="schedule-open" disabled={disabled} label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+        : <button ref={opener} type="button" className="btn btn-primary" data-action="schedule-open" disabled={disabled} aria-label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon of={chevronDown} small /></button>}
       <Menu open={open} onClose={() => setOpen(false)} opener={opener} placement="up" label={t('mail.compose.schedule.open')} entries={[
         ...schedule.suggestions.map((s) => ({
           key: s.kind, label: t(`mail.compose.schedule.${s.kind}`), detail: shortTime(s.at, schedule.now, locale), icon: SEND_TIME_ICON[s.kind], data: { 'data-send-time': s.kind }, onSelect: () => schedule.onChoose(s.at),
@@ -501,10 +505,12 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, l
   const t = useT();
   const time = useTimeText();
   const sendTime = useTimeText('full');
+  const offline = useOffline();
   const sizeParams = size ? { size: megabytes(size.bytes), limit: megabytes(size.limit) } : null;
   return (
     <div className="composer-notices" aria-live="polite">
       {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}
+      {offline && !locked ? <div data-part="offline"><Notice icon={wifiOff}>{t('mail.compose.offline')}</Notice></div> : null}
       {status.step === 'saved' ? <Notice icon={check}>{t('mail.compose.saved')}</Notice> : null}
       {status.step === 'editing' && autosave && !SHORT_STATE[autosave] ? <div data-autosave={autosave}><Notice tone="warning">{t(`mail.compose.autosave.${autosave as LongState}`)}</Notice></div> : null}
       {status.step === 'holding' ? <Notice>{t('mail.compose.holdingNote')}</Notice> : null}
@@ -620,6 +626,14 @@ export function ComposerView({
   const shortState = status.step === 'editing' && autosave ? SHORT_STATE[autosave] : undefined;
   const title = t(TITLE[mode]);
   const full = frame?.frame === 'full';
+  const phone = frame?.phone === true;
+  const close = frame ? <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip={phone ? 'start' : 'end'} onClick={frame.onClose} /> : null;
+  const send = (
+    <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
+      <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
+    </button>
+  );
+  const later = schedule ? <SendLater schedule={schedule} disabled={busy} alone={phone} onPick={() => setPicking(true)} /> : null;
   return (
     <>
     {min ? (
@@ -642,6 +656,7 @@ export function ComposerView({
         frame.onClose();
       }}>
       <header className="composer-head">
+        {phone ? close : null}
         <h2 id="composer-title">{title}</h2>
         {subjectOpen ? null : (
           <span className="composer-about">
@@ -655,7 +670,7 @@ export function ComposerView({
         {frame?.onResize ? (
           <IconButton icon={maximize2} data-action={full ? 'composer-shrink' : 'composer-expand'} label={t(full ? 'mail.compose.shrink' : 'mail.compose.expand')} tooltip="end" onClick={frame.onResize} />
         ) : null}
-        {frame ? <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip="end" onClick={frame.onClose} /> : null}
+        {phone ? (queued || holding || reviewing ? null : send) : close}
       </header>
       <div className="composer-scroll">
         <div className="composer-rows">
@@ -716,15 +731,11 @@ export function ComposerView({
               </>
             ) : (
               <>
-                <span className={schedule ? 'btn-split' : 'btn-single'}>
-                  <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
-                    <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
-                  </button>
-                  {schedule ? <SendLater schedule={schedule} disabled={busy} onPick={() => setPicking(true)} /> : null}
-                </span>
+                {phone ? null : <span className={schedule ? 'btn-split' : 'btn-single'}>{send}{later}</span>}
                 {autosaves ? null : <button type="button" className="btn btn-quiet" data-action="save-draft" onClick={onSave} disabled={busy}>{t('mail.compose.save')}</button>}
                 {rich ? <FormatTools rich={rich} disabled={busy} body={body} /> : null}
                 {attachments ? <AttachButton a={attachments} locked={busy} /> : null}
+                {phone ? later : null}
                 <span className="spacer" />
                 {frame ? <IconButton icon={trash2} data-action="composer-delete" label={t('mail.compose.delete')} tooltip="end" onClick={frame.onDelete} /> : null}
               </>

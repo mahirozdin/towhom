@@ -135,7 +135,7 @@ describe('sync health panel (P11.09, UX-13)', () => {
     const b = rt('acc-b', { status: 'offline', problem: 'offline' });
     const ui = await render(store, [a, b]);
     expect(ui.el.querySelector('.sync-health')?.getAttribute('data-level')).toBe('offline');
-    expect(ui.text('.sync-health-status')).toBe('Offline. Last synced 90 minutes ago. 1 changes waiting to be sent.');
+    expect(ui.text('.sync-health-status')).toBe('Offline. Last synced 90 minutes ago. Changes waiting to be sent: 1.');
     expect(ui.text('.sync-health-explain')).toMatch(/saved here and sent when the connection is back/);
     await ui.click('[data-action="sync-retry"]');
     expect([a.kicks, b.kicks]).toEqual([1, 1]);
