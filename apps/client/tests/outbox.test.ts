@@ -438,6 +438,46 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(b.received.filter((x) => x.key === uuid(24))).toHaveLength(1); // the delete itself is not sent again
   });
 
+  it.each<[string, readonly ('429' | '429 from a proxy' | 'lost' | 'offline')[], 'cancelled' | 'compensated']>([
+    ['429', ['429'], 'cancelled'],
+    ['429 from a proxy', ['429 from a proxy'], 'cancelled'],
+    ['no network, then 429', ['offline', '429'], 'cancelled'],
+    ['a lost answer, then 429', ['lost', '429'], 'compensated'],
+    ['429, then a lost answer', ['429', 'lost'], 'compensated'],
+  ])('undo of an archive after %s: only a try that may have arrived is moved back (P20.25)', async (_l, tries, outcome) => {
+    const { b, store, engine, clock, work, inbox } = await setup();
+    // a JMAP message in two folders: a move replaces them all
+    const m = b.createMessage(T0 + 600_000, [inbox.folder_id, work.folder_id]).message_id;
+    await engine.sync(ACC);
+    const both = [inbox.folder_id, work.folder_id].sort();
+    expect((await store.getMessage(m))?.folderIds).toEqual(both);
+    b.deferApply = true;
+    await store.enqueueAction({ actionId: uuid(25), accountId: ACC, kind: 'archive', messageIds: [m] }, NOW);
+    const left = [...tries];
+    const api: OutboxApi = {
+      createAction: async (o) => {
+        const how = left.shift();
+        if (how === '429') throw httpError(429, 'rate_limited');
+        if (how === '429 from a proxy') throw httpError(429, 'unexpected_response');
+        if (how === 'offline') throw new SessionUnavailableError();
+        await b.createAction(o);
+        throw new TypeError('Failed to fetch');
+      },
+      getOperation: (o) => b.getOperation(o),
+    };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now });
+    while (left.length > 0) { await outbox.flush(); clock.advance(300_000); }
+    expect((await store.listActions(ACC)).map((a) => a.state)).toEqual(['RETRY_WAIT']);
+    const prior = [{ messageId: m, seen: false, flagged: false, folderIds: both }];
+    expect((await store.undoAction({ actionId: uuid(25), accountId: ACC, kind: 'archive', prior }, NOW)).outcome).toBe(outcome);
+    expect((await store.listActions(ACC)).map((a) => [a.kind, a.targetFolderId])).toEqual(outcome === 'cancelled' ? [] : [['move', inbox.folder_id]]);
+    if (outcome === 'compensated') return;
+    b.deferApply = false;
+    await new OutboxDispatcher({ api: b, store, now: clock.now }).flush();
+    expect(b.messages.get(m)?.folder_ids.slice().sort()).toEqual(both);
+    expect((await store.getMessage(m))?.folderIds).toEqual(both);
+  });
+
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
     const { b, store, engine, outbox, ms } = await setup();
     const m = idOf(ms, 0);

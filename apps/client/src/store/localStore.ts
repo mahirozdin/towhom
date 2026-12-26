@@ -1118,8 +1118,8 @@ export class LocalStore {
   }
 
   /**
-   * The user's undo of an action (P11.06, docs/product/ux.md "Mail actions and undo"), atomically: an action that has
-   * not left the device is cancelled (removed from the outbox, its projection gone); a rolled-back one the backend
+   * The user's undo of an action (P11.06, docs/product/ux.md "Mail actions and undo"), atomically: an action the
+   * backend has no record of is cancelled (removed from the outbox, its projection gone); a rolled-back one the backend
    * never took is dismissed; one already sent or reconciled cannot be recalled, so new desired-state actions restore the
    * state the user saw before it (`compensationFor`), queued behind it in per-account order. One that waits or failed
    * but may be done, or done for some of its messages (`maybeApplied`; P20.21, P20.24), is removed and restored the

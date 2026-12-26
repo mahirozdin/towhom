@@ -13,6 +13,7 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
+import { ApiError } from '../src/generated/api';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net, type SignInOptions } from './app-support';
 import { folder } from './store-support';
 
@@ -200,6 +201,30 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-inbox');
     expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
     await app.shown(row('m-b'));
+  }, TIMEOUT);
+
+  it('Undo of an archive the server refused with 429 sends nothing more and is "Undone" (P20.25)', async () => {
+    const app = await start();
+    await openMail(app, 'm-b');
+    const refuse = vi.spyOn(app.box.feed, 'createAction').mockRejectedValue(new ApiError({
+      status: 429, code: 'rate_limited', message: 'Try again later', retryable: true, requestId: undefined, retryAfterSeconds: 1,
+    }));
+    await app.press(`${IN_READER} [data-action="archive"]`);
+    await app.until(() => refuse.mock.calls.length > 0);
+    await app.settle();
+    await app.shown('[data-action="undo"]');
+    await app.press('[data-action="undo"]');
+    await app.says('Undone');
+    await app.shown(row('m-b'));
+    const tries = refuse.mock.calls.length;
+    refuse.mockRestore();
+    const sent = app.asked().length;
+    await app.wait(1_300);
+    await app.go(true);
+    await app.settle();
+    expect(tries).toBe(1);
+    expect(app.asked()).toHaveLength(sent);
+    expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-inbox']);
   }, TIMEOUT);
 
   it('Undo of a sent archive moves the message back to the inbox', async () => {

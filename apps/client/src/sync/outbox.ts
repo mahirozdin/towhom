@@ -65,7 +65,10 @@ export function outcomeOfError(e: unknown, attempts: number, o: Required<Pick<Ou
     const uncounted = NOT_HANDLED.has(e.status);
     if (!uncounted && attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
     const wait = Math.max(e.retryAfterSeconds === undefined ? 0 : e.retryAfterSeconds * 1000, jittered);
-    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code: e.code, uncounted };
+    // The backend checks the quota before it records anything, so 429 means the same for an undo as a request that
+    // never left (P20.25). The other statuses may come after the record.
+    const code = e.status === 429 ? NOT_SENT : e.code;
+    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code, uncounted };
   }
   const notBefore = new Date(now.getTime() + jittered).toISOString();
   // No network or no session token: the request never left the device (P20.24).

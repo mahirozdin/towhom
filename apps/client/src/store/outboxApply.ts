@@ -412,8 +412,9 @@ export function claimNextTx(db: SqlDb, now: string): LocalAction[] {
 }
 
 /**
- * The error code of a try that never left the device: no network, or no session token (P20.24). A waiting action has
- * it only while that is true of every try, so its undo can simply drop it.
+ * The error code of a try the backend recorded nothing of: it never left the device (no network, or no session token;
+ * P20.24), or it was refused with 429 (P20.25). A waiting action has it only while that is true of every try, so its
+ * undo can simply drop it.
  */
 export const NOT_SENT = 'not_sent';
 
@@ -500,7 +501,7 @@ export const CANCELLABLE_STATES: readonly LocalActionState[] = ['CREATED', 'QUEU
 /**
  * Whether the provider may have applied an action, or a part of it, although the outbox still has it as waiting or
  * rolled back. Its undo cannot just drop it. The backend records an action before it answers, so this holds when
- *   - it was sent and no usable answer came (P20.24): RETRY_WAIT, unless no try ever left the device (`NOT_SENT`), or
+ *   - it was sent and no usable answer came (P20.24): RETRY_WAIT, unless no try was recorded (`NOT_SENT`), or
  *     FAILED after the last of such tries;
  *   - the backend took it and its operation failed (P20.21): `failed` keeps what was applied;
  *   - the user retried it (P20.21): it has a new key, and the first round's operation is no longer known.

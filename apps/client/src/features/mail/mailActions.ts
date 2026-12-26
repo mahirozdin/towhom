@@ -6,7 +6,7 @@
 //     the outbox sends it later (sync/outbox.ts) — nothing here waits for the network;
 //   - a batch is split per mailbox and into chunks of at most MAX_ACTION_MESSAGES messages (the request contract's
 //     limit); every chunk commits on its own, so a batch can partly succeed and the result says which part did not;
-//   - undo cancels an action that never left the device; one already sent is restored by new desired-state actions
+//   - undo cancels an action the backend has no record of; one already sent is restored by new desired-state actions
 //     (LocalStore.undoAction); the result counts only messages that really were cancelled or restored (P20.09),
 //     and an action that failed at the provider (P20.21) or whose answer was lost (P20.24) is restored too: it, or a
 //     part of it, may be done;
