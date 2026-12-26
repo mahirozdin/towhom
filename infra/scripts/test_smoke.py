@@ -365,8 +365,13 @@ esac
 """
 # P22 review r2: a developer's dev server may be running in this checkout, and Vite then refuses a second one unless it is
 # told to go on (its process lock). The smoke has its own port and backend, so it must start all the same.
+# P22.11: and with a dependency cache of its own, in the run's temporary directory: the option changes the hash of Vite's
+# config, so in the shared cache each of the two servers threw away what the other had written (504 for its open pages).
 VITE = SERVER.replace("args = sys.argv[1:]\n", """args = sys.argv[1:]
 if '--bypass-lock' not in args: sys.exit('Error: Found another Vite dev process for this project')
+import os
+cache = os.environ.get('TOWHOM_VITE_CACHE_DIR', '')
+if not os.path.dirname(cache).startswith(os.environ['TMPDIR'] + '/towhom-smoke.'): sys.exit(f'Error: not a cache of this run: {cache!r}')
 """)
 for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surfaces bench', 'feedback'), ('surfaces bench selfhost', 'surfaces-2'),
                        ('surfaces bench', 'perf-webkit')):

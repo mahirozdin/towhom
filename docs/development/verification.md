@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-26 — P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-26 — P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -113,7 +113,8 @@ page itself had started the load (back from the sign-in). A visual baseline of t
 
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the
 fake-provider stub (`--fake-provider`, `GET /health` only) on a free loopback port → start the Vite client on a
-second free port, proxying the same-origin `/api` prefix to that backend (I-03) → Playwright (headless Chromium,
+second free port, proxying the same-origin `/api` prefix to that backend (I-03), with a dependency cache of this run
+(`TOWHOM_VITE_CACHE_DIR`, P22.11), so a developer's server of the same checkout keeps its own → Playwright (headless Chromium,
 [e2e/start-page.spec.ts](../../apps/client/e2e/start-page.spec.ts)) opens the start page and waits for
 `data-backend="ok"` → stop the backend → the same spec must now **fail**, and passes only when told to expect
 `down`; a smoke that passes without a backend is itself a FAIL (that negative run is the start-page spec only). The

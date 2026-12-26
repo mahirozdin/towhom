@@ -190,8 +190,9 @@ wait_http "$API_URL/health" 30 '"status":"ok"' || smoke_fail "towhom-api did not
 echo "smoke: backend healthy at $API_URL (fake-provider stub)"
 
 # --bypass-lock: Vite refuses a second dev server of one checkout, and a developer's may be running; this one has its own
-# port and backend.
-start_server towhom-smoke-web -- env "PATH=$PATH" "TOWHOM_API_URL=$API_URL" \
+# port, backend and dependency cache (vite.config.ts). In the shared cache it would discard the files the developer's server
+# still serves: the option changes Vite's config hash (P22.11).
+start_server towhom-smoke-web -- env "PATH=$PATH" "TOWHOM_API_URL=$API_URL" "TOWHOM_VITE_CACHE_DIR=$SMOKE_TMP/vite-cache" \
   "$CLIENT/node_modules/.bin/vite" "$CLIENT" --host 127.0.0.1 --port "$WEB_PORT" --strictPort --bypass-lock ||
   smoke_fail "could not start the web client"
 wait_http "$WEB_URL/" 60 'id="root"' || smoke_fail "the web client did not serve $WEB_URL/ within 60 s"

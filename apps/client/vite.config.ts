@@ -134,6 +134,8 @@ export function serviceWorkerEntry(o: { build?: (config: InlineConfig) => Promis
 }
 
 export default defineConfig({
+  // P22.11: verify:smoke starts a second dev server of the checkout; in one cache each would discard the other's files.
+  cacheDir: process.env.TOWHOM_VITE_CACHE_DIR || 'node_modules/.vite',
   plugins: [backendCsp(), appearanceBoot(), serviceWorkerEntry(), react()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
