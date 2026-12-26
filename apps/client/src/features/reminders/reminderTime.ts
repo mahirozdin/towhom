@@ -117,11 +117,30 @@ export function presetTime(preset: SnoozePreset, now: Date, hours: WorkingHoursV
   return hours?.enabled ? nextWorkingStart(hours, base) : base;
 }
 
-/** A `<input type="datetime-local">` value (device local time) → Date; null when empty or not in the future. */
+/**
+ * A date and a time of day on this device (`2027-03-28T02:30`) → the moment; null when not complete or not in the future.
+ * A time that the clock change of that day leaves out is moved forward by the length of the change.
+ */
 export function customTime(value: string, now: Date): Date | null {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
   const d = new Date(value);
   return Number.isNaN(d.getTime()) || d.getTime() <= now.getTime() ? null : d;
+}
+
+/** The date and the time of day of `at` on this device, as date and time inputs hold them. */
+export function localFields(at: Date): { date: string; clock: string } {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return { date: `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`, clock: `${two(at.getHours())}:${two(at.getMinutes())}` };
+}
+
+/** `at` as short as it is clear from `now`, on this device: the time today, with the weekday on the next two days, else with the date. */
+export function shortTime(at: Date, now: Date, locale: string): string {
+  const midnight = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = (midnight(at) - midnight(now)) / (24 * 60 * MINUTE);
+  const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(at);
+  if (days === 0) return time;
+  const day = new Intl.DateTimeFormat(locale, days > 0 && days < 3 ? { weekday: 'short' } : { weekday: 'short', day: 'numeric', month: 'short' }).format(at);
+  return `${day} ${time}`;
 }
 
 /** Whether a reminder is a live snooze at `now` (pending and its time not reached). */

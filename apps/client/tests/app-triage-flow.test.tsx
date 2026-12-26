@@ -47,8 +47,8 @@ async function start(o: { mails?: Mail[]; junk?: boolean; two?: boolean; width?:
   };
   const show = async (selector: string) => {
     if (o.width !== undefined) {
-      await shown('[data-action="back"]');
-      await app.press('[data-action="back"]');
+      await shown('[data-action="boxes"]');
+      await app.press('[data-action="boxes"]');
     }
     await shown(selector);
     await app.press(selector);
@@ -80,13 +80,12 @@ async function start(o: { mails?: Mail[]; junk?: boolean; two?: boolean; width?:
     expect(now()).toBe(text);
   };
   const wait = (ms: number) => act(() => new Promise((res) => setTimeout(res, ms)));
-  const choose = (selector: string, value: string) => act(async () => {
-    const s = app.el.querySelector<HTMLSelectElement>(selector);
-    if (!s) throw new Error(`no ${selector}`);
-    s.value = value;
-    s.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  return Object.assign(app, { has, shown, show, open, reads, asked, requests, notice, wait, choose });
+  /** Moves through the folder menu of a bar. */
+  const moveTo = async (bar: string, folderId: string) => {
+    await app.press(`${bar} [data-action="move"]`);
+    await app.press(`[data-folder-target="${folderId}"]`);
+  };
+  return Object.assign(app, { has, shown, show, open, reads, asked, requests, notice, wait, moveTo });
 }
 
 describe('the next message after one leaves (P21.02b)', () => {
@@ -119,7 +118,7 @@ describe('the next message after one leaves (P21.02b)', () => {
     await app.open('m-a');
     await app.press(`${IN_READER} [data-action="trash"]`);
     await app.reads('m-b');
-    await app.choose(`${IN_READER} select[data-action="move"]`, 'f-user');
+    await app.moveTo(IN_READER, 'f-user');
     await app.reads('m-c');
     await app.press('.workspace-reader [data-action="snooze"]');
     await app.shown('[data-reminder-picker="snooze"] [data-preset]');
@@ -191,13 +190,16 @@ describe('spam (P21.02b)', () => {
   it('"Report spam" moves to the Spam folder, "Not spam" back to the inbox', async () => {
     const app = await start();
     await app.open('m-b');
-    await app.press(`${IN_READER} [data-action="spam"]`);
+    await app.onOpen('spam');
     await app.notice('Moved to Spam: 1 messages');
     await app.reads('m-c');
     await app.show('.tree-item[data-folder-id="f-junk"]');
     await app.open('m-b');
+    await app.press(`${IN_READER} [data-action="more"]`);
+    await app.shown(`${IN_READER} [data-action="not-spam"]`);
     expect(app.has(`${IN_READER} [data-action="spam"]`)).toBe(false);
-    await app.press(`${IN_READER} [data-action="not-spam"]`);
+    await app.press(`${IN_READER} [data-action="more"]`);
+    await app.onOpen('not-spam');
     await app.notice('Moved to Inbox: 1 messages');
     expect(await app.requests(2)).toEqual([
       { action: 'move', message_ids: ['m-b'], target_folder_id: 'f-junk' },
@@ -209,13 +211,17 @@ describe('spam (P21.02b)', () => {
     const none = await start({ junk: false });
     await none.open('m-b');
     await none.shown(`${IN_READER} [data-action="archive"]`);
+    await none.press(`${IN_READER} [data-action="more"]`);
+    await none.shown(`${IN_READER} [data-action="close-reader"]`);
     expect(none.has('[data-action="spam"], [data-action="not-spam"]')).toBe(false);
 
     const two = await start({ two: true });
     await two.shown('[data-select="n-a"]');
     await two.press('[data-select="m-a"]');
+    await two.press(`${IN_LIST} [data-action="more"]`);
     await two.shown(`${IN_LIST} [data-action="spam"]`);
     await two.press('[data-select="n-a"]');
+    await two.shown(`${IN_LIST} [data-action="snooze"]`);
     expect(two.has(`${IN_LIST} [data-action="spam"]`)).toBe(false);
   }, TIMEOUT);
 });

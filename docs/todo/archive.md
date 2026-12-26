@@ -792,6 +792,7 @@ P16 ships these when self-hosted.
 - [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** With `FORCE_COLOR=1` the ANSI prefix hides the failure header from `infra/smoke/run.sh:105`. Kaynak: P17 faz review.
 - [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** The mark did not come within 60 s at load 72–88 and made `startup-chromium` red (`apps/client/e2e/startup-support.ts:216`); cause: Chromium drops the OPFS directory of an in-memory profile after about ten minutes, and the bench waited longer for its turn. Kaynak: P17 faz review.
 - [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** With `..` through a removed directory in `ELECTRON_OVERRIDE_DIST_PATH` the `-x` check of `infra/smoke/run.sh:100` fails and an offline smoke stops in `install-electron`. Kaynak: P17 faz review.
+- [x] **P17.37 — The task gate runs the client tests once.** `infra/scripts/verify.sh`: `pnpm test -- <path>` ignored the path, so K1 ran the whole client suite once for every changed client file (38 files: about an hour). Kaynak: P22.03.
 
 ## Closed task details of the open phase P20
 
@@ -806,3 +807,51 @@ Moved from [TODO.md](../../TODO.md) for its size budget.
 - [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.** Without a Trash folder the copy stays and delete is retried (`backend/crates/service/src/drafts.rs:1166`). Kaynak: P21 faz review. Kritik yol.
 - [x] **P21.14 — Message details show authentication results only from a trusted server.** A sender-forged header can appear as the result (`apps/client/src/features/mail/MessageReader.tsx:175`). Kaynak: P21 faz review. Kritik yol.
 - [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.** The dispatcher takes its own revision for another editor's (`apps/client/src/sync/drafts.ts:138`). Kaynak: P21 faz review. Kritik yol.
+
+## P21 — Wiring: what is built works in the shipped app
+
+- **ID:** P21
+- **Durum:** DONE
+- **Bağımlılık:** P20
+- **Amaç:** Every built capability works in the real app, and a gate test keeps it so.
+- **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [ADR-0030](docs/adr/0030-start-view-without-decision-model.md), [ADR-0034](docs/adr/0034-client-caches-sanitized-html.md)
+
+### Alt işler
+Full specification per task: [p21-wiring.md](docs/development/live-mvp/p21-wiring.md).
+- [x] **P21.01 — Gate test over the real App.** [Spec](docs/development/live-mvp/p21-wiring.md#p2101--gate-test-over-the-real-app).
+- [x] ⛓P20.09,P20.10,P20.11,P21.01 **P21.02 — Mail actions, next message, spam, visible failures.** [Spec](docs/development/live-mvp/p21-wiring.md#p2102--mail-actions-next-message-spam-visible-failures).
+- [x] ⛓P21.01,P21.08 **P21.03 — Search: device first, then server, and every result opens.** [Spec](docs/development/live-mvp/p21-wiring.md#p2103--search-device-first-then-server-and-every-result-opens).
+- [x] ⛓P21.01 **P21.04 — Attachments and remote images.** [Spec](docs/development/live-mvp/p21-wiring.md#p2104--attachments-and-remote-images).
+- [x] ⛓P21.01 **P21.05 — Drafts: nothing typed is lost.** [Spec](docs/development/live-mvp/p21-wiring.md#p2105--drafts-nothing-typed-is-lost).
+- [x] ⛓P21.02,P21.05 **P21.06 — Send outcome.** [Spec](docs/development/live-mvp/p21-wiring.md#p2106--send-outcome).
+- [x] ⛓P21.05 **P21.07 — The right sender.** [Spec](docs/development/live-mvp/p21-wiring.md#p2107--the-right-sender).
+- [x] ⛓P21.01 **P21.08 — HTML looks the same again; the list stays in place.** [Spec](docs/development/live-mvp/p21-wiring.md#p2108--html-looks-the-same-again-the-list-stays-in-place).
+- [x] ⛓P21.02 **P21.09 — New mail arrives live and is announced.** [Spec](docs/development/live-mvp/p21-wiring.md#p2109--new-mail-arrives-live-and-is-announced).
+- [x] ⛓P21.02,P21.03,P21.11 **P21.10 — Gmail-compatible shortcuts and the command palette.** [Spec](docs/development/live-mvp/p21-wiring.md#p2110--gmail-compatible-shortcuts-and-the-command-palette).
+- [x] ⛓P21.01,P21.09 **P21.11 — No decision model, no AI provider.** [Spec](docs/development/live-mvp/p21-wiring.md#p2111--no-decision-model-no-ai-provider).
+- [x] ⛓P21.04,P21.05,P21.07,P21.08 **P21.12 — Readable mailboxes, recipients, message details, unsubscribe.** [Spec](docs/development/live-mvp/p21-wiring.md#p2112--readable-mailboxes-recipients-message-details-unsubscribe).
+- [x] **P21.13 — A draft delete the provider refuses does not stay pending forever.**
+- [x] **P21.14 — Message details show authentication results only from a trusted server.**
+- [x] **P21.15 — A lost answer to a draft update leaves no copy in Drafts.**
+- [x] **P21.16 — A retry during a running save leaves no second draft copy.** Saves of one draft are not serialized (`backend/crates/service/src/drafts.rs:1906`). Kaynak: P21 faz review. Kritik yol.
+- [x] **P21.17 — New mail is found within seconds while the app is open.** [Spec](docs/development/live-mvp/p21-wiring.md#p2117--new-mail-is-found-within-seconds-while-the-app-is-open). Live 15 s run open: P23.02 step 28. Kritik yol.
+- [x] ⛓P21.17 **P21.18 — The open app asks only for what changed.** [Spec](docs/development/live-mvp/p21-wiring.md#p2118--the-open-app-asks-only-for-what-changed). Fill of 1,630 messages: 33 header + 163 preview requests; own time client 4.7 s in all, backend 14–20 ms per request (measured locally, fake provider); about 2.7 s per answer in the live run, so nearly all of it is the provider (derived). Last header after request 35 instead of 41 (about 95 s instead of 110 s, derived); far previews follow in about 7 min. Live request count open: P23.02 step 13. Kritik yol.
+
+### Kabul kriterleri
+- The registry of P21.01 has no `notWired` entry except `ai`.
+- EN + TR texts, keyboard use and one axe case for every new screen.
+
+### Doğrulama
+```bash
+npm run i18n:check && npm run contracts:check
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{app,features,sync,store}`, `contracts/openapi.yaml`.
+
+### Riskler
+Wired actions touch real mail → live runs set mark-on-open to manual first.
+
+### Handoff
+P22 dresses behaviour that already works.

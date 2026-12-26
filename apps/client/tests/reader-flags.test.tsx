@@ -106,6 +106,7 @@ describe('P11-R0-1 flag changes keep the open message body', () => {
     const r = await mountAndOpen();
     expect(r.fetches).toEqual(['m1']);
     expect(r.frame()?.getAttribute('srcdoc')).toContain('<strong>kalın</strong>');
+    await r.click('.workspace-reader [data-action="more"]');
     await r.click('.workspace-reader [data-action="headers"]');
     expect(r.el.querySelector('.workspace-reader .reader-headers')?.textContent).toContain('X-Test-Header');
     await r.unmount();
@@ -117,6 +118,7 @@ describe('P11-R0-1 flag changes keep the open message body', () => {
     await r.click('.workspace-reader [data-action="unread"]');
     expect(r.frame()?.getAttribute('srcdoc')).toContain('<strong>kalın</strong>');
     expect(r.fetches).toEqual(['m1']);
+    await r.click('.workspace-reader [data-action="more"]');
     await r.click('.workspace-reader [data-action="headers"]');
     expect(r.el.querySelector('.workspace-reader .reader-headers')?.textContent).toContain('X-Test-Header');
     await r.unmount();

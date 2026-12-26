@@ -51,7 +51,7 @@ export function FromField({ mailboxes, accountId, from, disabled, pinned, onChoo
   const picked = groups.find((g) => g.accountId === accountId)?.choices.find((c) => c.from?.toLowerCase() === from?.toLowerCase());
   const hint = pinned && !only;
   return (
-    <>
+    <div className="composer-row" data-field="from">
       <label htmlFor="composer-from">{t('mail.compose.from')}</label>
       <select id="composer-from" disabled={disabled} value={picked?.value ?? ''} {...(hint ? { 'aria-describedby': 'composer-from-hint' } : {})}
         onChange={(e) => {
@@ -65,7 +65,7 @@ export function FromField({ mailboxes, accountId, from, disabled, pinned, onChoo
           <optgroup key={g.accountId} label={g.label}>{options(g.choices, pinned && g.accountId !== accountId)}</optgroup>
         ))}
       </select>
-      {hint ? <p id="composer-from-hint" className="composer-hint">{t('mail.compose.from.pinned')}</p> : null}
-    </>
+      {hint ? <p id="composer-from-hint" className="field-hint">{t('mail.compose.from.pinned')}</p> : null}
+    </div>
   );
 }

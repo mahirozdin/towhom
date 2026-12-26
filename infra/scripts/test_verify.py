@@ -276,6 +276,22 @@ def test_task_mode_runs_the_ops_check_proof():
         assert 'gates:test' not in open(os.path.join(d, 'calls.log')).read()
 
 
+def test_task_mode_runs_the_client_tests_once():
+    # P17.37: `pnpm test -- <path>` ignored the path and ran the whole client suite, once for every changed file. All client
+    # paths go to one vitest run, which selects the test files that import one of them (and a named test file itself).
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--',
+               'apps/client/src/a.ts', 'apps/client/tests/b.test.tsx', 'README.md', 'apps/client/src/c.ts']
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS client tests (3 paths) (' in r.stdout, r.stdout + r.stderr
+        calls = [c for c in open(os.path.join(d, 'calls.log')).read().splitlines() if c.startswith('pnpm ')]
+        assert calls == ['pnpm --filter client exec vitest related --run --passWithNoTests src/a.ts tests/b.test.tsx src/c.ts'], calls
+        r = subprocess.run(cmd, capture_output=True, text=True, env=dict(env, STUB_FAIL='vitest related'), cwd=d, timeout=60)
+        assert r.returncode == 1 and 'FAIL client tests (3 paths)' in r.stdout, r.stdout
+
+
 def test_task_mode_runs_the_shell_package_tests():
     # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
     with tempfile.TemporaryDirectory() as d:
@@ -378,6 +394,7 @@ def main():
     test_all_green()
     test_since_runs_only_the_touched_scope()
     test_task_mode_runs_the_bin_crate_tests()
+    test_task_mode_runs_the_client_tests_once()
     test_task_mode_runs_the_shell_package_tests()
     test_task_mode_runs_a_load_or_chaos_suite_target()
     test_task_mode_runs_the_security_suite()

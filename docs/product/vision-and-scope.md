@@ -1,6 +1,6 @@
 # Vision and scope
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-26 — P22.06, P0.09
 > Source: blueprint header block, §0.2 (removed list), §1.1–§1.6, final product principle · Owner of: what ToWhom is, who it is for, what the MVP contains and what it deliberately does not
 
 ## Document status
@@ -60,7 +60,7 @@ Competitor facts are reference points from that research and must be re-verified
 - **One client codebase** (TypeScript/React). No Swift, Kotlin, Java, C#, C++ or Dart feature code. Shells: browser, Electron, Capacitor. (I-01; [client architecture](../architecture/client.md))
 - **Providers:** generic IMAP + SMTP submission, and JMAP Mail + submission. Gmail, Google Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail and others are connected through these two protocol families using provider presets ([providers](../architecture/providers.md); I-04).
 - **Server-synced:** every connected mailbox is synchronized by a backend (official cloud or self-hosted). The client never connects to a mail provider directly. (I-03; [sync](../architecture/sync.md))
-- **Account required:** the user always signs in to a backend. The sign-in screen has a server address control (top right). Empty = official cloud. A custom address is remembered locally and all data and connections then go exclusively to that server. (I-12; [custom server address](../self-hosting/deployment.md))
+- **Account required:** the user always signs in to a backend. The sign-in screen has a server address control ([ADR-0035](../adr/0035-onboarding-four-steps.md)). Empty = official cloud. A custom address is remembered locally and all data and connections then go exclusively to that server. (I-12; [custom server address](../self-hosting/deployment.md))
 - **Unified Inbox**, default landing view **Important**, virtual smart boxes, natural-language custom boxes, Screener (default off), local search, user-controlled offline cache, professional compose, snooze, scheduled send, follow-up / awaiting reply, command palette, keyboard-first UX. ([UX](ux.md), [smart boxes](smart-boxes.md))
 - **Built-in free classification** on the backend, 24/7, including while all devices are off, with push delivery attempts. (I-05; [decision engine](../architecture/decision-engine.md))
 - **AI features (MVP):** thread summary, reply draft, compose/rewrite, translate, AI search. All AI output is a draft or a read-only answer; nothing is sent automatically. (I-08; [AI gateway](../architecture/ai-gateway.md))

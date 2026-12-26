@@ -111,8 +111,6 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     expect(start.assigned).toHaveLength(1);
@@ -157,8 +155,6 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -208,10 +204,6 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     const deliver = (url: string) => act(async () => { for (const l of listeners) l(url); });
     const a = await mount(<App adapter={page.adapter} fetch={fetchFn} />);
     const signInOnce = async (code: string) => {
-      if (a.button('Connect')) {
-        await a.click('Connect');
-        await a.settle();
-      }
       const before = page.assigned.length;
       await a.click('Continue in your browser');
       await a.settle();
@@ -251,8 +243,6 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     const seen: Seen[] = [];
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -289,8 +279,6 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     }) as typeof fetch;
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={both} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
@@ -328,8 +316,6 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     }) as typeof fetch;
     const start = surface('/');
     const a = await mount(<App adapter={start.adapter} fetch={both} />);
-    await a.click('Connect');
-    await a.settle();
     await a.click('Continue in your browser');
     await a.settle();
     const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';

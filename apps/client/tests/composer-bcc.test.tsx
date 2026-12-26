@@ -147,7 +147,7 @@ describe('Bcc in the composer', () => {
     const store = await openStore();
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '' });
     expect(ui.el.querySelector('#composer-bcc')).toBeNull();
-    expect(ui.text('[data-action="show-bcc"]')).toBe('Add Bcc');
+    expect(ui.text('[data-action="show-bcc"]')).toBe('Bcc');
     await ui.click('[data-action="show-bcc"]');
     expect(ui.el.querySelector('label[for="composer-bcc"]')?.textContent).toBe('Bcc');
     await ui.type('#composer-to', 'can@partner.com');
@@ -159,7 +159,7 @@ describe('Bcc in the composer', () => {
     await ui.unmount();
 
     const again = await render({ store: caller(store), accountId: 'acc-1', own: [ME], draft: saved as LocalDraft });
-    expect(again.value('#composer-bcc')).toBe('gizli@örnek.tr');
+    expect(again.el.querySelector('[data-field="bcc"]')?.getAttribute('data-value')).toBe('gizli@örnek.tr');
     expect(again.el.querySelector('[data-action="show-bcc"]')).toBeNull();
     await again.unmount();
   });
@@ -179,9 +179,9 @@ describe('Bcc in the composer', () => {
   it('Turkish', async () => {
     const store = await openStore();
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '' }, 'tr');
-    expect(ui.text('[data-action="show-bcc"]')).toBe('Gizli alıcı ekle');
+    expect(ui.text('[data-action="show-bcc"]')).toBe('Gizli (Bcc)');
     await ui.click('[data-action="show-bcc"]');
-    expect(ui.el.querySelector('label[for="composer-bcc"]')?.textContent).toBe('Gizli');
+    expect(ui.el.querySelector('label[for="composer-bcc"]')?.textContent).toBe('Gizli (Bcc)');
     await ui.unmount();
   });
 });

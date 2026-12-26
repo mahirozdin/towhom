@@ -60,22 +60,27 @@
 // ending this session: a sign-out would wipe the local work (P20.02); the sign-in that finishes replaces the session.
 // P21.09: the runtimes get the session's live channel (new mail without a 30 s wait); `webSocket` is its test seam.
 // New mail is announced while the app is open when the server does not sort mail (`NewMailHost`, src/app/newMail.ts).
-import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// P22.01: the appearance stored on this device (src/design/appearance.ts) applies from the first render; its language wins
+// over the browser's, and a change of it touches neither the store nor the mail runtimes.
+// P22.02: `accounts` is how many mailboxes the runtimes found: it decides whether the mail or onboarding is the first screen.
+// The device list and the approval queue go to Settings with the mail area's settings.
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
-import { I18nProvider } from '../i18n/I18nProvider';
+import { applyAppearance, currentAppearance, readAppearance, subscribeAppearance } from '../design/appearance';
+import { I18nProvider, useLoadedLocale } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
-import { NEW_MAIL_SETTING, announcesNewMail } from '../features/settings/notificationMode';
-import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, announcesNewMail } from '../features/settings/notificationMode';
+import type { SignedInOnboarding } from '../features/signin/SignedInView';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
+import type { Shell } from '../features/shell/shell';
 import type { MailStoreCaller } from '../store/mailbox';
 import { createApprovalsSource } from '../features/approvals/approvalQueue';
 import {
   AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
 } from '../features/security/deviceSecurity';
 import { type MailboxCallback, parseMailboxCallback, startMailboxSignIn } from '../features/onboarding/mailboxConnect';
-import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
 import { PageReloadRequired, connectToServer, keepBackend } from '../session/connect';
 import { HandshakeError, type ServerIdentity, offers } from '../session/handshake';
@@ -84,10 +89,12 @@ import { type SessionRead, type SessionRecord, SessionRecords, type StoredSessio
 import {
   type KeyValueStorage, type ServerAddress, ServerAddressStore, addressText, endpointFor, parseServerAddress,
 } from '../session/serverAddress';
+import { webStorage } from '../session/webStorage';
 import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { knownProfiles, markWipe } from '../store/knownProfiles';
+import { MailHints } from '../sync/hints';
 import { type WebSocketCtor, createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
@@ -96,7 +103,7 @@ import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
 import { captureConsentRequest, createMcpConsentSource, forgetConsentRequest } from '../features/mcp/mcpConsent';
 import { SignOutQuestion } from '../features/signin/SignOutQuestion';
 import { StartScreen, type StartStep } from '../features/signin/StartScreen';
-import { AppLockGate } from '../features/security/DeviceSecurity';
+import { AppLockGate } from '../features/security/AppLockGate';
 import { OpenDrafts, OpenDraftsContext } from '../composer/openDrafts';
 import { ReconnectContext, createReconnector } from '../features/mailboxes/reconnect';
 import { isAccountDeletionPath } from '../features/settings/accountData';
@@ -112,14 +119,6 @@ const McpConsentSignIn = lazy(() => import('../features/mcp/McpConsent').then((m
 
 /** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
 const SERVICE_WORKER_URL = '/sw.js';
-
-function webStorage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
-  try {
-    return globalThis[kind] ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** The official backend's instance ID (REST base) on this page; undefined when it cannot be resolved here. */
 function officialInstanceId(pageOrigin: string): string | undefined {
@@ -200,7 +199,7 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
 
 /** The sign-in screen's line about the session that just ended; null when the user ended it here. What a wipe did follows. */
 function endedMessage(end: SessionEnd, publicComputer: boolean): MessageKey | null {
-  if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.ended.expired';
+  if (end === 'expired') return publicComputer ? 'signin.ended.expiredPublic' : 'signin.expired.body';
   if (end === 'revoked') return 'signin.ended.revoking';
   return end === 'lockout' ? 'signin.ended.lockout' : null;
 }
@@ -254,6 +253,10 @@ export function App({
   adapter, fetch: fetchFn, webSocket, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
 }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
+  // Before the first child renders: the list computes its row height from it.
+  useState(() => {
+    if (globalThis.document) applyAppearance(globalThis.document.documentElement, readAppearance(webStorage('localStorage')));
+  });
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
   useEffect(() => {
     if (appShell) surface.registerServiceWorker(SERVICE_WORKER_URL).catch(() => undefined);
@@ -264,6 +267,7 @@ export function App({
   // P20.03: where the session outlives the page; null = this surface cannot keep keys, so nothing is stored.
   const records = useMemo(() => (surface.capabilities.secureKeyStorage ? new SessionRecords(surface.keyStore()) : null), [surface]);
   const openDrafts = useMemo(() => new OpenDrafts(), []);
+  const mailHints = useMemo(() => new MailHints(), []);
   const [startStep, setStartStep] = useState<StartStep | 'ready'>(() => (records || surface.activeTab ? 'starting' : 'ready'));
   const start = useRef(startStep);
   const setStep = useCallback((step: StartStep | 'ready') => {
@@ -350,13 +354,15 @@ export function App({
     async (input: string) => {
       setResumeCheck(false);
       try {
-        return await connectToServer(input, {
+        const verified = await connectToServer(input, {
           store: addresses,
           pageOrigin,
           admit: (origin) => surface.admitBackend(origin),
           remembered: (origin) => surface.rememberBackend(origin),
           ...(fetchFn ? { fetch: fetchFn } : {}),
         });
+        if (verified.address.kind === 'official') addresses.saveDefaultServer(verified.official ? null : verified.name);
+        return verified;
       } catch (e) {
         // The surface admitted the origin for the next load: reload once and check it there. An address the page
         // was already reloaded for fails here instead (no reload loop).
@@ -651,7 +657,14 @@ export function App({
     };
   }, [surface, pending, addresses, pageOrigin, fetchFn, connectivity, endSession, finishMarked, records, resumeAddress, openDrafts, setStep]);
 
-  const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
+  const chosenLocale = useSyncExternalStore(subscribeAppearance, currentAppearance, currentAppearance).locale;
+  const browserLocale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
+  const locale = useLoadedLocale(chosenLocale ?? browserLocale);
+  // The running mail runtimes read it here: as a dependency of their effect it would close and reopen the store.
+  const localeNow = useRef(locale);
+  useEffect(() => {
+    localeNow.current = locale;
+  }, [locale]);
   // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
   useEffect(() => {
     if (globalThis.document) applyDocumentLanguage(globalThis.document.documentElement, locale);
@@ -665,6 +678,7 @@ export function App({
     : null), [signedIn, fetchFn]);
   // P10.14: the session's open store and its organization, set once the runtimes opened it.
   const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
+  const [accounts, setAccounts] = useState<number | null>(null);
   const [mailRefresh, setMailRefresh] = useState(0);
   // P21.02: the session's mail runtimes, for the sync health line.
   const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
@@ -672,8 +686,10 @@ export function App({
   // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
   const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
   const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingInbox }), [arrival, runner]);
-  // "Turn on notifications" in onboarding, until the store has it: that may still be opening then.
-  const [newMailWanted, setNewMailWanted] = useState(false);
+  // The answer to "Turn on notifications", until the store has it: that may still be opening then.
+  const [notifyAnswer, setNotifyAnswer] = useState<{ newMail: boolean } | null>(null);
+  // P22.02: new messages came in this session: the shell may ask about notifications.
+  const [mailArrived, setMailArrived] = useState(false);
   /** The server does not sort mail, as its latest handshake said. */
   const announces = useRef(false);
   const kickMail = useCallback((accountId?: string) => {
@@ -686,7 +702,10 @@ export function App({
   useEffect(() => {
     if (!signedIn || !api) return undefined;
     const sessionStore = localStoreClient();
-    if (!sessionStore) return undefined;
+    if (!sessionStore) {
+      setAccounts(0); // no mail on this surface, but a mailbox can be connected
+      return () => setAccounts(null);
+    }
     const hints = connectivityHints(connectivity);
     sessionEnd.current = null;
     // This session's close: the next session opens the store only after it (and after the session before this one).
@@ -709,10 +728,13 @@ export function App({
           after,
           wakeUps: surface,
           newMail: {
+            ask: () => {
+              if (!ended) setMailArrived(true);
+            },
             active: () => announces.current,
             watching: (id) => globalThis.document.hasFocus() && (runner.inbox === 'all' || runner.inbox === id),
             notify: (n) => surface.notify({ ...n, background: true }),
-            text: (key, params) => translate(locale, key, params),
+            text: (key, params) => translate(localeNow.current, key, params),
             open: (messageId) => {
               if (!ended) setArrival({ messageId });
             },
@@ -722,9 +744,13 @@ export function App({
           } } : {}),
           openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
+          onHint: mailHints.tell,
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
           onRuntimes: (all) => {
             if (!ended) setMailRuntimes(all);
+          },
+          onAccounts: (count) => {
+            if (!ended) setAccounts(count);
           },
           onProfile: (organizationId) => {
             if (ended) return;
@@ -744,8 +770,10 @@ export function App({
       ended = true;
       runner.use(null);
       setMailStore(null);
+      setAccounts(null);
       setArrival(null);
-      setNewMailWanted(false);
+      setNotifyAnswer(null);
+      setMailArrived(false);
       setMailRuntimes([]);
       hints?.removeEventListener('online', attempt);
       const end = sessionEnd.current?.end;
@@ -755,7 +783,7 @@ export function App({
       else if (wipes && !publicComputer) void after.then(loadRuntimes).then((m) => m.finishWipes(sessionStore, profiles)).then(markClosed, () => markClosed(false));
       else void after.then(() => markClosed(true));
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, fetchFn, webSocket, locale]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, fetchFn, webSocket]);
   useEffect(() => {
     if (signedIn || aside) return undefined;
     let live = true;
@@ -906,27 +934,12 @@ export function App({
     announces.current = server !== null && announcesNewMail(server);
   }, [server]);
   useEffect(() => {
-    if (!newMailWanted || !mailStore) return;
-    void mailStore.store.call('setSetting', NEW_MAIL_SETTING, true).catch(() => undefined).then(() => setNewMailWanted(false));
-  }, [newMailWanted, mailStore]);
-  const settings = useMemo<MailAreaSettings | undefined>(() => {
-    if (!server) return undefined;
-    return {
-      server,
-      // Only verifies: the address is remembered when the member switches.
-      checkServer: (input) => connectToServer(input, { store: addresses, pageOrigin, remember: false, ...(fetchFn ? { fetch: fetchFn } : {}) }),
-      onChanged: () => {
-        setMailRefresh((k) => k + 1);
-        kickMail();
-      },
-      // A public computer keeps no device ID in storage (P12.07); it never registers push either.
-      deviceId: (publicComputer
-        ? publicDeviceIdentity(surface.devicePlatform())
-        : deviceIdentity(webStorage('localStorage'), surface.devicePlatform())).id,
-      publicComputer,
-      preparePush: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
-    };
-  }, [server, addresses, pageOrigin, fetchFn, publicComputer, surface, kickMail]);
+    if (!notifyAnswer || !mailStore) return;
+    const { store: kept } = mailStore;
+    void Promise.all([
+      kept.call('setSetting', NOTIFY_ASKED_SETTING, true), ...(notifyAnswer.newMail ? [kept.call('setSetting', NEW_MAIL_SETTING, true)] : []),
+    ]).catch(() => undefined).then(() => setNotifyAnswer(null));
+  }, [notifyAnswer, mailStore]);
   const appLock = useMemo(
     () => (signedIn && !publicComputer ? new AppLockStore(webStorage('localStorage'), signedIn.server.instanceId) : undefined),
     [signedIn, publicComputer],
@@ -946,6 +959,26 @@ export function App({
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
     [api],
   );
+  const settings = useMemo<MailAreaSettings | undefined>(() => {
+    if (!server) return undefined;
+    return {
+      server,
+      // Only verifies: the address is remembered when the member switches.
+      checkServer: (input) => connectToServer(input, { store: addresses, pageOrigin, remember: false, ...(fetchFn ? { fetch: fetchFn } : {}) }),
+      onChanged: () => {
+        setMailRefresh((k) => k + 1);
+        kickMail();
+      },
+      // A public computer keeps no device ID in storage (P12.07); it never registers push either.
+      deviceId: (publicComputer
+        ? publicDeviceIdentity(surface.devicePlatform())
+        : deviceIdentity(webStorage('localStorage'), surface.devicePlatform())).id,
+      publicComputer,
+      preparePush: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+      security,
+      approvals,
+    };
+  }, [server, addresses, pageOrigin, fetchFn, publicComputer, surface, kickMail, security, approvals]);
   const consentSource = useMemo(
     () => (api && consentRequest ? createMcpConsentSource(api, consentRequest) : null),
     [api, consentRequest],
@@ -958,49 +991,48 @@ export function App({
     forgetConsentRequest(pending);
     (navigate ?? ((u: string) => globalThis.location.assign(u)))(url);
   }, [pending, navigate]);
-  const mail: ReactNode = api && mailStore ? (
-    <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} health={mailHealth} surface={surface} publicComputer={publicComputer}
+  /** From the user's click in the shell's question (P22.02). */
+  const enableNotifications = useCallback(async (): Promise<boolean> => {
+    if (!server || !api) return false;
+    // Background push when this server and surface offer it (registered in the session's organization); else a
+    // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
+    const { createPushRegistrar } = await import('../sync/push');
+    const push = createPushRegistrar({
+      api,
+      adapter: surface,
+      server,
+      deviceId: deviceIdentity(webStorage('localStorage'), surface.devicePlatform()).id,
+      publicComputer,
+      organizationId: async () => (await api.getMe()).organization_id,
+      prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+    });
+    const pushed = push.available && (await push.enable()) === 'enabled';
+    const local = announcesNewMail(server);
+    // Without `classification` push brings only due reminders; new mail is announced here (P21.09).
+    const on = pushed || ((local || !push.available)
+      && await surface.notify({ title: translate(locale, 'onboarding.first.notifyShown'), background: push.available }));
+    setNotifyAnswer({ newMail: on && local });
+    return on;
+  }, [server, api, surface, publicComputer, locale]);
+  const notifyAsk = useMemo(() => (mailArrived ? { enable: enableNotifications } : undefined), [mailArrived, enableNotifications]);
+  const mail = api && mailStore ? (shell: Shell): ReactNode => (
+      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
-    </Suspense>
   ) : undefined;
-  const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
+  const onboarding = useMemo<SignedInOnboarding | undefined>(() => {
     if (!server || !api) return undefined;
     return {
       api,
       openExternal: (url) => surface.openExternalLink(url),
+      copyText: (text) => surface.copyText(text),
       redirectUri: surface.authRedirectUri(),
       pending,
       onConnected: () => kickMail(),
-      defaultScope: defaultOfflineScope(surface.capabilities),
-      notificationsAvailable: surface.capabilities.notifications,
-      announcesNewMail: announcesNewMail(server),
       classification: offers(server, 'classification'),
       ai: offers(server, 'ai'),
-      enableNotifications: async () => {
-        // Background push when this server and surface offer it (registered in the session's organization); else a
-        // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
-        const { createPushRegistrar } = await import('../sync/push');
-        const push = createPushRegistrar({
-          api,
-          adapter: surface,
-          server,
-          deviceId: deviceIdentity(webStorage('localStorage'), surface.devicePlatform()).id,
-          publicComputer,
-          organizationId: async () => (await api.getMe()).organization_id,
-          prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
-        });
-        const pushed = push.available && (await push.enable()) === 'enabled';
-        const local = announcesNewMail(server);
-        // Without `classification` push brings only due reminders; new mail is announced here (P21.09).
-        const on = pushed || ((local || !push.available)
-          && await surface.notify({ title: translate(locale, 'onboarding.first.notifyShown'), background: push.available }));
-        if (on && local) setNewMailWanted(true);
-        return on;
-      },
     };
-  }, [server, api, surface, pending, locale, publicComputer, kickMail]);
+  }, [server, api, surface, pending, kickMail]);
   const organizationId = mailStore?.organizationId;
   const reconnector = useMemo(() => {
     if (!signedIn || !api) return null;
@@ -1039,8 +1071,6 @@ export function App({
             onUseHere={() => actions.current.useHere()} />
         ) : (
         <>
-        {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
-        {consentRequest && !signedIn ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
         {consentSource ? (
           // P20.03: a restored session answers no consent request before the app lock's passcode either.
           <AppLockGate store={appLock} startLocked={startLocked} onUnlocked={unlocked} onLockout={lockOut}>
@@ -1055,11 +1085,18 @@ export function App({
             mailboxReturned={mailboxReturned}
             signedIn={server}
             signInError={signInError}
-            initialAddress={resumeAddress ?? addressText(addresses.load())}
+            initialAddress={resumeCheck && resumeAddress !== null ? resumeAddress : addressText(addresses.load())}
+            defaultServer={addresses.defaultServer()}
+            above={
+              <>
+                {deletionPage ? <AccountDeletionInfo /> : null}
+                {consentRequest ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
+              </>
+            }
             autoConnect={resumeCheck}
             connect={connect}
-            security={security}
-            approvals={approvals}
+            appLock={appLock}
+            accounts={accounts}
             mail={mail}
             signIn={startSignIn}
             signOut={signOut}

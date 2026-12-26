@@ -33,6 +33,7 @@ type Harness = {
   actions(): Promise<{ kind: string; accountId: string; messageIds: string[]; value: boolean | null; targetFolderId: string | null; state: string }[]>;
   removeMessages(ids: string[]): Promise<void>;
   setting(k: string): Promise<unknown>;
+  set(k: string, v: string): Promise<void>;
   bodyCalls(): string[];
   queued(): number;
 };
@@ -54,9 +55,9 @@ async function open(page: Page, url: string): Promise<string[]> {
 
 /**
  * Time from a user action to the DOM showing its result, measured inside the page: `trigger` runs the action
- * (a click, or a select change), `until` is a selector that must match (or, with `absent`, stop matching).
+ * (a click), `until` is a selector that must match (or, with `absent`, stop matching).
  */
-async function feedback(page: Page, trigger: { click: string } | { select: string; value: string }, until: string, absent = false): Promise<number> {
+async function feedback(page: Page, trigger: { click: string }, until: string, absent = false): Promise<number> {
   const ms = await page.evaluate(([t, sel, gone]) => new Promise<number>((resolve, reject) => {
     const done = () => (document.querySelector(sel) === null) === gone;
     const t0 = performance.now();
@@ -70,13 +71,7 @@ async function feedback(page: Page, trigger: { click: string } | { select: strin
       mo.disconnect();
       reject(new Error(`no feedback for ${sel}`));
     }, 5000);
-    if ('click' in t) {
-      (document.querySelector(t.click) as HTMLElement).click();
-    } else {
-      const s = document.querySelector(t.select) as HTMLSelectElement;
-      s.value = t.value;
-      s.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+    (document.querySelector(t.click) as HTMLElement).click();
   }), [trigger, until, absent] as const);
   test.info().annotations.push({ type: 'feedback-ms', description: `${until}: ${ms.toFixed(1)}` });
   return ms;
@@ -125,6 +120,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
     await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-flagged', 'false');
     await select(page, 'a3');
     await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Selected: 1');
+    await page.locator(`${LIST_BAR} [data-action="more"]`).click(); // P22.03: Star is in the menu
   }, () => feedback(page, { click: `${LIST_BAR} [data-action="star"]` }, '.inbox-row[data-message-id="a3"][data-flagged="true"]'));
   await expect(page.locator('.inbox-row[data-message-id="a3"] .inbox-star')).toHaveText('Starred');
 
@@ -135,8 +131,11 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   }, () => feedback(page, { click: `${LIST_BAR} [data-action="unread"]` }, '.inbox-row[data-message-id="a2"][data-unread="true"]'));
 
   // move to a user folder of the same mailbox
-  await withinBudget(() => select(page, 'a4'),
-    () => feedback(page, { select: `${LIST_BAR} select[data-action="move"]`, value: 'a-user' }, '.inbox-row[data-message-id="a4"]', true));
+  await withinBudget(async () => {
+    await select(page, 'a4');
+    await page.locator(`${LIST_BAR} [data-action="move"]`).click();
+    await expect(page.locator('[data-folder-target="a-user"]')).toBeInViewport({ ratio: 1 });
+  }, () => feedback(page, { click: '[data-folder-target="a-user"]' }, '.inbox-row[data-message-id="a4"]', true));
 
   // delete (to the provider's Trash)
   await withinBudget(() => select(page, 'b2'),
@@ -166,7 +165,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   for (const id of ['b1', 'a3', 'a4']) await select(page, id);
   await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Selected: 3');
   // two mailboxes selected: no move menu (a folder belongs to one mailbox)
-  await expect(page.locator(`${LIST_BAR} select[data-action="move"]`)).toHaveCount(0);
+  await expect(page.locator(`${LIST_BAR} [data-action="move"]`)).toHaveCount(0);
   // sync removed a4 at the provider while it was still on screen
   await h(page, (x) => x.removeMessages(['a4']));
   await page.locator(`${LIST_BAR} [data-action="archive"]`).click();
@@ -191,29 +190,29 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   run: async (page: Page, url: HarnessUrl) => {
   const errors = await open(page, url(''));
   // default preference: at once; a cached body renders without asking the backend and without a skeleton
-  await expect(page.locator('#mark-read-preference')).toHaveValue('open');
+  expect(await h(page, (x) => x.setting('mail.markRead'))).toBeNull();
   await page.locator('.inbox-row[data-message-id="a1"]').click();
   const card = page.locator('.reader-message[data-message-id="a1"]');
   await expect(card).toHaveAttribute('data-reader', 'ready');
-  await expect(page.frameLocator('.reader-message[data-message-id="a1"] > iframe.reader-frame').locator('body')).toContainText('Cached body of a1');
+  await expect(page.frameLocator('.reader-message[data-message-id="a1"] > .reader-body > iframe.reader-frame').locator('body')).toContainText('Cached body of a1');
   await expect(page.locator('.inbox-row[data-message-id="a1"]')).toHaveAttribute('data-unread', 'false');
   await expect.poll(() => outbox(page)).toEqual([['set_read', 'acc-a', ['a1'], true, 'QUEUED']]);
   expect(await h(page, (x) => x.bodyCalls())).toEqual([]);
 
   // never: opening leaves the message unread; an uncached body shows a skeleton, then the fetched body
-  await page.locator('#mark-read-preference').selectOption('manual');
+  await h(page, (x) => x.set('mail.markRead', 'manual'));
   await expect.poll(() => h(page, (x) => x.setting('mail.markRead'))).toBe('manual');
   await page.locator('.inbox-row[data-message-id="a3"]').click();
   await expect(page.locator('.reader-message[data-message-id="a3"] .reader-skeleton')).toBeAttached();
   await expect(page.locator('.reader-message[data-message-id="a3"]')).toHaveAttribute('data-reader', 'ready');
-  await expect(page.frameLocator('.reader-message[data-message-id="a3"] > iframe.reader-frame').locator('body')).toContainText('Fetched body of a3');
+  await expect(page.frameLocator('.reader-message[data-message-id="a3"] > .reader-body > iframe.reader-frame').locator('body')).toContainText('Fetched body of a3');
   expect(await h(page, (x) => x.bodyCalls())).toContain('a3');
   await page.waitForTimeout(1500);
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-unread', 'true');
   expect((await outbox(page)).length).toBe(1);
 
   // after a delay (1 s in this harness): still unread right after the switch, read once the delay passed
-  await page.locator('#mark-read-preference').selectOption('delay');
+  await h(page, (x) => x.set('mail.markRead', 'delay'));
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-unread', 'true');
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-unread', 'false', { timeout: 5000 });
   await expect.poll(() => outbox(page)).toEqual([
@@ -233,11 +232,10 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await page.locator('.tree-item[data-view="all"]').click();
   await select(page, 'a3');
   await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Seçili: 1');
-  await expect(page.locator(`${LIST_BAR} [data-action="archive"]`)).toHaveText('Arşivle');
+  await expect(page.locator(`${LIST_BAR} [data-action="archive"]`)).toHaveAccessibleName('Arşivle');
   await page.locator(`${LIST_BAR} [data-action="trash"]`).click();
   await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Çöp kutusuna taşındı: 1 ileti');
   await expect(page.locator('.mail-notice [data-action="undo"]')).toHaveText('Geri al');
-  await expect(page.locator('#mark-read-preference option')).toHaveText(['Okundu olarak işaretle', '3 saniye sonra okundu olarak işaretle', 'Okunmamış bırak']);
   expect(errors).toEqual([]);
 } },
 ];

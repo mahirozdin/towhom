@@ -181,6 +181,7 @@ async fn change_feed_and_live_channel() {
     tenant_isolation(&app).await;
     access_checks(&db, &app).await;
     live_wakes_on_commit_only(&db, &app).await;
+    watched_mark(&db, &app).await;
 
     app.close().await;
 }
@@ -625,4 +626,46 @@ async fn live_wakes_on_commit_only(db: &PgPool, app: &PgPool) {
     );
     assert_eq!(session.subscriptions(), 0);
     listener.abort();
+}
+
+/// P21.17: the mark of a watched account ends by itself, is never shortened, leaves the feed position alone and stays
+/// inside its organization.
+async fn watched_mark(db: &PgPool, app: &PgPool) {
+    let is_watched = async |o: &str, a: &str| {
+        let mut tx = scoped(app, o).await;
+        changes::watched(&mut tx, acct(a)).await.expect("watched")
+    };
+    let mark = async |o: &str, a: &str, lifetime| {
+        let mut tx = scoped(app, o).await;
+        changes::watch(&mut tx, org(o), acct(a), lifetime).await?;
+        tx.commit().await?;
+        Ok::<(), ChangeError>(())
+    };
+    let head = async || {
+        let mut tx = scoped(app, ORG_A).await;
+        changes::head(&mut tx, acct(ACCT_A)).await.expect("head")
+    };
+    let before = head().await;
+    assert!(!is_watched(ORG_A, ACCT_A).await);
+    let long = Duration::from_secs(60);
+    mark(ORG_A, ACCT_A, long).await.expect("mark");
+    mark(ORG_A, ACCT_A, Duration::ZERO).await.expect("shorter");
+    assert!(is_watched(ORG_A, ACCT_A).await, "never shortened");
+    assert_eq!(head().await, before);
+
+    // Another tenant neither sees nor sets it.
+    assert!(!is_watched(ORG_B, ACCT_A).await);
+    mark(ORG_B, ACCT_A, long)
+        .await
+        .expect_err("foreign account");
+    let mut tx = scoped(app, ORG_B).await;
+    changes::watch(&mut tx, org(ORG_A), acct(ACCT_A), long)
+        .await
+        .expect_err("foreign organization");
+    drop(tx);
+
+    db.execute("UPDATE change_feed_heads SET watched_until = now() - interval '1 second'")
+        .await
+        .expect("expire");
+    assert!(!is_watched(ORG_A, ACCT_A).await);
 }

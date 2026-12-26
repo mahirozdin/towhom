@@ -58,7 +58,8 @@ test('session: a second tab takes the mail and the unsaved text over, and gives 
   await expectMail(second);
   await expect(page.getByRole('heading', { name: 'ToWhom is open in another tab' })).toBeVisible();
   // The text came along: signing out here would lose exactly this draft.
-  await second.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await second.getByRole('button', { name: 'Settings', exact: true }).click();
+  await second.locator('[data-action="sign-out"]').click();
   await expect(second.locator('[data-unsent="drafts"]')).toHaveText('Drafts: 1');
   await second.getByRole('button', { name: 'Stay signed in', exact: true }).click();
   // Back to the first tab.

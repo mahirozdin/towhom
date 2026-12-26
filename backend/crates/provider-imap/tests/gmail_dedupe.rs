@@ -13,6 +13,7 @@ mod support;
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
 use domain::provider::ImapKey;
@@ -93,6 +94,7 @@ impl Env {
         );
         config.trust = cert.trust();
         config.page_size = page_size;
+        config.short_round = Duration::from_millis(20);
         let account = account_of(n);
         let adapter = ImapAdapter::new(account, Arc::new(loopback_guard()), config, TestLogin);
         let env = Self {
@@ -730,4 +732,44 @@ async fn with_all_mail_hidden_a_search_still_names_each_message_once() {
         e.search("fatura", Some(LABEL), 50).await,
         [e.key_in(3, SENT), e.key_in(2, LABEL), e.key_in(GM, INBOX)]
     );
+}
+
+/// P21.17: the first page after a short round found something. It reads INBOX and the folders that name the key, so new
+/// mail never gets the key of its INBOX copy; the labels come with the full page after it.
+#[tokio::test]
+async fn the_quick_page_after_a_find_names_the_canonical_key() {
+    let mut e = Env::new(with(GM, &[INBOX])).await;
+    e.snapshot().await;
+    let wait = Duration::from_secs(20);
+    assert_eq!(e.adapter.wait_for_change(wait).await, Ok(true), "opened");
+    let new = GM + 1;
+    e.gmail().add(new, "yeni", &[INBOX, LABEL]);
+    let news = ("NOOP".into(), "* 7 EXISTS\r\n".into(), "OK Success".into());
+    e.once.lock().unwrap().push(news);
+    e.adapter.watch_closely(true);
+    assert_eq!(e.adapter.wait_for_change(wait).await, Ok(true));
+
+    let before = e.srv.commands().len();
+    let page = e
+        .adapter
+        .changes(&e.account, e.cursor.take().unwrap())
+        .await
+        .unwrap();
+    assert!(page.more);
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(upsert(&page.changes[0]).key, e.key_in(new, ALL));
+    assert_eq!(upsert(&page.changes[0]).locations, ids(&[INBOX, ALL]));
+    let opened: Vec<String> = e.srv.commands()[before..]
+        .iter()
+        .filter_map(|(_, l)| Some(l.split_once("EXAMINE \"")?.1.trim_end_matches('"').into()))
+        .collect();
+    assert_eq!(opened[..2], [INBOX, ALL], "labels before All Mail");
+    assert!(opened.iter().all(|f| f != LABEL), "{opened:?}");
+
+    e.cursor = Some(page.cursor);
+    let rest = e.delta().await;
+    assert_eq!(rest.len(), 1);
+    assert_eq!(upsert(&rest[0]).key, e.key_in(new, ALL));
+    assert_eq!(upsert(&rest[0]).locations, ids(&[INBOX, ALL, LABEL]));
+    assert!(e.delta().await.is_empty());
 }

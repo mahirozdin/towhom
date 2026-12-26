@@ -99,6 +99,7 @@ function hands(app: MountedApp, server: DraftServer) {
   };
   const compose = async (fields: { to?: string; cc?: string; subject?: string; body?: string }) => {
     await tap('[data-action="compose"]');
+    if (fields.cc !== undefined) await tap('[data-action="show-cc"]');
     for (const [k, v] of Object.entries(fields)) await app.type(`#composer-${k}`, v);
   };
   return Object.assign(app, { server, has, shown, tap, asked, drafts, value, wait, run, all, compose });
@@ -116,7 +117,7 @@ async function again(app: { store: MailRuntimeStore; net: Net; seen: Seen[]; ser
   await unmount();
   const c = connectivity();
   const b = await signedIn(app.store, app.seen, app.net, c);
-  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null);
   const next = hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.server);
   await next.all();
   return next;
@@ -128,10 +129,10 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('the last save on leaving (P21.05a)', () => {
-  it('text left for another message is a draft, reaches the provider by one run, and only once', async () => {
+  it('text left with Close is a draft, reaches the provider by one run, and only once', async () => {
     const app = await start();
     await app.compose({ to: 'can@acme.com.tr', subject: 'Çğış 東京', body: 'Yarım kalan mektup' });
-    await app.tap(row('m-b'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     expect(await app.drafts()).toMatchObject([{ status: 'draft', to: ['can@acme.com.tr'], subject: 'Çğış 東京', body: 'Yarım kalan mektup' }]);
     expect(app.asked('POST')).toHaveLength(0);
@@ -177,7 +178,7 @@ describe('the last save on leaving (P21.05a)', () => {
     app.net.online = false;
     await app.type('#composer-body', 'İlk ve ikinci');
     await app.until(() => app.has('[data-autosave="offline"]'));
-    await app.tap(row('m-a'));
+    await app.tap('[data-action="composer-close"]');
     await app.run();
     expect(app.asked('PATCH')).toHaveLength(0);
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
@@ -213,7 +214,7 @@ describe('the last save on leaving (P21.05a)', () => {
     expect(await app.drafts()).toMatchObject([{ body: 'Sekme arkada ve kapandı' }]);
   }, TIMEOUT);
 
-  it('a file still being read when the composer closes is in the draft', async () => {
+  it.each(['composer-close', 'composer-minimize'])('a file still being read when the composer goes away (%s) is in the draft', async (action) => {
     const app = await start();
     await app.compose({ body: 'Ek geliyor' });
     let read: (b: ArrayBuffer) => void = () => undefined;
@@ -223,7 +224,7 @@ describe('the last save on leaving (P21.05a)', () => {
       Object.defineProperty(input, 'files', { value: [file], configurable: true });
       input?.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await app.tap(row('m-b'));
+    await app.tap(`[data-action="${action}"]`);
     await act(async () => read(new Uint8Array([1, 2, 3]).buffer));
     await app.settle();
     expect(await app.drafts()).toMatchObject([{ body: 'Ek geliyor', attachments: [{ name: 'rapor.pdf', size: 3 }] }]);
@@ -232,14 +233,16 @@ describe('the last save on leaving (P21.05a)', () => {
   it('signing out right after the last key asks first', async () => {
     const app = await start();
     await app.compose({ body: 'Daha bitmedi' });
-    await app.click('Sign out');
+    await app.signOut();
     await app.shown('[data-question="sign-out"] [data-unsent="drafts"]');
     await app.press('[data-action="sign-out-cancel"]');
+    await app.backToMail();
+    await app.shown('.composer');
     expect(app.value('#composer-body')).toBe('Daha bitmedi');
   }, TIMEOUT);
 });
 
-const DRAFTS = '[data-section="library"] [data-library="drafts"]';
+const DRAFTS = '[data-section="views"] [data-library="drafts"]';
 const DRAFT_ROW = '.draft-row';
 /** What the rows of the Drafts view say. */
 const listed = (app: { el: HTMLElement }) => [...app.el.querySelectorAll(DRAFT_ROW)].map((r) => [
@@ -257,14 +260,15 @@ describe('the Drafts view (P21.05b)', () => {
       Object.defineProperty(input, 'files', { value: [new File(['abc'], 'rapor.pdf', { type: 'application/pdf' })], configurable: true });
       input?.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await app.click('Rich text');
+    await app.tap('[data-action="format-more"]');
+    await app.tap('[data-action="format-rich"]');
     await app.shown('[data-editor="ready"]');
     await act(async () => {
       const paste = new Event('paste', { bubbles: true, cancelable: true });
       Object.defineProperty(paste, 'clipboardData', { value: { getData: (t: string) => (t === 'text/html' ? '<b>Kalın</b> metin' : t === 'text/plain' ? 'Kalın metin' : ''), files: [] } });
       app.el.querySelector('#composer-body')?.dispatchEvent(paste);
     });
-    await app.tap(row('m-b'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     await app.compose({});
     await app.type('#composer-body', 'x');
@@ -278,15 +282,16 @@ describe('the Drafts view (P21.05b)', () => {
 
     await act(async () => app.el.querySelectorAll<HTMLElement>(DRAFT_ROW)[1]?.click());
     await app.shown('.composer [data-editor="ready"]');
-    expect([app.value('#composer-to'), app.value('#composer-cc'), app.value('#composer-subject')]).toEqual(['can@acme.com.tr', 'half@', 'Çğış 東京']);
+    expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.el.querySelector('[data-field="cc"]')?.getAttribute('data-value'), app.value('#composer-subject')]).toEqual(['can@acme.com.tr', 'half@', 'Çğış 東京']);
     await app.until(() => app.el.querySelector('#composer-body')?.textContent === 'Kalın metin');
     expect(app.el.querySelector('#composer-body strong, #composer-body b')?.textContent).toBe('Kalın');
     expect(app.el.querySelector('.composer-attachments-files')?.textContent).toContain('rapor.pdf');
 
     // the draft goes on under the same ID, and choosing it again keeps the composer
+    await app.press('[data-field="cc"] .chip-name'); // the wrong one goes back into the input
     await app.type('#composer-cc', 'cc@acme.com.tr');
     await act(async () => app.el.querySelector<HTMLElement>(`${DRAFT_ROW}[aria-current="true"]`)?.click());
-    expect(app.value('#composer-cc')).toBe('cc@acme.com.tr');
+    expect(app.el.querySelector('[data-field="cc"]')?.getAttribute('data-value')).toBe('cc@acme.com.tr');
     await app.until(() => app.asked('POST').length === 1);
     expect(await app.drafts()).toHaveLength(2);
   }, TIMEOUT);
@@ -466,7 +471,7 @@ describe('deleting a draft (P21.05c)', () => {
     const app = await withDrafts('bekleyen');
     await remove(app, 'bekleyen');
     await app.until(() => listed(app).length === 0);
-    await app.click('Sign out');
+    await app.signOut();
     await app.shown('[data-question="sign-out"]');
     expect(app.has('[data-unsent="drafts"]')).toBe(false);
     expect(app.el.querySelector('[data-unsent="actions"]')?.textContent).toBe('Mail actions not done yet: 1');
@@ -477,7 +482,7 @@ describe('disconnecting a mailbox (P21.05b)', () => {
   it('names the drafts and queued mails that go with it; Cancel keeps them', async () => {
     const app = await start();
     await app.compose({ body: 'Kesilmeden önce' });
-    await app.click('Settings');
+    await app.manageAccount(ACC);
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[role="alertdialog"] [data-unsent="drafts"]');
     expect(app.el.querySelector('[role="alertdialog"] [data-unsent="drafts"]')?.textContent).toBe('Drafts: 1');
@@ -489,7 +494,7 @@ describe('disconnecting a mailbox (P21.05b)', () => {
 
   it('names nothing when nothing would go', async () => {
     const app = await start();
-    await app.click('Settings');
+    await app.manageAccount(ACC);
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[data-action="mailbox-disconnect-confirm"]:not(:disabled)');
     expect(app.has('[role="alertdialog"] [data-unsent]')).toBe(false);

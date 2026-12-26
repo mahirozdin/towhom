@@ -153,16 +153,14 @@ export async function startBroadbandServer(dist: string, o: { buildFiles: 'immut
 
 /**
  * Init script of a cold load (runs before the page's own scripts): marks, relative to navigation start, when the
- * sign-in form is interactive — the server address field and its button are in the DOM and enabled, a frame was
- * painted with them and the first task after that frame ran (the main thread is free for the user's input).
+ * sign-in screen is interactive — its button to the browser is in the DOM and enabled, a frame was painted with it and the first task after that frame ran (the main thread is free for the user's input).
  */
 export function coldLoadMarks(): void {
   const w = globalThis as unknown as { __towhomStartup: { interactiveMs: number | null } };
   w.__towhomStartup = { interactiveMs: null };
   const ready = () => {
-    const field = document.getElementById('signin-server-address') as HTMLInputElement | null;
-    const button = document.querySelector<HTMLButtonElement>('form.signin-server button[type="submit"]');
-    return field !== null && button !== null && !field.disabled && !button.disabled;
+    const button = document.querySelector<HTMLButtonElement>('[data-action="signin-continue"]');
+    return button !== null && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
   };
   const mo = new MutationObserver(() => {
     if (!ready()) return;

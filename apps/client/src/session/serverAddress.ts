@@ -71,6 +71,9 @@ export const SERVER_ADDRESS_KEY = 'towhom.serverAddress';
 /** Token of the latest remembering server check on this device, shared by every tab on the origin (P6.16). */
 export const SERVER_CHECK_KEY = 'towhom.serverAddress.check';
 
+/** The name of the build's own server on this device when it is not the official cloud (P22.06, ADR-0035). */
+export const DEFAULT_SERVER_KEY = 'towhom.serverAddress.default';
+
 let checkSeq = 0;
 
 /**
@@ -88,6 +91,24 @@ export class ServerAddressStore {
       return parsed;
     } catch {
       return { kind: 'official' };
+    }
+  }
+
+  /** The build's own server as this device last verified it: its name when it is self-hosted, null for the official cloud. */
+  defaultServer(): string | null {
+    try {
+      return this.storage?.getItem(DEFAULT_SERVER_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  saveDefaultServer(name: string | null): void {
+    try {
+      if (name === null) this.storage?.removeItem(DEFAULT_SERVER_KEY);
+      else this.storage?.setItem(DEFAULT_SERVER_KEY, name);
+    } catch {
+      // Not remembered: the next sign-in shows the server first again.
     }
   }
 

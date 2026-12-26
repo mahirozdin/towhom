@@ -3,11 +3,13 @@
 // store Worker (an in-memory "public computer" profile), seeded through the Worker protocol: a Gmail-like mailbox and a
 // Fastmail one. Bodies of a1/a2 are cached; the body source (the backend stream in production) answers after 400 ms
 // and records each call, so a test can tell a cache-first open from a fetch. Nothing sends the outbox: actions stay on
-// the device (as offline), where undo cancels them. Query parameters: `locale=tr`, `markRead=open|delay|manual`.
+// the device (as offline), where undo cancels them. Query parameters: `locale=tr`, `markRead=open|delay|manual`,
+// `theme=dark`, `density=compact`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
@@ -65,6 +67,7 @@ async function seed(): Promise<void> {
 }
 
 const seeded = seed();
+let refresh: () => void = () => undefined;
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
@@ -72,6 +75,8 @@ Object.assign(globalThis, {
     message: (id: string) => store.call('getMessage', id),
     removeMessages: (ids: string[]) => store.call('removeMessages', ids),
     setting: (k: string) => store.call('getSetting', k),
+    /** What Settings does (P22.03: the choice is there and not beside the mail). */
+    set: (k: string, v: string) => store.call('setSetting', k, v).then(() => refresh()),
     bodyCalls: () => [...bodyCalls],
     queued: () => queued,
   },
@@ -79,15 +84,22 @@ Object.assign(globalThis, {
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
-applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
+applyAppearance(document.documentElement, {
+  theme: params.get('theme') === 'dark' ? 'dark' : 'light',
+  contrast: 'standard',
+  density: params.get('density') === 'compact' ? 'compact' : 'comfortable',
+  motion: 'reduced',
+});
 document.documentElement.lang = locale;
 
 const ACTIONS = { onQueued: () => void queued++, markReadDelayMs: 1000, noticeMs: 0 };
 
 function Harness() {
   const [ready, setReady] = useState(false);
+  const [key, setKey] = useState(0);
   useEffect(() => {
     let live = true;
+    refresh = () => setKey((n) => n + 1);
     void seeded.then(() => live && setReady(true));
     return () => {
       live = false;
@@ -96,7 +108,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={ACTIONS} width={1280} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={ACTIONS} width={1280} refreshKey={key} /> : null}
       </I18nProvider>
     </main>
   );

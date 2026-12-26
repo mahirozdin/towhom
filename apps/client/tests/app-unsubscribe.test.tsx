@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P21.12d — one-click unsubscribe in the shipped app (docs/product/ux.md "Unsubscribe", RFC 8058, I-08). A fake server;
 // expected:
+// P22.04: the offer is in the More menu of the bar, the question is a dialog, the result stands in the message.
 //   * a newsletter with the full header pair and a DKIM signature over it gets the offer; the click asks for confirmation,
 //     the confirmation makes exactly one POST for the message, naming no URL; without it none is made;
 //   * in Spam it is withheld with a reason; an ordinary message has no offer;
@@ -58,12 +59,15 @@ describe('one-click unsubscribe (P21.12d)', () => {
   it('is offered, confirmed, and one request names only the message', async () => {
     const app = await start();
     await app.open('m-news');
-    await app.press('[data-action="unsubscribe"]');
-    expect(app.el.querySelector('.reader-unsubscribe')?.textContent).toContain('news.example');
+    await app.onOpen('unsubscribe');
+    expect(app.el.querySelector('[role="dialog"] h2')?.textContent).toBe('Unsubscribe from Bülten?');
+    expect(app.el.querySelector('[role="dialog"] [data-unsubscribe="confirm"]')?.textContent).toContain('news.example');
+    expect((document.activeElement as HTMLElement).dataset['action']).toBe('unsubscribe-cancel');
     await app.press('[data-action="unsubscribe-cancel"]');
     await app.settle();
     expect(app.posts()).toEqual([]);
-    await app.press('[data-action="unsubscribe"]');
+    expect((document.activeElement as HTMLElement).dataset['action']).toBe('more');
+    await app.onOpen('unsubscribe');
     await app.press('[data-action="unsubscribe-confirm"]');
     await app.shown('[data-unsubscribe="done"]');
     expect(app.posts().map((s) => [s.path, s.org, s.body])).toEqual([[`/v1/accounts/${ACC}/messages/m-news/unsubscribe`, ORG, undefined]]);
@@ -74,9 +78,13 @@ describe('one-click unsubscribe (P21.12d)', () => {
     const app = await start();
     await app.open('m-news');
     await app.open('m-plain');
-    expect(app.el.querySelector('[data-unsubscribe]')).toBeNull(); // its signature does not cover the list headers
+    await app.press('.reader-bar [data-action="more"]');
+    await app.shown('.reader-bar [data-action="headers"]');
+    expect(app.el.querySelector('[data-unsubscribe], [data-action="unsubscribe"]')).toBeNull(); // its signature does not cover the list headers
+    await app.press('.reader-bar [data-action="more"]');
     app.net.online = false;
     await app.open('m-news');
+    await app.press('.reader-bar [data-action="more"]');
     await app.shown('[data-action="unsubscribe"]');
   }, TIMEOUT);
 
@@ -86,6 +94,8 @@ describe('one-click unsubscribe (P21.12d)', () => {
     await app.press('[data-folder-id="junk"]');
     await app.open('m-junk');
     await app.shown('[data-unsubscribe="withheld"]');
+    await app.press('.reader-bar [data-action="more"]');
+    await app.shown('.reader-bar [data-action="headers"]');
     expect(app.el.querySelector('[data-action="unsubscribe"]')).toBeNull();
   }, TIMEOUT);
 
@@ -95,7 +105,7 @@ describe('one-click unsubscribe (P21.12d)', () => {
   ])('a refusal of the server is told as it is (%s)', async (language, text) => {
     const app = await start({ refuse: true, language });
     await app.open('m-news');
-    await app.press('[data-action="unsubscribe"]');
+    await app.onOpen('unsubscribe');
     await app.press('[data-action="unsubscribe-confirm"]');
     await app.shown('[data-unsubscribe="unavailable"]');
     expect(app.el.querySelector('.reader-unsubscribe [role="alert"]')?.textContent).toBe(text);

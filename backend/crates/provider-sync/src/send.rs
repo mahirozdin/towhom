@@ -481,7 +481,8 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
     /// Saves an edit made from `expected_revision`: the new copy replaces the old one at the provider and the
     /// record moves to the next revision. A stale revision or a live send refuses before the provider is
     /// touched. A send requested in the short window between that check and the record finds its copy replaced:
-    /// the submission then fails visibly (`not_found` → `permanent`), it is never sent twice.
+    /// the submission then fails visibly (`not_found` → `permanent`), it is never sent twice. When another process saved
+    /// the draft in that window (P21.16), this edit is the conflict and the copy it wrote goes to Trash.
     pub async fn update_draft(
         &self,
         account: &AccountRef,
@@ -520,10 +521,34 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
             .save_draft(account, draft, Some(&current.key))
             .await
             .map_err(SendError::Provider)?;
-        Ok(self
+        let saved = self
             .store
             .replace_draft_key(account, id, expected_revision, &key, mark)
-            .await?)
+            .await;
+        if saved == Err(SendStoreError::Conflict) {
+            self.trash_refused_copy(account, id, key).await;
+        }
+        Ok(saved?)
+    }
+
+    /// P21.16: the draft moved while this edit was written, so its copy `key` would stay in Drafts beside the recorded
+    /// one. Best effort: a copy that cannot be moved stays. Only for a moved revision: when a send took the draft or the
+    /// record went away, this copy may be the only one left. Nor when the record names this very copy: without UIDPLUS
+    /// two saves of one `Message-ID` can get the same key.
+    async fn trash_refused_copy(&self, account: &AccountRef, id: DraftId, key: ProviderKey) {
+        let Ok(Some(now)) = self.store.draft(account, id).await else {
+            return;
+        };
+        if same_copy(&now.key, &key) {
+            return;
+        }
+        let copy = ProviderRef::new(*account, key);
+        let command = ProviderCommand::new(
+            OperationId::from_uuid(id.uuid()),
+            copy,
+            ProviderAction::Trash,
+        );
+        let _ = self.adapter.apply(&command).await;
     }
 
     /// Deletes the draft (P21.05, a human's action): its provider copy moves to Trash, then the record goes. A draft held

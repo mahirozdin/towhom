@@ -14,7 +14,8 @@
 //     other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry.
 import { ApiError, type ApiClient } from '../generated/api';
 import type { ClaimedAction } from '../store/localStore';
-import type { ActionOutcome, LocalAction } from '../store/outboxApply';
+import { type ActionOutcome, type LocalAction, NOT_SENT } from '../store/outboxApply';
+import { NotSentError } from './network';
 
 /** The store side the dispatcher needs: the LocalStore itself or the Worker client. */
 export interface OutboxStore {
@@ -64,11 +65,17 @@ export function outcomeOfError(e: unknown, attempts: number, o: Required<Pick<Ou
     const uncounted = NOT_HANDLED.has(e.status);
     if (!uncounted && attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
     const wait = Math.max(e.retryAfterSeconds === undefined ? 0 : e.retryAfterSeconds * 1000, jittered);
-    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code: e.code, uncounted };
+    // The backend checks the quota before it records anything, so 429 means the same for an undo as a request that
+    // never left (P20.25). The other statuses may come after the record.
+    const code = e.status === 429 ? NOT_SENT : e.code;
+    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code, uncounted };
   }
-  // No response at all (offline, reset connection, timeout, no session token): the request may or may not have
-  // arrived. Resending with the same idempotency key is safe.
-  return { type: 'retry', notBefore: new Date(now.getTime() + jittered).toISOString(), code: 'network', uncounted: true };
+  const notBefore = new Date(now.getTime() + jittered).toISOString();
+  // No network or no session token: the request never left the device (P20.24).
+  if (e instanceof NotSentError) return { type: 'retry', notBefore, code: NOT_SENT, uncounted: true };
+  // No response (reset connection, timeout, unreachable server): the request may or may not have arrived. Resending
+  // with the same idempotency key is safe.
+  return { type: 'retry', notBefore, code: 'network', uncounted: true };
 }
 
 export class OutboxDispatcher {

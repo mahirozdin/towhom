@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Document language and direction (P12.08, WCAG 3.1.1): <html lang> names the language the UI is rendered in, so
 // screen readers pronounce Turkish as Turkish, and <html dir> follows the script so the logical-property layout
-// (src/design/layout.ts) mirrors for right-to-left scripts. Mail content keeps its own dir="auto" per element.
+// (src/design/css) mirrors for right-to-left scripts. Mail content keeps its own dir="auto" per element.
 
 /** Primary language subtags written right to left (Arabic, Hebrew, Persian, Urdu, Yiddish, Pashto, Sindhi, Kurdish
  * Sorani, Dhivehi, Uyghur). Tags with an explicit script subtag decide by the script instead. */

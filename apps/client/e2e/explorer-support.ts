@@ -59,6 +59,10 @@ export interface Scenario {
   run: (page: Page, url: HarnessUrl) => Promise<void>;
 }
 
+/** The file on show (P22.04). */
+const preview = (page: Page) => page.locator('[role="dialog"].file-preview');
+const closePreview = (page: Page) => preview(page).locator('[data-action="file-close"]').click();
+
 export const SCENARIOS: Scenario[] = [
   {
     name: 'explorer: files newest first without inline parts or disabled mailboxes; Turkish/CJK name search, kind and mailbox filters',
@@ -89,33 +93,40 @@ export const SCENARIOS: Scenario[] = [
       const { errors, popups } = await open(page, url(''));
       const png = item(page, 't3', '3');
       await png.locator('[data-action="attachment-preview"]').click();
-      const frame = png.locator('iframe.attachment-preview');
+      const dialog = preview(page);
+      const inner = dialog.frameLocator('iframe.attachment-preview');
+      const frame = dialog.locator('iframe.attachment-preview');
       await expect(frame).toHaveAttribute('sandbox', 'allow-same-origin');
       await expect(frame).toHaveAttribute('data-preview-kind', 'image');
-      const img = png.frameLocator('iframe.attachment-preview').locator('img');
+      const img = inner.locator('img');
       await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth), { timeout: 10_000 }).toBe(2);
-      expect(await png.frameLocator('iframe.attachment-preview').locator('script').count()).toBe(0);
-      expect(await png.frameLocator('iframe.attachment-preview').locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content'))
-        .toContain("default-src 'none'");
+      expect(await inner.locator('script').count()).toBe(0);
+      expect(await inner.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')).toContain("default-src 'none'");
+      await closePreview(page);
 
       const fake = item(page, 't3', '4');
       await fake.locator('[data-action="attachment-preview"]').click();
-      await expect(fake.locator('[data-refused]')).toHaveAttribute('data-refused', 'mismatch');
-      await expect(fake.locator('iframe')).toHaveCount(0);
+      await expect(dialog.locator('[data-refused]')).toHaveAttribute('data-refused', 'mismatch');
+      await expect(dialog.locator('iframe')).toHaveCount(0);
+      await closePreview(page);
 
       const text = item(page, 't3', '5');
       await text.locator('[data-action="attachment-preview"]').click();
-      const body = text.frameLocator('iframe.attachment-preview').locator('pre');
-      await expect(body).toHaveText('Notlar: <img src=x onerror="parent.document.title=\'pwned\'"> ŞÜKRÜ ışık');
-      expect(await text.frameLocator('iframe.attachment-preview').locator('img').count()).toBe(0);
+      await expect(inner.locator('pre')).toHaveText('Notlar: <img src=x onerror="parent.document.title=\'pwned\'"> ŞÜKRÜ ışık');
+      expect(await inner.locator('img').count()).toBe(0);
       await expect(page).toHaveTitle('ToWhom e2e');
+      await closePreview(page);
 
       const missing = item(page, 'e1', '3');
       await missing.locator('[data-action="attachment-preview"]').click();
-      await expect(missing.locator('[role="alert"]')).toHaveText('This file is not available from the server right now.');
-      // a PDF, a document and a program have no preview at all
-      for (const [m, p] of [['t1', '2'], ['t3', '6'], ['t3', '2']] as const) {
-        await expect(item(page, m, p).locator('[data-action="attachment-preview"]')).toHaveCount(0);
+      await expect(dialog.locator('[role="alert"] p')).toHaveText('This file is not available from the server right now.');
+      await closePreview(page);
+      // a PDF, a document and a program are not shown and not asked for
+      for (const [m, p, why] of [['t1', '2', '[data-refused="not_previewable"]'], ['t3', '6', '[data-refused="not_previewable"]'], ['t3', '2', '[data-warning="executable"]']] as const) {
+        await item(page, m, p).locator('[data-action="attachment-preview"]').click();
+        await expect(dialog.locator(why)).toBeVisible();
+        await expect(dialog.locator('iframe')).toHaveCount(0);
+        await closePreview(page);
       }
       expect(await h(page, (x) => x.fetches())).toEqual(['t3/3', 't3/4', 't3/5', 'e1/3']);
       expect(popups).toEqual([]);
@@ -130,20 +141,21 @@ export const SCENARIOS: Scenario[] = [
       const exe = item(page, 'e1', '2');
       await expect(exe).toHaveAttribute('data-kind', 'executable');
       await expect(exe.locator('.attachment-name')).toHaveText('invoice.pdfexe.scr');
-      await expect(exe.locator('[data-warning="executable"]')).toHaveText(
-        'Bu dosya program çalıştırabilir. ToWhom onu hiçbir zaman açmaz; yalnızca gönderene güveniyorsanız kaydedin.');
-      await expect(exe.locator('[data-action="attachment-preview"]')).toHaveCount(0);
       await exe.locator('[data-action="attachment-save"]').click();
-      await expect(exe.locator('.attachment-confirm p')).toHaveText('invoice.pdfexe.scr kaydedilsin mi? Cihazınızda program çalıştırabilir.');
-      await exe.locator('[data-action="attachment-save-cancel"]').click();
+      await expect(preview(page).locator('[data-warning="executable"] p')).toHaveText(
+        'Bu dosya program çalıştırabilir. ToWhom onu hiçbir zaman açmaz; yalnızca gönderene güveniyorsanız kaydedin.');
+      await expect(preview(page).locator('[data-action="attachment-save-cancel"]')).toBeFocused();
+      await preview(page).locator('[data-action="attachment-save-cancel"]').click();
+      await expect(exe.locator('[data-action="attachment-save"]')).toBeFocused();
       expect(await h(page, (x) => x.saves())).toEqual([]);
       const setup = item(page, 't3', '2');
       await setup.locator('[data-action="attachment-save"]').click();
-      await setup.locator('[data-action="attachment-save-confirm"]').click();
+      await preview(page).locator('[data-action="attachment-save-confirm"]').click();
       await expect(setup).toHaveAttribute('data-save', 'saved');
+      await expect(preview(page).locator('iframe')).toHaveCount(0);
+      await closePreview(page);
       await expect(setup.locator('.attachment-status')).toHaveText('Kaydedildi. ToWhom kaydedilen dosyaları açmaz.');
       expect(await h(page, (x) => x.saves())).toEqual([['kurulum.exe', 8]]);
-      await expect(setup.locator('iframe')).toHaveCount(0);
       expect(page.url()).toBe(before);
       expect(popups).toEqual([]);
       expect(errors).toEqual([]);
@@ -181,8 +193,9 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('#app-root')).toHaveAttribute('data-open', 't3');
       await expect(reader.locator('.attachments')).toHaveAttribute('aria-label', 'Attachments (5)');
       await reader.locator('.attachment[data-part-id="3"] [data-action="attachment-preview"]').click();
-      await expect.poll(() => reader.frameLocator('iframe.attachment-preview').locator('img')
+      await expect.poll(() => preview(page).frameLocator('iframe.attachment-preview').locator('img')
         .evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth), { timeout: 10_000 }).toBe(2);
+      await closePreview(page);
       await c.locator('[data-action="contact-back"]').click();
       await expect(c.locator('.contact-list')).toBeVisible();
       expect(errors).toEqual([]);

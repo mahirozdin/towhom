@@ -7,7 +7,7 @@
 // what the user opened while it waited stays (P20 review r2).
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { loadReplyContext } from '../src/features/mail/replyContext';
 import { I18nProvider } from '../src/i18n/I18nProvider';
@@ -75,7 +75,10 @@ it('names the rows on screen, the open message first, and fills in a preview tha
   expect(shown.length).toBeGreaterThan(5);
   expect(shown.length).toBeLessThan(30); // the rows on screen, not the whole list
   const row = host.querySelector<HTMLElement>('.inbox-row[data-message-id="m45"]');
-  expect(row?.textContent).toBe('Ayşe 45 <a45@example.org>Konu 45');
+  expect(row?.querySelector('.inbox-sender')?.textContent).toBe('Ayşe 45');
+  expect(row?.querySelector('.inbox-sender')?.getAttribute('title')).toBe('Ayşe 45 <a45@example.org>');
+  expect(row?.querySelector('.inbox-subject')?.textContent).toBe('Konu 45');
+  expect(row?.querySelector('.inbox-snippet')).toBeNull();
 
   await act(async () => {
     row?.click();
@@ -169,6 +172,7 @@ it.each([
 });
 
 let device: Device | null = null;
+beforeAll(loadChunks);
 afterEach(async () => {
   vi.useRealTimers();
   await device?.dispose();
@@ -179,7 +183,6 @@ it.each([
   ['lists them', 200, true],
   ['cannot list them', 503, false],
 ])('in the app, Forward before the preview keeps the PDF or says it is missing: the backend %s', async (_name, status, kept) => {
-  await loadChunks();
   localStorage.clear();
   sessionStorage.clear();
   new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));

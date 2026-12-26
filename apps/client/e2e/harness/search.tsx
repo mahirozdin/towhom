@@ -4,12 +4,13 @@
 // live Japanese/English one, with participants, attachment flags and some cached bodies, plus a disabled mailbox.
 // The server search (`POST /v1/search` in production) is a fake that answers after 300 ms and records each request: for
 // the word "ışık" (any casing) it finds t1 (which the device has) and one older message the device does not have, for
-// anything else nothing; `server=none` makes it unavailable. Query parameter: `locale=tr`.
+// anything else nothing; `server=none` makes it unavailable. Query parameters: `locale=tr`, `theme=dark`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
 import { type ServerSearchRequest, type ServerSearchSource, unavailableServerSearch } from '../../src/features/mail/mailSearch';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
+import '../../src/i18n/all';
 import type { Locale } from '../../src/i18n';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
@@ -80,7 +81,7 @@ Object.assign(globalThis, { __towhomE2E: { seeded, serverCalls: () => [...server
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
-applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
+applyAppearance(document.documentElement, { theme: params.get('theme') === 'dark' ? 'dark' : 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 document.documentElement.lang = locale;
 const SEARCH = {
   server: params.get('server') === 'none' ? unavailableServerSearch : fakeServer,

@@ -220,7 +220,7 @@ pub(crate) fn refusal(status: Status, code: &Option<Code>, default: ImapError) -
                 return ImapError::AuthenticationFailed;
             }
             "CONTACTADMIN" | "NOPERM" | "PRIVACYREQUIRED" => return ImapError::PermissionDenied,
-            "LIMIT" | "INUSE" | "UNAVAILABLE" => return ImapError::Throttled,
+            "LIMIT" | "INUSE" | "UNAVAILABLE" | "THROTTLED" => return ImapError::Throttled,
             "NONEXISTENT" => return ImapError::NoSuchMailbox,
             "TOOBIG" => return ImapError::MessageTooLarge,
             _ => {}

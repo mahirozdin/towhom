@@ -2566,3 +2566,96 @@ async fn a_dropped_connection_does_not_leave_a_save_half_done() {
     assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1);
     assert!(text_of(&e.raw(D1).await).contains("kopan bağlantı"));
 }
+
+/// P21.16: what a second request finds while a save of the draft is still running: the provider has the new copy, the
+/// store does not know it yet, and the caller of the save is gone. Returns the answer to `request`, sent meanwhile.
+async fn during_a_running_save(e: &Env, key: &str, base: i64, request: wire::Request) -> Reply {
+    let lock = format!("SELECT 1 FROM provider_drafts WHERE id = '{D1}' FOR UPDATE");
+    let held = e.f.exec_held(&lock).await;
+    let edit = save(base, "süren kayıt", Some(Vec::new()));
+    let running = wire::update_draft_request(D1, key, None, Some(ORG_A), &edit);
+    let wait = std::time::Duration::from_secs(2);
+    let gone = tokio::time::timeout(wait, call(&e.app, running, U_OWNER_A)).await;
+    assert!(gone.is_err(), "the save waited for the store");
+    let app = e.app.clone();
+    let second = tokio::spawn(async move { call(&app, request, U_OWNER_A).await });
+    // Long enough for it to reach the provider if nothing held it back.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!second.is_finished(), "it waits for the running save");
+    held.rollback().await.expect("unlock");
+    tokio::time::timeout(std::time::Duration::from_secs(20), second)
+        .await
+        .expect("answered once the save is done")
+        .expect("join")
+}
+
+/// P21.16: the writers of one draft take turns, so a request sent while a save of it still runs leaves no second copy in
+/// Drafts and loses none: a retry and a send are refused as stale, a delete takes the copy the save made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_during_a_running_save_leaves_no_second_copy() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let made = create(D1, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY));
+    let r = call(
+        app,
+        wire::create_draft_request("r-1", None, org, &made),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+
+    // The retry of the update, under a key of its own as the client sends it.
+    let retry = save(1, "yeniden denenen", Some(Vec::new()));
+    let retry = wire::update_draft_request(D1, "r-3", None, org, &retry);
+    let r = during_a_running_save(&e, "r-2", 1, retry).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1, "after a retry");
+    assert!(text_of(&e.raw(D1).await).contains("süren kayıt"));
+    // The lost save is known by its key, so the client goes on from it.
+    let r = call(
+        app,
+        wire::get_draft_request(D1, Some("r-2"), None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.json()["revision"], 2, "{}", r.show());
+    assert_eq!(r.json()["attachments"], serde_json::json!([]));
+
+    // A file added from the revision the save replaces.
+    let file = upload(D1, "r-5", 2, "ek.txt", Some("text/plain"), b"ek");
+    let r = during_a_running_save(&e, "r-4", 2, file).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1, "after an upload");
+
+    // A send of that revision: refused, not recorded for a copy that is gone.
+    let send = wire::send_draft_request(D1, "r-7", None, org, &send_body(3, None));
+    let r = during_a_running_save(&e, "r-6", 3, send).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1, "after a send");
+    let r = call(app, wire::get_draft_request(D1, None, None, org), U_OWNER_A).await;
+    assert_eq!(r.json()["revision"], 4, "{}", r.show());
+    assert_eq!(r.json()["held"], false, "{}", r.show());
+
+    // A delete takes the copy the save made to Trash.
+    let delete = wire::delete_draft_request(D1, "r-9", None, org);
+    let r = during_a_running_save(&e, "r-8", 4, delete).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 0, "after a delete");
+    assert_eq!(e.mail.trash_count(ORG_A, ACCT_A), 1);
+}

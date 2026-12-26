@@ -20,11 +20,16 @@
 //! * **Wake-up path**: `storage::changes::append` notifies `towhom_change_feed` on commit; [`listen`] forwards each
 //!   notification to the hub of the API process. Memory per session is bounded (one pending position per
 //!   subscribed account, [`MAX_SUBSCRIPTIONS`]).
+//! * **Watched accounts** (P21.17): while a session of this process is subscribed to an account, [`announce_watched`] says
+//!   so in the database (`storage::changes::watch`), so that the sync worker looks for new mail more often. The mark has a
+//!   lifetime: it ends by itself after the last subscriber left, after the process died, and for a client that has
+//!   been silent for [`SILENT_AFTER`] (it pings every 30 s) on a connection nobody closed.
 //! * **Transport**: [`serve`] drives one session over any [`LiveTransport`] (text frames in, text frames out). The
 //!   HTTP framework's WebSocket upgrade for `/v1/live` implements that trait (mounted with the API core, P5.13).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use domain::id::{MailboxAccountId, MembershipId, OrganizationId, UserId};
 use serde::{Deserialize, Serialize};
@@ -39,6 +44,13 @@ use crate::cursor::CursorKeyring;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 /// Longest client frame accepted (bytes).
 pub const MAX_FRAME: usize = 4 * 1024;
+
+/// How often the mark of a watched account is renewed. [TARGET]
+pub const WATCH_REFRESH: Duration = Duration::from_secs(15);
+/// How long one mark lasts; the account counts as open for at most this long after the last subscriber left. [TARGET]
+pub const WATCH_LIFETIME: Duration = Duration::from_secs(45);
+/// A client that sent nothing for this long (three of its pings) no longer counts as somebody with the app open.
+pub const SILENT_AFTER: Duration = Duration::from_secs(90);
 
 /// A frame from the client.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -222,6 +234,17 @@ type Key = (OrganizationId, MailboxAccountId);
 #[derive(Debug, Default)]
 pub struct LiveHub {
     subscribers: Mutex<HashMap<Key, Vec<Weak<Signal>>>>,
+    /// The subscriptions in force, per account.
+    watches: Mutex<HashMap<Key, Vec<Weak<Watch>>>>,
+    /// A subscription began.
+    began: Notify,
+}
+
+/// One subscription in force: the account counts as watched while it lives.
+#[derive(Debug)]
+struct Watch {
+    /// When the client last sent a frame (shared by the subscriptions of its session).
+    heard: Arc<Mutex<Instant>>,
 }
 
 impl LiveHub {
@@ -240,6 +263,39 @@ impl LiveHub {
         {
             list.push(Arc::downgrade(signal));
         }
+    }
+
+    fn watch(&self, key: Key, heard: &Arc<Mutex<Instant>>) -> Arc<Watch> {
+        let watch = Arc::new(Watch {
+            heard: heard.clone(),
+        });
+        self.watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_default()
+            .push(Arc::downgrade(&watch));
+        self.began.notify_one();
+        watch
+    }
+
+    /// The accounts somebody of this process is subscribed to and was heard from within `silent_after`.
+    pub fn watched(&self, silent_after: Duration) -> Vec<(OrganizationId, MailboxAccountId)> {
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.retain(|_, list| {
+            list.retain(|w| w.strong_count() > 0);
+            !list.is_empty()
+        });
+        let heard = |w: &Weak<Watch>| {
+            w.upgrade().is_some_and(|w| {
+                w.heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < silent_after
+            })
+        };
+        watches
+            .iter()
+            .filter(|(_, list)| list.iter().any(heard))
+            .map(|(key, _)| *key)
+            .collect()
     }
 
     /// Wakes every session of `organization` watching `account`: position `seq` is committed.
@@ -302,10 +358,45 @@ pub async fn listen(pool: &PgPool, hub: Arc<LiveHub>) -> Result<(), sqlx::Error>
     }
 }
 
+/// Says in the database, for as long as it is polled, which accounts somebody has open in this process
+/// ([`LiveHub::watched`]): at once when a subscription begins, then every `refresh`, each time for `lifetime`. Run one per
+/// API process. A mark that could not be written is tried again shortly after.
+pub async fn announce_watched(
+    pool: &PgPool,
+    hub: Arc<LiveHub>,
+    refresh: Duration,
+    lifetime: Duration,
+) -> std::convert::Infallible {
+    let mut said: HashMap<Key, Instant> = HashMap::new();
+    loop {
+        said.retain(|_, at| at.elapsed() < refresh);
+        for key in hub.watched(SILENT_AFTER) {
+            if said.contains_key(&key) {
+                continue;
+            }
+            let marked = async {
+                let mut tx = tenancy::scoped(pool, key.0, None).await?;
+                changes::watch(&mut tx, key.0, key.1, lifetime).await?;
+                tx.commit().await?;
+                Ok::<(), changes::ChangeError>(())
+            };
+            if marked.await.is_ok() {
+                said.insert(key, Instant::now());
+            }
+        }
+        tokio::select! {
+            () = hub.began.notified() => {}
+            () = tokio::time::sleep(refresh / 3) => {}
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Subscription {
     /// Highest position already invalidated (or the client's cursor).
     notified: i64,
+    /// Ends with the subscription.
+    _watch: Arc<Watch>,
 }
 
 /// One `WS /v1/live` connection of an authenticated caller in `organization`.
@@ -315,6 +406,7 @@ pub struct LiveSession<A: FeedAccess> {
     hub: Arc<LiveHub>,
     access: A,
     signal: Arc<Signal>,
+    heard: Arc<Mutex<Instant>>,
     subs: HashMap<MailboxAccountId, Subscription>,
 }
 
@@ -332,6 +424,7 @@ impl<A: FeedAccess> LiveSession<A> {
             hub,
             access,
             signal: Arc::new(Signal::default()),
+            heard: Arc::new(Mutex::new(Instant::now())),
             subs: HashMap::new(),
         }
     }
@@ -343,6 +436,7 @@ impl<A: FeedAccess> LiveSession<A> {
 
     /// Handles one client text frame and returns the answer.
     pub async fn handle(&mut self, text: &str) -> ServerFrame {
+        *self.heard.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         if text.len() > MAX_FRAME {
             return error("bad_frame", None);
         }
@@ -388,17 +482,18 @@ impl<A: FeedAccess> LiveSession<A> {
             self.subs.remove(&account);
             return ServerFrame::ResetRequired { account_id };
         }
+        self.subs.insert(
+            account,
+            Subscription {
+                notified: head.last_seq,
+                _watch: self.hub.watch((self.organization, account), &self.heard),
+            },
+        );
         if head.last_seq > seq {
-            self.subs.insert(
-                account,
-                Subscription {
-                    notified: head.last_seq,
-                },
-            );
-            return ServerFrame::Changed { account_id };
+            ServerFrame::Changed { account_id }
+        } else {
+            ServerFrame::Subscribed { account_id }
         }
-        self.subs.insert(account, Subscription { notified: seq });
-        ServerFrame::Subscribed { account_id }
     }
 
     /// Waits for the next invalidation (or access loss) of a subscribed account. Cancellation-safe: a pending

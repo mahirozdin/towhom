@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::error::{ImapError, Result};
 use crate::parse::{Response, Status, Untagged, parse_response};
 use crate::session::{ImapSession, refusal};
+use crate::wire::Arg;
 
 /// Why an IDLE ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +60,15 @@ impl ImapSession {
     /// completion. Keep-alives and notices about other mailboxes (Stalwart pushes `STATUS`/`LIST`) are
     /// ignored. A `BYE` or a dropped connection is an error (`connection_closed` / `io`, transient).
     pub async fn idle(&mut self, max: Duration) -> Result<IdleEvent> {
+        self.idle_until(max, std::future::pending()).await
+    }
+
+    /// [`Self::idle`] that also ends, in the same orderly way, when `stop` resolves ([`IdleEvent::Timeout`]).
+    pub(crate) async fn idle_until(
+        &mut self,
+        max: Duration,
+        stop: impl Future<Output = ()>,
+    ) -> Result<IdleEvent> {
         self.require_auth()?;
         if self.selected.is_none() {
             return Err(ImapError::Protocol);
@@ -89,19 +99,23 @@ impl ImapSession {
                     return Err(refusal(status, &code, ImapError::CommandRefused));
                 }
                 Response::Untagged(u) if is_bye(&u) => return Err(ImapError::ConnectionClosed),
-                Response::Untagged(u) => changed |= is_change(&u),
+                Response::Untagged(u) => changed |= self.notice(&u),
             }
         }
 
         let deadline = tokio::time::Instant::now() + max;
+        let mut stop = std::pin::pin!(stop);
         while !changed {
-            let raw = match tokio::time::timeout_at(deadline, self.wire.read_response()).await {
-                Err(_) => break,
-                Ok(r) => r?,
+            // A cut read loses nothing: what arrived stays in the connection's buffer.
+            let raw = tokio::select! {
+                biased;
+                r = self.wire.read_response() => r?,
+                () = tokio::time::sleep_until(deadline) => break,
+                () = &mut stop => break,
             };
             match parse_response(&raw)? {
                 Response::Untagged(u) if is_bye(&u) => return Err(ImapError::ConnectionClosed),
-                Response::Untagged(u) => changed |= is_change(&u),
+                Response::Untagged(u) => changed |= self.notice(&u),
                 // Some servers end an IDLE on their own with the tagged completion.
                 Response::Tagged {
                     tag: t,
@@ -136,7 +150,7 @@ impl ImapSession {
                     break;
                 }
                 Response::Untagged(u) if is_bye(&u) => return Err(ImapError::ConnectionClosed),
-                Response::Untagged(u) => changed |= is_change(&u),
+                Response::Untagged(u) => changed |= self.notice(&u),
                 Response::Continuation => return Err(ImapError::Protocol),
             }
         }
@@ -145,6 +159,42 @@ impl ImapSession {
         } else {
             IdleEvent::Timeout
         })
+    }
+
+    /// Asks the server with one `NOOP` what is new in the mailbox opened by [`Self::examine`] (P21.17): some servers
+    /// push a new message late but tell it here. [`IdleEvent::Changed`] only for news: a server that repeats the message
+    /// count this connection already knows said nothing.
+    pub async fn noop(&mut self) -> Result<IdleEvent> {
+        self.require_auth()?;
+        let Some((_, state)) = &self.selected else {
+            return Err(ImapError::Protocol);
+        };
+        let known = state.exists;
+        let done = self.command(&[Arg::Raw("NOOP")]).await?;
+        let mut changed = false;
+        for u in &done.untagged {
+            changed |= self.notice(u) && !matches!(u, Untagged::Exists(n) if *n == known);
+        }
+        if done.status != Status::Ok {
+            return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+        }
+        Ok(if changed {
+            IdleEvent::Changed
+        } else {
+            IdleEvent::Timeout
+        })
+    }
+
+    /// Whether `u` announces a change; keeps the message count this connection knows.
+    fn notice(&mut self, u: &Untagged) -> bool {
+        if let Some((_, state)) = &mut self.selected {
+            match u {
+                Untagged::Exists(n) => state.exists = *n,
+                Untagged::Expunge(_) => state.exists = state.exists.saturating_sub(1),
+                _ => {}
+            }
+        }
+        is_change(u)
     }
 }
 

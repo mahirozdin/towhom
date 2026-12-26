@@ -394,3 +394,57 @@ async fn serve_drives_a_connection_end_to_end() {
         .expect("session ends")
         .expect("no panic");
 }
+
+/// P21.17: an account counts as watched exactly while a session that is heard from has a subscription in force.
+#[tokio::test]
+async fn an_account_is_watched_while_a_subscription_is_in_force() {
+    let t = setup();
+    let long = Duration::from_secs(60);
+    let watched = || {
+        let mut w = t.hub.watched(long);
+        w.sort();
+        w
+    };
+    let (a, a2) = ((org(ORG_A), acct(ACCT_A)), (org(ORG_A), acct(ACCT_A2)));
+    let mut one = t.session();
+    let mut two = t.session();
+    assert!(watched().is_empty(), "a session alone watches nothing");
+
+    // Refused subscriptions are none: an unknown account, a position beyond the head.
+    let foreign = "01900000-0000-7000-8000-0000000000f9";
+    assert_eq!(
+        one.handle(&t.sub(foreign, 0)).await,
+        err("not_found", Some(foreign))
+    );
+    one.handle(&t.sub(ACCT_A, 99)).await;
+    assert!(watched().is_empty());
+
+    // Up to date or behind, both are in force; subscribing again is still one.
+    one.handle(&t.sub(ACCT_A, 10)).await;
+    one.handle(&t.sub(ACCT_A, 4)).await;
+    one.handle(&t.sub(ACCT_A2, 1)).await;
+    two.handle(&t.sub(ACCT_A, 10)).await;
+    assert_eq!(watched(), [a, a2]);
+
+    one.handle(&format!(
+        r#"{{"type":"unsubscribe","account_id":"{ACCT_A}"}}"#
+    ))
+    .await;
+    assert_eq!(watched(), [a, a2], "the other session still watches");
+    // The grant ends: the next invalidation ends the subscription and the watch.
+    t.fake.revoke(ACCT_A);
+    t.hub.publish(org(ORG_A), acct(ACCT_A), 11);
+    assert_eq!(
+        event_within(&mut two, 2_000).await,
+        Some(err("not_found", Some(ACCT_A)))
+    );
+    assert_eq!(watched(), [a2]);
+
+    // A silent client is no reader, any frame of it brings it back.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(t.hub.watched(Duration::from_millis(50)).is_empty());
+    one.handle(r#"{"type":"ping"}"#).await;
+    assert_eq!(t.hub.watched(Duration::from_millis(50)), [a2]);
+    drop(one);
+    assert!(watched().is_empty());
+}

@@ -8,7 +8,7 @@
 //     identity; a Gmail folder called "Important" is a provider folder, not the Important view;
 //   * All Inbox = every provider-inbox message of the active mailboxes; a folder lists what the provider holds there;
 //   * the list header says what kind of list it is and, for a folder, which mailbox;
-//   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two adaptive panes, < 640 px a one-pane stack with
+//   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two panes with the sidebar as a drawer (P22.02), < 640 px a one-pane stack with
 //     Back buttons; resizing switches layout live;
 //   * new mail above a scrolled list moves nothing on screen; at the top it is visible (P21.08);
 //   * visual regression (Chromium baselines): workspace-visual.spec.ts;
@@ -54,10 +54,9 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.mail-detail')).toBeVisible();
 
       // the tree: views apart from provider folders; each mailbox under its identity; the disabled one absent
-      const views = page.locator('[data-section="views"] .tree-item');
-      await expect(views).toHaveCount(3);
-      await expect(views.locator('.tree-name')).toHaveText(['Important', 'Needs review', 'All Inbox']);
-      await expect(page.locator('[data-section="views"] [data-badge="view"]')).toHaveText(['View', 'View', 'View']);
+      await expect(page.locator('[data-section="views"] .tree-name')).toHaveText(['All Inbox', 'Starred', 'Sent']);
+      await expect(page.locator('[data-section="focus"] .tree-name')).toHaveText(['Important', 'Needs review']);
+      await expect(page.locator('[data-section="focus"] [data-badge="view"]')).toHaveText(['View', 'View']);
       await expect(page.locator('[data-section="mailbox"] .tree-mailbox-name')).toHaveText(['gmail', 'fastmail']);
       await expect(page.locator('[data-section="mailbox"][data-account="acc-b"] .tree-state')).toHaveText('Needs sign-in');
       await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-name')).toHaveText([
@@ -95,7 +94,7 @@ export const SCENARIOS: Scenario[] = [
       await page.locator('.tree-item[data-folder-id="a-junk"]').click();
       await expect.poll(() => rowIds(page)).toEqual(['a6']);
       await page.locator('.tree-item[data-folder-id="a-tr"]').click();
-      await expect(page.locator('.inbox-empty')).toHaveText('This folder is empty at your provider.');
+      await expect(page.locator('.inbox-empty h2')).toHaveText('This folder is empty at your provider.');
 
       // collapse: list + reader only
       await page.locator('[data-action="toggle-sidebar"]').click();
@@ -110,7 +109,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'two panes adapt: sidebar + list while choosing, list + reader while reading',
+    name: 'two panes: the sidebar is a drawer over list and reader',
     run: async (page, url) => {
       await page.setViewportSize({ width: 800, height: 700 });
       const errors = await open(page, url(''));
@@ -119,10 +118,14 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
       await expect(page.locator('.mail-detail')).toBeVisible();
       await page.locator('[data-action="toggle-sidebar"]').click();
+      await expect(ws).toHaveAttribute('data-drawer', 'open');
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
-      await expect(page.locator('.mail-detail')).toHaveCount(0);
+      await expect(page.locator('.mail-list')).toHaveAttribute('inert', '');
+      await expect(page.locator('.mail-detail')).toHaveAttribute('inert', '');
+      await expect(page.locator('.tree-item[data-view="important"]')).toBeFocused();
       await page.locator('.tree-item[data-folder-id="a-user"]').click();
       await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
+      await expect(page.locator('[data-action="toggle-sidebar"]')).toBeFocused();
       await expect.poll(() => rowIds(page)).toEqual(['a7']);
       await page.locator('.inbox-row[data-message-id="a7"]').click();
       await expect(page.locator('#reader-subject')).toHaveText('Sprint planı');
@@ -130,7 +133,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'one pane: a navigation stack with Back buttons, no gesture needed; Turkish',
+    name: 'one pane: boxes, list and message one after the other with a button for each way, no gesture needed; Turkish',
     run: async (page, url) => {
       await page.setViewportSize({ width: 390, height: 780 });
       const errors = await open(page, url('?locale=tr'));
@@ -145,11 +148,12 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('#workspace-reader-back')).toBeFocused();
       await page.locator('[data-action="back"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'list');
-      await expect(page.locator('#workspace-list-title')).toBeFocused();
-      await page.locator('[data-action="back"]').click();
+      // Back leads to the row that was opened (P22.08); the bar under the list to the boxes
+      await expect(page.locator('.inbox-row[data-message-id="a1"]')).toBeFocused();
+      await page.locator('.list-bar [data-action="boxes"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'nav');
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
-      await expect(page.locator('[data-section="views"] .tree-heading')).toHaveText('Odak');
+      await expect(page.locator('[data-section="focus"] .tree-heading')).toHaveText('Odak');
       await expect(page.locator('.tree-item[data-view="all"] .tree-name')).toHaveText('Tüm Gelen Kutusu');
       await expect(page.locator('.tree-item[aria-current="page"]')).toBeFocused();
       await page.locator('.tree-item[data-folder-id="a-sent"]').click();
@@ -182,14 +186,15 @@ export const SCENARIOS: Scenario[] = [
       await page.locator('.tree-item[data-folder-id="a-user"]').click();
       await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
       const list = page.locator('.inbox');
+      const ROW = await list.evaluate((el) => el.querySelector('li')?.getBoundingClientRect().height ?? 0);
       const deliver = (n: number) => page.evaluate((k) => (globalThis as unknown as { __towhomE2E: { deliver(n: number): Promise<void> } }).__towhomE2E.deliver(k), n);
       /** The rows inside the list's viewport with their distance from its top edge. */
       const seen = () => list.evaluate((el) => {
         const top = el.getBoundingClientRect().top;
         return [...el.querySelectorAll('.inbox-row')].map((r) => ({ id: r.getAttribute('data-message-id'), y: Math.round(r.getBoundingClientRect().top - top) }))
-          .filter((r) => r.y > -64 && r.y < el.clientHeight);
+          .filter((r) => r.y > -100 && r.y < el.clientHeight);
       });
-      await list.evaluate((el) => { el.scrollTop = 30 * 64 + 20; });
+      await list.evaluate((el, top) => { el.scrollTop = top; }, 30 * ROW + 20);
       await expect(page.locator('.inbox-row[data-message-id="l1169"]')).toBeVisible();
       const before = await seen();
       expect(before.length).toBeGreaterThan(5);
@@ -208,7 +213,7 @@ export const SCENARIOS: Scenario[] = [
         requestAnimationFrame(look);
       });
       await deliver(3);
-      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(33 * 64 + 20);
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(33 * ROW + 20);
       await expect(list).toHaveAttribute('data-inbox', 'ready');
       expect(await seen()).toEqual(before);
       expect(await page.evaluate(() => (globalThis as unknown as { __moved: number[] }).__moved)).toEqual([]);
@@ -218,6 +223,32 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.inbox-row[data-message-id="l1203"]')).toBeInViewport();
       expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
       expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'enough whole rows fit, and another density keeps the first message at the top',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await open(page, url('?long=1'));
+      await page.locator('.tree-item[data-folder-id="a-user"]').click();
+      await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
+      const list = page.locator('.inbox');
+      /** The rows that are whole inside the list, from the top. */
+      const whole = () => list.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return [...el.querySelectorAll('.inbox-row')].map((r) => ({ id: r.getAttribute('data-message-id'), at: r.getBoundingClientRect() }))
+          .filter((r) => r.at.top >= box.top - 0.5 && r.at.bottom <= box.bottom + 0.5).map((r) => r.id);
+      });
+      const density = (name: 'compact' | 'comfortable') => page.evaluate((d) => (globalThis as unknown as { __towhomE2E: { density(d: string): void } }).__towhomE2E.density(d), name);
+      await expect.poll(async () => (await whole()).length).toBeGreaterThanOrEqual(10);
+      await list.evaluate((el) => { el.scrollTop = 40 * (el.querySelector('li')?.getBoundingClientRect().height ?? 0); });
+      await expect.poll(async () => (await whole())[0]).toBe('l1159');
+      await density('compact');
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect.poll(async () => (await whole()).length).toBeGreaterThanOrEqual(14);
+      expect((await whole())[0]).toBe('l1159');
+      await density('comfortable');
+      await expect.poll(async () => (await whole())[0]).toBe('l1159');
     },
   },
   {

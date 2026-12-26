@@ -138,7 +138,7 @@ async function again(app: App) {
   await unmount();
   const c = connectivity();
   const b = await signedIn(app.store, app.seen, app.net, c);
-  await b.until(() => b.el.querySelector('nav[aria-label="Mail sections"]') !== null);
+  await b.until(() => b.el.querySelector('[data-screen="mail"] .workspace') !== null);
   const next = hands(Object.assign(b, { store: app.store, seen: app.seen, net: app.net, c, tree: () => [] }) as MountedApp, app.world);
   await next.all();
   return next;
@@ -253,7 +253,7 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     expect(app.world.copies.get(old)).toBe(ACC);
 
     await app.choose('satis@example.org');
-    expect([app.value('#composer-to'), app.value('#composer-subject'), app.value('#composer-body')])
+    expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.value('#composer-subject'), app.value('#composer-body')])
       .toEqual(['can@acme.com.tr', 'Çğış 東京', 'Yazdıklarım durmalı']);
     expect(await app.from()).toBe('satis@example.org');
     await app.until(() => app.created().length > 1 && !app.world.copies.has(old));
@@ -276,7 +276,7 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     await app.type('#composer-body', 'Bir');
     await app.choose('ikinci@example.org');
     await app.type('#composer-body', 'Bir ve iki');
-    await app.tap(row('m-1'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     await app.run();
     await app.run();
@@ -313,7 +313,7 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     const app = await start();
     await app.tap('[data-action="compose"]');
     await app.choose('ikinci@example.org');
-    await app.tap(row('m-1'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     await app.settle();
     expect(await app.drafts()).toEqual([]);
@@ -366,7 +366,7 @@ describe('the name recipients see (P21.07b)', () => {
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('birinci@example.org');
     await app.tap(row('m-1'));
-    await app.click('Settings');
+    await app.manageAccount(ACC);
     const box = `.settings-senders-account[data-account="${ACC}"]`;
     const field = `${box} input[name="sender-name"]`;
     await app.shown(field);
@@ -377,18 +377,18 @@ describe('the name recipients see (P21.07b)', () => {
     await app.submit(field);
     await app.settle();
     expect(app.asked('PUT', new RegExp(`^/v1/accounts/${ACC}/sender-name$`)).map((s) => s.body)).toEqual([{ name: 'Ayşe Yılmaz' }]);
-    await app.click('Mail');
+    await app.backToMail();
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('Ayşe Yılmaz <birinci@example.org>');
 
-    await app.click('Settings');
+    await app.manageAccount(ACC);
     await app.shown(field);
     expect(app.value(field)).toBe('Ayşe Yılmaz');
     await app.type(field, '');
     await app.submit(field);
     await app.settle();
     expect(app.world.names.size).toBe(0);
-    await app.click('Mail');
+    await app.backToMail();
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('birinci@example.org');
   }, TIMEOUT);

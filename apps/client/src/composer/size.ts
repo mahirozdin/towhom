@@ -52,7 +52,7 @@ export function sizeState(bytes: number, limit: number | null | undefined): Size
   return bytes >= limit * NEAR_LIMIT ? 'near' : 'ok';
 }
 
-/** Megabytes with one decimal (display). */
-export function megabytes(bytes: number): string {
-  return (Math.round((bytes / 1_000_000) * 10) / 10).toFixed(1);
+/** Megabytes with one decimal, as the UI locale writes it. */
+export function megabytes(bytes: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bytes / 1_000_000);
 }
