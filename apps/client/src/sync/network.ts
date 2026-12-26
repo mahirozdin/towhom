@@ -90,22 +90,21 @@ const saysOffline = (url: URL): boolean =>
 const HEALTH_WAIT_MS = 3_000;
 
 /**
- * Asks the backend for `GET /health` and rejects as fetch does when it is out of reach. Resolves after any answer, and
- * also when neither an answer nor a failure came within HEALTH_WAIT_MS: a proxy may hold the request open, and that
- * says nothing about the backend's reach.
+ * Asks the backend for `GET /health`. True: it answered (any status). False: neither an answer nor a failure within
+ * HEALTH_WAIT_MS, which says nothing about its reach (a proxy may hold the request open). Rejects as fetch does.
  */
-async function askHealth(inner: typeof fetch, url: string, signal: AbortSignal | null): Promise<void> {
+async function answers(inner: typeof fetch, url: string, signal: AbortSignal | null): Promise<boolean> {
   const probe = new AbortController();
   const abort = () => probe.abort(signal?.reason);
   if (signal?.aborted) abort();
   signal?.addEventListener('abort', abort);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<void>((resolve) => {
-    timer = setTimeout(() => { resolve(); probe.abort(); }, HEALTH_WAIT_MS);
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => { resolve(false); probe.abort(); }, HEALTH_WAIT_MS);
   });
   try {
     const answer = inner(url, { method: 'GET', cache: 'no-store', redirect: 'error', signal: probe.signal });
-    await Promise.race([answer, late]);
+    return await Promise.race([answer.then(() => true), late]);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
@@ -120,11 +119,12 @@ async function askHealth(inner: typeof fetch, url: string, signal: AbortSignal |
  * never redirects a fetch; a redirect fails like an unreachable backend. While the browser
  * reports no network, a write first asks the backend for `GET /health`: when that fails, the write is a NotSentError
  * and was really not sent. After any answer, or none within HEALTH_WAIT_MS, it leaves, and its failure then says
- * nothing about its arrival. Every such write asks for itself: what an earlier one learned may no longer hold, and
- * a write of a device that lost its connection since would pass for one that may have arrived (P20 review r3).
+ * nothing about its arrival. The writes after an unanswered question leave at once, until one gets no answer or the
+ * browser reports a network again (P20 review r2).
  */
 export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch): typeof fetch {
   const inner = fetchFn ?? globalThis.fetch.bind(globalThis);
+  let healthSilent = false;
   return async (input, init) => {
     const raw = requestUrl(input);
     let url: URL;
@@ -139,13 +139,24 @@ export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch):
     const send = () => inner(input, { ...init, redirect: 'error' });
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     if (method === 'GET' || method === 'HEAD') return send();
-    if (!saysOffline(url)) return send();
-    try {
-      await askHealth(inner, `${endpoint.httpBase}/health`, init?.signal ?? (input instanceof Request ? input.signal : null));
-    } catch (e) {
-      throw e instanceof TypeError ? new NotSentError() : e;
+    if (!saysOffline(url)) {
+      healthSilent = false;
+      return send();
     }
-    return send();
+    if (!healthSilent) {
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
+      try {
+        healthSilent = !(await answers(inner, `${endpoint.httpBase}/health`, signal));
+      } catch (e) {
+        throw e instanceof TypeError ? new NotSentError() : e;
+      }
+    }
+    try {
+      return await send();
+    } catch (e) {
+      healthSilent = false;
+      throw e;
+    }
   };
 }
 
