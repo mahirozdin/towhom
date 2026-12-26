@@ -138,9 +138,10 @@ async function mount(source: DeveloperSource, locale: Locale = 'en') {
   document.body.append(host);
   const r = createRoot(host);
   root = r;
+  const copied: string[] = [];
   await act(async () => r.render(
     <StrictMode><I18nProvider locale={locale}>
-      <DeveloperSettings source={source} server={SERVER} accounts={ACCOUNTS} now={() => NOW} />
+      <DeveloperSettings source={source} server={SERVER} accounts={ACCOUNTS} now={() => NOW} copyText={async (text) => copied.push(text) > 0} />
     </I18nProvider></StrictMode>,
   ));
   const el = host;
@@ -170,7 +171,7 @@ async function mount(source: DeveloperSource, locale: Locale = 'en') {
     await act(async () => f.requestSubmit());
     await settle();
   };
-  return { el, q, click, check, type, submit, settle };
+  return { el, q, click, check, type, submit, settle, copied };
 }
 
 const en = (k: string) => catalogues.en[k] as string;
@@ -293,6 +294,7 @@ describe('agent tokens (UX-15)', () => {
   it('preselects nothing, keeps high-risk scopes apart with the approval note, and checks the form before sending', async () => {
     const source = fakeSource();
     const ui = await mount(source);
+    await ui.click('[data-action="grant-new"]');
     const form = ui.q('[data-developer="grant-form"]');
     expect(form.querySelectorAll('input[type="checkbox"]:checked')).toHaveLength(0);
     const normal = [...ui.q('[data-developer="scopes"]').querySelectorAll('input')].map((i) => i.value);
@@ -315,8 +317,13 @@ describe('agent tokens (UX-15)', () => {
   it('issues a token for exactly what was chosen and shows it once', async () => {
     const source = fakeSource();
     const ui = await mount(source);
+    await ui.click('[data-action="grant-new"]');
     await ui.type('#developer-grant-name', 'Ajan X');
-    await ui.check('input[name="grant-audience"][value="rest"]');
+    const audience = ui.q<HTMLSelectElement>('#developer-grant-audience');
+    await act(async () => {
+      audience.value = 'rest';
+      audience.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     await ui.check('[data-scope="mail:search"] input');
     await ui.check('[data-scope="mail:send"] input');
     await ui.check(`input[name="grant-account"][value="${ACC_B}"]`);
@@ -331,17 +338,25 @@ describe('agent tokens (UX-15)', () => {
     expect(shown.value).toBe('tw_agent_9f8e7d6c5b4a');
     expect(shown.readOnly).toBe(true);
     expect(ui.q('[data-developer="token"]').textContent).toContain(en('developer.tokens.shownOnce'));
-    // The new grant is listed; the form is reset.
+    // The new grant is listed; only Done closes the dialog with the token.
     expect(ui.el.querySelector('[data-grant-id="01900000-0000-7000-8000-0000000a0009"]')).not.toBeNull();
-    expect(ui.q('[data-developer="grant-form"]').querySelectorAll('input[type="checkbox"]:checked')).toHaveLength(0);
+    await act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(ui.el.querySelector('[data-developer="token"]')).not.toBeNull();
+    await ui.click('[data-action="token-copy"]');
+    expect(ui.copied).toEqual(['tw_agent_9f8e7d6c5b4a']);
     await ui.click('[data-action="token-done"]');
     expect(ui.el.querySelector('[data-developer="token"]')).toBeNull();
     expect(ui.el.innerHTML).not.toContain('tw_agent_9f8e7d6c5b4a');
+    // the next one starts empty
+    await ui.click('[data-action="grant-new"]');
+    expect(ui.q('[data-developer="grant-form"]').querySelectorAll('input[type="checkbox"]:checked')).toHaveLength(0);
+    expect(ui.q<HTMLInputElement>('#developer-grant-name').value).toBe('');
   });
 
   it('issues without expiry when "No expiry" is chosen, and says why a refused grant failed', async () => {
     const source = fakeSource({ issueGrant: vi.fn(async () => { throw apiError(404, 'not_found'); }) });
     const ui = await mount(source);
+    await ui.click('[data-action="grant-new"]');
     await ui.type('#developer-grant-name', 'Ajan Y');
     await ui.check('[data-scope="mail:metadata"] input');
     await ui.check(`input[name="grant-account"][value="${ACC_A}"]`);
@@ -405,6 +420,7 @@ describe('webhooks', () => {
       }),
     });
     const ui = await mount(source);
+    await ui.click('[data-action="webhook-new"]');
     await ui.submit('[data-developer="webhook-form"]');
     expect(ui.q('[data-developer="webhook-form"] [data-developer="invalid"]').textContent).toBe(en('developer.webhooks.invalid.url'));
     await ui.type('#developer-webhook-url', 'https://hooks.example.test/yeni');
@@ -492,6 +508,7 @@ describe('webhooks', () => {
   it('says when this server does not deliver webhooks', async () => {
     const source = fakeSource({ createWebhook: vi.fn(async () => { throw apiError(503, 'provider_unavailable'); }) });
     const ui = await mount(source);
+    await ui.click('[data-action="webhook-new"]');
     await ui.type('#developer-webhook-url', 'https://hooks.example.test/x');
     await ui.check('input[name="webhook-event"][value="box.updated"]');
     await ui.submit('[data-developer="webhook-form"]');
@@ -512,6 +529,7 @@ describe('developer strings (I-14)', () => {
     for (const s of ['pending', 'delivering', 'delivered', 'failed', 'dead', 'skipped']) expect(catalogues.en[`developer.deliveries.state.${s}`], s).toBeTruthy();
     const ui = await mount(fakeSource(), 'tr');
     expect(ui.q('#developer-tokens-title').textContent).toBe(catalogues.tr['developer.tokens.title']);
+    await ui.click('[data-action="grant-new"]');
     expect(ui.q('[data-developer="high-risk"]').textContent).toContain('onayınızı bekler');
   });
 });

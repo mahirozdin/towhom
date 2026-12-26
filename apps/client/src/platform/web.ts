@@ -173,6 +173,8 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       return sub ? sub.unsubscribe() : false;
     },
 
+    pushSubscribed: async () => ((await (await pushManager())?.getSubscription()) ?? null) !== null,
+
     notificationsDenied: () => scope.Notification?.permission === 'denied',
 
     async notify({ title, body, tag, background, onClick }) {

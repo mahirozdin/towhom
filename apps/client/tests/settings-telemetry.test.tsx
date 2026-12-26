@@ -67,7 +67,7 @@ async function mount(api: ReturnType<typeof telemetryApi> | null, locale: Locale
   const source = api ? createTelemetryConsentSource(api, { organizationId: ORG, newKey: () => `key-${++n}` }) : undefined;
   await act(async () => root?.render(
     <I18nProvider locale={locale}>
-      <Settings store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()}
+      <Settings page="privacy" store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()}
         {...(source ? { telemetry: source } : {})} />
     </I18nProvider>,
   ));
@@ -109,7 +109,7 @@ describe('product telemetry opt-in', () => {
 
   it('says so when the choice cannot be loaded or saved, and keeps the recorded choice', async () => {
     const down = await mount(telemetryApi(false, { failGet: true }));
-    expect(down.box()).toBeNull();
+    expect(down.box()?.disabled).toBe(true); // P22.07: the switch waits instead of being absent
     expect(down.el.querySelector('#settings-privacy [role="alert"]')?.textContent).toBe(catalogues.en['settings.privacy.telemetry.failed']);
     act(() => root?.unmount());
     host?.remove();

@@ -75,6 +75,8 @@ export interface PlatformAdapter {
   /** Subscribes to push; null when the surface cannot (no support, no worker, permission refused). */
   subscribePush(applicationServerKey: Uint8Array): Promise<PushSubscriptionInfo | null>;
   unsubscribePush(): Promise<boolean>;
+  /** Whether this surface holds a push subscription now (P22.07); omitted = it has no such thing. */
+  pushSubscribed?(): Promise<boolean>;
   /** Shows a local notification, asking permission first (unless `background`); false when not shown. */
   notify(options: NotifyOptions): Promise<boolean>;
   /** The user or the system forbade notifications here, so nobody should ask for them (P22.02); omitted = not known. */

@@ -26,7 +26,9 @@ import { RemainingBoxes, useRemainingBoxes } from '../boxes/RemainingBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
-import { Settings, type SettingsProps } from '../settings/Settings';
+import { Settings, type SettingsPage, type SettingsProps } from '../settings/Settings';
+import { useWaitingApprovals } from '../approvals/useWaitingApprovals';
+import { MODEL_COMMANDS } from '../commands/shortcuts';
 import { Notices } from '../shell/Notices';
 import { NotifyPrompt, type NotifyQuestion } from '../shell/NotifyPrompt';
 import type { Shell } from '../shell/shell';
@@ -135,6 +137,9 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   const openBoxes = useCallback(() => setBoxesOpen(true), []);
   const library = useMemo(() => ({ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: openBoxes }), [hasBoxes, openBoxes]);
   const openSettings = useCallback(() => show('settings'), [show]);
+  // the page stays chosen while the app is open
+  const [page, setPage] = useState<SettingsPage>('accounts');
+  const [waiting, setWaiting] = useWaitingApprovals(settings?.approvals?.approvals, settings?.approvals?.now);
   const devices = settings?.security;
   const security = useMemo(() => devices && ({ ...devices, onLockChanged: lockChanged }), [devices, lockChanged]);
   // The screen that comes gets the focus; the workspace takes it back itself.
@@ -158,7 +163,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {...(actionViews ? { actionViews } : {})}
           library={library}
           notices={notices}
-          {...(settings ? { onSettings: openSettings } : {})}
+          {...(settings ? { onSettings: openSettings, waiting } : {})}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
           addresses={addresses}
@@ -177,7 +182,8 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
       {section === 'settings' && settings ? (
         <div className="settings-screen">
           <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
-            reading={{ markRead: actions !== undefined, screener: screener !== undefined, ...(reminders ? { hours: reminders.source } : {}) }}
+            reading={{ markRead: actions !== undefined, screener: screener !== undefined, commands, ...(classification ? {} : { absent: MODEL_COMMANDS }) }}
+            {...(reminders ? { hours: reminders.source } : {})} page={page} onPage={setPage} waiting={waiting} onWaiting={setWaiting}
             onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
         </div>
       ) : null}

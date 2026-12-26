@@ -72,6 +72,8 @@ const SAME_IN_TURKISH = new Set([
   'onboarding.other.protocol.jmap', 'onboarding.other.security.implicit_tls', 'onboarding.other.security.starttls',
   // P12.19: a size with its unit symbol.
   'mail.compose.attachments.size',
+  // P22.07: a language by its own name; "Normal" is the Turkish word too.
+  'settings.language.en', 'settings.language.tr', 'settings.textSize.normal',
 ]);
 
 describe('Turkish catalogue is complete', () => {
@@ -219,10 +221,18 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
             }) as never),
             credits: vi.fn(async () => ({ available: 0, reserved: 0 })),
           }} />, locale);
-      expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')))
-        .toEqual(['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
-      expect(el.querySelector('[data-section="mailboxes"] li')).not.toBeNull();
-      expect(el.querySelector('#plan-panel-title')).not.toBeNull();
+      const seen: (string | null)[] = [];
+      for (const page of [...el.querySelectorAll<HTMLElement>('[data-settings-page]')]) {
+        await act(async () => page.click());
+        await settle();
+        seen.push(...[...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')));
+        expect(await serious(el), page.dataset['settingsPage']).toEqual([]);
+      }
+      expect(seen).toEqual(['mailboxes', 'appearance', 'reading', 'signature', 'notifications', 'privacy', 'ai', 'data', 'developer', 'server']);
+      await act(async () => el.querySelector<HTMLElement>('[data-settings-page="accounts"]')?.click());
+      await act(async () => el.querySelector<HTMLElement>('[data-action="account-manage"]')?.click());
+      await settle();
+      expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section'))).toEqual(['mailboxes', 'offline', 'senders']);
       expect(await serious(el)).toEqual([]);
     });
   }

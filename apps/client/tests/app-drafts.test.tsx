@@ -482,7 +482,7 @@ describe('disconnecting a mailbox (P21.05b)', () => {
   it('names the drafts and queued mails that go with it; Cancel keeps them', async () => {
     const app = await start();
     await app.compose({ body: 'Kesilmeden önce' });
-    await app.openSettings();
+    await app.manageAccount(ACC);
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[role="alertdialog"] [data-unsent="drafts"]');
     expect(app.el.querySelector('[role="alertdialog"] [data-unsent="drafts"]')?.textContent).toBe('Drafts: 1');
@@ -494,7 +494,7 @@ describe('disconnecting a mailbox (P21.05b)', () => {
 
   it('names nothing when nothing would go', async () => {
     const app = await start();
-    await app.openSettings();
+    await app.manageAccount(ACC);
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[data-action="mailbox-disconnect-confirm"]:not(:disabled)');
     expect(app.has('[role="alertdialog"] [data-unsent]')).toBe(false);

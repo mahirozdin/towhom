@@ -212,6 +212,7 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   if (counts) {
     await expect(signedIn).toHaveAttribute('data-screen', 'mail', { timeout: 45_000 });
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.locator('[data-settings-page="devices"]').click();
     await expect(page.locator('[data-security="sessions"] li[data-current="true"]')).toBeVisible();
   }
 

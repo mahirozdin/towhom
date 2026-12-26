@@ -555,7 +555,13 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.press('Enter');
     await press(names.settings);
     await expect(page.locator('#settings-title')).toBeFocused();
+    // the pages themselves: settings.spec.ts
+    await page.locator('[data-settings-page="server"]').focus();
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-classification="off"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('[data-settings-page="privacy"]').focus();
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-ai="unavailable"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
     expect(errors).toEqual([]);

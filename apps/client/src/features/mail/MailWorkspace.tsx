@@ -81,6 +81,7 @@ import { MessageAi } from '../ai/MessageAi';
 import type { AiSource } from '../ai/aiPanel';
 import { Composer, type ComposerFields, type ComposerFrame, type ComposerHandle, type ComposerProps, type ComposerWindow, type FailedSend } from './Composer';
 import type { ReplyContext, ReplyMode } from '../../composer/reply';
+import { DEFAULT_SENDER_SETTING, LAST_SENDER_SETTING, newMessageSender } from '../../composer/sendFrom';
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
@@ -113,7 +114,7 @@ import { ScreenerNoticeBar, ScreenerRowActions, type ScreenerNotice } from './Sc
 import type { ScreenerChoice } from '../../store/screener';
 import type { ScreenerDecider } from '../../sync/screener';
 import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
-import type { CommandId } from '../commands/shortcuts';
+import { type CommandId, MODEL_COMMANDS } from '../commands/shortcuts';
 import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 
 export interface MailWorkspaceProps {
@@ -173,6 +174,8 @@ export interface MailWorkspaceProps {
   notices?: MailNotices;
   /** P22.02: opens Settings, another screen; omitted = no way there. */
   onSettings?(): void;
+  /** P22.07: agent requests that wait for the member's approval, on the way to Settings; 0 or null = nothing to say. */
+  waiting?: number | null;
 }
 
 export type WorkspaceHealth = Omit<SyncHealthProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
@@ -252,13 +255,9 @@ const WIDE_BAR_PX = 1280;
 const FULL_BAR_PX = 768;
 /** Below this window width a composer that is a window fills the reader pane (P22.05). */
 const WINDOW_PX = 1280;
-/** Device setting: the mailbox that sent last (P21.07). */
-const LAST_SENDER_SETTING = 'compose.last_account';
 
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
 const ALL_INBOX: MailboxSelection = { kind: 'view', view: 'all' };
-/** The commands of views only a decision model fills. */
-const MODEL_COMMANDS: readonly CommandId[] = ['nav.important', 'nav.review'];
 
 /** What the composer writes: a new message, an answer, or a draft opened again. */
 interface Composing {
@@ -311,7 +310,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting }: MailWorkspaceProps) {
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
@@ -643,15 +642,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     };
   }, [store, openId, openWaits, refreshKey]);
   const [lastSender, setLastSender] = useState<string | null>(null);
+  const [defaultSender, setDefaultSender] = useState<unknown>(null);
+  // read again on the way back from Settings, where the default is chosen
   useEffect(() => {
     let live = true;
     store.call('getSetting', LAST_SENDER_SETTING).then((v) => live && setLastSender((now) => now ?? (typeof v === 'string' ? v : null)), () => undefined);
+    store.call('getSetting', DEFAULT_SENDER_SETTING).then((v) => live && setDefaultSender(v), () => undefined);
     return () => {
       live = false;
     };
   }, [store]);
-  const sendFrom = [current.kind === 'folder' ? current.accountId : active, open?.accountId, lastSender].find((id) => id != null && known(id))
-    ?? accounts?.[0]?.accountId ?? null;
+  const sendFrom = newMessageSender({
+    place: current.kind === 'folder' ? current.accountId : active, chosen: defaultSender, open: open?.accountId, last: lastSender, accounts: accounts?.map((a) => a.accountId) ?? null,
+  });
   const mailboxes = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
 
   const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
@@ -1337,7 +1340,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <div className="sidebar-foot">
               {health ? <SyncFoot /> : null}
               <span className="spacer" />
-              {onSettings ? <IconButton icon={settingsIcon} data-action="settings" label={t('shell.openSettings')} tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)} /> : null}
+              {onSettings ? (
+                <span className="settings-way">
+                  <IconButton icon={settingsIcon} data-action="settings" tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)}
+                    label={waiting ? `${t('shell.openSettings')}. ${t('approvals.pendingCount', { count: waiting })}` : t('shell.openSettings')} />
+                  {waiting ? <span className="settings-waiting" data-waiting={waiting} aria-hidden="true">{waiting}</span> : null}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </aside>

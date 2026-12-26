@@ -348,7 +348,7 @@ describe('after Send (P21.06)', () => {
     await app.shown('[data-question="sign-out"] [data-unsent="sends"]');
     await app.press('[data-action="sign-out-cancel"]');
     expect(await app.drafts()).toMatchObject([{ status: 'failed' }]);
-    await app.openSettings();
+    await app.manageAccount(ACC);
     await app.tap(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     await app.shown('[role="alertdialog"] [data-unsent="sends"]');
   }, TIMEOUT);

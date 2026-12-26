@@ -366,7 +366,7 @@ describe('the name recipients see (P21.07b)', () => {
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('birinci@example.org');
     await app.tap(row('m-1'));
-    await app.openSettings();
+    await app.manageAccount(ACC);
     const box = `.settings-senders-account[data-account="${ACC}"]`;
     const field = `${box} input[name="sender-name"]`;
     await app.shown(field);
@@ -381,7 +381,7 @@ describe('the name recipients see (P21.07b)', () => {
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('Ayşe Yılmaz <birinci@example.org>');
 
-    await app.openSettings();
+    await app.manageAccount(ACC);
     await app.shown(field);
     expect(app.value(field)).toBe('Ayşe Yılmaz');
     await app.type(field, '');

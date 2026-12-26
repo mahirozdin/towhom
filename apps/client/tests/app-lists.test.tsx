@@ -140,9 +140,9 @@ describe('the lists of the tree (P22.03c)', () => {
   it('the working hours are in Settings with what is stored', async () => {
     const app = await start({ hours: { enabled: true, days: [1, 3], start_minute: 510, end_minute: 1020, time_zone: 'Europe/Istanbul', inside_now: true, revision: 3 } });
     expect(app.has('.workspace-sidebar .working-hours')).toBe(false);
-    await app.openSettings();
-    await app.shown('[data-section="reading"] #working-hours-enabled');
+    await app.openSettings('notifications');
+    await app.shown('[data-section="hours"] #working-hours-enabled');
     expect(app.el.querySelector<HTMLInputElement>('#working-hours-start')?.value).toBe('08:30');
-    expect([...app.el.querySelectorAll<HTMLInputElement>('[data-day]:checked')].map((x) => x.dataset['day'])).toEqual(['1', '3']);
+    expect([...app.el.querySelectorAll<HTMLElement>('[data-day][aria-pressed="true"]')].map((x) => x.dataset['day'])).toEqual(['1', '3']);
   }, TIMEOUT);
 });

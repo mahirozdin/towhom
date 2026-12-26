@@ -341,9 +341,14 @@ describe('a mailbox whose password the provider refused (P20.13c)', () => {
     await change(tab, s, 'auth_required');
     expect(row()?.querySelector('[data-reconnect]')).not.toBeNull();
     await tab.click('Reconnect');
+    // P22.07: a dialog that names the mailbox, with the focus in its field
+    const dialog = tab.el.querySelector('[role="dialog"]');
+    expect(dialog?.contains(document.activeElement)).toBe(true);
     await tab.type(FIELD, 'good');
     await tab.submit(FORM);
     await settle();
+    expect(tab.el.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
     expect(row()?.getAttribute('data-state')).toBe('pending');
     const put = s.puts()[0];
     expect(put?.method).toBe('PUT');

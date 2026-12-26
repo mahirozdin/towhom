@@ -195,7 +195,7 @@ describe('the action bar and the undo delay (P22.05a)', () => {
   it('the undo delay is chosen in Settings and counts for the next send', async () => {
     const app = await start();
     expect(app.has('#composer-undo')).toBe(false);
-    await app.openSettings();
+    await app.openSettings('reading');
     await app.shown('#settings-undo-send');
     const choice = app.el.querySelector<HTMLSelectElement>('#settings-undo-send') as HTMLSelectElement;
     expect([choice.value, ...[...choice.options].map((o) => o.textContent)]).toEqual(['10', '5 s', '10 s', '20 s', '30 s']);

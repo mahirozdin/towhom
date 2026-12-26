@@ -318,10 +318,12 @@ export function ways(el: HTMLElement) {
   const appears = async (selector: string, ms = 3000) => {
     for (const end = Date.now() + ms; Date.now() < end && !el.querySelector(selector);) await act(() => new Promise((res) => setTimeout(res, 50)));
   };
-  const openSettings = async () => {
+  /** Settings, at its first page or at the one asked for (P22.07). */
+  const openSettings = async (page?: string) => {
     await appears('[data-action="settings"]');
     await press('[data-action="settings"]');
     await appears('.settings');
+    if (page !== undefined) await press(`[data-settings-page="${page}"]`);
   };
   return {
     openSettings,
@@ -338,6 +340,13 @@ export function ways(el: HTMLElement) {
       const at = `.reader-bar [data-action="${action}"]`;
       if (!el.querySelector(at)) await press('.reader-bar [data-action="more"]');
       await press(at);
+    },
+    /** One mailbox in Settings › Accounts (P22.07). */
+    async manageAccount(id: string) {
+      const way = `[data-account-id="${id}"] [data-action="account-manage"]`;
+      if (!el.querySelector('.settings')) await openSettings();
+      await appears(way);
+      await press(way);
     },
     backToMail: () => press('[data-action="settings-back"]'),
     /** Onboarding for one more mailbox. */

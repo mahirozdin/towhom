@@ -285,3 +285,6 @@ export function isTypingTarget(t: TargetLike | null | undefined): boolean {
   if (tag === 'INPUT') return !NON_TEXT_INPUTS.has((t.type ?? 'text').toLowerCase());
   return t.getAttribute?.('role') === 'textbox' || t.getAttribute?.('role') === 'combobox';
 }
+
+/** The commands of views only a decision model fills (ADR-0030). */
+export const MODEL_COMMANDS: readonly CommandId[] = ['nav.important', 'nav.review'];

@@ -317,16 +317,15 @@ describe('Settings integration', () => {
   it('shows the key and data sections only with their sources, in English and Turkish', async () => {
     for (const locale of ['en', 'tr'] as const) {
       const v = await mount(
-        <Settings store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()} ai={ai}
+        <Settings page="privacy" store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()} ai={ai}
           byok={createByokSource(byokApi())} accountData={createAccountDataSource(dataApi())} />, locale);
       expect(v.q('#settings-data')).not.toBeNull();
       expect(v.text('#settings-data-title')).toBe(t('settings.data.title', {}, locale));
       expect(v.q('#settings-ai .settings-byok')).not.toBeNull();
-      expect(v.q('nav a[href="#settings-data"]')).not.toBeNull();
       act(() => root?.unmount());
       host?.remove();
     }
-    const v = await mount(<Settings store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()} ai={ai} />);
+    const v = await mount(<Settings page="privacy" store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()} ai={ai} />);
     expect(v.q('#settings-data')).toBeNull();
     expect(v.q('.settings-byok')).toBeNull();
   });

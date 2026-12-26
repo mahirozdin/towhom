@@ -8,6 +8,8 @@
 //     the retention rule is stated first, the deletion is confirmed with an explicit tick, a stale sign-in asks for a
 //     fresh one, and after the request this device signs out (every session was revoked at the backend).
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
+import { Dialog } from '../../design/controls/Dialog';
+import { Field } from '../../design/controls/Field';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { AccountDeletion, ByokKey } from '../../generated/api';
@@ -15,6 +17,7 @@ import {
   type AccountDataSource, type ByokProblem, type ByokSource, type DeletionOutcome, DELETION_DEADLINE_DAYS, byokInputValid, byokProblem,
   deletionOutcome, downloadText, exportFileName,
 } from './accountData';
+import { Row } from './parts';
 
 const BYOK_PROBLEM: Record<ByokProblem, MessageKey> = {
   invalid: 'settings.byok.problem.invalid',
@@ -100,52 +103,53 @@ export function ByokKeys({ source, providers, removeOnly = false }: { source: By
   return (
     <div className="settings-byok" data-byok={keys.step}>
       <h3>{t('settings.byok.title')}</h3>
-      {removeOnly ? null : <p>{t('settings.byok.intro')}</p>}
-      {keys.step === 'failed' ? <p role="alert">{t('settings.byok.loadFailed')}</p> : null}
+      {removeOnly ? null : <p className="settings-text">{t('settings.byok.intro')}</p>}
+      {keys.step === 'failed' ? <p role="alert" className="settings-problem">{t('settings.byok.loadFailed')}</p> : null}
       {!removeOnly && keys.step === 'ready' && keys.keys.length === 0 ? <p>{t('settings.byok.none')}</p> : null}
       {keys.step === 'ready' && keys.keys.length > 0 ? (
-        <ul className="settings-byok-keys">
+        <ul className="settings-byok-keys settings-rows">
           {keys.keys.map((k) => (
             <li key={k.provider} data-provider={k.provider}>
-              <span dir="ltr">{k.provider}</span>{' '}
-              {k.base_url ? <span dir="ltr">{k.base_url}</span> : null}{' '}
-              <span>{t('settings.byok.added', { date: day(k.consented_at) })}</span>{' '}
-              <button type="button" data-action="byok-remove" disabled={busy}
-                aria-label={t('settings.byok.removeLabel', { provider: k.provider })} onClick={() => remove(k.provider)}>
-                {t('settings.byok.remove')}
-              </button>
+              <Row title={<span dir="ltr">{k.provider}</span>} hint={<>{k.base_url ? <><span dir="ltr">{k.base_url}</span>{' '}</> : null}{t('settings.byok.added', { date: day(k.consented_at) })}</>}>
+                <button type="button" className="btn btn-secondary" data-action="byok-remove" disabled={busy}
+                  aria-label={t('settings.byok.removeLabel', { provider: k.provider })} onClick={() => remove(k.provider)}>
+                  {t('settings.byok.remove')}
+                </button>
+              </Row>
             </li>
           ))}
         </ul>
       ) : null}
       {removeOnly ? null : (
-      <form className="settings-byok-add" onSubmit={submit} aria-labelledby={`${ids}-add`}>
+      <form className="settings-byok-add settings-form" onSubmit={submit} aria-labelledby={`${ids}-add`}>
         <h4 id={`${ids}-add`}>{t('settings.byok.add')}</h4>
-        <label htmlFor={`${ids}-provider`}>{t('settings.byok.provider')}</label>
-        <input id={`${ids}-provider`} name="byok-provider" value={provider} list={`${ids}-providers`} autoComplete="off"
-          spellCheck={false} dir="ltr" onChange={(e) => setProvider(e.target.value)} />
+        <Field label={t('settings.byok.provider')}>
+          {(input) => <input {...input} className="input" name="byok-provider" value={provider} list={`${ids}-providers`} autoComplete="off"
+            spellCheck={false} dir="ltr" onChange={(e) => setProvider(e.target.value)} />}
+        </Field>
         <datalist id={`${ids}-providers`}>{providers.map((p) => <option key={p} value={p} />)}</datalist>
-        <label htmlFor={`${ids}-key`}>{t('settings.byok.key')}</label>
-        <input id={`${ids}-key`} name="byok-key" type="password" value={key} autoComplete="off" spellCheck={false} dir="ltr"
-          aria-describedby={`${ids}-key-hint`} onChange={(e) => setKey(e.target.value)} />
-        <p id={`${ids}-key-hint`}>{t('settings.byok.keyHint')}</p>
-        <label htmlFor={`${ids}-url`}>{t('settings.byok.baseUrl')}</label>
-        <input id={`${ids}-url`} name="byok-base-url" type="url" inputMode="url" value={baseUrl} autoComplete="off"
-          spellCheck={false} dir="ltr" onChange={(e) => setBaseUrl(e.target.value)} />
-        <label>
-          <input type="checkbox" name="byok-consent" checked={consented} onChange={(e) => setConsented(e.currentTarget.checked)} />
-          {t('settings.byok.consent')}
+        <Field label={t('settings.byok.key')} hint={t('settings.byok.keyHint')}>
+          {(input) => <input {...input} className="input" name="byok-key" type="password" value={key} autoComplete="off" spellCheck={false} dir="ltr"
+            onChange={(e) => setKey(e.target.value)} />}
+        </Field>
+        <Field label={t('settings.byok.baseUrl')}>
+          {(input) => <input {...input} className="input" name="byok-base-url" type="url" inputMode="url" value={baseUrl} autoComplete="off"
+            spellCheck={false} dir="ltr" onChange={(e) => setBaseUrl(e.target.value)} />}
+        </Field>
+        <label className="check-row">
+          <input type="checkbox" className="checkbox" name="byok-consent" checked={consented} onChange={(e) => setConsented(e.currentTarget.checked)} />
+          <span>{t('settings.byok.consent')}</span>
         </label>
-        <button type="submit" data-action="byok-save" disabled={busy || key === '' || provider.trim() === ''}>
+        <div><button type="submit" className="btn btn-secondary" data-action="byok-save" disabled={busy || key === '' || provider.trim() === ''}>
           {busy ? t('settings.byok.saving') : t('settings.byok.save')}
-        </button>
+        </button></div>
       </form>
       )}
       <div role="status" aria-live="polite">
         {notice?.kind === 'saved' ? <p data-byok-notice="saved">{t('settings.byok.saved', { provider: notice.provider })}</p> : null}
         {notice?.kind === 'removed' ? <p data-byok-notice="removed" tabIndex={-1} ref={removed}>{t('settings.byok.removed', { provider: notice.provider })}</p> : null}
       </div>
-      {problem ? <p role="alert" data-byok-problem={problem}>{t(BYOK_PROBLEM[problem])}</p> : null}
+      {problem ? <p role="alert" className="settings-problem" data-byok-problem={problem}>{t(BYOK_PROBLEM[problem])}</p> : null}
     </div>
   );
 }
@@ -194,51 +198,50 @@ export function AccountData({ source, save = downloadText, onDeleted }: AccountD
     );
   };
 
+  const asking = del.step === 'confirm' || del.step === 'working' ? del : null;
+  const working = del.step === 'working';
+  const keep = () => setDel({ step: 'idle' });
   return (
-    <>
-      <h3>{t('settings.data.export.title')}</h3>
-      <p>{t('settings.data.export.text')}</p>
-      <button type="button" data-action="data-export" disabled={exporting === 'working'} onClick={runExport}>
-        {exporting === 'working' ? t('settings.data.export.working') : t('settings.data.export.button')}
-      </button>
-      <div role="status" aria-live="polite">
-        {exporting === 'done' ? <p data-export="done">{t('settings.data.export.done')}</p> : null}
-      </div>
-      {exporting === 'failed' ? <p role="alert">{t('settings.data.export.failed')}</p> : null}
-
-      <h3>{t('settings.data.delete.title')}</h3>
-      <p>{t('settings.data.delete.retention', { days: DELETION_DEADLINE_DAYS })}</p>
-      <p>{t('settings.data.delete.provider')}</p>
-      {del.step === 'idle' || del.step === 'problem' ? (
-        <button type="button" data-action="data-delete" onClick={() => setDel({ step: 'confirm', understood: false })}>
+    <div className="settings-rows">
+      <Row title={t('settings.data.export.title')} hint={t('settings.data.export.text')} after={
+        <>
+          <div role="status" aria-live="polite">{exporting === 'done' ? <p data-export="done">{t('settings.data.export.done')}</p> : null}</div>
+          {exporting === 'failed' ? <p role="alert" className="settings-problem">{t('settings.data.export.failed')}</p> : null}
+        </>
+      }>
+        <button type="button" className="btn btn-secondary" data-action="data-export" disabled={exporting === 'working'} onClick={runExport}>
+          {exporting === 'working' ? t('settings.data.export.working') : t('settings.data.export.button')}
+        </button>
+      </Row>
+      <Row title={t('settings.data.delete.title')} hint={<>{t('settings.data.delete.retention', { days: DELETION_DEADLINE_DAYS })} {t('settings.data.delete.provider')}</>} after={
+        <>
+          <div role="status" aria-live="polite">
+            {del.step === 'requested' ? <p data-deletion="requested">{t('settings.data.delete.requested', { date: day(del.result.complete_by) })}</p> : null}
+          </div>
+          {del.step === 'problem' ? <p role="alert" className="settings-problem" data-deletion={del.outcome}>{t(`settings.data.delete.problem.${del.outcome}`)}</p> : null}
+        </>
+      }>
+        <button type="button" className="btn btn-danger" data-action="data-delete" disabled={del.step === 'requested'} onClick={() => setDel({ step: 'confirm', understood: false })}>
           {t('settings.data.delete.button')}
         </button>
-      ) : null}
-      {del.step === 'confirm' || del.step === 'working' ? (
-        <div role="alertdialog" aria-label={t('settings.data.delete.confirmTitle')}>
+      </Row>
+      {asking ? (
+        <Dialog role="alertdialog" title={t('settings.data.delete.confirmTitle')} busy={working} onClose={keep} actions={
+          <>
+            <button type="button" className="btn btn-secondary" data-autofocus="" data-action="data-delete-cancel" disabled={working} onClick={keep}>{t('settings.data.delete.confirmNo')}</button>
+            <button type="button" className="btn btn-danger" data-action="data-delete-confirm" disabled={asking.step !== 'confirm' || !asking.understood} onClick={runDelete}>
+              {working ? t('settings.data.delete.working') : t('settings.data.delete.confirmYes')}
+            </button>
+          </>
+        }>
           <p>{t('settings.data.delete.confirm')}</p>
-          <label>
-            <input type="checkbox" name="delete-understood" disabled={del.step === 'working'}
-              checked={del.step === 'confirm' ? del.understood : true}
+          <label className="check-row">
+            <input type="checkbox" className="checkbox" name="delete-understood" disabled={working} checked={asking.step === 'confirm' ? asking.understood : true}
               onChange={(e) => setDel({ step: 'confirm', understood: e.currentTarget.checked })} />
-            {t('settings.data.delete.understood')}
+            <span>{t('settings.data.delete.understood')}</span>
           </label>
-          <button type="button" data-action="data-delete-confirm"
-            disabled={del.step !== 'confirm' || !del.understood} onClick={runDelete}>
-            {del.step === 'working' ? t('settings.data.delete.working') : t('settings.data.delete.confirmYes')}
-          </button>
-          <button type="button" data-action="data-delete-cancel" disabled={del.step === 'working'}
-            onClick={() => setDel({ step: 'idle' })}>
-            {t('settings.data.delete.confirmNo')}
-          </button>
-        </div>
+        </Dialog>
       ) : null}
-      <div role="status" aria-live="polite">
-        {del.step === 'requested'
-          ? <p data-deletion="requested">{t('settings.data.delete.requested', { date: day(del.result.complete_by) })}</p>
-          : null}
-      </div>
-      {del.step === 'problem' ? <p role="alert" data-deletion={del.outcome}>{t(`settings.data.delete.problem.${del.outcome}`)}</p> : null}
-    </>
+    </div>
   );
 }

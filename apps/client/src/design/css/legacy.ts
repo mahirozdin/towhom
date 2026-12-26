@@ -28,10 +28,9 @@ export const legacyCss = `
 :where(.contact-history h4) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 :where(.explorer-form label) { display: flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-sm); }
 :where(.contact-list button, .contact-messages button) { display: grid; inline-size: 100%; text-align: start; row-gap: var(--space-1); padding: var(--space-2); font: inherit; color: inherit; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); cursor: pointer; }
-:where(.settings button, .smart-boxes button) { min-block-size: var(--density-control); }
+:where(.smart-boxes button) { min-block-size: var(--density-control); }
 :where(.box-form input, .box-form textarea) { font: inherit; min-block-size: var(--density-control); }
 :where(.box-clarify p, .box-clarify ul) { margin: 0 0 var(--space-2); }
-:where(.settings nav a) { display: inline-block; min-block-size: var(--density-control); }
 :where(.box-item[draggable="true"]) { cursor: grab; }
 :where(.explorer-form input[type="search"]) { flex: 1 1 12rem; min-inline-size: 0; min-block-size: var(--density-control); font: inherit; }
 :where(.box-open[aria-current="true"] .box-name) { color: var(--color-accent-text); }

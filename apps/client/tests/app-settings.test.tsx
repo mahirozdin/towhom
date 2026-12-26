@@ -3,9 +3,8 @@
 // P12.13 acceptance — Settings mounted in the signed-in app shell (ADR-0020, ADR-0022). Expected behaviour (TODO
 // P12.13, docs/product/ux.md UX-12, contracts/openapi.yaml):
 //   * once the session's store is open, the foot of the sidebar opens the Settings
-//     screen with every delivered section: server, mailboxes (the store's mailbox with Disconnect), offline mail,
-//     notifications (the backend's preview consent), AI, agent access, privacy, your data and the plan; every
-//     source asks the session's server in the organization the store was opened for (`X-Organization-Id`);
+//     screen with its nine pages (P22.07); every section is on one of them, and every
+//     source asks the session's server when its page opens, in the organization the store was opened for (`X-Organization-Id`);
 //   * agent access works end to end through the app: a token issued from Settings is `POST /v1/agent-grants` with an
 //     Idempotency-Key, shown once, and revoking it (confirmed) is `DELETE /v1/agent-grants/{id}`;
 //   * an account deletion requested in Settings (`DELETE /v1/me`) signs this device out and wipes its store;
@@ -25,6 +24,7 @@ import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
+import { SETTINGS_PAGES, type SettingsPage } from '../src/features/settings/Settings';
 import type { LocalProfile } from '../src/store/profile';
 import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
@@ -224,49 +224,83 @@ async function signedIn(
   return { ...b, assigned: back.assigned };
 }
 
-/** Signs in, waits for the mail area and opens Settings. */
-async function openSettings(store: MailRuntimeStore, seen: Seen[], opts: Parameters<typeof signedIn>[2] = {}) {
+/** Signs in, waits for the mail area and opens a page of Settings. */
+async function openSettings(store: MailRuntimeStore, seen: Seen[], opts: Parameters<typeof signedIn>[2] & { page?: SettingsPage } = {}) {
   const b = await signedIn(store, seen, opts);
-  await b.openSettings();
-  await b.until(() => b.el.querySelector('.settings [data-section="mailboxes"] li') !== null
-    && b.el.querySelector('#plan-panel-title') !== null);
+  await b.openSettings(opts.page);
   await b.settle();
   return b;
 }
 
-// P12.21 added the Sender addresses section after the mailboxes.
-const SECTIONS = ['server', 'mailboxes', 'senders', 'reading', 'offline', 'notifications', 'ai', 'devices', 'approvals', 'developer', 'privacy', 'data'];
+/** Every section there is, by its page (P22.07). A section that is new or moved is a change of this table. */
+const PAGES: Record<SettingsPage, readonly string[]> = {
+  accounts: ['mailboxes'],
+  appearance: ['appearance'],
+  reading: ['reading'],
+  signature: ['signature'],
+  notifications: ['notifications', 'hours'],
+  privacy: ['privacy', 'ai', 'data'],
+  devices: ['devices'],
+  agents: ['approvals', 'developer'],
+  server: ['server'],
+};
+/** What each page asks the server for when it opens; `senders` and `offline` are on the page of one mailbox. */
+const ASKS: Partial<Record<SettingsPage, readonly string[]>> = {
+  notifications: ['/v1/me/notification-previews', '/v1/me/working-hours'],
+  privacy: ['/v1/ai/consent', '/v1/models', '/v1/ai/byok-keys'],
+  agents: ['/v1/agent-grants', '/v1/webhooks'],
+  server: ['/v1/entitlements'],
+};
 
 describe('the signed-in app opens Settings with the production sources (P12.13)', { timeout: 30_000 }, () => {
-  it('reaches every delivered section; every source asks the session server in the store organization', async () => {
+  it('every page holds its sections and asks the session server, in the store organization, when it opens', async () => {
     const dev = await storeDevice();
     const seen: Seen[] = [];
     const b = await openSettings(dev.store, seen);
     expect([...b.el.querySelectorAll('[data-screen]')].map((x) => x.getAttribute('data-screen'))).toEqual(['settings']);
     expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('settings');
-    expect(b.q('#settings-title').textContent).toBe('Settings');
-    const shown = [...b.el.querySelectorAll('.settings [data-section]')].map((s) => s.getAttribute('data-section'));
-    expect(shown).toEqual(SECTIONS);
-    expect(b.q('#plan-panel-title').textContent).toBe('Plan and credits');
-    // The server in use; the store's mailbox with its Disconnect; the backend's preview consent (off by default).
-    expect(b.q('[data-current-server="custom"]').textContent).toContain('Example Mail');
-    expect(b.q('[data-section="mailboxes"]').querySelectorAll('li')).toHaveLength(1);
-    expect(b.q('[data-section="mailboxes"]').textContent).toContain('Disconnect');
-    for (const p of ['/v1/me/notification-previews', '/v1/ai/consent', '/v1/models', '/v1/ai/byok-keys', '/v1/agent-grants', '/v1/webhooks', '/v1/entitlements', `/v1/accounts/${ACC}/sender-addresses`]) {
-      const hits = seen.filter((s) => s.path === p && s.method === 'GET');
-      expect(hits.length, p).toBeGreaterThan(0);
-      expect(hits.every((s) => s.org === ORG), p).toBe(true);
+    expect(b.q('#settings-title').textContent).toBe('Accounts');
+    const ways = [...b.el.querySelectorAll<HTMLElement>('nav [data-settings-page]')];
+    expect(ways.map((x) => x.dataset['settingsPage'])).toEqual([...SETTINGS_PAGES]);
+    for (const page of SETTINGS_PAGES) {
+      seen.length = 0;
+      await b.press(`[data-settings-page="${page}"]`);
+      await b.until(() => (ASKS[page] ?? []).every((p) => seen.some((s) => s.path === p)));
+      expect([...b.el.querySelectorAll('.settings [data-section]')].map((s) => s.getAttribute('data-section')), page).toEqual(PAGES[page]);
+      expect(b.q('#settings-title').textContent).toBe(b.q(`[data-settings-page="${page}"] .tree-name`).textContent);
+      for (const p of ASKS[page] ?? []) {
+        const hits = seen.filter((s) => s.path === p && s.method === 'GET');
+        expect(hits.length, p).toBeGreaterThan(0);
+        expect(hits.every((s) => s.org === ORG), p).toBe(true);
+      }
     }
-    // Back to Mail: the workspace is still there.
+    // The server in use, and the plan on the same page.
+    expect(b.q('[data-current-server="custom"]').textContent).toContain('Example Mail');
+    await b.until(() => b.el.querySelector('#plan-panel-title') !== null);
+    expect(b.q('#plan-panel-title').textContent).toBe('Plan and credits');
+
+    seen.length = 0;
+    await b.press('[data-settings-page="accounts"]');
+    expect(b.q('[data-section="mailboxes"]').querySelectorAll('li')).toHaveLength(1);
+    await b.manageAccount(ACC);
+    await b.settle();
+    expect([...b.el.querySelectorAll('.settings [data-section]')].map((s) => s.getAttribute('data-section'))).toEqual(['mailboxes', 'offline', 'senders']);
+    expect(b.q('[data-action="mailbox-disconnect"]').textContent).toBe('Disconnect');
+    expect(seen.some((s) => s.path === `/v1/accounts/${ACC}/sender-addresses` && s.org === ORG)).toBe(true);
+    // Back to Mail: the workspace is still there. The page stays chosen while the app is open.
+    await b.press('[data-settings-page="reading"]');
     await b.backToMail();
     await b.until(() => (b.el.textContent ?? '').includes('Action Required'));
     expect(b.el.querySelector('.settings')).toBeNull();
+    await b.openSettings();
+    expect(b.q('#settings-title').textContent).toBe('Reading and writing');
   });
 
   it('issues an agent token from Settings (shown once) and revokes it after confirmation', async () => {
     const dev = await storeDevice();
     const seen: Seen[] = [];
-    const b = await openSettings(dev.store, seen);
+    const b = await openSettings(dev.store, seen, { page: 'agents' });
+    await b.press('[data-action="grant-new"]');
     await b.type('#developer-grant-name', 'Satış ajanı');
     await b.press('[data-scope="mail:search"] input');
     await b.press(`input[name="grant-account"][value="${ACC}"]`);
@@ -293,7 +327,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
   it('an account deletion requested in Settings signs this device out and wipes its store', async () => {
     const dev = await storeDevice();
     const seen: Seen[] = [];
-    const b = await openSettings(dev.store, seen);
+    const b = await openSettings(dev.store, seen, { page: 'privacy' });
     await b.press('[data-action="data-delete"]');
     await b.press('input[name="delete-understood"]');
     await b.press('[data-action="data-delete-confirm"]');
@@ -311,7 +345,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
   it('checks another server without remembering it; switching remembers it, signs out and signs in there', async () => {
     const dev = await storeDevice();
     const seen: Seen[] = [];
-    const b = await openSettings(dev.store, seen);
+    const b = await openSettings(dev.store, seen, { page: 'server' });
     const addresses = new ServerAddressStore(localStorage);
     await b.type('#settings-server-address', OTHER);
     await b.submit('form.settings-server');
@@ -332,7 +366,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
   it('P20.02: a switch that would lose a draft asks first; Cancel keeps the server, the session and the draft', async () => {
     const dev = await storeDevice();
     const seen: Seen[] = [];
-    const b = await openSettings(dev.store, seen);
+    const b = await openSettings(dev.store, seen, { page: 'server' });
     await (dev.store.call as (m: string, ...a: unknown[]) => Promise<unknown>)('saveDraft', {
       draftId: '01900000-0000-7000-8000-0000000de0b1', accountId: ACC, to: [], cc: [], subject: 'Taslak', body: 'yarım',
     });
@@ -363,7 +397,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
     const dev = await storeDevice();
     const seen: Seen[] = [];
     const told: (string | null)[] = [];
-    const b = await openSettings(dev.store, seen, {
+    const b = await openSettings(dev.store, seen, { page: 'server',
       rememberBackend: async (origin) => {
         told.push(origin);
         throw new Error('EPERM: server-origin.json is locked');

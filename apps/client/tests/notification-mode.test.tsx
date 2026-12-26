@@ -97,7 +97,7 @@ async function render(server: ServerIdentity, surface: typeof browser | undefine
   root = createRoot(host);
   await act(async () => root?.render(
     <I18nProvider locale={locale}>
-      <Settings store={store} server={server} checkServer={() => Promise.resolve(server)} onSwitchServer={() => {}}
+      <Settings page="notifications" store={store} server={server} checkServer={() => Promise.resolve(server)} onSwitchServer={() => {}}
         {...(surface ? { surface } : {})} />
     </I18nProvider>,
   ));

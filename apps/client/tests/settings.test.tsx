@@ -20,8 +20,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Settings, type SettingsProps } from '../src/features/settings/Settings';
 import type { DeveloperSource } from '../src/features/developer/developerSettings';
-import { createAccountDisconnector, disconnectOutcome, type NotificationPreviewSource } from '../src/features/settings/settings';
-import { ApiError, type AiConsent, type Model, type ModelList } from '../src/generated/api';
+import { createAccountDisconnector, createHistoryChooser, disconnectOutcome, type NotificationPreviewSource } from '../src/features/settings/settings';
+import { ApiError, type AiConsent, type Backfill, type Model, type ModelList } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import { type Locale, catalogues } from '../src/i18n';
 import { HandshakeError, type ServerIdentity } from '../src/session/handshake';
@@ -88,7 +88,7 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 };
 
-type Extra = Partial<Omit<SettingsProps, 'store'>> & { locale?: Locale };
+type Extra = Partial<SettingsProps> & { locale?: Locale };
 
 async function render(store: LocalStore, extra: Extra = {}) {
   const { locale = 'en', ...rest } = extra;
@@ -140,15 +140,33 @@ async function submit(form: HTMLFormElement) {
 }
 
 describe('Settings sections (UX-12)', () => {
-  it('shows every section under its own heading, in English and Turkish', async () => {
-    const store = await seededStore();
-    const r = await render(store, { locale: 'tr' });
-    const ids = [...r.el.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'));
-    expect(ids).toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'privacy']);
-    expect(r.text('h1')).toBe('Ayarlar');
-    expect(r.text('#settings-mailboxes-title')).toBe('Posta kutuları');
-    // Every section heading is linked from the section list.
-    expect([...r.el.querySelectorAll('nav a')].map((a) => a.getAttribute('href'))).toEqual(ids.map((i) => `#settings-${i}`));
+  it('one page at a time, each chosen by keyboard; no section is on two pages, in Turkish', async () => {
+    const r = await render(await seededStore(), { locale: 'tr' });
+    const way = () => [...r.el.querySelectorAll<HTMLButtonElement>('nav [data-settings-page]')];
+    expect(way().map((b) => b.textContent)).toEqual(['Hesaplar', 'Görünüm ve dil', 'Okuma ve yazma', 'İmza', 'Bildirimler', 'Gizlilik ve veri', 'Sunucu']);
+    const found: Record<string, (string | null)[]> = {};
+    for (const b of way()) {
+      b.focus();
+      await act(async () => b.click()); // Enter on a button
+      await settle();
+      expect(document.activeElement?.id).toBe('settings-title');
+      expect(r.text('h1')).toBe(b.textContent);
+      expect(way().filter((x) => x.getAttribute('aria-current') === 'page')).toEqual([b]);
+      found[b.dataset['settingsPage'] ?? ''] = [...r.el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section'));
+    }
+    expect(found).toEqual({
+      accounts: ['mailboxes'], appearance: ['appearance'], reading: ['reading'], signature: ['signature'], notifications: ['notifications'], privacy: ['privacy', 'ai'], server: ['server'],
+    });
+  });
+
+  it('one mailbox opens with its offline window and leads back to the button it was opened with', async () => {
+    const r = await render(await seededStore());
+    await r.click('[data-account-id="acc-b"] [data-action="account-manage"]');
+    expect(document.activeElement?.id).toBe('settings-account-title');
+    expect(r.text('#settings-account-title')).toBe('Outlook');
+    expect([...r.el.querySelectorAll('[data-section="offline"] select')]).toHaveLength(1);
+    await r.click('[data-action="accounts-all"]');
+    expect(document.activeElement).toBe(r.el.querySelector('[data-account-id="acc-b"] [data-action="account-manage"]'));
   });
 
   it('has every settings string in both catalogues', () => {
@@ -156,20 +174,22 @@ describe('Settings sections (UX-12)', () => {
     const tr = Object.keys(catalogues.tr).filter((k) => k.startsWith('settings.'));
     expect(en.length).toBeGreaterThan(40);
     expect(tr.sort()).toEqual(en.sort());
-    for (const k of en) expect((catalogues.tr as Record<string, string>)[k]).not.toBe((catalogues.en as Record<string, string>)[k]);
+    // a language by its own name; "Normal" is the Turkish word too
+    const same = ['settings.language.en', 'settings.language.tr', 'settings.textSize.normal'];
+    for (const k of en.filter((x) => !same.includes(x))) expect((catalogues.tr as Record<string, string>)[k]).not.toBe((catalogues.en as Record<string, string>)[k]);
   });
 });
 
 describe('Server address (I-12)', () => {
   it('names a custom server and says nothing goes to the official cloud', async () => {
-    const r = await render(await seededStore());
+    const r = await render(await seededStore(), { page: 'server' });
     expect(r.text('[data-current-server]')).toContain('Örnek Posta');
     expect(r.text('[data-current-server]')).toContain('https://mail.example.org');
     expect(r.text('[data-section="server"]')).toContain('Nothing is sent to the official ToWhom cloud');
   });
 
   it('names the official cloud without the custom-server note', async () => {
-    const r = await render(await seededStore(), { server: identity({ official: true, address: { kind: 'official' } }) });
+    const r = await render(await seededStore(), { page: 'server', server: identity({ official: true, address: { kind: 'official' } }) });
     expect(r.el.querySelector('[data-current-server]')?.getAttribute('data-current-server')).toBe('official');
     expect(r.text('[data-section="server"]')).not.toContain('Nothing is sent to the official ToWhom cloud');
   });
@@ -178,7 +198,7 @@ describe('Server address (I-12)', () => {
     const other = identity({ instanceId: 'https://other.example.net/v1', name: 'Diğer', address: { kind: 'custom', address: 'https://other.example.net' } });
     const checkServer = vi.fn((input: string) => Promise.resolve(input.includes('other') ? other : identity()));
     const onSwitchServer = vi.fn();
-    const r = await render(await seededStore(), { checkServer, onSwitchServer });
+    const r = await render(await seededStore(), { page: 'server', checkServer, onSwitchServer });
     const input = must(r.el.querySelector<HTMLInputElement>('#settings-server-address'));
     const form = must(r.el.querySelector<HTMLFormElement>('form.settings-server'));
 
@@ -198,7 +218,7 @@ describe('Server address (I-12)', () => {
 
   it('shows the sign-in error for a refused address and offers no switch', async () => {
     const checkServer = vi.fn(() => Promise.reject(new HandshakeError('not_towhom', 'x')));
-    const r = await render(await seededStore(), { checkServer });
+    const r = await render(await seededStore(), { page: 'server', checkServer });
     await typeInto(must(r.el.querySelector<HTMLInputElement>('#settings-server-address')), 'https://example.com');
     await submit(must(r.el.querySelector<HTMLFormElement>('form.settings-server')));
     expect(r.text('[data-section="server"] [role="alert"]')).toBe(catalogues.en['signin.error.not_towhom']);
@@ -214,6 +234,7 @@ describe('Mailboxes and disconnect', () => {
     expect(rows[0]?.textContent).toContain('Gmail (iş)');
     expect(rows[0]?.textContent).toContain('Connected');
     expect(rows[1]?.textContent).toContain('Sign-in needed');
+    await r.click('[data-account-id="acc-a"] [data-action="account-manage"]');
     expect(r.el.querySelector('[data-action="mailbox-disconnect"]')).toBeNull();
   });
 
@@ -221,6 +242,7 @@ describe('Mailboxes and disconnect', () => {
     const store = await seededStore();
     const disconnect = vi.fn(() => Promise.resolve({ account_id: 'acc-a', credential_deleted: true, jobs_cancelled: 0, agent_grants_changed: 0, webhook_endpoints_changed: 0 }));
     const r = await render(store, { disconnect });
+    await r.click('[data-account-id="acc-a"] [data-action="account-manage"]');
     await r.click('[data-account-id="acc-a"] [data-action="mailbox-disconnect"]');
     expect(r.text('[data-account-id="acc-a"] [role="alertdialog"]')).toContain('Your mail at the provider does not change');
     await r.click('[data-action="mailbox-disconnect-cancel"]');
@@ -233,6 +255,7 @@ describe('Mailboxes and disconnect', () => {
     const onChanged = vi.fn();
     const disconnect = vi.fn(() => Promise.resolve({ account_id: 'acc-a', credential_deleted: true, jobs_cancelled: 1, agent_grants_changed: 0, webhook_endpoints_changed: 0 }));
     const r = await render(store, { disconnect, onChanged });
+    await r.click('[data-account-id="acc-a"] [data-action="account-manage"]');
     await r.click('[data-account-id="acc-a"] [data-action="mailbox-disconnect"]');
     await r.click('[data-action="mailbox-disconnect-confirm"]');
     expect(disconnect).toHaveBeenCalledTimes(1);
@@ -254,6 +277,7 @@ describe('Mailboxes and disconnect', () => {
     const store = await seededStore();
     const disconnect = vi.fn(() => Promise.reject(apiError(status, code)));
     const r = await render(store, { disconnect });
+    await r.click('[data-account-id="acc-a"] [data-action="account-manage"]');
     await r.click('[data-account-id="acc-a"] [data-action="mailbox-disconnect"]');
     await r.click('[data-action="mailbox-disconnect-confirm"]');
     expect(r.text('[data-account-id="acc-a"] [role="alert"]')).toContain(words);
@@ -282,21 +306,100 @@ describe('Mailboxes and disconnect', () => {
 });
 
 describe('Offline cache scope', () => {
-  it('narrowing asks first and removes only after confirmation', async () => {
-    const store = await seededStore();
-    const r = await render(store);
+  const pick = async (r: Awaited<ReturnType<typeof render>>, value: string) => {
     const select = must(r.el.querySelector<HTMLSelectElement>('[data-section="offline"] [data-account-id="acc-a"] select'));
-    expect(select.value).toBe('full');
     await act(async () => {
-      select.value = '30';
+      select.value = value;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await settle();
+    return must(r.el.querySelector<HTMLSelectElement>('[data-section="offline"] select')).value;
+  };
+  const manage = async (store: LocalStore, over: Extra = {}) => {
+    const r = await render(store, over);
+    await r.click('[data-account-id="acc-a"] [data-action="account-manage"]');
+    return r;
+  };
+
+  it('narrowing asks first, removes only after confirmation, and asks the server for nothing', async () => {
+    const store = await seededStore();
+    const history = vi.fn(() => Promise.resolve(null));
+    const r = await manage(store, { history });
+    expect(await pick(r, '30')).toBe('full');
     expect(r.text('[data-section="offline"] [role="alertdialog"]')).toContain('2');
     expect(await store.getBody('a2')).not.toBeNull();
     await r.click('[data-section="offline"] [data-action="scope-confirm"]');
     expect(await store.getBody('a2')).toBeNull();
     expect(await store.getBody('a1')).not.toBeNull();
+    expect(history).not.toHaveBeenCalled();
+  });
+
+  it('P22.07: a wider window asks the server once for the older mail; a refusal changes nothing and says so', async () => {
+    const store = await seededStore();
+    await store.setOfflineScope('acc-a', 30, NOW.toISOString());
+    const setBackfillPlan = vi.fn<(o: object) => Promise<Backfill>>(() => Promise.resolve({} as Backfill));
+    const history = createHistoryChooser({ setBackfillPlan }, { organizationId: 'org-9', newKey: () => 'k-1', now: () => NOW });
+    const r = await manage(store, { history });
+    expect(await pick(r, '90')).toBe('90');
+    expect(setBackfillPlan.mock.calls).toEqual([[{ accountId: 'acc-a', idempotencyKey: 'k-1', organizationId: 'org-9', body: { recent_since: days(90), full_archive: false } }]]);
+    setBackfillPlan.mockImplementationOnce(() => Promise.reject(new TypeError('offline')));
+    expect(await pick(r, 'full')).toBe('90');
+    expect(r.text('[data-section="offline"] [role="alert"]')).toBe(catalogues.en['settings.offline.refused']);
+    expect(await pick(r, 'full')).toBe('full');
+    expect(setBackfillPlan.mock.lastCall?.[0]).toMatchObject({ body: { recent_since: days(30), full_archive: true } });
+    expect(r.el.querySelector('[data-section="offline"] [role="alert"]')).toBeNull();
+  });
+
+  it('P22.07: a member who may only read the mailbox still widens what this device keeps', async () => {
+    const store = await seededStore();
+    await store.setOfflineScope('acc-a', 30, NOW.toISOString());
+    const history = createHistoryChooser({ setBackfillPlan: () => Promise.reject(apiError(403, 'scope_required')) });
+    expect(await pick(await manage(store, { history }), '365')).toBe('365');
+  });
+});
+
+describe('Signature and reading (P22.07)', () => {
+  const change = async (r: Awaited<ReturnType<typeof render>>, sel: string, value: string) => {
+    const x = must(r.el.querySelector<HTMLSelectElement | HTMLTextAreaElement>(sel));
+    const proto = x instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(x, value);
+      x.dispatchEvent(new Event(x instanceof HTMLTextAreaElement ? 'input' : 'change', { bubbles: true }));
+    });
+    await settle();
+  };
+  const save = (r: Awaited<ReturnType<typeof render>>) => must(r.el.querySelector<HTMLButtonElement>('[data-action="save-signature"]'));
+
+  it('one signature per mailbox, cleaned and saved only after a change', async () => {
+    const store = await seededStore();
+    await store.setSetting('compose.signature.acc-b', 'Örnek Ltd.');
+    const r = await render(store, { page: 'signature' });
+    expect(save(r).disabled).toBe(true);
+    await change(r, '#settings-signature', '-- \n Ayşe Yılmaz \n');
+    await change(r, '#settings-signature-account', 'acc-b');
+    expect(must(r.el.querySelector<HTMLTextAreaElement>('#settings-signature')).value).toBe('Örnek Ltd.');
+    expect(save(r).disabled).toBe(true);
+    // what was typed for the other mailbox is still there
+    await change(r, '#settings-signature-account', 'acc-a');
+    expect(save(r).disabled).toBe(false);
+    await submit(must(r.el.querySelector<HTMLFormElement>('form.settings-signature')));
+    expect(await store.getSetting('compose.signature.acc-a')).toBe('Ayşe Yılmaz');
+    expect(await store.getSetting('compose.signature.acc-b')).toBe('Örnek Ltd.');
+    expect(r.text('.settings-signature [role="status"]')).toBe('Signature saved.');
+    expect(save(r).disabled).toBe(true);
+  });
+
+  it('a choice this device cannot keep goes back and says why', async () => {
+    const store = await seededStore();
+    const real = caller(store);
+    const broken = { call: (m: string, ...a: unknown[]) => (m === 'setSetting' || m === 'setScreener' ? Promise.reject(new Error('disk full')) : (real.call as (...x: unknown[]) => Promise<unknown>)(m, ...a)) } as MailStoreCaller;
+    const r = await render(store, { store: broken, page: 'reading', reading: { markRead: true, screener: true } });
+    await r.click('#screener-enabled');
+    expect(must(r.el.querySelector<HTMLInputElement>('#screener-enabled')).checked).toBe(false);
+    expect(r.text('[role="alert"]')).toBe(catalogues.en['settings.notSaved']);
+    await change(r, '#mark-read-preference', 'manual');
+    expect(must(r.el.querySelector<HTMLSelectElement>('#mark-read-preference')).value).toBe('open');
+    expect(r.el.querySelectorAll('[role="alert"]')).toHaveLength(1);
   });
 });
 
@@ -310,14 +413,14 @@ describe('Notification previews (opt-in)', () => {
   };
 
   it('says previews are not offered when the server has no consent endpoint', async () => {
-    const r = await render(await seededStore());
+    const r = await render(await seededStore(), { page: 'notifications' });
     expect(r.el.querySelector('[data-notifications="unavailable"]')).not.toBeNull();
     expect(r.el.querySelector('input[name="notification-previews"]')).toBeNull();
   });
 
   it('is off by default and turns on only through the backend choice', async () => {
     const s = source(false);
-    const r = await render(await seededStore(), { notifications: s });
+    const r = await render(await seededStore(), { page: 'notifications', notifications: s });
     const box = must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]'));
     expect(box.checked).toBe(false);
     await r.click('input[name="notification-previews"]');
@@ -327,7 +430,7 @@ describe('Notification previews (opt-in)', () => {
 
   it('a failed save keeps the previous choice and says so', async () => {
     const s = source(false, true);
-    const r = await render(await seededStore(), { notifications: s });
+    const r = await render(await seededStore(), { page: 'notifications', notifications: s });
     await r.click('input[name="notification-previews"]');
     expect(must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]')).checked).toBe(false);
     expect(r.text('[data-section="notifications"] [role="alert"]')).toContain('could not be loaded or saved');
@@ -336,30 +439,32 @@ describe('Notification previews (opt-in)', () => {
   // P10.13: background push on this device is turned on by a click (the permission prompt comes from it, never on
   // load), off again through the backend; no switch where push is unavailable.
   it('turns background push on and off on this device only through the switch', async () => {
-    const push = { available: true, enable: vi.fn(() => Promise.resolve('enabled' as const)), disable: vi.fn(() => Promise.resolve()) };
-    const r = await render(await seededStore(), { push, locale: 'tr' });
+    const push = { available: true, active: vi.fn(() => Promise.resolve(false)), enable: vi.fn(() => Promise.resolve('enabled' as const)), disable: vi.fn(() => Promise.resolve()) };
+    const r = await render(await seededStore(), { page: 'notifications', push, locale: 'tr' });
+    const box = () => must(r.el.querySelector<HTMLInputElement>('input[name="notify-push"]'));
     expect(push.enable).not.toHaveBeenCalled();
-    const [on, off] = [...r.el.querySelectorAll<HTMLButtonElement>('[data-push-device] button')];
-    expect(on?.textContent).toBe('Bu cihazda bildirimleri aç');
-    await act(async () => on?.click());
-    await settle();
+    expect(box().checked).toBe(false);
+    expect(must(box().labels?.[0] ?? null).textContent).toBe('Arka planda haber ver');
+    await r.click('input[name="notify-push"]');
     expect(push.enable).toHaveBeenCalledTimes(1);
-    expect(r.text('[data-push-device] [role="status"]')).toContain('arka planda bildirim alıyor');
-    await act(async () => off?.click());
-    await settle();
+    expect(box().checked).toBe(true);
+    await r.click('input[name="notify-push"]');
     expect(push.disable).toHaveBeenCalledTimes(1);
-    expect(r.el.querySelector('[data-push-device]')?.getAttribute('data-push-device')).toBe('off');
+    expect(box().checked).toBe(false);
   });
 
-  it('says so when the permission is refused, and shows no switch without push', async () => {
-    const push = { available: true, enable: vi.fn(() => Promise.resolve('refused' as const)), disable: vi.fn(() => Promise.resolve()) };
-    const r = await render(await seededStore(), { push });
-    await r.click('[data-push-device] button');
-    expect(r.text('[data-push-device] [role="alert"]')).toContain('not allowed');
+  it('shows what this browser is, says so when the permission is refused, and shows no switch without push', async () => {
+    const push = { available: true, active: vi.fn(() => Promise.resolve(true)), enable: vi.fn(() => Promise.resolve('refused' as const)), disable: vi.fn(() => Promise.resolve()) };
+    const r = await render(await seededStore(), { page: 'notifications', push });
+    expect(must(r.el.querySelector<HTMLInputElement>('input[name="notify-push"]')).checked).toBe(true);
+    await r.click('input[name="notify-push"]');
+    await r.click('input[name="notify-push"]');
+    expect(must(r.el.querySelector<HTMLInputElement>('input[name="notify-push"]')).checked).toBe(false);
+    expect(r.text('[data-section="notifications"] [role="alert"]')).toContain('not allowed');
     act(() => root?.unmount());
     host?.remove();
-    const none = await render(await seededStore(), { push: { ...push, available: false } });
-    expect(none.el.querySelector('[data-push-device]')).toBeNull();
+    const none = await render(await seededStore(), { page: 'notifications', push: { ...push, available: false } });
+    expect(none.el.querySelector('input[name="notify-push"]')).toBeNull();
   });
 });
 
@@ -381,7 +486,7 @@ describe('AI consent and models', () => {
   it('a consent that cannot be withdrawn stays shown with the reason, on a server without AI (P21.11)', async () => {
     const ai = aiSource(true);
     ai.setConsent.mockImplementationOnce(() => Promise.reject(new Error('offline')));
-    const r = await render(await seededStore(), { ai });
+    const r = await render(await seededStore(), { page: 'privacy', ai });
     expect(ai.listModels).not.toHaveBeenCalled();
     await r.click('[data-action="ai-withdraw"]');
     expect(r.text('[data-section="ai"] [role="alert"]')).toBe(catalogues.en['ai.consent.failed']);
@@ -391,13 +496,13 @@ describe('AI consent and models', () => {
   });
 
   it('says AI is not offered without a source', async () => {
-    const r = await render(await seededStore());
+    const r = await render(await seededStore(), { page: 'privacy' });
     expect(r.el.querySelector('[data-ai="unavailable"]')).not.toBeNull();
   });
 
   it('grants and withdraws consent through the backend', async () => {
     const ai = aiSource(false);
-    const r = await render(await seededStore(), { ai, server: identity({ features: ['ai'] }) });
+    const r = await render(await seededStore(), { page: 'privacy', ai, server: identity({ features: ['ai'] }) });
     expect(r.el.querySelector('[data-ai-consent]')?.getAttribute('data-ai-consent')).toBe('not_granted');
     await r.click('[data-action="ai-allow"]');
     expect(ai.setConsent).toHaveBeenLastCalledWith(true);
@@ -408,7 +513,7 @@ describe('AI consent and models', () => {
   });
 
   it('lists only available models, each managed or BYOK', async () => {
-    const r = await render(await seededStore(), { ai: aiSource(true), server: identity({ features: ['ai'] }) });
+    const r = await render(await seededStore(), { page: 'privacy', ai: aiSource(true), server: identity({ features: ['ai'] }) });
     const rows = [...r.el.querySelectorAll('.settings-models li')];
     expect(rows.map((li) => [li.getAttribute('data-model-id'), li.getAttribute('data-source')])).toEqual([['m1', 'managed'], ['m2', 'byok']]);
     expect(rows[1]?.textContent).toContain('Uses your own key');
@@ -429,22 +534,23 @@ describe('Agent access (P14.06, ADR-0020 slice)', () => {
     replay: vi.fn(() => Promise.reject(new Error('unused'))),
   });
 
-  it('adds the agent access section after AI, linked from the section list, with the local mailboxes to grant', async () => {
+  it('adds the agent access page, with the local mailboxes to grant', async () => {
     const source = developer();
-    const r = await render(await seededStore(), { developer: source, locale: 'tr' });
-    const ids = [...r.el.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'));
-    expect(ids).toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy']);
-    expect(r.text('#settings-developer-title')).toBe('Ajan erişimi');
-    expect([...r.el.querySelectorAll('nav a')].map((a) => a.getAttribute('href'))).toContain('#settings-developer');
+    const r = await render(await seededStore(), { page: 'agents', developer: source, locale: 'tr' });
+    expect(r.text('nav [data-settings-page="agents"]')).toBe('Ajan erişimi');
+    expect(r.text('h1')).toBe('Ajan erişimi');
+    expect([...r.el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section'))).toEqual(['developer']);
     expect(source.listGrants).toHaveBeenCalled();
     expect(source.listWebhooks).toHaveBeenCalled();
+    await r.click('[data-action="grant-new"]');
     const grantable = [...r.el.querySelectorAll<HTMLInputElement>('input[name="grant-account"]')].map((i) => i.value);
     expect(grantable.sort()).toEqual(['acc-a', 'acc-b']);
     expect(r.text('[data-mcp="full"]')).toBe('https://mail.example.org/mcp');
   });
 
   it('has no agent access section without a source', async () => {
-    const r = await render(await seededStore());
+    const r = await render(await seededStore(), { page: 'agents' });
+    expect(r.el.querySelector('[data-settings-page="agents"]')).toBeNull();
     expect(r.el.querySelector('[data-section="developer"]')).toBeNull();
     expect(r.el.querySelector('[data-developer]')).toBeNull();
   });

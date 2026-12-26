@@ -107,6 +107,7 @@ export async function expectMail(page: Page): Promise<void> {
 /** The shortest undo delay, chosen where the user chooses it. */
 export async function shortUndo(page: Page): Promise<void> {
   await page.locator('[data-action="settings"]').click();
+  await page.locator('[data-settings-page="reading"]').click();
   await page.locator('#settings-undo-send').selectOption('5');
   await page.locator('[data-action="settings-back"]').click();
 }

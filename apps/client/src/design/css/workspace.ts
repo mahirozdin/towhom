@@ -17,7 +17,8 @@ export const workspaceCss = `
 .signed-in > :is(.signed-in-mail, .onboarding-screen, .shell-opening) { flex: 1 1 0; min-block-size: 0; }
 .signed-in[data-screen="onboarding"] > .signed-in-mail { flex: none; }
 .signed-in-mail { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-.signed-in-mail > :is(.settings-screen, .boxes-screen) { min-inline-size: 0; overflow: auto; background: var(--color-bg); padding: var(--space-3) var(--space-4); }
+.signed-in-mail > :is(.settings-screen, .boxes-screen) { min-inline-size: 0; min-block-size: 0; overflow: auto; }
+.boxes-screen { background: var(--color-bg); padding: var(--space-3) var(--space-4); }
 .shell-problem { margin: var(--space-2) var(--space-2) 0; }
 .shell-notices { grid-row: 2; min-inline-size: 0; }
 

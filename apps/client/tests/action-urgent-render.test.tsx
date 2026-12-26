@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P11 review r2 (P11-K2): the ≤ 50 ms optimistic-action feedback (docs/product/ux.md "Mail actions and undo";
 // docs/benchmarks/performance-budget.md "Optimistic action feedback") missed its budget in Firefox and WebKit because
-// the urgent update of an action re-rendered the whole workspace: the mailbox tree, the mark-read setting and the open
+// the urgent update of an action re-rendered the whole workspace: the mailbox tree and the open
 // message's reader, none of which an action changes in that update, and every list row. Expected: the update that
 // shows an action's result (rows leave, flags flip) renders only the rows that changed (a flipped flag, a new position
-// after a row left), and does not render the mailbox tree, the mark-read setting or the reader; the result is in the
+// after a row left), and does not render the mailbox tree or the reader; the result is in the
 // DOM before any scheduled (transition) work runs.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -19,7 +19,7 @@ import type { BodySource, MailStoreCaller } from '../src/store/mailbox';
 import type { MailboxFolder } from '../src/store/mailboxes';
 import type { SmartBoxSource } from '../src/sync/smartBoxes';
 
-const renders = vi.hoisted(() => ({ tree: 0, reader: 0, setting: 0, rows: [] as string[] }));
+const renders = vi.hoisted(() => ({ tree: 0, reader: 0, rows: [] as string[] }));
 vi.mock('../src/features/mail/MailboxTree', async (importOriginal) => {
   const m = await importOriginal<typeof import('../src/features/mail/MailboxTree')>();
   return { ...m, MailboxTree: (p: Parameters<typeof m.MailboxTree>[0]) => (renders.tree++, m.MailboxTree(p)) };
@@ -31,10 +31,6 @@ vi.mock('../src/features/mail/MessageReader', async (importOriginal) => {
 vi.mock('../src/features/mail/InboxRow', async (importOriginal) => {
   const m = await importOriginal<typeof import('../src/features/mail/InboxRow')>();
   return { ...m, InboxRowView: (p: Parameters<typeof m.InboxRowView>[0]) => (renders.rows.push(p.message.messageId), m.InboxRowView(p)) };
-});
-vi.mock('../src/features/mail/MailActions', async (importOriginal) => {
-  const m = await importOriginal<typeof import('../src/features/mail/MailActions')>();
-  return { ...m, MarkReadSetting: (p: Parameters<typeof m.MarkReadSetting>[0]) => (renders.setting++, m.MarkReadSetting(p)) };
 });
 
 const flags = { seen: false, flagged: false, answered: false, draft: false };
@@ -126,7 +122,6 @@ async function mount(shell = false) {
 async function urgentUpdate(q: (sel: string) => HTMLElement, sel: string, shown: () => boolean) {
   renders.tree = 0;
   renders.reader = 0;
-  renders.setting = 0;
   renders.rows = [];
   actEnv(false);
   q(sel).click();
@@ -138,25 +133,25 @@ async function urgentUpdate(q: (sel: string) => HTMLElement, sel: string, shown:
 }
 
 describe('P11-K2 an optimistic action re-renders only what it changes', () => {
-  it.each([false, true])('archive from the reader: the row leaves; only the rows that moved up render, not the tree, the setting or the reader (in the shell: %s)', async (shell) => {
+  it.each([false, true])('archive from the reader: the row leaves; only the rows that moved up render, not the tree or the reader (in the shell: %s)', async (shell) => {
     const r = await mount(shell);
     await act(async () => r.q('.inbox-row[data-message-id="m1"]').click());
     await settle();
     expect(r.el.querySelector('.workspace-reader .reader-message[data-message-id="m1"]')).not.toBeNull();
     const counts = await urgentUpdate(r.q, '.workspace-reader .mail-actions [data-action="archive"]',
       () => r.el.querySelector('.inbox-row[data-message-id="m1"]') === null);
-    expect(counts).toEqual({ shown: true, tree: 0, reader: 0, setting: 0, rows: ['m2', 'm3'] });
+    expect(counts).toEqual({ shown: true, tree: 0, reader: 0, rows: ['m2', 'm3'] });
     await r.unmount();
   });
 
-  it('star on a selection: the marker shows; only the starred row renders, not the other rows, the tree or the setting', async () => {
+  it('star on a selection: the marker shows; only the starred row renders, not the other rows or the tree', async () => {
     const r = await mount();
     await act(async () => r.q('[data-select="m2"]').click());
     await act(async () => r.q('.mail-list .mail-actions [data-action="more"]').click());
     await settle();
     const counts = await urgentUpdate(r.q, '.mail-list .mail-actions [data-action="star"]',
       () => r.el.querySelector('.inbox-row[data-message-id="m2"][data-flagged="true"]') !== null);
-    expect(counts).toEqual({ shown: true, tree: 0, reader: 0, setting: 0, rows: ['m2'] });
+    expect(counts).toEqual({ shown: true, tree: 0, reader: 0, rows: ['m2'] });
     await r.unmount();
   });
 });

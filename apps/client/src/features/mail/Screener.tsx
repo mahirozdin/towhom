@@ -2,25 +2,9 @@
 // Screener controls (P10.06, UX-10; docs/product/ux.md, ADR-0019): the switch (default off), Allow / Deny on each row of
 // the Screener views, and the decision notice. The decision itself is the workspace's (backend override, then the
 // store); nothing here deletes, moves or flags mail (I-07).
-import { useId } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { ScreenerChoice } from '../../store/screener';
-
-export function ScreenerSetting({ on, onChange }: { on: boolean; onChange(on: boolean): void }) {
-  const t = useT();
-  const hint = useId();
-  return (
-    <div className="screener-setting">
-      <label>
-        <input type="checkbox" id="screener-enabled" checked={on} aria-describedby={hint}
-          onChange={(e) => onChange(e.currentTarget.checked)} />
-        <span>{t('mail.screener.setting')}</span>
-      </label>
-      <p className="tree-hint" id={hint}>{t('mail.screener.settingHint')}</p>
-    </div>
-  );
-}
 
 export interface ScreenerRowActionsProps {
   message: StoredMessage;

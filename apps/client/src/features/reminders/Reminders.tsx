@@ -14,10 +14,9 @@
 //     (sync/hints.ts) that concerns them: a send that moved, a mailbox that came or went, the connection being back, new
 //     mail while a follow-up waits. Any other `refreshKey` asks at most once per five minutes; it always reads the sends
 //     that wait on this device, which costs no request.
-//   - `WorkingHoursEditor`: days and a daily window in a time zone (UX-12 setting; the backend pushes due reminders
-//     only inside them, and the presets start at the next working start); in Settings since P22.03.
+//   - The working hours are set in Settings (features/settings/WorkingHours.tsx).
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
-import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
 import { Dialog } from '../../design/controls/Dialog';
 import { Menu } from '../../design/controls/Menu';
@@ -28,12 +27,12 @@ import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
 import { type MailStoreCaller, cancelSend as cancelLocalSend } from '../../store/mailbox';
 import type {
-  ReminderKind, ReminderView, RemindersSource, ScheduledSendView, WorkingHoursInput, WorkingHoursView,
+  ReminderKind, ReminderView, RemindersSource, ScheduledSendView, WorkingHoursView,
 } from '../../sync/reminders';
 import type { MailHints } from '../../sync/hints';
 import { ReminderLoads } from './reminderLoads';
 import { ReminderList, type ReminderListName, type ReminderListProps, type ReminderListsData, type ReminderLoad, type WaitingSend, reminderCounts } from './ReminderLists';
-import { type SnoozePreset, clockToMinutes, customTime, deviceTimeZone, hiddenBySnooze, isTimeZone, localFields, minutesToClock, nextSnoozeEnd, presetTime, shortTime } from './reminderTime';
+import { type SnoozePreset, customTime, hiddenBySnooze, localFields, nextSnoozeEnd, presetTime, shortTime } from './reminderTime';
 
 export interface WorkspaceReminders {
   source: RemindersSource;
@@ -289,81 +288,5 @@ export function ReminderDialog({ kind, hours, from, now, onPick, onClose }: Remi
       <p role="status" data-reminder-result="">{time === null ? null : kind === 'snooze' ? t('time.returns', { time }) : t('reminders.status.waiting', { time })}</p>
       {kind === 'followup' ? <p className="field-hint">{t('reminders.picker.followupHint')}</p> : null}
     </Dialog>
-  );
-}
-
-const DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
-
-export interface WorkingHoursEditorProps {
-  value: WorkingHoursView | null;
-  onSave(input: WorkingHoursInput): Promise<void>;
-}
-
-/** Working hours: on/off, ISO weekdays, a daily window and a time zone (default the device's). Keyed by the stored
- *  value by its parent, so a newly loaded value starts a fresh form. */
-export function WorkingHoursEditor({ value, onSave }: WorkingHoursEditorProps) {
-  const t = useT();
-  const hint = useId();
-  const [enabled, setEnabled] = useState(value?.enabled ?? false);
-  const [days, setDays] = useState<number[]>(value?.enabled ? value.days : [1, 2, 3, 4, 5]);
-  const [start, setStart] = useState(minutesToClock(value?.startMinute ?? 9 * 60));
-  const [end, setEnd] = useState(minutesToClock(value?.endMinute ?? 18 * 60));
-  const [zone, setZone] = useState(value?.timeZone ?? deviceTimeZone());
-  const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
-  const startMin = clockToMinutes(start);
-  const endMin = clockToMinutes(end, true);
-  const problem = !enabled ? null
-    : days.length === 0 ? 'noDays'
-      : startMin === null || endMin === null || startMin >= endMin ? 'window'
-        : !isTimeZone(zone) ? 'zone' : null;
-  const save = () => {
-    if (problem) return;
-    setState('saving');
-    const input: WorkingHoursInput = enabled
-      ? { enabled: true, timeZone: zone, days: [...days].sort(), startMinute: startMin ?? 0, endMinute: endMin ?? 0 }
-      : { enabled: false };
-    onSave(input).then(() => setState('saved'), () => setState('failed'));
-  };
-  return (
-    <fieldset className="working-hours" aria-describedby={hint}>
-      <legend>{t('reminders.hours.title')}</legend>
-      <p className="reminder-hint" id={hint}>{t('reminders.hours.hint')}</p>
-      <label>
-        <input type="checkbox" id="working-hours-enabled" checked={enabled} onChange={(e) => setEnabled(e.currentTarget.checked)} />
-        <span>{t('reminders.hours.enabled')}</span>
-      </label>
-      {enabled ? (
-        <>
-          <div className="working-days" role="group" aria-label={t('reminders.hours.days')}>
-            {DAYS.map((d) => (
-              <label key={d}>
-                <input type="checkbox" data-day={d} checked={days.includes(d)}
-                  onChange={(e) => {
-                    const on = e.currentTarget.checked;
-                    setDays((prev) => (on ? [...prev, d] : prev.filter((x) => x !== d)));
-                  }} />
-                <span>{t(`reminders.day.${d}`)}</span>
-              </label>
-            ))}
-          </div>
-          <label>
-            <span>{t('reminders.hours.start')}</span>
-            <input type="time" id="working-hours-start" value={start} onChange={(e) => setStart(e.currentTarget.value)} />
-          </label>
-          <label>
-            <span>{t('reminders.hours.end')}</span>
-            <input type="time" id="working-hours-end" value={end} onChange={(e) => setEnd(e.currentTarget.value)} />
-          </label>
-          <label>
-            <span>{t('reminders.hours.zone')}</span>
-            <input type="text" id="working-hours-zone" value={zone} spellCheck={false} onChange={(e) => setZone(e.currentTarget.value)} />
-          </label>
-        </>
-      ) : null}
-      {problem ? <p role="alert" className="reminder-error">{t(`reminders.hours.problem.${problem}`)}</p> : null}
-      <button type="button" data-action="save-hours" disabled={problem !== null || state === 'saving'} onClick={save}>{t('reminders.hours.save')}</button>
-      {state === 'saved' ? <p role="status">{t('reminders.hours.saved')}</p> : null}
-      {state === 'failed' ? <p role="alert" className="reminder-error">{t('reminders.hours.failed')}</p> : null}
-    </fieldset>
   );
 }

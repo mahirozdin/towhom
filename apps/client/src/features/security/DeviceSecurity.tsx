@@ -4,9 +4,12 @@
 // note that nothing is kept on this device and that the app lock is not offered. The lock
 // screen itself is AppLockGate.tsx: it is in the entry bundle, this panel only in Settings (P22.02). Logic: deviceSecurity.ts.
 import { type FormEvent, useEffect, useState } from 'react';
+import { Field } from '../../design/controls/Field';
+import { Notice } from '../../design/controls/Notice';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { DeviceSession } from '../../generated/api';
+import { Row } from '../settings/parts';
 import {
   type AppLockStore, DEFAULT_IDLE_MINUTES, IDLE_CHOICES, type IdleMinutes, type SessionsSource, passcodeProblem, revokeOutcome,
 } from './deviceSecurity';
@@ -38,12 +41,12 @@ function SessionRow({ s, onRevoke, busy }: { s: DeviceSession; onRevoke(): void;
   const when = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
   return (
     <li data-session-id={s.session_id} data-current={s.current}>
-      <span>{t(platformKey(s.platform))}</span>
-      {s.current && <strong> {t('security.sessions.thisDevice')}</strong>}
-      <span> {t('security.sessions.lastActive', { time: when(s.last_used_at ?? s.authenticated_at) })}</span>
-      <button type="button" disabled={busy} onClick={onRevoke}>
-        {s.current ? t('security.sessions.signOutHere') : t('security.sessions.signOut')}
-      </button>
+      <Row title={<>{t(platformKey(s.platform))}{s.current ? <strong> {t('security.sessions.thisDevice')}</strong> : null}</>}
+        hint={t('security.sessions.lastActive', { time: when(s.last_used_at ?? s.authenticated_at) })}>
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onRevoke}>
+          {s.current ? t('security.sessions.signOutHere') : t('security.sessions.signOut')}
+        </button>
+      </Row>
     </li>
   );
 }
@@ -81,23 +84,23 @@ function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecu
   };
 
   return (
-    <div data-security="sessions">
-      <h3>{t('security.sessions.title')}</h3>
-      <p>{t('security.sessions.body')}</p>
+    <div className="settings-group" data-security="sessions">
+      <h2>{t('security.sessions.title')}</h2>
+      <p className="settings-text">{t('security.sessions.body')}</p>
       {failed ? (
         // A secondary panel: announced politely, never as an alert over the signed-in view.
         <p role="status" data-security="sessions-failed">
           {t('security.sessions.loadFailed')}{' '}
-          <button type="button" onClick={() => setRound((r) => r + 1)}>{t('security.retry')}</button>
+          <button type="button" className="btn btn-link" onClick={() => setRound((r) => r + 1)}>{t('security.retry')}</button>
         </p>
       ) : list === null ? (
         <p>{t('security.sessions.loading')}</p>
       ) : (
-        <ul aria-label={t('security.sessions.title')}>
+        <ul className="settings-rows" aria-label={t('security.sessions.title')}>
           {list.map((s) => <SessionRow key={s.session_id} s={s} busy={busy !== null} onRevoke={() => void revoke(s)} />)}
         </ul>
       )}
-      {revokeFailed && <p role="alert">{t('security.sessions.revokeFailed')}</p>}
+      {revokeFailed && <p role="alert" className="settings-problem">{t('security.sessions.revokeFailed')}</p>}
     </div>
   );
 }
@@ -128,44 +131,46 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   };
 
   return (
-    <div data-security="app-lock" data-lock={state}>
-      <h3>{t('security.lock.title')}</h3>
-      <p>{t('security.lock.body')}</p>
-      <label>
-        {t('security.lock.idle')}{' '}
-        <select value={idle} onChange={(e) => {
-          const v = Number(e.target.value) as IdleMinutes;
-          setIdle(v);
-          if (record) { store.setIdleMinutes(v); changed(); }
-        }}>
-          {IDLE_CHOICES.map((m) => <option key={m} value={m}>{t('security.lock.minutes', { count: m })}</option>)}
-        </select>
-      </label>
-      {state !== 'off' && !editing ? (
-        <p>
-          {t(state === 'on' ? 'security.lock.on' : 'security.lock.unreadable')}{' '}
-          <button type="button" onClick={() => setEditing(true)}>{t('security.lock.change')}</button>{' '}
-          <button type="button" onClick={() => { store.disable(); changed(); }}>{t('security.lock.turnOff')}</button>
-        </p>
-      ) : !editing ? (
-        <button type="button" onClick={() => setEditing(true)}>{t('security.lock.turnOn')}</button>
-      ) : (
-        <form onSubmit={save}>
-          <label>
-            {t('security.lock.passcode')}{' '}
-            <input type="password" autoComplete="new-password" value={code} onChange={(e) => setCode(e.target.value)} />
-          </label>
-          <label>
-            {t('security.lock.repeat')}{' '}
-            <input type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} />
-          </label>
-          <button type="submit" disabled={saving}>{t('security.lock.save')}</button>
-          <button type="button" onClick={() => { setEditing(false); setCode(''); setRepeat(''); setProblem(null); }}>
-            {t('security.lock.cancel')}
-          </button>
-          {problem && <p role="alert">{t(problem)}</p>}
+    <div className="settings-group" data-security="app-lock" data-lock={state}>
+      <h2>{t('security.lock.title')}</h2>
+      <Row title={t(state === 'off' ? 'security.lock.off' : state === 'on' ? 'security.lock.on' : 'security.lock.title')} hint={state === 'unreadable' ? t('security.lock.unreadable') : t('security.lock.body')}>
+        {editing ? null : state === 'off' ? (
+          <button type="button" className="btn btn-secondary" onClick={() => setEditing(true)}>{t('security.lock.turnOn')}</button>
+        ) : (
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setEditing(true)}>{t('security.lock.change')}</button>
+            <button type="button" className="btn btn-secondary" onClick={() => { store.disable(); changed(); }}>{t('security.lock.turnOff')}</button>
+          </>
+        )}
+      </Row>
+      {state === 'on' || editing ? (
+        <Row title={t('security.lock.idle')} htmlFor="app-lock-idle">
+          <select id="app-lock-idle" className="input" value={idle} onChange={(e) => {
+            const v = Number(e.target.value) as IdleMinutes;
+            setIdle(v);
+            if (record) { store.setIdleMinutes(v); changed(); }
+          }}>
+            {IDLE_CHOICES.map((m) => <option key={m} value={m}>{t('security.lock.minutes', { count: m })}</option>)}
+          </select>
+        </Row>
+      ) : null}
+      {editing ? (
+        <form className="settings-form" onSubmit={save}>
+          <Field label={t('security.lock.passcode')}>
+            {(input) => <input {...input} className="input" type="password" autoComplete="new-password" value={code} autoFocus onChange={(e) => setCode(e.target.value)} />}
+          </Field>
+          <Field label={t('security.lock.repeat')}>
+            {(input) => <input {...input} className="input" type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} />}
+          </Field>
+          {problem && <p role="alert" className="settings-problem">{t(problem)}</p>}
+          <div className="settings-next">
+            <button type="submit" className="btn btn-primary" disabled={saving}>{t('security.lock.save')}</button>
+            <button type="button" className="btn btn-quiet" onClick={() => { setEditing(false); setCode(''); setRepeat(''); setProblem(null); }}>
+              {t('security.lock.cancel')}
+            </button>
+          </div>
         </form>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -173,12 +178,11 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
 export function DeviceSecurity({ sessions, appLock, publicComputer, confirmSignOutHere, onSignedOut, onLockChanged }: DeviceSecurityProps) {
   const t = useT();
   return (
-    <section className="device-security" aria-labelledby="device-security-title" data-public-computer={!!publicComputer}>
-      <h2 id="device-security-title">{t('security.title')}</h2>
-      {publicComputer && <p role="note" data-security="public-computer">{t('security.public.active')}</p>}
+    <section className="device-security" aria-label={t('security.title')} data-public-computer={!!publicComputer}>
+      {publicComputer && <div data-security="public-computer"><Notice role="note">{t('security.public.active')}</Notice></div>}
       <Sessions sessions={sessions} {...(confirmSignOutHere ? { confirmSignOutHere } : {})} onSignedOut={onSignedOut} />
       {publicComputer ? (
-        <p data-security="app-lock" data-lock="unavailable">{t('security.lock.unavailablePublic')}</p>
+        <p className="settings-text" data-security="app-lock" data-lock="unavailable">{t('security.lock.unavailablePublic')}</p>
       ) : appLock ? (
         <AppLockSettings store={appLock} onLockChanged={onLockChanged} />
       ) : null}

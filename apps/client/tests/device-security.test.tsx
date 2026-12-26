@@ -517,7 +517,7 @@ describe('device security in the shipped app', () => {
     await b.settle();
     expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
     expect(sessionStorage.getItem(PUBLIC_COMPUTER_KEY)).toBeNull();
-    await b.openSettings();
+    await b.openSettings('devices');
     await b.settle();
     expect(b.el.querySelector('[data-security="public-computer"]')).not.toBeNull();
     expect(b.el.querySelector('[data-security="app-lock"]')?.getAttribute('data-lock')).toBe('unavailable');
@@ -617,7 +617,7 @@ describe('device security in the shipped app', () => {
     root = undefined;
     const store = await storeDevice();
     const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen, true)} localStore={() => store} />);
-    await b.openSettings();
+    await b.openSettings('devices');
     await b.settle();
     expect(b.el.querySelector('[data-security="public-computer"]')).toBeNull();
     expect(b.el.querySelector('[data-security="app-lock"]')?.getAttribute('data-lock')).toBe('off');

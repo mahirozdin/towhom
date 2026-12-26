@@ -47,12 +47,12 @@ export function PlanPanel({ source, classification, ai, mailboxCount, customBoxC
     return () => ctl.abort();
   }, [source, attempt, usage]);
 
-  if (state.step === 'loading') return <section className="plan-panel" aria-busy="true"><p role="status">{t('plan.loading')}</p></section>;
+  if (state.step === 'loading') return <section className="plan-panel settings-group" aria-busy="true"><p role="status">{t('plan.loading')}</p></section>;
   if (state.step === 'failed') {
     return (
-      <section className="plan-panel">
-        <p role="alert">{t('plan.loadFailed')}</p>
-        <button type="button" onClick={() => {
+      <section className="plan-panel settings-group">
+        <p role="alert" className="settings-problem">{t('plan.loadFailed')}</p>
+        <button type="button" className="btn btn-secondary" onClick={() => {
           setState({ step: 'loading' });
           setAttempt((n) => n + 1);
         }}>{t('plan.retry')}</button>
@@ -70,13 +70,13 @@ export function PlanPanel({ source, classification, ai, mailboxCount, customBoxC
   };
 
   return (
-    <section className="plan-panel" aria-labelledby="plan-panel-title">
+    <section className="plan-panel settings-group" aria-labelledby="plan-panel-title">
       <h2 id="plan-panel-title">{t('plan.title')}</h2>
       <p data-plan={v.plan}>{t('plan.current', { plan: name })}</p>
       {v.isDefault ? <p>{t('plan.defaultPlan')}</p> : null}
       {v.grace ? <p role="status" data-notice="grace">{t('plan.grace')}</p> : null}
       {v.provisional ? <p data-notice="provisional">{t('plan.provisional')}</p> : null}
-      <dl>
+      <dl className="settings-facts">
         <dt>{t('plan.mailboxes')}</dt>
         <dd data-limit="mailboxes">{limitText(v.mailboxes)}</dd>
         {classification ? (

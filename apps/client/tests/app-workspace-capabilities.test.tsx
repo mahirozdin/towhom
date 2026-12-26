@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailWorkspaceProps } from '../src/features/mail/MailWorkspace';
 import type { MessageReaderProps } from '../src/features/mail/MessageReader';
 import type { SignedInMailProps } from '../src/features/mail/SignedInMail';
-import type { SettingsProps } from '../src/features/settings/Settings';
+import type { SettingsPage, SettingsProps } from '../src/features/settings/Settings';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import {
   ACC, ORG, mailbox, notifications, openApp, cleanUpApps, type Mail, type MountedApp, type Net, type Route, type Seen, type SignInOptions,
@@ -34,10 +34,11 @@ type SettingsCapability = Exclude<
   keyof SettingsProps,
   'store' | 'refreshKey' | 'labels' | 'now' | 'server' | 'checkServer' | 'onSwitchServer' | 'onChanged' | 'saveFile' | 'onAccountDeleted' | 'onBack' | 'onSignOut'
   | 'onAddAccount' // the ways between the screens: app-shell-screens.test.tsx
+  | 'page' | 'onPage'
 >;
 
 type World = MountedApp & { box: ReturnType<typeof mailbox> };
-interface Probe { probe(app: World): Promise<void>; options?: SignInOptions; features?: string[] }
+interface Probe { probe(app: World): Promise<void>; options?: SignInOptions; features?: string[]; routes?: Route[] }
 type Entry = Probe | { notWired: string; until: `P${number}.${string}` };
 
 // ------------------------------------------------------------------------------------------------ the fake mailbox
@@ -110,6 +111,10 @@ const override = new RegExp(`^/v1/classifications/${TASK}/override$`);
 // ------------------------------------------------------------------------------------------------- the registries
 
 const announced = notifications('granted');
+/** One request of an agent that waits for the member. */
+const approvals: Route = { method: 'GET', path: '/v1/approvals', answer: () => ({ approvals: [{
+  approval_id: 'ap-1', status: 'pending', requester_name: 'Ajan', expires_at: '2099-01-01T00:00:00Z', payload_hash: 'h',
+}] }) };
 
 const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = {
   // the server's flag, not a source: it decides the start view
@@ -164,7 +169,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
   screener: { async probe(app) {
     app.net.routes?.push({ method: 'POST', path: '/v1/classifications/m-first/override', answer: () => (
       { message_id: 'm-first', decision: 'pending', reasons: [], provenance: 'model', screener: 'allow' }) });
-    await app.openSettings();
+    await app.openSettings('reading');
     await tap(app, '#screener-enabled');
     await app.backToMail();
     await tap(app, '[data-view="screener"]');
@@ -202,6 +207,8 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-action="settings"]');
     await need(app, '.settings');
   } },
+  // agent requests that wait for the member, on the way to Settings (P22.07)
+  waiting: { routes: [approvals], probe: (app) => need(app, '.settings-waiting[data-waiting="1"]') },
   smartBoxes: { async probe(app) {
     await tap(app, '[data-library="boxes"]');
     await sent(app, 'GET', /^\/v1\/smart-boxes$/);
@@ -338,36 +345,69 @@ const ofMember = (path: string): Probe => ({ async probe(app) {
   expect(app.seen.some((s) => s.method === 'GET' && s.path === path), path).toBe(true);
 } });
 
-/** Probed one after the other on one open Settings screen. */
-const SETTINGS: Record<SettingsCapability, Probe> = {
-  surface: { probe: (app) => need(app, '[data-push-mode]') },
-  notifications: asks('GET', /^\/v1\/me\/notification-previews$/),
-  ai: asks('GET', /^\/v1\/ai\/consent$/),
-  byok: asks('GET', /^\/v1\/ai\/byok-keys$/),
-  senders: asks('GET', new RegExp(`^/v1/accounts/${ACC}/sender-addresses$`)),
-  developer: asks('GET', /^\/v1\/agent-grants/),
-  telemetry: asks('GET', /^\/v1\/telemetry\/consent$/),
-  plan: asks('GET', /^\/v1\/entitlements$/),
-  security: ofMember('/v1/sessions'),
-  approvals: ofMember('/v1/approvals'),
-  reading: { async probe(app) {
+const copied: string[] = [];
+
+/** Probed one after the other on one open Settings screen, each on its page; `one` = the page of one mailbox (P22.07). */
+const SETTINGS: Record<SettingsCapability, Probe & { on: SettingsPage | 'one' }> = {
+  surface: { on: 'notifications', probe: (app) => need(app, '[data-push-mode]') },
+  notifications: { on: 'notifications', ...asks('GET', /^\/v1\/me\/notification-previews$/) },
+  ai: { on: 'privacy', ...asks('GET', /^\/v1\/ai\/consent$/) },
+  byok: { on: 'privacy', ...asks('GET', /^\/v1\/ai\/byok-keys$/) },
+  senders: { on: 'one', ...asks('GET', new RegExp(`^/v1/accounts/${ACC}/sender-addresses$`)) },
+  developer: { on: 'agents', ...asks('GET', /^\/v1\/agent-grants/) },
+  telemetry: { on: 'privacy', ...asks('GET', /^\/v1\/telemetry\/consent$/) },
+  plan: { on: 'server', ...asks('GET', /^\/v1\/entitlements$/) },
+  security: { on: 'devices', ...ofMember('/v1/sessions') },
+  approvals: { on: 'agents', ...ofMember('/v1/approvals') },
+  reading: { on: 'reading', async probe(app) {
     await need(app, '#mark-read-preference');
     await need(app, '#screener-enabled');
-    await need(app, '#working-hours-enabled');
+    await tap(app, '[data-action="shortcuts"]');
+    await tap(app, '.shortcut-settings [data-action="close"]');
   } },
-  push: { async probe(app) {
-    await tap(app, '[data-push-device] button');
+  push: { on: 'notifications', async probe(app) {
+    await tap(app, 'input[name="notify-push"]:not(:disabled)');
     await sent(app, 'PUT', /^\/v1\/devices\/[^/]+\/push$/);
   } },
-  accountData: { async probe(app) {
+  hours: { on: 'notifications', probe: (app) => need(app, '#working-hours-enabled') },
+  appearance: { on: 'appearance', async probe(app) {
+    await tap(app, 'input[name="theme"][value="dark"]');
+    expect(localStorage.getItem('towhom.appearance')).toContain('dark');
+  } },
+  history: { on: 'one', async probe(app) {
+    for (const window of ['7', '365']) {
+      await need(app, '[data-section="offline"] select:not(:disabled)');
+      await act(async () => {
+        const select = app.el.querySelector<HTMLSelectElement>('[data-section="offline"] select') as HTMLSelectElement;
+        select.value = window;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await app.settle();
+    }
+    expect((await sent(app, 'PUT', new RegExp(`^/v1/accounts/${ACC}/backfill$`))).body).toMatchObject({ full_archive: false });
+  } },
+  copyText: { on: 'agents', async probe(app) {
+    await tap(app, '[data-action="mcp-copy-full"]');
+    await app.until(() => copied.length > 0);
+    expect(copied).toEqual(['https://mail.example.org/mcp']);
+  } },
+  waiting: { on: 'agents', probe: (app) => need(app, '[data-settings-page="agents"] [data-count="1"]') },
+  onWaiting: { on: 'agents', async probe(app) {
+    app.net.routes?.unshift({ method: 'GET', path: '/v1/approvals', answer: () => ({ approvals: [] }) });
+    await app.press('[data-settings-page="server"]');
+    await app.press('[data-settings-page="agents"]');
+    await app.until(() => app.el.querySelector('[data-settings-page="agents"] [data-count]') === null);
+    expect(app.el.querySelector('[data-settings-page="agents"] [data-count]')).toBeNull();
+  } },
+  accountData: { on: 'privacy', async probe(app) {
     await tap(app, '[data-action="data-export"]');
     await sent(app, 'POST', /^\/v1\/privacy\/export$/);
   } },
-  newMail: { async probe(app) {
+  newMail: { on: 'notifications', async probe(app) {
     await tap(app, 'input[name="notify-new-mail"]:not(:disabled)');
     await need(app, 'input[name="notify-new-mail"]:checked');
   } },
-  disconnect: { async probe(app) {
+  disconnect: { on: 'one', async probe(app) {
     await tap(app, '[data-action="mailbox-disconnect"]');
     await tap(app, '[data-action="mailbox-disconnect-confirm"]');
     await sent(app, 'DELETE', new RegExp(`^/v1/accounts/${ACC}$`));
@@ -406,23 +446,26 @@ const probes = Object.entries(REGISTRY).flatMap(([name, e]) => ('probe' in e ? [
 afterEach(() => vi.restoreAllMocks());
 
 describe('every capability is wired in the real app (P21.01)', () => {
-  it.each(probes)('%s', async (_name, { probe, options, features }) => {
-    await probe(await world(options, features ? { features } : {}));
+  it.each(probes)('%s', async (_name, { probe, options, features, routes }) => {
+    await probe(await world(options, { ...(features ? { features } : {}), ...(routes ? { routes: [...routes] } : {}) }));
   }, TIMEOUT);
 
   it('settings: every source', async () => {
     const app = await world({
       adapter: {
         ...announced.adapter,
+        copyText: async (text) => copied.push(text) > 0,
         capabilities: { ...announced.adapter.capabilities, webPush: true },
         registerServiceWorker: async () => 'registered',
         subscribePush: async () => ({ endpoint: 'https://push.example.net/1', keys: { p256dh: 'p', auth: 'a' } }),
       },
-    }, { features: [], push: { web_push: true, mobile: 'none', vapid_public_key: btoa(`\u0004${'k'.repeat(64)}`).replace(/=+$/, '') } });
+    }, { routes: [approvals], features: [], push: { web_push: true, mobile: 'none', vapid_public_key: btoa(`\u0004${'k'.repeat(64)}`).replace(/=+$/, '') } });
     app.seen.length = 0;
     await app.openSettings();
     const failed: string[] = [];
-    for (const [name, { probe }] of Object.entries(SETTINGS)) {
+    for (const [name, { probe, on }] of Object.entries(SETTINGS)) {
+      await app.press(`[data-settings-page="${on === 'one' ? 'accounts' : on}"]`);
+      if (on === 'one') await app.manageAccount(ACC);
       await probe(app).catch((e: unknown) => failed.push(`settings.${name}: ${(e as Error).message}`));
     }
     expect(failed).toEqual([]);

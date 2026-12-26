@@ -1,6 +1,6 @@
 # Observability and operations
 
-> Last updated: 2026-12-25 — P21.18, P17.15, P17.06, P17.04, P5.09, P16.02
+> Last updated: 2026-12-26 — P22.07, P21.18, P17.15, P17.06, P17.04, P5.09, P16.02
 > Source: blueprint §18.3 · Owner of: telemetry, metrics, health/alerting, backup drills, status page and disclosure policy for running ToWhom
 
 ## Telemetry
@@ -99,7 +99,7 @@ One shared `Recorder` per process (a refused write — label or series cap — i
 - **Telemetry:** `GET`/`PUT /v1/telemetry/consent` (default off, audited) and `POST /v1/telemetry/events`
   through `domain::telemetry::accept`; an accepted event is only counted (`towhom.telemetry.events`). With
   `TOWHOM_TELEMETRY=none` (default; development, staging, self-hosted) the events endpoint is 404. The client's
-  opt-in switch is in Settings → Privacy (EN+TR, default off).
+  opt-in switch is in Settings → Privacy and data (EN+TR, default off).
 
 ## Health, runbooks and alerts
 

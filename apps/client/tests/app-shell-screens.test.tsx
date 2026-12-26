@@ -46,8 +46,8 @@ function hands(app: MountedApp) {
     const e = new KeyboardEvent('keydown', { key: k, code: `Key${k.toUpperCase()}`, bubbles: true, cancelable: true });
     (document.activeElement ?? document.body).dispatchEvent(e);
   });
-  const toSettings = async () => {
-    await app.openSettings();
+  const toSettings = async (page?: string) => {
+    await app.openSettings(page);
     expect(screen()).toEqual(['settings']);
   };
   const toMail = async () => {
@@ -178,6 +178,7 @@ describe('which screen (P22.02a)', () => {
     expect(app.has('[data-connect="pick"]')).toBe(true);
     await app.press('[data-action="onboarding-back"]');
     expect(app.screen()).toEqual(['settings']);
+    await app.manageAccount(ACC);
     await app.tap('[data-action="mailbox-disconnect"]');
     await app.shown('[data-action="mailbox-disconnect-confirm"]:not(:disabled)');
     await app.press('[data-action="mailbox-disconnect-confirm"]');
@@ -192,7 +193,7 @@ describe('Settings and back (P22.02a)', () => {
     const net = world({}, [...many, mail('m-a', 1)]);
     const app = hands(await openApp(net));
     await app.shown(row('m-0'));
-    await app.toSettings();
+    await app.toSettings('reading');
     await app.shown('#mark-read-preference');
     await act(async () => {
       const choice = app.el.querySelector<HTMLSelectElement>('#mark-read-preference') as HTMLSelectElement;
@@ -244,8 +245,9 @@ describe('Settings and back (P22.02a)', () => {
   it('devices and approvals are in Settings and nowhere else', async () => {
     const app = await start(world());
     expect(app.has('[data-security], [data-approvals]')).toBe(false);
-    await app.toSettings();
+    await app.toSettings('devices');
     await app.shown('[data-section="devices"] [data-security="sessions"]');
+    await app.press('[data-settings-page="agents"]');
     await app.shown('[data-section="approvals"] [data-approvals]');
     await app.toMail();
     expect(app.has('[data-security], [data-approvals]')).toBe(false);

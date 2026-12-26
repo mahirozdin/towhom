@@ -92,6 +92,8 @@ export type PushEnableOutcome = 'enabled' | 'refused' | 'unavailable' | 'failed'
 export interface PushRegistrar {
   /** Whether this device can get background push from this server (Web Push surface + VAPID key + not public). */
   readonly available: boolean;
+  /** Whether this browser is subscribed now (P22.07). */
+  active(): Promise<boolean>;
   /** Subscribes (the browser asks for permission now) and registers the subscription. Call from a user action. */
   enable(): Promise<PushEnableOutcome>;
   /** Removes the subscription at the backend and in the browser (a missing one counts as removed). */
@@ -100,7 +102,7 @@ export interface PushRegistrar {
 
 export interface PushRegistrarOptions {
   api: Pick<ApiClient, 'registerPush' | 'unregisterPush'>;
-  adapter: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform'>;
+  adapter: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'pushSubscribed' | 'devicePlatform'>;
   server: Pick<ServerIdentity, 'webPush' | 'vapidPublicKey'>;
   /** The installation ID this device signs in with. */
   deviceId: string;
@@ -151,6 +153,7 @@ export function createPushRegistrar(o: PushRegistrarOptions): PushRegistrar {
   const available = pushAvailable(o.adapter, o.server, o.publicComputer);
   return {
     available,
+    active: async () => available && await o.adapter.pushSubscribed?.() === true,
     async enable() {
       if (!available || !key) return 'unavailable';
       try {

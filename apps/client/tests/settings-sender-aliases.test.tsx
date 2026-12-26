@@ -275,19 +275,25 @@ describe('Settings integration', () => {
     address: { kind: 'official' }, endpoint: { httpBase: 'https://api.example/v1', wsBase: 'wss://api.example/v1' },
     instanceId: 'official', name: 'ToWhom', official: true, apiVersion: '1', features: [], webPush: false, mobilePush: 'none',
   } as unknown as ServerIdentity;
-  const store = { call: vi.fn(() => Promise.resolve([])) } as unknown as MailStoreCaller;
+  const store = { call: vi.fn((m: string) => Promise.resolve(m === 'listAccounts' ? [{ accountId: 'acc-a', providerPreset: 'other', connectionState: 'connected' }] : [])) } as unknown as MailStoreCaller;
+  const manage = async (el: HTMLElement) => {
+    await act(async () => el.querySelector<HTMLElement>('[data-action="account-manage"]')?.click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  };
 
   it('shows the section only with its source, in English and Turkish', async () => {
     for (const locale of ['en', 'tr'] as const) {
       const v = await mount(<Settings store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()}
         senders={createSenderAliasSource(fakeApi().api)} />, locale);
-      expect(v.q('nav a[href="#settings-senders"]')?.textContent).toBe(t('settings.senders.title', locale));
-      expect(v.q('#settings-senders')).not.toBeNull();
+      await manage(v.el);
+      expect(v.q('#settings-senders-title')?.textContent).toBe(t('settings.senders.title', locale));
       act(() => root?.unmount());
       root = null;
       host?.remove();
     }
     const v = await mount(<Settings store={store} server={server} checkServer={vi.fn()} onSwitchServer={vi.fn()} />);
+    await manage(v.el);
+    expect(v.q('#settings-offline')).not.toBeNull();
     expect(v.q('#settings-senders')).toBeNull();
   });
 

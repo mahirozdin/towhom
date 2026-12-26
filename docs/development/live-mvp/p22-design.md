@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-26 — P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-26 — P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -445,7 +445,13 @@ neither place is added here first, in both languages; the implementer does not i
 | `onboarding.gmail.blockedAdmin.messageLabel` | A message you can send to your admin | Yöneticinize gönderebileceğiniz ileti |
 | `settings.signature.save` | Save signature | İmzayı kaydet |
 | `settings.page.accounts`, `.appearance`, `.reading`, `.signature`, `.privacy`, `.devices` | Accounts, Appearance and language, Reading and writing, Signature, Privacy and data, Devices and lock | Hesaplar, Görünüm ve dil, Okuma ve yazma, İmza, Gizlilik ve veri, Cihazlar ve kilit |
-| `settings.manage`, `.allAccounts`, `.addAccount`, `.waiting` | Manage, All accounts, Add account, Waiting for your approval | Yönet, Bütün hesaplar, Hesap ekle, Onayınızı bekleyen |
+| `settings.manage`, `.manageNamed`, `.allAccounts`, `.addAccount` | Manage, Manage {mailbox}, All accounts, Add account | Yönet, {mailbox} hesabını yönet, Bütün hesaplar, Hesap ekle |
+| `settings.account.signIn`, `.lastSync`, `.offline` | Sign-in, Last synced {when}, Offline: {window} | Giriş, Son eşitleme: {when}, Çevrim dışı: {window} |
+| `settings.offline.refused`, `settings.notSaved` | The server could not be asked for older mail, so nothing changed. Try again., This could not be saved on this device. Try again. | Sunucudan daha eski postalar istenemedi, bu yüzden bir şey değişmedi. Yeniden deneyin., Bu cihaza kaydedilemedi. Yeniden deneyin. |
+| `settings.group.reading`, `settings.undo.hint`, `settings.shortcuts.change`, `settings.signature.saved` | Reading, The message is not sent until this time is up., Change shortcuts, Signature saved. | Okuma, Bu süre dolana kadar ileti gönderilmez., Kısayolları değiştir, İmza kaydedildi. |
+| `settings.notifications.onDevice`, `.push`, `.pushHint`, `settings.hours.window` | On this device, Notify me in the background, Also while ToWhom is closed. Your browser asks for permission., Hours | Bu cihazda, Arka planda haber ver, ToWhom kapalıyken de. Tarayıcınız izin ister., Saatler |
+| `settings.privacy.images`, `.training`, `settings.developer.tools`, `settings.server.current`, `security.lock.off` | Remote images, Your mail and models, Tokens and connections, Server in use, App lock is off. | Uzak görseller, Postalarınız ve modeller, Token'lar ve bağlantılar, Kullanılan sunucu, Uygulama kilidi kapalı. |
+| `developer.copy`, `developer.mcp.copy` | Copy, Copy: {name} | Kopyala, Kopyala: {name} |
 | `settings.theme`, `.theme.system`, `.light`, `.dark`; `settings.list`, `.comfortable`, `.compact` | Theme, System, Light, Dark; List, Comfortable, Compact | Tema, Sistem, Açık, Koyu; Liste, Ferah, Yoğun |
 | `settings.textSize`, `.small`, `.normal`, `.large`, `.xlarge`, `.hint` | Text size, Small, Normal, Large, Extra large, Designed HTML mail keeps its own size; use the zoom of your browser for it. | Yazı boyutu, Küçük, Normal, Büyük, Çok büyük, Tasarımlı HTML iletiler kendi boyutunu korur; onlar için tarayıcının yakınlaştırmasını kullanın. |
 | `settings.language`, `.system`, `.en`, `.tr` | Language, System language ({language}), English, Türkçe | Dil, Sistem dili ({language}), English, Türkçe |
@@ -470,10 +476,11 @@ The hint of the other provider cards is the domain (`@gmail.com`, `@outlook.com,
 | "Google bu şifreyi kabul etmedi…" | `onboarding.connect.problem.refused`; in step 4 `mail.reconnect.intro` |
 | "Posta kutunuz bağlandı", its sentence, "Gelen kutusunu aç" | `onboarding.done.title` once connected, before that `onboarding.first.title`; `onboarding.first.body`; `onboarding.first.open` (this file calls that button "Open inbox") |
 | "Hesabı kaldır" with its question, "Giden adı" | `settings.mailboxes.*`, `settings.senders.name` |
+| "Onayınızı bekleyen", its number for screen readers | `approvals.title`, `approvals.pendingCount` |
 | Search coverage, sending and result notices, remote images | `mail.search.coverage.*`, `mail.outgoing.*`, `mail.actions.*`, `mail.reader.remote*` |
 
-Changed Turkish texts: `mail.compose.cc` "Bilgi (Cc)", `mail.compose.bcc` "Gizli (Bcc)". `settings.language.en` and
-`.tr` read the same in both files and join the reviewed list `SAME_IN_TURKISH` (`T/accessibility.test.tsx`).
+Changed Turkish texts: `mail.compose.cc` "Bilgi (Cc)", `mail.compose.bcc` "Gizli (Bcc)". `settings.language.en`,
+`.tr` and `settings.textSize.normal` read the same in both files and join the reviewed list `SAME_IN_TURKISH` (`T/accessibility.test.tsx`).
 
 ---
 
@@ -1240,7 +1247,7 @@ CSS: §9.
   step 3 of onboarding. Reconnect and Remove are dialogs with the present logic; Remove names waiting drafts and sends
   (P21.05).
 - **a.** The offline window was the only place that asked the server for more history. A wider choice in Settings
-  therefore also calls `chooseHistory`; a narrower one only changes this device, as today.
+  therefore also asks for it (`createHistoryChooser`, first: a refusal changes nothing); a narrower one only changes this device, as today.
 - **b.** Theme (System, Light, Dark) and list (Comfortable, Compact) as radio cards with a preview drawn from tokens;
   text size; language (system language, English, Türkçe). A choice applies in the same frame and is kept by
   `saveAppearance`. The previews are `aria-hidden`.
@@ -1259,6 +1266,8 @@ CSS: §9.
   the sidebar, with text for screen readers. It is read when the session starts, when the window gets the focus after 5
   minutes [PROPOSED] and after a decision. The exact preview, the hash and the two buttons do not change; approving
   still needs the loaded preview (I-08).
+- **d.** The two unavoidable changes of hooks: `#developer-grant-audience` is a list instead of radio buttons, `[data-push-device]`
+  is the switch `notify-push`.
 - **d.** New token and new webhook open in a wide dialog; nothing is preselected; the secret is shown once with Copy.
 
 **First red tests**

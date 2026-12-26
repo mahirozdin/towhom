@@ -17,7 +17,7 @@ import { type ReactNode, act } from 'react';
 import { type Root, createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
-import { WorkingHoursEditor } from '../src/features/reminders/Reminders';
+import { WorkingHoursEditor } from '../src/features/settings/WorkingHours';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import { type MailboxAccount, pendingImportance } from '../src/store/importance';
@@ -380,10 +380,12 @@ describe('the lists of reminders (UX-09, P22.03)', () => {
     const list = await mount({ source: s, push: true });
     await list.click('[data-library="snoozed"]');
     expect(list.el.querySelector('[data-capability="push"]')?.textContent).toMatch(/gets a notification/i);
-    // P22.03: the form is in Settings
+    // P22.07: the switch saves at once; the days, hours and time zone with their own button, only after a change
     const r = await mount({ source: s, node: <WorkingHoursEditor value={null} onSave={(input) => s.source.setWorkingHours(input).then(() => undefined)} /> });
     await r.click('#working-hours-enabled');
     const save = () => r.el.querySelector<HTMLButtonElement>('[data-action="save-hours"]') as HTMLButtonElement;
+    expect(s.savedHours).toMatchObject([{ enabled: true, days: [1, 2, 3, 4, 5], startMinute: 540, endMinute: 1080 }]);
+    expect(save().disabled).toBe(true);
     for (const d of [1, 2, 3, 4, 5]) await r.click(`[data-day="${d}"]`);
     expect(save().disabled).toBe(true);
     await r.click('[data-day="2"]');
@@ -397,7 +399,10 @@ describe('the lists of reminders (UX-09, P22.03)', () => {
     expect(save().disabled).toBe(true);
     await r.setValue(r.el.querySelector('#working-hours-zone') as HTMLInputElement, 'Europe/Istanbul');
     await r.click('[data-action="save-hours"]');
-    expect(s.savedHours).toEqual([{ enabled: true, timeZone: 'Europe/Istanbul', days: [2, 4], startMinute: 510, endMinute: 1035 }]);
+    expect(s.savedHours[1]).toEqual({ enabled: true, timeZone: 'Europe/Istanbul', days: [2, 4], startMinute: 510, endMinute: 1035 });
+    await r.click('#working-hours-enabled');
+    expect(s.savedHours).toHaveLength(3);
+    expect(s.savedHours[2]).toEqual({ enabled: false });
   });
 
   it('renders in Turkish', async () => {

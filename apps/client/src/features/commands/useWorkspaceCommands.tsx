@@ -14,7 +14,7 @@
 //   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
 // The workspace passes the commands available right now as `handlers`; a missing handler is an unavailable command
 // (no shortcut effect, no palette entry).
-import { type MouseEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Locale, translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { DevicePlatform } from '../../platform/adapter';
@@ -25,9 +25,9 @@ import { GESTURES, type PointerTrack, detectSwipe } from './gestures';
 import type { PaletteCommand } from './palette';
 import { COMMAND_LABEL, ShortcutSettings } from './ShortcutSettings';
 import {
-  type Bindings, COMMAND_IDS, type CommandId, SHORTCUTS_SETTING, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget,
-  remapsToStore, resolveBindings, shortcutEnv,
+  COMMAND_IDS, type CommandId, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget,
 } from './shortcuts';
+import { useShortcutBindings } from './useShortcutBindings';
 
 export interface WorkspaceCommands {
   /** The device platform (PlatformAdapter.devicePlatform()): Cmd on macOS/iOS, Ctrl elsewhere. */
@@ -73,27 +73,9 @@ export function useWorkspaceCommands({ store, config, handlers, absent, accounts
 } {
   const t = useT();
   const locale = useLocale();
-  const env = useMemo(() => shortcutEnv(config?.device ?? 'web', config?.web), [config?.device, config?.web]);
-  // the stored remaps as read (or last written); resolved for this surface on every change
-  const [stored, setStored] = useState<unknown>(null);
-  const bindings = useMemo(() => resolveBindings(stored, env), [stored, env]);
+  const { env, bindings, change: changeBindings } = useShortcutBindings(store, config);
   const [overlay, setOverlay] = useState<'palette' | 'shortcuts' | null>(null);
   const enabled = config !== undefined;
-
-  useEffect(() => {
-    if (!enabled) return undefined;
-    let live = true;
-    store.call('getSetting', SHORTCUTS_SETTING).then((v) => live && setStored(v), () => undefined);
-    return () => {
-      live = false;
-    };
-  }, [store, enabled]);
-
-  const changeBindings = useCallback((next: Bindings) => {
-    const remaps = remapsToStore(next, env);
-    setStored(remaps);
-    void store.call('setSetting', SHORTCUTS_SETTING, remaps).catch(() => undefined);
-  }, [store, env]);
 
   const all = useMemo<Partial<Record<CommandId, () => void>>>(() => ({
     ...handlers,

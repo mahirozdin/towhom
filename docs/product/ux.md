@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -28,7 +28,7 @@ target, 100/150/200 ms motion collapsing to 0 under reduced motion, and opaque s
 stylesheet are locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 
 **Appearance choices (P22.01):** theme, density, text size and language are kept on the device and apply before the first
-paint, also offline ([client architecture](../architecture/client.md#appearance)). Settings shows them from P22.07 on.
+paint, also offline ([client architecture](../architecture/client.md#appearance)). They are chosen in Settings, Appearance and language (P22.07).
 
 **Icons and controls (P22.01):** `src/design/Icon.tsx` draws the Lucide icons, kept as path data in `src/design/icons/`.
 `src/design/controls/` holds what needs behaviour: icon button with tooltip, menu, menu with a search field, dialog, field,
@@ -49,8 +49,8 @@ text left equal to English outside a reviewed list of names and formats, and (P1
 delivered section (EN/TR). P17.07 (accessibility audit): every screen part is reached by an axe audit, nothing reacts
 to the pointer alone, a modal dialog keeps Tab inside, and the keyboard focus never falls to `<body>` when the
 focused element leaves (it moves to the list heading); details, findings and the screen-reader scripts in
-[accessibility-audit.md](../quality/accessibility-audit.md). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
-is no in-app appearance setting.
+[accessibility-audit.md](../quality/accessibility-audit.md). Contrast, motion and transparency follow the OS and browser;
+theme, density, text size and language do too until the user chooses in Settings (P22.07).
 
 <sub>Blueprint §3.1</sub>
 
@@ -220,7 +220,7 @@ sends with recipients and subject from the draft of this device, else "Scheduled
 and Cancel only for a member who may send; a read-only mailbox lists without Cancel) and, while there is one, **Follow-ups**
 (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop waiting). A change that did not go through
 is said over the list, and a list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
-hours editor (Settings, Reading and writing) stores days, a daily window and a time zone. Nothing here changes provider state
+hours editor (Settings, Notifications) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
 signed-in app mounts the lists with the production source (`createRemindersSource`, `pushAvailable` from the surface's
@@ -254,44 +254,63 @@ opens the mail again and the text is in Drafts, on a public computer too. A publ
 stays signed in and that a copied browser profile is not protected. In code: `features/signin/StartScreen.tsx`; locked by
 `apps/client/tests/session-record.test.tsx` and `session-tabs.test.tsx`.
 
-**UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
-area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and
-address with the I-12 note that nothing goes to the official cloud); another address is checked first (the sign-in
-handshake, not remembered) and a verified different server offers "Switch and sign in" (sign out here, sign in there;
-each server keeps its own local data, ADR-0002). **Mailboxes:** every local mailbox with its connection state;
-Disconnect is confirmed first, then `DELETE /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key) and,
-once the backend no longer holds the mailbox (also `not_found` on a repeat), its copy on this device is purged;
-step-up, missing permission and other errors keep it and say why. A mailbox whose provider refused the sign-in offers
-**Reconnect** (P20.13, below). **Offline mail:** the per-mailbox scope list
-(`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
-only with the member's `notification_previews` opt-in (default off), read and written only through a
-`NotificationPreviewSource` (production: `createNotificationPreviewSource` over `/v1/me/notification-previews`,
-P10.13; without one the section says the server does not offer it); where background push is available a switch turns
-it on or off on this device, the permission prompt coming from that click (P10.13). On a server that does not sort mail,
-"Notify me about new mail while ToWhom is open" announces every new inbox message on this device; its click asks for the
-permission, and the text says that nothing is announced while the app is closed (P21.09,
-[notifications](../architecture/client.md#notifications)).
-**AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
-note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
-user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
-`apps/client/tests/settings.test.tsx`. **Agent access** (P14.06): the UX-15 developer settings below, as a section
-after AI, shown only when a `DeveloperSource` is passed. **BYOK keys and your data** (P12.11,
-`features/settings/AccountData.tsx` over `accountData.ts`): inside AI, the member's own keys by provider, custom URL
-and consent date, each removable; a key is sent only with the consent tick (bound to `BYOK_CONSENT_VERSION`), the key
-field is a password field cleared once stored, and the key is never shown again. "Your data" downloads the export as
-`towhom-export-<date>.json` and deletes the account: the 30-day rule and its legal exceptions (billing records,
-security log) are stated first, the deletion needs an explicit tick, a stale sign-in asks for a fresh one, and after
-the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests/settings-account-data.test.tsx`.
-**Sender addresses** also has one field per mailbox, "Name shown to recipients" (P21.07): empty until the user writes a name (nothing is
-guessed from the address), with a preview of what recipients see.
-Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). **Mounted (P12.13):** once the
-session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the foot of the
+**UX-12 in code (P12.05, P22.07):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`): a menu with
+nine pages (`[data-settings-page]`), one page at a time; the heading of a page that opens takes the focus, and the last page
+stays chosen while the app is open. A page asks its sources when it opens. A switch saves at once and goes back with a reason
+when it is refused; a text field has its own Save, active only after a change. `[data-section]` blocks mark what a page holds,
+and no section is on two pages. "Sign out" is at the end of the menu.
+
+- **Accounts** (`AccountSettings.tsx`): every mailbox with provider, last sync, offline window and state, "Add account"
+  (step 3 of onboarding) and the default sender. "Manage" opens one mailbox: its sign-in; its offline window
+  (`features/mail/OfflineScopeList.tsx`, shared with the sync health details), where a narrower one is confirmed and only changes
+  this device, and a wider one first asks the server for the older mail (`PUT …/backfill`; refused, nothing changes; a member who
+  may only read the mailbox changes this device alone); "Name shown to recipients" (P21.07: empty until the user writes a name,
+  with a preview) and the sender addresses; and Disconnect, confirmed in a dialog that names waiting drafts and mails: `DELETE
+  /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key), then its copy on this device is purged (also on
+  `not_found`); step-up, missing permission and other errors keep it and say why. A mailbox whose provider refused the sign-in
+  offers **Reconnect** (P20.13, below) in a dialog, in the list and on its page.
+- **Appearance and language** (`AppearanceSettings.tsx`): theme (system, light, dark), list (comfortable, compact), text size
+  and language. A choice applies in the same frame and stays after a reload and a sign-out; on a public computer it is not
+  kept. Text that is open (a draft, a search), the open message and the place in the list stay.
+- **Reading and writing** (`ReadingSettings.tsx`): when a message counts as read, the Screener switch, the undo delay, and the
+  shortcut dialog. **Signature** (`SignatureSettings.tsx`): one per mailbox, kept on this device and cleaned as in the composer.
+- **Notifications** (`NotificationSettings.tsx`): how they reach this device, then one switch per capability with its limit:
+  new mail while ToWhom is open (a server that does not sort mail; P21.09), background push where it is available (its state is
+  the browser's subscription; P10.13), and sender and subject only with the member's `notification_previews` opt-in (default
+  off). The click on either of the first two asks for the permission ([notifications](../architecture/client.md#notifications)).
+  Then the working hours (`WorkingHours.tsx`).
+- **Privacy and data** (`PrivacySettings.tsx`, `AccountData.tsx`): remote images blocked until loaded per message, no training on
+  user mail, the usage count opt-in; AI consent (allow / withdraw), the server's models, each managed or BYOK, and the member's
+  own keys by provider, custom URL and consent date, each removable (P12.11): a key is sent only with the consent tick (bound to
+  `BYOK_CONSENT_VERSION`), its field is cleared once stored, and it is never shown again. The export is
+  `towhom-export-<date>.json`; the account deletion states the 30-day rule and its legal exceptions first and needs an explicit
+  tick in a dialog; a stale sign-in asks for a fresh one, and after the request the app signs out (`onAccountDeleted`).
+- **Devices and lock**: the signed-in devices and the app lock (P12.07). **Agent access**: the approval queue (UX-16), then the
+  UX-15 developer settings; without either source there is no such page.
+- **Server** (`ServerSettings.tsx`): the server in use (official, or custom by name and address with the I-12 note); another
+  address is checked first (the sign-in handshake, not remembered) and a verified different server offers "Switch and sign in"
+  (sign out here, sign in there; each server keeps its own local data, ADR-0002); that automatic sorting is off, where it is; the
+  P15.06 plan panel with the mailbox count.
+
+**Default sender (P22.07,** `apps/client/src/composer/sendFrom.ts`**):** a new message starts from the mailbox of the folder on
+screen, else of the account filter, else the default chosen in Settings (`compose.default_account`, a setting of this device;
+"The account used last" = none), else of the open message, else the one that sent last, else the first. A default whose mailbox
+is gone counts as none.
+
+**Mounted (P12.13):** once the session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the foot of the
 mail's sidebar opens Settings (`features/mail/SignedInMail.tsx`, P22.02); `src/app/mailArea.tsx` passes every production source
-in the store's organization (Disconnect, preview consent and the push switch, AI, BYOK, agent access, your data,
-plan) and `src/app/App.tsx` the session's parts: the server check (verified, not remembered), the switch (address
-remembered, sign-out here, sign-in there), a refresh after a store change and the sign-out after an account
-deletion. Locked by `apps/client/tests/app-settings.test.tsx`. These slices and the no-placeholder fallback
-are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
+in the store's organization and `src/app/App.tsx` the session's parts: the server check (verified, not remembered), the switch
+(address remembered, sign-out here, sign-in there), a refresh after a store change and the sign-out after an account deletion.
+Locked by `apps/client/tests/app-settings.test.tsx` (each section on one page, each source by its page), `settings.test.tsx`,
+`app-appearance.test.tsx`, `app-default-sender.test.tsx`, `settings-account-data.test.tsx` and, in a real browser,
+`apps/client/e2e/settings.spec.ts`. The slices and the no-placeholder fallback are
+[ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
+
+**UX-16 in code (P14.03, P22.07):** `apps/client/src/features/approvals/` ([client architecture](../architecture/client.md)),
+first on Settings › Agent access. The number of requests that wait stands beside its heading, on "Agent access" in the menu and
+on the Settings button of the mail, each with a text for screen readers. It is read when the session starts, when the window gets
+the focus after 5 minutes [PROPOSED], and follows the queue and every decision (`useWaitingApprovals.ts`). Approving still needs
+the loaded exact preview (I-08).
 
 **UX-15 in code (P14.06):** `apps/client/src/features/developer/DeveloperSettings.tsx` (source and rules in
 `developerSettings.ts`), reached from Settings (Agent access). Everything goes through the first-party REST façade
@@ -300,7 +319,8 @@ grant of the member with audience, scopes, mailboxes, expiry and state (active /
 a name, one audience (MCP or REST, refused on the other), explicit scopes with nothing preselected, high-risk scopes in
 their own group saying each such action still waits for approval (**I-08**), 1–50 mailboxes and an expiry (7, 30
 (default) or 90 days, or none); the form is checked before any request; the token is shown once and leaves the screen
-with "Done"; Revoke is confirmed first. **MCP:** this server's `…/mcp` and `…/mcp/read-only` addresses (the REST base
+with "Done", which alone closes its dialog, and can be copied; Revoke is confirmed first. A new token and a new webhook open in
+a dialog (P22.07). **MCP:** this server's `…/mcp` and `…/mcp/read-only` addresses (the REST base
 with `/v1` replaced; served only when the operator enabled MCP, [MCP](../api/mcp.md)) and the three steps to connect
 with an MCP token. **Webhooks:** endpoints with events, mailbox limit, state and last rotation; a new endpoint must pass
 the validation challenge (a refused address or failed challenge says so and stores nothing; a server without webhook
@@ -309,7 +329,7 @@ still signs; Rotate and Delete are confirmed first. **Delivery log:** event, sta
 and next try or time — never a payload — with "Send again" only for delivered, dead or skipped deliveries (a conflict
 says so). Tokens and secrets stay only in component state. Locked by `apps/client/tests/developer-settings.test.tsx`
 and `apps/client/tests/settings.test.tsx`; issuing and revoking a token through the mounted app is
-`apps/client/tests/app-settings.test.tsx` (P12.13, jsdom app journey; no Playwright spec yet).
+`apps/client/tests/app-settings.test.tsx` (P12.13, jsdom app journey).
 
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke
@@ -360,8 +380,8 @@ offline as soon as there is a connection. If the mailbox refuses that (it has no
 `features/mail/DraftsView.tsx`; locked by `apps/client/tests/app-drafts.test.tsx`.
 
 **From (P21.07):** From is always shown and lists the usable addresses of every active mailbox, grouped by mailbox, with the
-name recipients see. A new message starts from the mailbox of the open folder, else of the account filter, else of the open
-message, else the one that sent last on this device, else the first [PROPOSED order]; an answer from the mailbox of its original. Offline the
+name recipients see. A new message starts from the mailbox of the open folder, else of the account filter, else the default from
+Settings, else of the open message, else the one that sent last on this device, else the first; an answer from the mailbox of its original. Offline the
 mailbox's own address is known from the last time. Choosing another mailbox keeps the text, recipients and files and moves the draft: one
 draft in the new mailbox, the old one and its copy go. A signature the user did not edit becomes the new mailbox's; an edited one stays.
 A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
@@ -582,7 +602,7 @@ the file says "The file could not be saved." (always so on iOS and Android: thei
 a connection both say they need one and a later click tries again.
 
 **Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
-`features/mailboxes/ReconnectMailbox.tsx`, over the mail list with the mailbox's name (the tree marks the mailbox), in Settings → Mailboxes and in onboarding
+`features/mailboxes/ReconnectMailbox.tsx`, over the mail list with the mailbox's name (the tree marks the mailbox), in Settings → Accounts (there in a dialog, P22.07) and in onboarding
 step 4, while the state is `auth_required`: one password field with the preset's app-password help (a Microsoft mailbox
 gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
 submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that

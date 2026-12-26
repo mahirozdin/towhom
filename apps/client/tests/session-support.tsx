@@ -276,7 +276,7 @@ export interface Tab {
   text(): string;
   has(selector: string): boolean;
   click(text: string): Promise<void>;
-  openSettings(): Promise<void>;
+  openSettings(page?: string): Promise<void>;
   signOut(): Promise<void>;
   type(selector: string, value: string): Promise<void>;
   submit(selector: string): Promise<void>;

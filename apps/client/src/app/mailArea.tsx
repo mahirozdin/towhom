@@ -34,12 +34,13 @@ import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, type NewMailSwitch, announcesNe
 import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
 import { createSenderAliasSource } from '../features/settings/senderAliases';
-import { createAccountDisconnector, createTelemetryConsentSource } from '../features/settings/settings';
+import { createAccountDisconnector, createHistoryChooser, createTelemetryConsentSource } from '../features/settings/settings';
 import type { NotifyQuestion } from '../features/shell/NotifyPrompt';
 import type { Shell } from '../features/shell/shell';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
 import { type ServerIdentity, offers } from '../session/handshake';
+import { webStorage } from '../session/webStorage';
 import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
 import { createEnvelopeReader } from '../sync/envelopes';
@@ -82,7 +83,7 @@ export interface MailAreaProps {
   /** P22.02: new mail came in this session; what the button of the question about notifications does. */
   notifyAsk?: { enable(): Promise<boolean> };
   /** This surface: capability flags, notifications, push for Settings, and the save dialog of an attachment (P21.04). */
-  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'notify' | 'notificationsDenied'>;
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'pushSubscribed' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'copyText' | 'notify' | 'notificationsDenied'>;
   /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
   publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
@@ -171,10 +172,14 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
       onSwitchServer,
       ...(onAccountDeleted ? { onAccountDeleted } : {}),
       surface: surface.capabilities,
+      copyText: (text) => surface.copyText(text),
+      appearance: shared ? null : webStorage('localStorage') ?? null,
       disconnect: createAccountDisconnector(api, o),
+      history: createHistoryChooser(api, o),
       notifications: createNotificationPreviewSource(api, o),
       push: {
         available: push.available,
+        active: push.active,
         enable: () => {
           answered();
           return push.enable();

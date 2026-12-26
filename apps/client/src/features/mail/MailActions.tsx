@@ -18,7 +18,7 @@ import { ReminderMenu, type ReminderMenuControl } from '../reminders/Reminders';
 import type { MessageTools } from './messageTools';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
-  type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, type UndoResult, actionLabel,
+  type ActionRequest, type BatchResult, type UndoResult, actionLabel,
   destinationFolder, doneCount, failedCount, moveTargets, spamRequest,
 } from './mailActions';
 
@@ -278,15 +278,3 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
   );
 }
 
-export function MarkReadSetting({ value, onChange }: { value: MarkReadPreference; onChange(v: MarkReadPreference): void }) {
-  const t = useT();
-  return (
-    <label className="mark-read-setting">
-      <span>{t('mail.markRead.label')}</span>
-      <select id="mark-read-preference" value={value}
-        onChange={(e) => onChange(MARK_READ_PREFERENCES.find((p) => p === e.currentTarget.value) ?? value)}>
-        {MARK_READ_PREFERENCES.map((p) => <option key={p} value={p}>{t(`mail.markRead.${p}`)}</option>)}
-      </select>
-    </label>
-  );
-}

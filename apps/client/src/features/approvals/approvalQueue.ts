@@ -72,3 +72,6 @@ export function isDecidable(a: Approval, nowMs: number): boolean {
 export function shownStatus(a: Approval, nowMs: number): Approval['status'] {
   return a.status === 'pending' && !isDecidable(a, nowMs) ? 'expired' : a.status;
 }
+
+/** How many of them wait for the member. */
+export const waitingCount = (list: readonly Approval[], nowMs: number): number => list.filter((a) => isDecidable(a, nowMs)).length;

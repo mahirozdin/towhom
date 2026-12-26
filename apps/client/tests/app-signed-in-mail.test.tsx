@@ -73,7 +73,7 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     await b.settle();
     expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('mail');
     expect(b.el.querySelector('#smart-boxes-title')).toBeNull();
-    await b.openSettings();
+    await b.openSettings('reading');
     await b.until(() => b.el.querySelector('#screener-enabled') !== null);
     expect(b.el.textContent).toContain('Screener: first-time senders wait for my decision');
     await b.signOut();
@@ -138,8 +138,7 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
   it('a mailbox disconnected in Settings asks for the account list at once', async () => {
     const b = await open([ACC, ACC2]);
     await b.until(() => b.tree().length === 2);
-    await b.openSettings();
-    await b.until(() => b.el.querySelector(`[data-account-id="${ACC}"]`) !== null);
+    await b.manageAccount(ACC);
     await b.press(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect"]`);
     b.seen.length = 0;
     await b.press(`[data-account-id="${ACC}"] [data-action="mailbox-disconnect-confirm"]`);

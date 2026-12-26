@@ -15,6 +15,7 @@
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useWaitingApprovals } from '../src/features/approvals/useWaitingApprovals';
 import { ApprovalQueue } from '../src/features/approvals/ApprovalQueue';
 import {
   type ApprovalsApi, type ApprovalsSource, approvalProblem, createApprovalsSource, isDecidable, shownStatus,
@@ -68,13 +69,13 @@ afterEach(async () => {
   root = undefined;
 });
 
-async function mount(source: ApprovalsSource, locale: Locale = 'en') {
+async function mount(source: ApprovalsSource, locale: Locale = 'en', onWaiting?: (count: number) => void) {
   host = document.createElement('div');
   document.body.append(host);
   const r = createRoot(host);
   root = r;
   await act(async () => r.render(
-    <StrictMode><I18nProvider locale={locale}><ApprovalQueue approvals={source} now={() => NOW} /></I18nProvider></StrictMode>,
+    <StrictMode><I18nProvider locale={locale}><ApprovalQueue approvals={source} now={() => NOW} {...(onWaiting ? { onWaiting } : {})} /></I18nProvider></StrictMode>,
   ));
   const el = host;
   const settle = () => act(async () => { for (let i = 0; i < 20; i++) await new Promise((res) => setTimeout(res, 0)); });
@@ -231,6 +232,58 @@ describe('approval queue panel', () => {
     fail = false;
     await ui.click(t('approvals.retry'));
     expect(ui.row(PENDING.approval_id)).not.toBeNull();
+  });
+});
+
+describe('how many wait (P22.07)', () => {
+  it('is read at the start, again when the window comes back after 5 minutes; a failed read keeps it', async () => {
+    let clock = NOW;
+    let list: Approval[] = [PENDING, USED, STALE];
+    const read = vi.fn(async () => list);
+    const { source } = fakeSource({ list: read });
+    const now = () => clock;
+    function Count() {
+      const [n, report] = useWaitingApprovals(source, now);
+      return <button type="button" onClick={() => report(3)}>{String(n)}</button>;
+    }
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const button = () => host?.querySelector('button');
+    const wait = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const focus = async () => {
+      await act(async () => void window.dispatchEvent(new Event('focus')));
+      await wait();
+    };
+    await act(async () => root?.render(<Count />));
+    await wait();
+    expect(button()?.textContent).toBe('1');
+    clock += 4 * 60_000;
+    await focus();
+    expect(read).toHaveBeenCalledTimes(1);
+    clock += 60_000;
+    list = [];
+    await focus();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(button()?.textContent).toBe('0');
+    await act(async () => button()?.click());
+    expect(button()?.textContent).toBe('3');
+    read.mockImplementationOnce(async () => { throw new TypeError('offline'); });
+    clock += 6 * 60_000;
+    await focus();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(button()?.textContent).toBe('3');
+  });
+
+  it('the queue tells how many it found, and a decision lowers it at once', async () => {
+    const { source } = fakeSource();
+    const waiting: number[] = [];
+    const ui = await mount(source, 'en', (n) => waiting.push(n));
+    expect(new Set(waiting)).toEqual(new Set([1]));
+    await ui.click(t('approvals.review'), ui.row(PENDING.approval_id));
+    await ui.click(t('approvals.deny'), ui.row(PENDING.approval_id));
+    expect(waiting.at(-1)).toBe(0);
+    expect(ui.el.querySelector('[data-waiting]')).toBeNull();
   });
 });
 

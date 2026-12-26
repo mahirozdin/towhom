@@ -270,7 +270,7 @@ describe('the switch in Settings (P21.09b)', () => {
 
   it('its click asks for the permission; then new mail is announced; off is off', async () => {
     const app = await start({ on: false, permission: 'default' });
-    await app.openSettings();
+    await app.openSettings('notifications');
     await app.until(() => app.has(`${box}:not(:disabled)`));
     expect(app.state.asked).toBe(0);
     expect(text(app)).toContain('New mail is not announced while ToWhom is closed.');
@@ -292,7 +292,7 @@ describe('the switch in Settings (P21.09b)', () => {
 
   it('a refused permission leaves it off and says so', async () => {
     const app = await start({ on: false, permission: 'default', answer: 'denied' });
-    await app.openSettings();
+    await app.openSettings('notifications');
     await app.until(() => app.has(`${box}:not(:disabled)`));
     await app.press(box);
     await app.settle();
@@ -303,7 +303,7 @@ describe('the switch in Settings (P21.09b)', () => {
 
   it('is not offered by a server that sorts mail', async () => {
     const app = await start({ features: ['classification'] });
-    await app.openSettings();
+    await app.openSettings('notifications');
     await app.until(() => app.has('[data-push-mode]'));
     await app.settle();
     expect(app.has(box)).toBe(false);
@@ -403,7 +403,7 @@ describe('the question at the first new message (P22.02b)', () => {
     expect(denied.has(PROMPT)).toBe(false);
     await unmount();
     const chosen = await start({ on: false, permission: 'default' });
-    await chosen.openSettings();
+    await chosen.openSettings('notifications');
     await chosen.until(() => chosen.has('input[name="notify-new-mail"]:not(:disabled)'));
     await chosen.press('input[name="notify-new-mail"]');
     await chosen.settle();

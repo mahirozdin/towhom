@@ -8,7 +8,7 @@
 //     store organization, and the app signs out and wipes its store;
 //   * the web client answers the public deletion link (ACCOUNT_DELETION_PATH, the URL given in the Play listing)
 //     without a session: what deleting does (the ADR-0015 retention rule, mail stays at the provider), the steps
-//     (sign in, Settings, Your data, Delete my account) and the sign-in right below it; other paths do not show it.
+//     (sign in, Settings, Privacy and data, Delete my account) and the sign-in right below it; other paths do not show it.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -206,7 +206,7 @@ describe('the official mobile apps reach account deletion in Settings (S-04)', {
       expect(authorize.searchParams.get('redirect_uri')).toBe(CAPACITOR_AUTH_REDIRECT_URI);
       const state = authorize.searchParams.get('state') ?? '';
       await act(async () => m.openUrl(`${CAPACITOR_AUTH_REDIRECT_URI}?code=twc_one-time&state=${encodeURIComponent(state)}`));
-      await a.openSettings();
+      await a.openSettings('privacy');
       await a.until(() => a.el.querySelector('.settings [data-section="data"] [data-action="data-delete"]') !== null);
       const data = a.el.querySelector('.settings [data-section="data"]');
       expect(data?.textContent).toContain('Delete your account');
@@ -250,7 +250,7 @@ describe('the public web deletion link for the Play listing (S-04)', () => {
     expect(page?.textContent).toContain('nothing is deleted there');
     const steps = [...(page?.querySelectorAll('ol li') ?? [])].map((li) => li.textContent);
     expect(steps).toHaveLength(3);
-    expect(steps[1]).toContain('Your data');
+    expect(steps[1]).toContain('Privacy and data'); // the page of Settings that has it (P22.07)
     expect(steps[2]).toContain('Delete my account');
     // The sign-in follows on the same page.
     expect(a.button('Continue in your browser')).toBeDefined();
