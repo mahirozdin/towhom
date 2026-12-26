@@ -220,7 +220,7 @@ for (const query of ['', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) 
     expect(await serious(page)).toEqual([]);
     await page.locator('.reply-actions [data-action="reply"]').focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('#composer-to')).toHaveValue(/arsiv@ornek\.com\.tr/);
+    await expect(page.locator('[data-field="to"]')).toHaveAttribute('data-value', /arsiv@ornek\.com\.tr/);
     expect(errors).toEqual([]);
   });
 }
@@ -537,7 +537,7 @@ for (const [name, query, width] of [['EN', '', 1280], ['TR dark', '&locale=tr&th
     await expect(list.locator('[aria-selected="true"]')).toHaveCount(1);
     expect(await serious(page, '.composer')).toEqual([]);
     await page.keyboard.press('Enter');
-    await expect(to).toHaveValue(/^ayse@[^ ,]+, $/);
+    await expect(page.locator('[data-field="to"] .chip-name')).toHaveAttribute('title', /ayse@[^ ,]+>?$/);
     await expect(to).toBeFocused();
     await expect(list).toBeHidden();
   });

@@ -56,8 +56,10 @@ async function composer(o: SignInOptions = {}) {
     await act(async () => void field(id).dispatchEvent(e));
     return e;
   };
+  /** The chips of a row. */
+  const recipients = (id = 'to') => [...app.el.querySelectorAll(`[data-field="${id}"] .chip-name`)].map((x) => x.getAttribute('title')?.replace(/^.*<(.+)>$/, '$1'));
   const addresses = (id = 'to') => options(id).map((o) => o.getAttribute('data-address'));
-  return { ...app, field, options, addresses, type, key };
+  return { ...app, field, options, addresses, recipients, type, key };
 }
 
 describe('recipient suggestions (P21.12b)', () => {
@@ -76,15 +78,15 @@ describe('recipient suggestions (P21.12b)', () => {
     expect(c.options().map((o) => o.getAttribute('aria-selected'))).toEqual(['true', 'false']);
     expect((await c.key('Enter')).defaultPrevented).toBe(true);
     await c.settle();
-    expect(c.field('to').value).toBe('ayse@example.com, ');
+    expect(c.recipients()).toEqual(['ayse@example.com']);
     expect(document.activeElement).toBe(c.field('to'));
     expect(c.options()).toEqual([]);
-    await c.type('ayse@example.com, isi');
+    await c.type('isi'); // the one before is a chip (P22.05)
     expect(c.addresses()).toEqual(['isik@acme.com.tr']);
     await c.key('ArrowDown');
     expect((await c.key('Tab')).defaultPrevented).toBe(true);
     await c.settle();
-    expect(c.field('to').value).toBe('ayse@example.com, isik@acme.com.tr, ');
+    expect(c.recipients()).toEqual(['ayse@example.com', 'isik@acme.com.tr']);
     // only the draft that is saved carries an address out
     const others = c.seen.slice(before).filter((r) => !r.path.startsWith('/v1/drafts'));
     expect(others.filter((r) => /ayse@|isik@|contact|recipient/.test(`${r.path} ${JSON.stringify(r.body)}`))).toEqual([]);
@@ -115,7 +117,7 @@ describe('recipient suggestions (P21.12b)', () => {
     expect(c.options().at(-1)?.getAttribute('aria-selected')).toBe('true');
     await c.key('Enter');
     await c.settle();
-    expect(c.field('to').value).toBe('z11@example.net; z3@example.net, ');
+    expect(c.recipients()).toEqual(['z11@example.net', 'z3@example.net']);
   }, TIMEOUT);
 
   it('inserts nothing without a key or a click: Tab goes on, Escape and leaving the field close', async () => {
@@ -145,7 +147,7 @@ describe('recipient suggestions (P21.12b)', () => {
       });
       await c.settle();
       expect(down.defaultPrevented).toBe(true); // the focus does not leave the field
-      expect(c.field(id).value).toBe('ayse@example.com, ');
+      expect(c.recipients(id)).toEqual(['ayse@example.com']);
       expect(document.activeElement).toBe(c.field(id));
     }
     expect(c.field('to').value).toBe('');

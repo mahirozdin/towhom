@@ -353,7 +353,7 @@ describe('a composer and Settings (P22.02a)', () => {
     await app.shown(`${reading('m-a')}[data-reader="ready"]`);
     await app.press('[data-action="reply"]');
     await app.shown('form.composer');
-    const fields = () => ['to', 'subject', 'body'].map((f) => app.el.querySelector<HTMLInputElement>(`#composer-${f}`)?.value);
+    const fields = () => [app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), ...['subject', 'body'].map((f) => app.el.querySelector<HTMLInputElement>(`#composer-${f}`)?.value)];
     const before = [app.el.querySelector('#composer-title')?.textContent, ...fields()];
     expect(before[1]).toContain('ayse@example.com');
     await app.toSettings();

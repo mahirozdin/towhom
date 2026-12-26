@@ -155,7 +155,7 @@ describe('search in the shipped app (P21.03)', () => {
     await app.shown('[data-part-id="2"]');
     await app.press('[data-action="reply"]');
     await app.shown('#composer-to');
-    expect(app.el.querySelector<HTMLInputElement>('#composer-to')?.value).toContain('odeme@example.net');
+    expect(app.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toContain('odeme@example.net');
     expect(app.el.querySelector('[data-part="quote"] pre')?.textContent).toContain(`Gövde ${OLD}`);
     expect(app.seen.filter((s) => (s.body as { message_ids?: string[] } | undefined)?.message_ids?.includes(OLD))).toHaveLength(1);
     expect(app.seen.filter((s) => s.path === '/v1/actions')).toEqual([]);
@@ -172,7 +172,7 @@ describe('search in the shipped app (P21.03)', () => {
     app.envelopes.fails = false;
     await app.press('[data-action="reply"]');
     await app.shown('#composer-to');
-    expect(app.el.querySelector<HTMLInputElement>('#composer-to')?.value).toContain('odeme@example.net');
+    expect(app.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toContain('odeme@example.net');
   }, TIMEOUT);
 
   it('is an ordinary message once it arrives by sync', async () => {

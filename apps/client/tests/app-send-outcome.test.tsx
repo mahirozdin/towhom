@@ -199,7 +199,7 @@ describe('after Send (P21.06)', () => {
     await app.shown('.outgoing [data-send="held"]');
     await app.tap('.outgoing [data-action="undo-send"]');
     await app.shown('.composer');
-    expect([app.value('#composer-to'), app.value('#composer-subject'), app.value('#composer-body')])
+    expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.value('#composer-subject'), app.value('#composer-body')])
       .toEqual(['can@acme.com.tr', 'Çğış 東京', 'Yanlış kişiye']);
     expect(document.activeElement?.id).toBe('composer-to');
     await app.wait(6000);
@@ -238,7 +238,7 @@ describe('after Send (P21.06)', () => {
     const [old] = await app.drafts();
     await app.tap(`${FAILED} [data-action="edit-send"]`);
     await app.shown('.composer');
-    expect([app.value('#composer-to'), app.value('#composer-subject'), app.value('#composer-body')])
+    expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.value('#composer-subject'), app.value('#composer-body')])
       .toEqual(['can@acme.com.tr', 'Çğış 東京', 'Rapor ekte']);
     expect(app.text('.composer-attachments-files')).toContain('rapor.pdf');
     await app.pressSend();

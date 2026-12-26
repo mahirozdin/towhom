@@ -223,8 +223,8 @@ describe('send review', () => {
     const original = { from: ['Bora <bora@client.example>'], to: ['can@acme.com.tr'], cc: ['deniz@partner.example'] };
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], replyAllOf: original });
         // bare addresses (the draft model)
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example, can@acme.com.tr');
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-cc')?.value).toBe('deniz@partner.example');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('bora@client.example, can@acme.com.tr');
+    expect(ui.el.querySelector('[data-field="cc"]')?.getAttribute('data-value')).toBe('deniz@partner.example');
     await ui.send();
     expect(ui.step()).toBe('review');
     expect([...ui.el.querySelectorAll('[data-review="reply-all"] li')].map((l) => l.textContent))
@@ -240,7 +240,7 @@ describe('send review', () => {
     await store.putEnvelope('s1', { sender: 'Ayşe', subject: 'x', snippet: '' }, [{ role: 'from', address: ME }]);
     const original = { from: ['bora@client.example'], to: [ME], cc: [] };
     const ui = await render({ store: caller(store), accountId: 'acc-1', replyAllOf: original });
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('bora@client.example');
     await ui.send();
     expect(ui.el.querySelector('[data-review="reveals-bcc"]')).toBeNull();
     expect([...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent)).toEqual(['bora@client.example']);

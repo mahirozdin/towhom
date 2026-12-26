@@ -253,7 +253,7 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     expect(app.world.copies.get(old)).toBe(ACC);
 
     await app.choose('satis@example.org');
-    expect([app.value('#composer-to'), app.value('#composer-subject'), app.value('#composer-body')])
+    expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.value('#composer-subject'), app.value('#composer-body')])
       .toEqual(['can@acme.com.tr', 'Çğış 東京', 'Yazdıklarım durmalı']);
     expect(await app.from()).toBe('satis@example.org');
     await app.until(() => app.created().length > 1 && !app.world.copies.has(old));

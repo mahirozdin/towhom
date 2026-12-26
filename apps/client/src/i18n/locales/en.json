@@ -195,6 +195,8 @@
   "mail.compose.suggestionsCount": "{count} suggestions. Use the arrow keys to choose.",
   "mail.compose.suggestionsOne": "1 suggestion. Use the arrow keys to choose.",
   "mail.compose.subject": "Subject",
+  "mail.compose.chip.remove": "Remove {recipient}",
+  "mail.compose.chip.invalid": "{recipient}, invalid address",
   "mail.compose.body": "Message",
   "mail.compose.format.rich": "Rich text",
   "mail.compose.format.plain": "Plain text",

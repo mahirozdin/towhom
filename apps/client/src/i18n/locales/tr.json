@@ -195,6 +195,8 @@
   "mail.compose.suggestionsCount": "{count} öneri. Seçmek için ok tuşlarını kullanın.",
   "mail.compose.suggestionsOne": "1 öneri. Seçmek için ok tuşlarını kullanın.",
   "mail.compose.subject": "Konu",
+  "mail.compose.chip.remove": "{recipient} alıcısını çıkar",
+  "mail.compose.chip.invalid": "{recipient}, geçersiz adres",
   "mail.compose.body": "İleti",
   "mail.compose.format.rich": "Zengin metin",
   "mail.compose.format.plain": "Düz metin",

@@ -25,10 +25,12 @@ export const composerCss = `
 
 .composer-scroll { display: flex; flex-direction: column; flex: 1 1 auto; min-block-size: 0; overflow: auto; padding-inline: var(--edge); }
 .composer-scroll > * { flex: none; }
-.composer-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; min-block-size: 2.75rem; border-block-end: 1px solid var(--color-border); }
+.composer-row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 0.5rem; min-block-size: 2.75rem; border-block-end: 1px solid var(--color-border); }
 .composer-row[hidden] { display: none; }
+.composer-row > :is(label, .btn-link) { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
 .composer-row > label { inline-size: calc(4.25rem * var(--text-scale)); flex: none; color: var(--color-text-muted); }
 .composer-row :is(input, select) { flex: 1; min-inline-size: 2.5rem; min-block-size: 2.25rem; padding: 0; border: 0; background: none; outline: 0; }
+.composer-row > :is(input, select) { min-block-size: 2.75rem; }
 .composer-row select { appearance: none; inline-size: 0; padding-inline-end: 1.5rem; background: var(--chevron) right 0.125rem center / 1rem no-repeat; text-overflow: ellipsis; cursor: pointer; }
 .composer-row select:disabled { cursor: default; }
 [dir="rtl"] .composer-row select { background-position: left 0.125rem center; }
@@ -37,14 +39,24 @@ export const composerCss = `
 .composer-row > .field-hint { flex: 1 1 100%; padding-block-end: 0.5rem; }
 .composer-row > .btn-link { margin-inline-start: 0.25rem; }
 #composer-subject { font-weight: var(--font-weight-semibold); }
-.recipient-field { display: flex; flex: 1; min-inline-size: 0; }
-.recipient-field > input { inline-size: 100%; }
-.recipient-suggestions { position: absolute; z-index: 1; inset-block-start: 100%; inset-inline: 0; max-block-size: 18rem; overflow: auto; padding: 0.375rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-pop); }
+.composer-row[data-invalid="true"] { border-block-end-color: var(--color-danger); }
+.chips { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-inline-size: 0; min-block-size: 2.75rem; padding-block: 0.25rem; }
+.chips > input { flex: 1 1 6rem; }
+.chip { display: inline-flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; min-block-size: 2rem; padding-inline: 0.75rem 0.25rem; border-radius: 1rem; background: var(--color-current); }
+.chip:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.chip:not(:has(> .chip-remove)) { padding-inline-end: 0.75rem; }
+.chip-name { min-inline-size: 1.5rem; min-block-size: 1.5rem; overflow: hidden; outline: 0; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.chip[data-invalid="true"] { background: var(--color-danger-soft); color: var(--color-danger); }
+.chip[data-invalid="true"] > .chip-name { cursor: text; }
+.chip-remove { display: grid; place-items: center; flex: none; inline-size: 1.5rem; block-size: 1.5rem; border-radius: 50%; }
+.chip-remove:hover { background: var(--color-border); }
+.recipient-suggestions { position: absolute; z-index: 1; inset-block-start: 100%; inset-inline: calc(4.75rem * min(1, 1 / var(--text-scale))) 0; max-block-size: 18rem; overflow: auto; padding: 0.375rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-pop); }
 .recipient-suggestions[hidden] { display: none; }
-.recipient-suggestions > li { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.75rem; min-block-size: 2.75rem; padding-inline: 0.625rem; border-radius: 0.5rem; overflow-wrap: anywhere; cursor: pointer; }
+.recipient-suggestions > li { display: flex; align-items: center; gap: 0.75rem; min-block-size: 3.25rem; padding-inline: 0.625rem; border-radius: 0.5rem; overflow-wrap: anywhere; cursor: pointer; }
 .recipient-suggestions > li:is(:hover, [aria-selected="true"]) { background: var(--color-current); }
+.recipient-text { display: grid; min-inline-size: 0; }
 .recipient-name { font-weight: var(--font-weight-semibold); }
-.recipient-address { color: var(--color-text-muted); }
+.recipient-address { font-size: var(--font-size-xs); color: var(--color-text-muted); }
 
 .composer-body, .composer-rich-root { font-size: var(--font-size-md); line-height: 1.6; outline: 0; overflow-wrap: anywhere; }
 .composer-body { display: block; inline-size: 100%; padding: 0; border: 0; background: none; resize: none; field-sizing: content; }

@@ -282,15 +282,16 @@ describe('the Drafts view (P21.05b)', () => {
 
     await act(async () => app.el.querySelectorAll<HTMLElement>(DRAFT_ROW)[1]?.click());
     await app.shown('.composer [data-editor="ready"]');
-    expect([app.value('#composer-to'), app.value('#composer-cc'), app.value('#composer-subject')]).toEqual(['can@acme.com.tr', 'half@', 'Çğış 東京']);
+    expect([app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), app.el.querySelector('[data-field="cc"]')?.getAttribute('data-value'), app.value('#composer-subject')]).toEqual(['can@acme.com.tr', 'half@', 'Çğış 東京']);
     await app.until(() => app.el.querySelector('#composer-body')?.textContent === 'Kalın metin');
     expect(app.el.querySelector('#composer-body strong, #composer-body b')?.textContent).toBe('Kalın');
     expect(app.el.querySelector('.composer-attachments-files')?.textContent).toContain('rapor.pdf');
 
     // the draft goes on under the same ID, and choosing it again keeps the composer
+    await app.press('[data-field="cc"] .chip-name'); // the wrong one goes back into the input
     await app.type('#composer-cc', 'cc@acme.com.tr');
     await act(async () => app.el.querySelector<HTMLElement>(`${DRAFT_ROW}[aria-current="true"]`)?.click());
-    expect(app.value('#composer-cc')).toBe('cc@acme.com.tr');
+    expect(app.el.querySelector('[data-field="cc"]')?.getAttribute('data-value')).toBe('cc@acme.com.tr');
     await app.until(() => app.asked('POST').length === 1);
     expect(await app.drafts()).toHaveLength(2);
   }, TIMEOUT);

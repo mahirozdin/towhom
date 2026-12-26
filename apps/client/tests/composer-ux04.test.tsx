@@ -149,7 +149,7 @@ describe('Reply, Reply all, Forward', () => {
     const store = await openStore();
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: 'Ayşe\nAcme', reply: { mode: 'reply', original } });
     expect(ui.text('#composer-title')).toBe('Reply');
-    expect(ui.value('#composer-to')).toBe('can@partner.com');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('can@partner.com');
     expect(ui.el.querySelector('#composer-cc')).toBeNull(); // nobody in Cc: the row opens by its link
     expect(ui.value('#composer-subject')).toBe('Re: Teklif');
     expect(ui.value('#composer-body')).toBe('');
@@ -169,7 +169,7 @@ describe('Reply, Reply all, Forward', () => {
     const store = await openStore();
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', reply: { mode: 'forward', original } });
     expect(ui.text('#composer-title')).toBe('Forward');
-    expect(ui.value('#composer-to')).toBe('');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('');
     expect(ui.value('#composer-subject')).toBe('Fwd: Teklif');
     const quote = ui.text('[data-part="quote"] pre') ?? '';
     expect(quote.split('\n').slice(0, 2)).toEqual(['---------- Forwarded message ----------', 'From: Can Yılmaz']);
@@ -181,8 +181,8 @@ describe('Reply, Reply all, Forward', () => {
     const store = await openStore();
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', undoSendSeconds: 5, reply: { mode: 'replyAll', original } });
     // (an email input with `multiple` normalizes the list to "a,b")
-    expect(ui.value('#composer-to')?.split(/,\s*/)).toEqual(['can@partner.com', 'deniz@acme.com.tr']);
-    expect(ui.value('#composer-cc')).toBe('ece@partner.com');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')?.split(/,\s*/)).toEqual(['can@partner.com', 'deniz@acme.com.tr']);
+    expect(ui.el.querySelector('[data-field="cc"]')?.getAttribute('data-value')).toBe('ece@partner.com');
     await ui.click('.composer button[type="submit"]');
     expect(ui.el.querySelector('[data-review="reply-all"]')).not.toBeNull();
     expect((await store.getDraft(D1))?.status).toBe('draft');

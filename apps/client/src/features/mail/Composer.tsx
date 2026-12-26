@@ -43,6 +43,7 @@
 // P20.03: the composer registers with the app (src/composer/openDrafts.ts), which saves it before another tab takes the
 // store over; every change is numbered, so a change made while a save is on its way is known to be unsaved.
 // P21.12: To, Cc and Bcc suggest the people of this device's mail (RecipientField.tsx).
+// P22.05: every finished recipient is a chip; the fields stay strings, and `Name <address>` is stored as the address alone.
 // P21.05: nothing typed is lost. The composer saves its draft at once when it goes away (another message, another section,
 // a closed or hidden page), also with an unfinished address; one nobody edited leaves no draft. What is known about the
 // provider's copy is kept with the draft, so a reopened draft that was changed elsewhere is a conflict. While it is open
@@ -84,7 +85,7 @@ import { customTime } from '../reminders/reminderTime';
 import type { WorkingHoursView } from '../../sync/reminders';
 import type { SenderAddress } from '../../generated/api';
 import { type SenderChoices, fromChoices, mayNotSend } from '../settings/senderAliases';
-import { type RecipientIndex, indexRecipients } from '../../composer/recipients';
+import { type RecipientIndex, bareRecipients, indexRecipients } from '../../composer/recipients';
 import { RecipientField } from './RecipientField';
 import { FromField, type FromFieldProps } from './FromField';
 import { UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds } from '../../composer/undoSend';
@@ -517,6 +518,9 @@ export function ComposerView({
   const [bccOpen, setBccOpen] = useState(false);
   if (fields.cc && !ccOpen) setCcOpen(true);
   if (fields.bcc && !bccOpen) setBccOpen(true);
+  // The names typed with an address: shown on its chip, never stored (the draft holds addresses only).
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const keepName = (address: string, name: string) => setNames((all) => new Map(all).set(address.toLowerCase(), name));
   const answers = mode === 'reply' || mode === 'replyAll';
   const [subjectOpen, setSubjectOpen] = useState(!answers);
   const min = frame?.frame === 'min';
@@ -570,7 +574,7 @@ export function ComposerView({
     onChange: (e: { currentTarget: { value: string } }) => onChange({ ...fields, [k]: e.currentTarget.value }),
   });
   const recipients = (k: 'to' | 'cc' | 'bcc') => ({
-    field: k, id: `composer-${k}`, label: t(`mail.compose.${k}`), value: fields[k] ?? '', readOnly: locked, people, onNeeded: onPeopleNeeded, onChange: (v: string) => onChange({ ...fields, [k]: v }),
+    names, onName: keepName, field: k, id: `composer-${k}`, label: t(`mail.compose.${k}`), value: fields[k] ?? '', readOnly: locked, people, onNeeded: onPeopleNeeded, onChange: (v: string) => onChange({ ...fields, [k]: v }),
   });
   // Pasted text keeps its characters but loses control characters (the clipboard is untrusted input).
   const pasteBody = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1069,7 +1073,7 @@ export function Composer({
   // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
   const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
   const inputOf = (f: ComposerFields) => ({
-    draftId, accountId, ...(f.from ? { from: f.from } : {}), ...typedRecipients({ to: f.to, cc: f.cc, bcc: f.bcc ?? '' }),
+    draftId, accountId, ...(f.from ? { from: f.from } : {}), ...typedRecipients({ to: bareRecipients(f.to), cc: bareRecipients(f.cc), bcc: bareRecipients(f.bcc ?? '') }),
     subject: f.subject, body: bodyOf(f), ...richOf(f, latest.current.richTail, latest.current.inline), ...(originalMessageId ? { originalMessageId } : {}),
     ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
@@ -1365,6 +1369,13 @@ export function Composer({
     });
   };
 
+  // P22.05: a composer that opens with recipients shows their names, as far as this device knows them
+  const [named] = useState(() => [fields.to, fields.cc, fields.bcc ?? ''].some((x) => x.trim() !== ''));
+  useEffect(() => {
+    if (named) readPeople();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [named]);
+
   const sending = isSending(status);
   const dispatched = isQueued(status);
   useEffect(() => {
@@ -1543,7 +1554,7 @@ export function Composer({
             return;
           }
           const review = sendReview({
-            to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
+            to: parseRecipients(bareRecipients(f.to)), cc: parseRecipients(bareRecipients(f.cc)), bcc: parseRecipients(bareRecipients(f.bcc ?? '')),
           }, {
             own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
           });

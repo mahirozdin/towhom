@@ -159,7 +159,7 @@ describe('Bcc in the composer', () => {
     await ui.unmount();
 
     const again = await render({ store: caller(store), accountId: 'acc-1', own: [ME], draft: saved as LocalDraft });
-    expect(again.value('#composer-bcc')).toBe('gizli@örnek.tr');
+    expect(again.el.querySelector('[data-field="bcc"]')?.getAttribute('data-value')).toBe('gizli@örnek.tr');
     expect(again.el.querySelector('[data-action="show-bcc"]')).toBeNull();
     await again.unmount();
   });

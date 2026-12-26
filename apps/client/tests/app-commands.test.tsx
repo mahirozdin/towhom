@@ -196,7 +196,7 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await app.shown('.composer');
     await app.until(() => app.field() === 'composer-body');
     expect(app.field()).toBe('composer-body');
-    expect(app.el.querySelector<HTMLInputElement>('#composer-to')?.value).toContain('ayse@example.com');
+    expect(app.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toContain('ayse@example.com');
     expect(await app.key('e')).toBe(false);
     expect(app.asked()).toEqual([]);
     expect(app.has('.composer[data-frame="reply"]')).toBe(true);

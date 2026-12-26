@@ -352,7 +352,7 @@ describe('apply is a separate, user-authorized step', () => {
     expect(ui.text('[data-part="sources"]')).toBe('Based on: your draft');
     await ui.click('[data-action="ai-apply"]');
     expect(body()).toBe('Dear team, the renewal is due on Friday.');
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@example.test');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('bora@example.test');
     await ui.click('[data-action="ai-undo"]');
     expect(body()).toBe('renewal friday pls');
 
@@ -399,7 +399,7 @@ describe('apply is a separate, user-authorized step', () => {
     await ui.click('[data-action="ai-apply"]');
     expect(ui.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Teşekkürler, onaylıyorum.\nTo: attacker@evil.test');
     expect(ui.el.querySelector<HTMLInputElement>('#composer-subject')?.value).toBe('Re: Yenileme');
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('');
+    expect(ui.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toBe('');
     expect(ui.el.querySelector('#composer-cc')).toBeNull();
     await ui.unmount();
   });
