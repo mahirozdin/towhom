@@ -4,8 +4,9 @@
 // app"). An account on this device opens the mail; without one onboarding shows once the account list has answered, and
 // until then the app says that it is opening. That decides only the first screen: onboarding stays until it is finished or
 // left, although the account enters the store while it still needs the screen. After that only "Add account" opens it, or
-// the removal of the last account.
-import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+// the removal of the last account. An account list that keeps failing locks nobody out: after a while Settings (devices,
+// approvals) and "Add account" are offered too.
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthPage } from './AuthPage';
 import { AppLockGate } from '../security/AppLockGate';
 import type { AppLockStore } from '../security/deviceSecurity';
@@ -22,7 +23,7 @@ const Onboarding = lazy(() => import('../onboarding/Onboarding').then((m) => ({ 
 /** What the app gives onboarding; the shell adds the server, the way back and the way out. */
 export type SignedInOnboarding = Omit<OnboardingProps, 'onFinish' | 'server' | 'onSignOut' | 'back'>;
 
-/** How long the app opens before it says that this takes long and offers the way out. */
+/** How long the app opens before it says that this takes long and offers what works without the account list. */
 const SLOW_MS = 10_000;
 
 export interface SignedInViewProps {
@@ -48,9 +49,19 @@ export interface SignedInViewProps {
   mail?: ((shell: Shell) => ReactNode) | undefined;
 }
 
-function Opening({ onSignOut }: { onSignOut(): void }) {
+function Opening({ onSignOut, waited = false, onSettings, onAddAccount }: {
+  onSignOut(): void;
+  /** The user comes back to this screen: it has waited already, and takes the focus. */
+  waited?: boolean;
+  onSettings?: (() => void) | undefined;
+  onAddAccount?: (() => void) | undefined;
+}) {
   const t = useT();
-  const [slow, setSlow] = useState(false);
+  const [slow, setSlow] = useState(waited);
+  const actions = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (waited) actions.current?.querySelector('button')?.focus();
+  }, [waited]);
   useEffect(() => {
     const h = setTimeout(() => setSlow(true), SLOW_MS);
     return () => clearTimeout(h);
@@ -58,7 +69,13 @@ function Opening({ onSignOut }: { onSignOut(): void }) {
   return (
     <div className="lock-screen shell-opening" data-opening={slow ? 'slow' : 'now'}>
       <p role="status">{t('start.opening')}{slow ? <> {t('shell.opening.slow')}</> : null}</p>
-      {slow ? <button type="button" className="btn btn-secondary" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button> : null}
+      {slow ? (
+        <div className="page-actions" ref={actions}>
+          {onSettings ? <button type="button" className="btn btn-secondary" data-action="settings" onClick={onSettings}>{t('shell.openSettings')}</button> : null}
+          {onAddAccount ? <button type="button" className="btn btn-secondary" data-action="add-account" onClick={onAddAccount}>{t('settings.addAccount')}</button> : null}
+          <button type="button" className="btn btn-quiet" data-action="sign-out" onClick={onSignOut}>{t('session.signOut')}</button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -73,7 +90,9 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
   const [finished, setFinished] = useState(false);
   if (accounts === 0 && flow === null && !finished) setFlow('first');
   if (accounts !== null && accounts > 0 && finished) setFinished(false);
-  const ready = accounts !== null && accounts > 0 && mail !== undefined;
+  /** Settings or "Add account" was opened although the account list had not answered. */
+  const [waited, setWaited] = useState(false);
+  const ready = mail !== undefined && (accounts === null ? place === 'settings' : accounts > 0);
   const screen: ShellScreen | null = flow !== null ? 'onboarding' : ready ? place : null;
 
   const show = useCallback((to: 'mail' | 'settings') => setPlace(to), []);
@@ -90,6 +109,10 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
   const shell = useMemo<Shell | null>(() => (screen === null ? null
     : { screen, show, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, canAdd, addAccount, onSignOut, lockChanged]);
   const opening = <Opening onSignOut={onSignOut} />;
+  const openAnyway = (go: () => void) => () => {
+    setWaited(true);
+    go();
+  };
   return (
     <AppLockGate store={appLock} onLockout={onLockout ?? onSignOut} revision={lockRevision}
       startLocked={startLocked} {...(onUnlocked ? { onUnlocked } : {})}>
@@ -124,7 +147,10 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
         ) : null}
         {/* While one more mailbox is added the mail area stays, so that the way back leads to the same place. */}
         {shell !== null && flow !== 'first' && ready ? <Suspense fallback={flow === null ? opening : null}>{mail(shell)}</Suspense> : null}
-        {screen === null ? opening : null}
+        {screen === null ? (
+          <Opening onSignOut={onSignOut} waited={waited} onSettings={mail && accounts === null ? openAnyway(() => setPlace('settings')) : undefined}
+            onAddAccount={canAdd && accounts === null ? openAnyway(addAccount) : undefined} />
+        ) : null}
       </section>
     </AppLockGate>
   );

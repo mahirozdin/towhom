@@ -235,7 +235,7 @@ mail data on this device. When drafts, mails waiting to be sent or mail actions 
 their numbers and the subjects of the first five waiting mails first (P22.02; "Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
 they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
 session that expired the sign-in screen has its own title and says that the mail, drafts and unsent messages are locked on the device
-(P22.06; no numbers, because the store is closed); after the lock screen it says that the drafts are still here, and after a
+(P22.06; no numbers, because the store is closed), and still offers "public computer"; after the lock screen it says that the drafts are still here, and after a
 remote sign-out that the session's data was removed. It says so only once that is true (P20.18): when the data could not be
 removed, after a sign-out here too, it says that and points to "Remove data from this device"; the next start tries again
 by itself. While data of an earlier session is on the device it offers "Remove
@@ -437,7 +437,8 @@ message leaves only that view and stays in Important. Semantics: [smart boxes â€
 (`section.signed-in[data-screen]`, `apps/client/src/features/signin/SignedInView.tsx`).
 
 - **Which one:** a mailbox on this device opens the mail, also offline. Without one the app says "Opening ToWhomâ€¦" until the
-  server's account list answered, then shows onboarding; after 10 s it says that this takes long and offers "Sign out".
+  server's account list answered, then shows onboarding; after 10 s it says that this takes long and offers
+  "Settings" (devices, approvals), "Add account" and "Sign out", so a list that keeps failing locks nobody out of them.
   That decides only the first screen: onboarding stays until it is finished or left, although its new mailbox is stored on
   the device long before. Finished, it comes back only through "Add account" in Settings, or when the last mailbox is
   removed.

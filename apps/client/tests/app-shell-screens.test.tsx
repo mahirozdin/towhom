@@ -31,7 +31,7 @@ function world(over: Partial<Net> = {}, mails = MAILS) {
   return net;
 }
 
-function hands(app: MountedApp) {
+function hands<A extends Omit<MountedApp, 'store' | 'seen' | 'net' | 'c' | 'tree'>>(app: A) {
   const has = (selector: string) => app.el.querySelector(selector) !== null;
   const shown = async (selector: string, there = true) => {
     await app.until(() => has(selector) === there);
@@ -154,6 +154,38 @@ describe('which screen (P22.02a)', () => {
     await app.press('[data-action="sign-out"]');
     await app.settle();
     expect(app.el.querySelector('[data-session="signed-in"]')).toBeNull();
+  }, TIMEOUT);
+
+  it('a list of accounts that keeps failing leaves Settings and "Add account" in reach', async () => {
+    const net = world({ accounts: null });
+    const c = connectivity();
+    const app = hands(await signedIn(await storeDevice(), [], net, c));
+    await app.settle();
+    await act(() => new Promise((res) => setTimeout(res, 10_100)));
+    await app.press('.shell-opening [data-action="settings"]');
+    await app.settle();
+    expect(app.screen()).toEqual(['settings']);
+    for (const [page, section] of [['devices', '[data-section="devices"]'], ['agents', '[data-section="approvals"]']] as const) {
+      await app.tap(`[data-settings-page="${page}"]`);
+      await app.shown(section);
+    }
+    // the way back says at once what is still missing, without the wait of the start
+    await app.press('[data-action="settings-back"]');
+    expect(app.screen()).toEqual([]);
+    expect(app.el.textContent).toContain('This takes longer than usual.');
+    expect(document.activeElement?.closest('.shell-opening')).not.toBeNull();
+    await app.press('.shell-opening [data-action="add-account"]');
+    expect(app.screen()).toEqual(['onboarding']);
+    expect(app.has('[data-preset="gmail"]')).toBe(true);
+    await app.press('[data-action="onboarding-back"]');
+    expect(app.screen()).toEqual(['settings']);
+    // the list answers again: Settings stays, and the way back leads to the mail
+    net.accounts = [ACC];
+    await act(async () => c.online());
+    await app.settle();
+    expect(app.screen()).toEqual(['settings']);
+    await app.press('[data-action="settings-back"]');
+    await app.shown('[data-screen="mail"] .workspace');
   }, TIMEOUT);
 
   it('a store that cannot open still lets a new member connect a mailbox', async () => {
