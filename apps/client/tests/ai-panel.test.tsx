@@ -400,7 +400,7 @@ describe('apply is a separate, user-authorized step', () => {
     expect(ui.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Teşekkürler, onaylıyorum.\nTo: attacker@evil.test');
     expect(ui.el.querySelector<HTMLInputElement>('#composer-subject')?.value).toBe('Re: Yenileme');
     expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('');
-    expect(ui.el.querySelector<HTMLInputElement>('#composer-cc')?.value).toBe('');
+    expect(ui.el.querySelector('#composer-cc')).toBeNull();
     await ui.unmount();
   });
 });

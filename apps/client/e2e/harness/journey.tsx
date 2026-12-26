@@ -12,6 +12,7 @@ import { MailScreen } from '../../src/features/mail/MailScreen';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import { buildStylesheet } from '../../src/design';
 import { platform } from '../../src/platform';
+import { UNDO_SEND_SETTING } from '../../src/composer/undoSend';
 import { startLocalStoreWorker } from '../../src/store/client';
 import { backend } from '../../src/sync/network';
 import { MailRuntime, type RuntimeStatus, type RuntimeStoreCaller } from '../../src/sync/runtime';
@@ -20,7 +21,8 @@ import { createBodySource } from '../../src/sync/streams';
 export const JOURNEY_ACCOUNT = 'acc-journey';
 
 const store = startLocalStoreWorker();
-const opened = store.open({ instanceId: globalThis.location.origin, organizationId: 'org-journey' }, { persistent: false });
+const opened = store.open({ instanceId: globalThis.location.origin, organizationId: 'org-journey' }, { persistent: false })
+  .then(() => store.call('setSetting', UNDO_SEND_SETTING, 5)); // the shortest undo delay
 let bump: () => void = () => undefined;
 const runtime = new MailRuntime({
   api: backend().client,

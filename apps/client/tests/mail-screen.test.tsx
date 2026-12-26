@@ -265,7 +265,7 @@ describe('compose: local draft and offline pending send', () => {
   });
 
   it('composer view: plain fields, queued state read-only with cancel, localized problems', () => {
-    const fields = { to: 'a@x.org', cc: '', subject: 'S', body: 'B' };
+    const fields = { to: 'a@x.org', cc: 'b@x.org', subject: 'S', body: 'B' };
     const render = (status: ComposerStatus, locale: Locale = 'en') => renderToStaticMarkup(
       <I18nProvider locale={locale}><ComposerView fields={fields} status={status} onChange={() => undefined} onSave={() => undefined}
         onSend={() => undefined} onCancelSend={() => undefined} /></I18nProvider>);

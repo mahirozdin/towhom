@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { MailScreen } from '../../src/features/mail/MailScreen';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
 import { buildStylesheet } from '../../src/design';
+import { UNDO_SEND_SETTING } from '../../src/composer/undoSend';
 import { startLocalStoreWorker } from '../../src/store/client';
 import { unavailableBodySource } from '../../src/store/mailbox';
 import { backend } from '../../src/sync/network';
@@ -19,7 +20,8 @@ export const E2E_ACCOUNT = 'acc-e2e';
 const ORG = 'org-e2e';
 
 const store = startLocalStoreWorker();
-const opened = store.open({ instanceId: globalThis.location.origin, organizationId: ORG }, { persistent: true });
+const opened = store.open({ instanceId: globalThis.location.origin, organizationId: ORG }, { persistent: true })
+  .then(() => store.call('setSetting', UNDO_SEND_SETTING, 5)); // the shortest undo delay
 let bump: () => void = () => undefined;
 const runtime = new MailRuntime({
   api: backend().client,

@@ -199,7 +199,14 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     expect(app.el.querySelector<HTMLInputElement>('#composer-to')?.value).toContain('ayse@example.com');
     expect(await app.key('e')).toBe(false);
     expect(app.asked()).toEqual([]);
-    // outside a field no key acts on the message behind the composer
+    expect(app.has('.composer[data-frame="reply"]')).toBe(true);
+  }, TIMEOUT);
+
+  it('outside a field no key acts on the message behind a composer that covers it', async () => {
+    const app = await start();
+    await app.key('j');
+    await app.key('c');
+    await app.shown('.composer');
     await app.focus('.composer [data-action="send"]');
     await app.key('e');
     await app.key('#', { code: 'Digit3', ...SHIFT });

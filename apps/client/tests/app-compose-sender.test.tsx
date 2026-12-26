@@ -276,7 +276,7 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     await app.type('#composer-body', 'Bir');
     await app.choose('ikinci@example.org');
     await app.type('#composer-body', 'Bir ve iki');
-    await app.tap(row('m-1'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     await app.run();
     await app.run();
@@ -313,7 +313,7 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     const app = await start();
     await app.tap('[data-action="compose"]');
     await app.choose('ikinci@example.org');
-    await app.tap(row('m-1'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     await app.settle();
     expect(await app.drafts()).toEqual([]);

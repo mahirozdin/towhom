@@ -99,6 +99,7 @@ function hands(app: MountedApp, server: DraftServer) {
   };
   const compose = async (fields: { to?: string; cc?: string; subject?: string; body?: string }) => {
     await tap('[data-action="compose"]');
+    if (fields.cc !== undefined) await tap('[data-action="show-cc"]');
     for (const [k, v] of Object.entries(fields)) await app.type(`#composer-${k}`, v);
   };
   return Object.assign(app, { server, has, shown, tap, asked, drafts, value, wait, run, all, compose });
@@ -128,10 +129,10 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('the last save on leaving (P21.05a)', () => {
-  it('text left for another message is a draft, reaches the provider by one run, and only once', async () => {
+  it('text left with Close is a draft, reaches the provider by one run, and only once', async () => {
     const app = await start();
     await app.compose({ to: 'can@acme.com.tr', subject: 'Çğış 東京', body: 'Yarım kalan mektup' });
-    await app.tap(row('m-b'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     expect(await app.drafts()).toMatchObject([{ status: 'draft', to: ['can@acme.com.tr'], subject: 'Çğış 東京', body: 'Yarım kalan mektup' }]);
     expect(app.asked('POST')).toHaveLength(0);
@@ -177,7 +178,7 @@ describe('the last save on leaving (P21.05a)', () => {
     app.net.online = false;
     await app.type('#composer-body', 'İlk ve ikinci');
     await app.until(() => app.has('[data-autosave="offline"]'));
-    await app.tap(row('m-a'));
+    await app.tap('[data-action="composer-close"]');
     await app.run();
     expect(app.asked('PATCH')).toHaveLength(0);
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
@@ -213,7 +214,7 @@ describe('the last save on leaving (P21.05a)', () => {
     expect(await app.drafts()).toMatchObject([{ body: 'Sekme arkada ve kapandı' }]);
   }, TIMEOUT);
 
-  it('a file still being read when the composer closes is in the draft', async () => {
+  it.each(['composer-close', 'composer-minimize'])('a file still being read when the composer goes away (%s) is in the draft', async (action) => {
     const app = await start();
     await app.compose({ body: 'Ek geliyor' });
     let read: (b: ArrayBuffer) => void = () => undefined;
@@ -223,7 +224,7 @@ describe('the last save on leaving (P21.05a)', () => {
       Object.defineProperty(input, 'files', { value: [file], configurable: true });
       input?.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await app.tap(row('m-b'));
+    await app.tap(`[data-action="${action}"]`);
     await act(async () => read(new Uint8Array([1, 2, 3]).buffer));
     await app.settle();
     expect(await app.drafts()).toMatchObject([{ body: 'Ek geliyor', attachments: [{ name: 'rapor.pdf', size: 3 }] }]);
@@ -259,14 +260,15 @@ describe('the Drafts view (P21.05b)', () => {
       Object.defineProperty(input, 'files', { value: [new File(['abc'], 'rapor.pdf', { type: 'application/pdf' })], configurable: true });
       input?.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await app.click('Rich text');
+    await app.tap('[data-action="format-more"]');
+    await app.tap('[data-action="format-rich"]');
     await app.shown('[data-editor="ready"]');
     await act(async () => {
       const paste = new Event('paste', { bubbles: true, cancelable: true });
       Object.defineProperty(paste, 'clipboardData', { value: { getData: (t: string) => (t === 'text/html' ? '<b>Kalın</b> metin' : t === 'text/plain' ? 'Kalın metin' : ''), files: [] } });
       app.el.querySelector('#composer-body')?.dispatchEvent(paste);
     });
-    await app.tap(row('m-b'));
+    await app.tap('[data-action="composer-close"]');
     await app.shown('.composer', false);
     await app.compose({});
     await app.type('#composer-body', 'x');

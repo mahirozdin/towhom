@@ -369,7 +369,14 @@ async function render(props: Partial<ComposerProps> & { store: MailStoreCaller }
     await act(async () => box.ed?.paste(transfer(html, text)));
     await settle();
   };
-  return { el, type, click, paste, box, unmount: () => act(() => root.unmount()) };
+  /** The switch stands in the More menu of the action bar (P22.05); without `to` it says what is chosen. */
+  const format = async (to?: 'rich' | 'plain') => {
+    await click('[data-action="format-more"]');
+    const chosen = el.querySelector('[role="menuitemradio"][aria-checked="true"]')?.getAttribute('data-action')?.slice('format-'.length);
+    await click(to ? `[data-action="format-${to}"]` : '[data-action="format-more"]');
+    return chosen;
+  };
+  return { el, type, click, paste, format, box, unmount: () => act(() => root.unmount()) };
 }
 
 const reply: ReplyContext = {
@@ -385,18 +392,18 @@ describe('the composer in rich text', () => {
     const store = await openStore();
     const ui = await render({ store: caller(store) });
     expect(ui.el.querySelector('textarea#composer-body')).not.toBeNull();
-    expect(ui.el.querySelector('[data-action="format-plain"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(await ui.format()).toBe('plain');
     await ui.type('#composer-to', 'can@partner.com');
     await ui.type('#composer-subject', 'Teklif');
     await ui.type('#composer-body', 'Merhaba,\nשלום');
-    await ui.click('[data-action="format-rich"]');
+    await ui.format('rich');
     expect(ui.el.querySelector('[data-part="rich"]')?.getAttribute('data-editor')).toBe('ready');
     const root = ui.el.querySelector<HTMLElement>('#composer-body');
     expect(root?.getAttribute('contenteditable')).toBe('true');
     expect(root?.getAttribute('aria-labelledby')).toBe('composer-body-label');
     expect(root?.textContent).toContain('שלום');
     await ui.paste('<p>Fiyat <b>listesi</b></p>');
-    await ui.click('form button:not([type="submit"]):not([data-action]):not([data-rich])');
+    await ui.click('[data-action="save-draft"]');
     const [d] = await store.listDrafts('acc-1');
     expect(d?.html).toContain('<strong>listesi</strong>');
     expect(d?.html).toMatch(/^<p dir="auto">/);
@@ -404,9 +411,9 @@ describe('the composer in rich text', () => {
     expect(d?.body).toContain('Fiyat listesi');
     expect(d?.body).not.toMatch(/</);
     // Back to plain text: the text stays, the HTML is gone from the next save.
-    await ui.click('[data-action="format-plain"]');
+    await ui.format('plain');
     expect(ui.el.querySelector('textarea#composer-body')).not.toBeNull();
-    await ui.click('form button:not([type="submit"]):not([data-action]):not([data-rich])');
+    await ui.click('[data-action="save-draft"]');
     const [p] = await store.listDrafts('acc-1');
     expect(p?.html).toBeUndefined();
     expect(p?.body).toBe(d?.body);
@@ -416,12 +423,12 @@ describe('the composer in rich text', () => {
   it('keeps quoted history and signature outside the document; a reopened draft keeps them once', async () => {
     const store = await openStore();
     const ui = await render({ store: caller(store), reply, signature: 'Ayşe\nAcme' });
-    await ui.click('[data-action="format-rich"]');
+    await ui.format('rich');
     const root = ui.el.querySelector<HTMLElement>('#composer-body');
     expect(root?.textContent ?? '').not.toContain('Canary-Alinti-77');
     expect(ui.el.querySelector('[data-part="quote"]')?.textContent).toContain('Canary-Alinti-77');
     await ui.paste('<p>Uygun, teşekkürler.</p>');
-    await ui.click('form button:not([type="submit"]):not([data-action]):not([data-rich])');
+    await ui.click('[data-action="save-draft"]');
     const [d] = await store.listDrafts('acc-1');
     const html = d?.html ?? '';
     expect(html.indexOf('Uygun')).toBeLessThan(html.indexOf('class="towhom-signature"'));
@@ -434,14 +441,14 @@ describe('the composer in rich text', () => {
 
     // Reopened: the editor holds only the document; the signature and quote are shown outside and saved once.
     const again = await render({ store: caller(store), draft: d as LocalDraft });
-    expect(again.el.querySelector('[data-action="format-rich"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(await again.format()).toBe('rich');
     const r2 = again.el.querySelector<HTMLElement>('#composer-body');
     expect(r2?.textContent).toContain('Uygun, teşekkürler.');
     expect(r2?.textContent ?? '').not.toContain('Canary-Alinti-77');
     expect(r2?.textContent ?? '').not.toContain('Ayşe');
     expect(again.el.querySelector('[data-part="quote"]')?.textContent).toContain('Canary-Alinti-77');
     await again.paste('', ' Ek not.');
-    await again.click('form button:not([type="submit"]):not([data-action]):not([data-rich])');
+    await again.click('[data-action="save-draft"]');
     const [e] = await store.listDrafts('acc-1');
     expect(e?.html?.match(/Canary-Alinti-77/g)?.length).toBe(1);
     expect(e?.html?.match(/towhom-signature/g)?.length).toBe(1);
@@ -454,12 +461,12 @@ describe('the composer in rich text', () => {
     const store = await openStore();
     const ui = await render({ store: caller(store) });
     await ui.type('#composer-to', 'can@partner.com');
-    await ui.click('[data-action="format-rich"]');
+    await ui.format('rich');
     await ui.paste(`<p>Grafik:</p><p><img src="${PNG}"><img src="https://tracker.example/p.gif"></p>`);
     expect(ui.el.querySelector('[data-rich-notice="remoteDropped"]')).not.toBeNull();
     const img = ui.el.querySelector('#composer-body img[data-cid="pasted-1@towhom.invalid"]');
     expect(img?.getAttribute('src')).toBe(PNG);
-    await ui.click('form button:not([type="submit"]):not([data-action]):not([data-rich])');
+    await ui.click('[data-action="save-draft"]');
     const [d] = await store.listDrafts('acc-1');
     expect(d?.html).toContain('<img src="cid:pasted-1@towhom.invalid">');
     expect(d?.html).not.toContain('tracker.example');

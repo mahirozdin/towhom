@@ -128,12 +128,13 @@ describe('recipient suggestions (P21.12b)', () => {
     expect(c.field('to').value).toBe('ay');
     await c.type('ayş');
     expect(c.options()).toHaveLength(1);
-    await act(async () => c.field('cc').focus());
+    await act(async () => c.el.querySelector<HTMLElement>('#composer-subject')?.focus());
     expect(c.options()).toEqual([]);
   }, TIMEOUT);
 
   it('Cc and Bcc have it too, and a click inserts', async () => {
     const c = await composer();
+    await c.press('[data-action="show-cc"]');
     await c.press('[data-action="show-bcc"]');
     for (const id of ['cc', 'bcc']) {
       await c.type('ayş', id);

@@ -151,7 +151,7 @@ describe('message details (P21.12c)', () => {
     expect(app.el.querySelector('[data-action="headers"]')?.textContent).toBe('Ayrıntılar');
     await app.press('.reader-bar [data-action="more"]');
     await app.onOpen('headers');
-    expect(app.pairs('.reader-details').map(([k]) => k)).toEqual(['Kimden', 'Kime', 'Bilgi', 'Yanıt adresi', 'Tarih', 'Kimlik doğrulama sonuçları']);
+    expect(app.pairs('.reader-details').map(([k]) => k)).toEqual(['Kimden', 'Kime', 'Bilgi (Cc)', 'Yanıt adresi', 'Tarih', 'Kimlik doğrulama sonuçları']);
     expect(app.el.querySelector('[data-headers-cut]')?.textContent).toBe('Bu liste kısaltıldı. Tamamı kaynakta.');
   }, TIMEOUT);
 

@@ -7,7 +7,7 @@ const SCREENS = [
   '.mcp-consent', '.mcp-consent-signin', '.onboarding',
   '.mail-toolbar', '.unified-views', '.smart-boxes', '.explorer', '.contact-history', // behind flags or in no screen: P22.08
   '.ai-panel', // behind a flag: P22.08
-  '.composer', '.settings', '.device-security', '[data-approvals]', '.plan-panel', '.working-hours', // P22.05, P22.07
+  '.settings', '.device-security', '[data-approvals]', '.plan-panel', '.working-hours', // P22.07
 ].join(', ');
 const RESET = 'h1, h2, h3, h4, p, ul, ol, dl, dd, figure, fieldset, legend, button, input, select, textarea';
 /** New controls inside a screen that is not redrawn yet keep their own look. */

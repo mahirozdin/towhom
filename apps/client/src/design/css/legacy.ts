@@ -4,9 +4,6 @@
 // Every selector is inside :where(), so it has no weight and any new class wins; the lines are therefore in the order of
 // the weight they had, which keeps the old result among themselves.
 export const legacyCss = `
-:where(.workspace-reader > .composer) { padding-inline: var(--density-row-padding-x); }
-:where(.recipient-field) { position: relative; display: inline-block; max-inline-size: 100%; }
-:where(.recipient-suggestions) { position: absolute; z-index: 1; inset-block-start: 100%; inset-inline-start: 0; min-inline-size: 100%; max-inline-size: 80vw; margin: 0; padding: 0; list-style: none; background: var(--color-surface-raised); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
 :where(.explorer, .contact-history) { display: grid; row-gap: var(--space-2); padding-block: var(--space-2); padding-inline: var(--density-row-padding-x); }
 :where(.contact-list, .contact-messages) { display: grid; row-gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 :where(.explorer-note, .contact-summary, .contact-address) { font-size: var(--font-size-xs); color: var(--color-text-muted); margin: 0; overflow-wrap: anywhere; }
@@ -27,7 +24,7 @@ export const legacyCss = `
 :where(.box-matches-title) { padding-inline: var(--density-row-padding-x); }
 :where(.box-preview) { display: grid; row-gap: var(--space-2); border-block-start: 1px solid var(--color-border); }
 :where(.box-clarify) { margin-inline: var(--density-row-padding-x); padding: var(--space-2); border: 1px solid var(--color-warning); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
-:where(:is(.composer, .ai-panel) button:not([class^="btn"])) { font: inherit; color: inherit; min-block-size: var(--density-control); }
+:where(.ai-panel button:not([class^="btn"])) { font: inherit; color: inherit; min-block-size: var(--density-control); }
 :where(.contact-history h4) { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 :where(.explorer-form label) { display: flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-sm); }
 :where(.contact-list button, .contact-messages button) { display: grid; inline-size: 100%; text-align: start; row-gap: var(--space-1); padding: var(--space-2); font: inherit; color: inherit; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); cursor: pointer; }
@@ -35,11 +32,8 @@ export const legacyCss = `
 :where(.box-form input, .box-form textarea) { font: inherit; min-block-size: var(--density-control); }
 :where(.box-clarify p, .box-clarify ul) { margin: 0 0 var(--space-2); }
 :where(.settings nav a) { display: inline-block; min-block-size: var(--density-control); }
-:where(.recipient-suggestions[hidden]) { display: none; }
-:where(.recipient-suggestions [role="option"]) { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2); min-block-size: var(--density-control); padding-inline: var(--space-2); overflow-wrap: anywhere; cursor: pointer; }
-:where(.recipient-suggestions [aria-selected="true"]) { background: var(--color-accent); color: var(--color-on-accent); }
 :where(.box-item[draggable="true"]) { cursor: grab; }
 :where(.explorer-form input[type="search"]) { flex: 1 1 12rem; min-inline-size: 0; min-block-size: var(--density-control); font: inherit; }
 :where(.box-open[aria-current="true"] .box-name) { color: var(--color-accent-text); }
-:where(:is(.composer, .ai-panel) button:not([class^="btn"], .menu-item)) { padding-block: 0; padding-inline: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); white-space: nowrap; cursor: pointer; }
+:where(.ai-panel button:not([class^="btn"], .menu-item)) { padding-block: 0; padding-inline: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); white-space: nowrap; cursor: pointer; }
 `;

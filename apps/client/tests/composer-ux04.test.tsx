@@ -150,7 +150,7 @@ describe('Reply, Reply all, Forward', () => {
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: 'Ayşe\nAcme', reply: { mode: 'reply', original } });
     expect(ui.text('#composer-title')).toBe('Reply');
     expect(ui.value('#composer-to')).toBe('can@partner.com');
-    expect(ui.value('#composer-cc')).toBe('');
+    expect(ui.el.querySelector('#composer-cc')).toBeNull(); // nobody in Cc: the row opens by its link
     expect(ui.value('#composer-subject')).toBe('Re: Teklif');
     expect(ui.value('#composer-body')).toBe('');
     const quote = ui.text('[data-part="quote"] pre') ?? '';
@@ -239,7 +239,7 @@ describe('autosave', () => {
     expect(ops[0]).toMatchObject({ op: 'create', body: { draft_id: D1, content: { to: ['can@partner.com'], body_text: 'Mer' } } });
     expect((await store.getDraft(D1))?.body).toBe('Mer');
     await until(() => ui.el.querySelector('[data-autosave="saved"]') !== null);
-    expect(ui.text('[data-autosave]')).toBe("Draft saved on this device and in your mailbox's Drafts.");
+    expect(ui.text('[data-autosave]')).toBe('Draft saved');
     await ui.type('#composer-body', 'Merhaba');
     await until(() => ops.length === 2);
     expect(ops[1]).toMatchObject({ op: 'update', body: { base_revision: 1, content: { body_text: 'Merhaba' } } });

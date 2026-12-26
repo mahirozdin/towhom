@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The composer's rich text area (P12.20, ADR-0004): mounts the Lexical editor (src/composer/lexicalEditor.ts, loaded
-// with a dynamic import so Lexical is its own chunk) on a host element React does not render into, with a small
-// formatting toolbar. The editor reports its outgoing HTML after the user stops for a moment (typing never waits on an
-// export); `handleRef.current.flush()` returns the current HTML at once before a save or send. Pasted content is cleaned by the
+// with a dynamic import so Lexical is its own chunk) on a host element React does not render into. The
+// formatting buttons stand in the composer's action bar (P22.05) and reach the editor through `handleRef`. The editor
+// reports its outgoing HTML after the user stops for a moment (typing never waits on an export); `handleRef.current.flush()` returns the current HTML at once before a save or send. Pasted content is cleaned by the
 // paste policy before Lexical sees it; new inline images and what the policy removed come back through `onInline`.
 import { type MutableRefObject, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
@@ -18,7 +18,16 @@ export const loadLexical = (): Promise<LexicalModule> => import('../../composer/
 export interface RichEditorHandle {
   /** The current outgoing HTML (a pending change reported first); null while the editor is not loaded. */
   flush(): string | null;
+  /** Formats what is selected. */
+  run(format: RichFormat): void;
+  /** The focus goes to where the cursor was. */
+  focus(): void;
 }
+
+export type EditorState = 'loading' | 'ready' | 'failed';
+export type RichFormat = 'bold' | 'italic' | 'underline' | 'bullets' | 'numbers' | 'quote';
+/** A format asked for while the text was plain, with the selection in it. */
+export interface PendingFormat { format: RichFormat; start: number; end: number }
 
 export interface RichEditorProps {
   /** The document to show; a new `version` replaces the editor's document (reopen, switch to rich, AI apply). */
@@ -28,31 +37,35 @@ export interface RichEditorProps {
   labelledBy: string;
   onChange(html: string): void;
   onInline(parts: Record<string, string>, report: PasteResult): void;
+  /** Told whether the editor is there: the buttons that act on it stand in the composer's bar. */
+  onState?(state: EditorState): void;
+  /** Applied as soon as the editor is there. */
+  pending?: MutableRefObject<PendingFormat | null>;
   handleRef?: MutableRefObject<RichEditorHandle | null>;
   load?: () => Promise<LexicalModule>;
   /** Overrides of the editor options (tests: change delay, Content-IDs). */
   options?: Partial<Pick<RichEditorOptions, 'changeDelayMs' | 'newCid'>>;
 }
 
-const TOOLS: readonly { action: string; label: MessageKey; run: (e: Editor) => void }[] = [
-  { action: 'bold', label: 'mail.compose.rich.bold', run: (e) => e.format('bold') },
-  { action: 'italic', label: 'mail.compose.rich.italic', run: (e) => e.format('italic') },
-  { action: 'underline', label: 'mail.compose.rich.underline', run: (e) => e.format('underline') },
-  { action: 'bullets', label: 'mail.compose.rich.bullets', run: (e) => e.list('bullet') },
-  { action: 'numbers', label: 'mail.compose.rich.numbers', run: (e) => e.list('number') },
-  { action: 'quote', label: 'mail.compose.rich.quote', run: (e) => e.block('quote') },
-];
+export const RICH_LABEL: Readonly<Record<RichFormat, MessageKey>> = {
+  bold: 'mail.compose.rich.bold', italic: 'mail.compose.rich.italic', underline: 'mail.compose.rich.underline',
+  bullets: 'mail.compose.rich.bullets', numbers: 'mail.compose.rich.numbers', quote: 'mail.compose.rich.quote',
+};
+const RUN: Readonly<Record<RichFormat, (e: Editor) => void>> = {
+  bold: (e) => e.format('bold'), italic: (e) => e.format('italic'), underline: (e) => e.format('underline'),
+  bullets: (e) => e.list('bullet'), numbers: (e) => e.list('number'), quote: (e) => e.block('quote'),
+};
 
-export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onInline, handleRef, load = loadLexical, options }: RichEditorProps) {
+export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onInline, onState, pending, handleRef, load = loadLexical, options }: RichEditorProps) {
   const t = useT();
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor | null>(null);
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [state, setState] = useState<EditorState>('loading');
   // Callbacks and the inline parts change with every render; the mounted editor reads the latest through refs.
-  const live = useRef({ onChange, onInline, inline });
+  const live = useRef({ onChange, onInline, onState, inline });
   const docRef = useRef(doc);
   useEffect(() => {
-    live.current = { onChange, onInline, inline };
+    live.current = { onChange, onInline, onState, inline };
     docRef.current = doc;
   });
   const shown = useRef<number | null>(null);
@@ -79,8 +92,18 @@ export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onIn
       shown.current = docRef.current.version;
       editor.current = ed;
       setState('ready');
+      live.current.onState?.('ready');
+      const first = pending?.current;
+      if (first && pending) {
+        pending.current = null;
+        ed.select(first.start, first.end);
+        ed.focus();
+        RUN[first.format](ed);
+      }
     }, () => {
-      if (!cancelled) setState('failed');
+      if (cancelled) return;
+      setState('failed');
+      live.current.onState?.('failed');
     });
     return () => {
       cancelled = true;
@@ -104,7 +127,13 @@ export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onIn
 
   useEffect(() => {
     if (!handleRef) return;
-    handleRef.current = { flush: () => editor.current?.flush() ?? null };
+    handleRef.current = {
+      flush: () => editor.current?.flush() ?? null,
+      run: (format) => {
+        if (editor.current) RUN[format](editor.current);
+      },
+      focus: () => editor.current?.focus(),
+    };
     return () => {
       handleRef.current = null;
     };
@@ -112,16 +141,6 @@ export function RichTextArea({ doc, inline, readOnly, labelledBy, onChange, onIn
 
   return (
     <div className="composer-rich" data-part="rich" data-editor={state}>
-      <div role="toolbar" aria-label={t('mail.compose.rich.toolbar')} className="composer-rich-toolbar">
-        {TOOLS.map((tool) => (
-          <button key={tool.action} type="button" data-rich={tool.action} disabled={readOnly || state !== 'ready'}
-            // Keep the editor's selection: the toolbar acts on it.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.current && tool.run(editor.current)}>
-            {t(tool.label)}
-          </button>
-        ))}
-      </div>
       {state === 'loading' ? <p role="status">{t('mail.compose.rich.loading')}</p> : null}
       {state === 'failed' ? <p role="alert">{t('mail.compose.rich.loadFailed')}</p> : null}
       <div ref={host} className="composer-rich-host" />

@@ -53,11 +53,21 @@
 // Another mailbox moves the draft: it goes on under a new ID there, and the first save of it deletes the one before with
 // its provider copy (store `moveDraft`), so there is never a moment without the text. The new mailbox's signature takes
 // the place of one the user did not edit. A forward that keeps files of its original stays in its mailbox.
+// P22.05 (docs/development/live-mvp/p22-design.md): a head with the title, the save state and the size buttons; rows with one
+// label column; the text, which grows with the window; notices and one action bar at the lower end. The composer stands
+// beside the message: the workspace decides its frame (`window`), the composer asks for room when the review or its rows need
+// it. Minimized it stays mounted, inert behind a bar with its subject. The undo delay is chosen in Settings.
 // P20.14: a send is of the draft as it was when Send was pressed, which is what the review lists: the fields are
 // read-only from then on, and a change that still arrives (a file that was being read, an AI apply or undo) stops the
 // send and leaves the composer in editing. So a save for another tab never changes who a reviewed send goes to.
-import { type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { type LexicalModule, type RichEditorHandle, type RichEditorProps, RichTextArea } from './RichEditor';
+import { type ClipboardEvent, type FormEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { IconButton } from '../../design/controls/IconButton';
+import { Menu } from '../../design/controls/Menu';
+import { Notice } from '../../design/controls/Notice';
+import { Icon } from '../../design/Icon';
+import { check, x as cross } from '../../design/icons/entry';
+import { bold, ellipsis, fileText, italic, list as listIcon, maximize2, minus, paperclip, send as sendIcon, trash2 } from '../../design/icons/mail';
+import { type EditorState, type LexicalModule, type PendingFormat, RICH_LABEL, type RichEditorHandle, type RichEditorProps, type RichFormat, RichTextArea } from './RichEditor';
 import { composeHtml, htmlToText, splitComposed, textToHtml } from '../../composer/richText';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
@@ -77,9 +87,7 @@ import { type SenderChoices, fromChoices, mayNotSend } from '../settings/senderA
 import { type RecipientIndex, indexRecipients } from '../../composer/recipients';
 import { RecipientField } from './RecipientField';
 import { FromField, type FromFieldProps } from './FromField';
-import {
-  UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
-} from '../../composer/undoSend';
+import { UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds } from '../../composer/undoSend';
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import { useLocale, useT } from '../../i18n/I18nProvider';
@@ -151,9 +159,10 @@ export interface ComposerViewProps {
   now?: number;
   /** Size against the mailbox's message limit, when one is known. */
   size?: ComposerSize | null;
-  /** Undo Send window (s) and its change. */
-  undoSeconds?: number;
-  onUndoSecondsChange?(seconds: number): void;
+  /** P22.05: where the composer stands and the buttons that change it; omitted = it stands alone. */
+  window?: ComposerWindow | null;
+  /** P13.06: the AI panel, under the text. */
+  extra?: ReactNode;
   /** P12.01: what the composer answers (title). */
   mode?: ReplyContext['mode'] | 'new';
   /** P12.01: quoted history, read-only and outside the editable text. */
@@ -162,6 +171,8 @@ export interface ComposerViewProps {
   signature?: { value: string; onChange(value: string): void; onCommit?(): void };
   /** P12.01: last autosave result. */
   autosave?: AutosaveNote | null;
+  /** P22.05: the composer saves by itself; false = it offers "Save draft". */
+  autosaves?: boolean;
   /** P12.10: Send later — the suggested times, the chosen one (null = send now) and its change. */
   schedule?: ComposerSchedule;
   /** P12.19: the draft's attachments and their changes; omitted = no attachment controls. */
@@ -180,6 +191,47 @@ export interface ComposerViewProps {
 
 const NOBODY: readonly RecipientIndex[] = [];
 
+/** `window`: at the lower end of the reader pane; `reply`: its lower half; `full`: all of it; `min`: a bar with the subject. */
+export type ComposerFrame = 'window' | 'reply' | 'full' | 'min';
+
+export interface ComposerWindow {
+  frame: ComposerFrame;
+  /** Absent = there is nothing beside it to look at (one pane). */
+  onMinimize?: (() => void) | undefined;
+  onOpen(): void;
+  /** Makes it cover the pane, or gives it its size back; absent = it has no other size. */
+  onResize?: (() => void) | undefined;
+  /** Saves and closes. */
+  onClose(): void;
+  /** Closes and deletes the draft. */
+  onDelete(): void;
+  /** The review is open, or the rows leave too little room for the text: a reply then gets more. */
+  onRoom(needed: boolean): void;
+}
+
+/** A reply is written in this part of the pane (composer.ts). */
+const REPLY_SHARE = 0.52;
+/** Less room for the text than this, and a reply gets the size of a window. */
+const MIN_TEXT_PX = 128;
+
+/** Whether what stands above and below the text leaves too little of a reply for it. Its answer does not depend on the size now. */
+function useCramped(form: RefObject<HTMLFormElement | null>): boolean {
+  const [cramped, setCramped] = useState(false);
+  useEffect(() => {
+    const el = form.current;
+    const pane = el?.parentElement;
+    if (!el || !pane || typeof ResizeObserver === 'undefined') return undefined;
+    const fixed = [...el.querySelectorAll<HTMLElement>('.composer-head, .composer-rows, .composer-foot')];
+    const watch = new ResizeObserver(() => {
+      if (pane.clientHeight === 0 || el.offsetHeight === 0) return; // minimized: nothing to measure
+      setCramped(pane.clientHeight * REPLY_SHARE - fixed.reduce((sum, x) => sum + x.offsetHeight, 0) < MIN_TEXT_PX);
+    });
+    for (const x of [pane, ...fixed]) watch.observe(x);
+    return () => watch.disconnect();
+  }, [form]);
+  return cramped;
+}
+
 export type RichNotice = 'remoteDropped' | 'imageRefused' | 'missingImage';
 
 export interface ComposerRich {
@@ -189,6 +241,13 @@ export interface ComposerRich {
   doc: { html: string; version: number };
   inline: Readonly<Record<string, string>>;
   notice: RichNotice | null;
+  /** Whether the editor is there. */
+  state: EditorState;
+  onState(state: EditorState): void;
+  /** What the first formatting command asked for before the editor was there. */
+  pending: MutableRefObject<PendingFormat | null>;
+  /** Makes the text rich and applies `first` to it. */
+  onFormat(first: PendingFormat): void;
   onToggle(on: boolean): void;
   onHtml(html: string): void;
   onInline(parts: Record<string, string>, report: PasteResult): void;
@@ -197,18 +256,42 @@ export interface ComposerRich {
   options?: RichEditorProps['options'];
 }
 
-/** "Rich text" / "Plain text" for the draft (P12.20). */
-function FormatSwitch({ on, disabled, onToggle }: { on: boolean; disabled: boolean; onToggle(on: boolean): void }) {
+/** Bold, italic and lists beside Send; the rest and the switch to plain text in a menu. */
+function FormatTools({ rich, disabled, body }: { rich: ComposerRich; disabled: boolean; body: RefObject<HTMLTextAreaElement | null> }) {
   const t = useT();
+  const more = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const off = disabled || (rich.on && rich.state === 'failed');
+  const run = (format: RichFormat) => {
+    if (rich.on) {
+      rich.handle?.current?.run(format);
+      return;
+    }
+    // the first command makes the text rich, and applies to what is selected
+    const at = body.current;
+    rich.onFormat({ format, start: at?.selectionStart ?? 0, end: at?.selectionEnd ?? 0 });
+  };
+  const tool = (format: RichFormat, icon: typeof bold) => (
+    <IconButton icon={icon} data-rich={format} label={t(RICH_LABEL[format])} disabled={off} onMouseDown={(e) => e.preventDefault()} onClick={() => run(format)} />
+  );
+  const entry = (format: RichFormat) => ({ key: format, label: t(RICH_LABEL[format]), disabled: off, data: { 'data-rich': format }, onSelect: () => run(format) });
+  const kind = (on: boolean) => ({
+    key: on ? 'rich' : 'plain', label: t(on ? 'mail.compose.format.rich' : 'mail.compose.format.plain'), checked: rich.on === on, disabled,
+    data: { 'data-action': on ? 'format-rich' : 'format-plain' }, onSelect: () => {
+      if (rich.on !== on) rich.onToggle(on);
+    },
+  });
   return (
-    <div role="group" aria-label={t('mail.compose.format')} className="composer-format" data-part="format">
-      <button type="button" data-action="format-plain" aria-pressed={!on} disabled={disabled} onClick={() => on && onToggle(false)}>
-        {t('mail.compose.format.plain')}
-      </button>
-      <button type="button" data-action="format-rich" aria-pressed={on} disabled={disabled} onClick={() => !on && onToggle(true)}>
-        {t('mail.compose.format.rich')}
-      </button>
-    </div>
+    <span className="composer-format" role="group" aria-label={t('mail.compose.rich.toolbar')} data-part="format">
+      {tool('bold', bold)}
+      {tool('italic', italic)}
+      {tool('bullets', listIcon)}
+      <span className="menu-layer">
+        <IconButton ref={more} icon={ellipsis} data-action="format-more" label={t('mail.compose.formatMore')} disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+        <Menu open={open} onClose={() => setOpen(false)} opener={more} placement="up" label={t('mail.compose.formatMore')}
+          entries={[entry('underline'), entry('numbers'), entry('quote'), 'separator', kind(true), kind(false)]} />
+      </span>
+    </span>
   );
 }
 
@@ -226,56 +309,66 @@ export interface ComposerAttachments {
 }
 
 /**
- * Attach files, the attached ones (removable) and a forward's original attachments to keep (P12.19). A reopened
+ * The attached files (removable) and a forward's original attachments to keep (P12.19). A reopened
  * forward draft has no offer list, so the original parts it still keeps are listed with the files, each removable
  * (P12.26): nothing the draft carries is hidden.
  */
-function AttachmentControls({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
+function AttachmentCards({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
   const t = useT();
-  const input = useRef<HTMLInputElement>(null);
   const kept = new Set(a.list.flatMap((x) => (x.original !== undefined ? [x.original] : [])));
   const offered = new Set((a.original ?? []).map((o) => o.partId));
   const files = a.list.filter((x) => x.original === undefined || !offered.has(x.original));
+  if (!a.originalUnknown && !a.original?.length && !files.length) return null;
+  const about = (name: string, size: number) => (
+    <span className="attachment-text">
+      <span className="attachment-name" dir="auto" title={name}>{name}</span>
+      <span className="attachment-meta">{t('mail.compose.attachments.size', { size: megabytes(size) })}</span>
+    </span>
+  );
   return (
     <fieldset className="composer-attachments" data-part="attachments">
-      <legend>{t('mail.compose.attachments')}</legend>
-      {a.originalUnknown ? <p role="alert">{t('mail.compose.attachments.originalUnknown')}</p> : null}
+      <legend className="visually-hidden">{t('mail.compose.attachments')}</legend>
+      {a.originalUnknown ? <Notice tone="warning" role="alert">{t('mail.compose.attachments.originalUnknown')}</Notice> : null}
       {a.original?.length ? (
-        <ul className="composer-attachments-original" aria-label={t('mail.compose.attachments.original')}>
+        <ul className="attachment-list composer-attachments-original" aria-label={t('mail.compose.attachments.original')}>
           {a.original.map((o) => (
-            <li key={o.partId}>
-              <label>
-                <input type="checkbox" data-original-part={o.partId} checked={kept.has(o.partId)} disabled={locked || a.originalAway === true}
+            <li key={o.partId} className="attachment">
+              <label className="attachment-open">
+                <input type="checkbox" className="checkbox" data-original-part={o.partId} checked={kept.has(o.partId)} disabled={locked || a.originalAway === true}
                   onChange={(e) => a.onKeepOriginal(o.partId, e.currentTarget.checked)} />
-                <span dir="auto">{o.filename}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(o.size) })}</span>
+                {about(o.filename, o.size)}
               </label>
             </li>
           ))}
         </ul>
       ) : null}
       {files.length ? (
-        <ul className="composer-attachments-files">
+        <ul className="attachment-list composer-attachments-files">
           {files.map((f) => (
-            <li key={f.key} data-attachment={f.key}>
-              <span dir="auto">{f.name}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(f.size) })}</span>
-              <button type="button" data-action="remove-attachment" disabled={locked} onClick={() => a.onRemove(f.key)}
-                aria-label={t('mail.compose.attachments.remove', { name: f.name })}>
-                {t('mail.compose.attachments.removeShort')}
-              </button>
+            <li key={f.key} className="attachment" data-attachment={f.key}>
+              <span className="attachment-open"><Icon of={fileText} />{about(f.name, f.size)}</span>
+              <IconButton icon={cross} data-action="remove-attachment" disabled={locked} tooltip="end" onClick={() => a.onRemove(f.key)} label={t('mail.compose.attachments.remove', { name: f.name })} />
             </li>
           ))}
         </ul>
       ) : null}
+    </fieldset>
+  );
+}
+
+function AttachButton({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
+  const t = useT();
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
       <input ref={input} id="composer-attach" type="file" multiple hidden disabled={locked}
         onChange={(e) => {
           const picked = Array.from(e.currentTarget.files ?? []);
           e.currentTarget.value = '';
           if (picked.length) a.onAdd(picked);
         }} />
-      <button type="button" data-action="attach" disabled={locked} onClick={() => input.current?.click()}>
-        {t('mail.compose.attachments.add')}
-      </button>
-    </fieldset>
+      <IconButton icon={paperclip} data-action="attach" label={t('mail.compose.attachments.add')} disabled={locked} onClick={() => input.current?.click()} />
+    </>
   );
 }
 
@@ -353,6 +446,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
   return (
     <section className="composer-review" data-part="review" aria-labelledby="composer-review-title">
       <h3 id="composer-review-title" tabIndex={-1} ref={heading}>{t('mail.compose.review.title')}</h3>
+      <div className="composer-review-body">
       {review.replyAll ? (
         <div data-review="reply-all">
           <p>{t('mail.compose.review.replyAll')}</p>
@@ -364,25 +458,68 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
       {review.revealsBcc ? <p data-review="reveals-bcc" role="alert">{t('mail.compose.review.revealsBcc')}</p> : null}
       {review.external.length ? (
         <div data-review="external">
-          <ReviewList label={t('mail.compose.review.external')} items={review.external} />
+          <Notice tone="warning" role="note"><ReviewList label={t('mail.compose.review.external')} items={review.external} /></Notice>
         </div>
       ) : null}
       {review.bccLeak ? <p data-review="bcc-leak">{t('mail.compose.review.bccLeak')}</p> : null}
-      <div className="composer-actions">
-        <button type="button" data-action="review-back" onClick={onBack}>{t('mail.compose.review.back')}</button>
-        <button type="button" data-action="confirm-send" onClick={onConfirm}>{t('mail.compose.review.confirm')}</button>
+      </div>
+      <div className="dialog-actions">
+        <button type="button" className="btn btn-secondary" data-action="review-back" onClick={onBack}>{t('mail.compose.review.back')}</button>
+        <button type="button" className="btn btn-primary" data-action="confirm-send" onClick={onConfirm}><Icon of={sendIcon} />{t('mail.compose.review.confirm')}</button>
       </div>
     </section>
   );
 }
 
-export function ComposerView({
-  fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false,
-}: ComposerViewProps) {
+/** The save state in a few words; the others are a notice with the whole sentence. */
+const SHORT_STATE: Partial<Record<AutosaveNote, MessageKey>> = {
+  saved: 'mail.compose.short.saved', local: 'mail.compose.short.device', offline: 'mail.compose.short.device',
+};
+
+/** The notices over the action bar: what the user has to know before the message leaves. */
+function Notices({ status, autosave, size, schedule, rich, temporary, locked, busy }: {
+  status: ComposerStatus; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; locked: boolean; busy: boolean;
+}) {
   const t = useT();
   const time = useTimeText();
-  const [bccOpen, setBccOpen] = useState(() => Boolean(fields.bcc));
+  const sizeParams = size ? { size: megabytes(size.bytes), limit: megabytes(size.limit) } : null;
+  return (
+    <div className="composer-notices" aria-live="polite">
+      {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}
+      {status.step === 'saved' ? <Notice icon={check}>{t('mail.compose.saved')}</Notice> : null}
+      {status.step === 'editing' && autosave && !SHORT_STATE[autosave] ? <div data-autosave={autosave}><Notice tone="warning">{t(`mail.compose.autosave.${autosave as LongState}`)}</Notice></div> : null}
+      {status.step === 'holding' ? <Notice>{t('mail.compose.holdingNote')}</Notice> : null}
+      {status.step === 'undone' ? <Notice icon={check}>{t('mail.compose.undone')}</Notice> : null}
+      {status.step === 'queued' ? <Notice>{t('mail.compose.queued')}</Notice> : null}
+      {status.step === 'scheduled' ? <div data-send-state="waiting_for_sync"><Notice>{t('mail.compose.scheduled', { time: time(status.at) })}</Notice></div> : null}
+      {rich?.notice ? <div data-rich-notice={rich.notice}><Notice tone="warning">{t(`mail.compose.rich.${rich.notice}`)}</Notice></div> : null}
+      {size?.state === 'near' && sizeParams ? <div data-size="near"><Notice>{t('mail.compose.size.near', sizeParams)}</Notice></div> : null}
+      {size?.state === 'over' && sizeParams ? <div data-size="over"><Notice tone="danger">{t('mail.compose.size.over', sizeParams)}</Notice></div> : null}
+      {status.step === 'error' ? <Notice tone="danger">{t(problemMessage(status.problem))}</Notice> : null}
+      {schedule?.sendAt && !locked ? <SendLater schedule={schedule} disabled={busy} /> : null}
+    </div>
+  );
+}
+type LongState = Exclude<AutosaveNote, 'saved' | 'local' | 'offline'>;
+
+const IS_FIELD = 'input, textarea, select, [contenteditable]';
+
+export function ComposerView({
+  fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
+  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false, window: frame, extra,
+}: ComposerViewProps) {
+  const t = useT();
+  const form = useRef<HTMLFormElement>(null);
+  const body = useRef<HTMLTextAreaElement>(null);
+  const reopen = useRef<HTMLButtonElement>(null);
+  // A row stays open once it was: also when its last recipient is removed.
+  const [ccOpen, setCcOpen] = useState(false);
+  const [bccOpen, setBccOpen] = useState(false);
+  if (fields.cc && !ccOpen) setCcOpen(true);
+  if (fields.bcc && !bccOpen) setBccOpen(true);
+  const answers = mode === 'reply' || mode === 'replyAll';
+  const [subjectOpen, setSubjectOpen] = useState(!answers);
+  const min = frame?.frame === 'min';
   const scheduled = status.step === 'scheduled';
   const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
@@ -390,6 +527,39 @@ export function ComposerView({
   const locked = queued || holding || reviewing || (status.step === 'saving' && status.send === true);
   const busy = status.step === 'saving';
   const over = size?.state === 'over';
+
+  const cramped = useCramped(form);
+  const room = reviewing || cramped;
+  const onRoom = frame?.onRoom;
+  useLayoutEffect(() => onRoom?.(room), [onRoom, room]);
+
+  /** The field that had the focus last, and one that takes it once it is there. */
+  const lastField = useRef<string | null>(null);
+  const nextField = useRef<string | null>(null);
+  const goBackToField = () => {
+    const id = lastField.current ?? (answers ? 'composer-body' : 'composer-to');
+    if (id === 'composer-body' && rich?.on) rich.handle?.current?.focus();
+    else form.current?.querySelector<HTMLElement>(`#${id}`)?.focus();
+  };
+  useLayoutEffect(() => {
+    const id = nextField.current;
+    nextField.current = null;
+    if (id !== null) form.current?.querySelector<HTMLElement>(`#${id}`)?.focus();
+  });
+  const wasMin = useRef(min);
+  const wasReviewing = useRef(reviewing);
+  useLayoutEffect(() => {
+    const [hidden, reviewed] = [wasMin.current, wasReviewing.current];
+    wasMin.current = min;
+    wasReviewing.current = reviewing;
+    if (min && !hidden && form.current?.contains(document.activeElement)) reopen.current?.focus();
+    if ((hidden && !min) || (reviewed && !reviewing && !min && (document.activeElement === null || document.activeElement === document.body))) goBackToField();
+  });
+  const show = (id: string, open: (on: true) => void) => {
+    nextField.current = id;
+    open(true);
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!locked && !busy && !over) onSend();
@@ -400,7 +570,7 @@ export function ComposerView({
     onChange: (e: { currentTarget: { value: string } }) => onChange({ ...fields, [k]: e.currentTarget.value }),
   });
   const recipients = (k: 'to' | 'cc' | 'bcc') => ({
-    value: fields[k] ?? '', readOnly: locked, people, onNeeded: onPeopleNeeded, onChange: (v: string) => onChange({ ...fields, [k]: v }),
+    field: k, id: `composer-${k}`, label: t(`mail.compose.${k}`), value: fields[k] ?? '', readOnly: locked, people, onNeeded: onPeopleNeeded, onChange: (v: string) => onChange({ ...fields, [k]: v }),
   });
   // Pasted text keeps its characters but loses control characters (the clipboard is untrusted input).
   const pasteBody = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -413,91 +583,121 @@ export function ComposerView({
     const v = el.value;
     onChange({ ...fields, body: v.slice(0, el.selectionStart) + clean + v.slice(el.selectionEnd) });
   };
-  const sizeParams = size ? { size: megabytes(size.bytes), limit: megabytes(size.limit) } : null;
+  const shortState = status.step === 'editing' && autosave ? SHORT_STATE[autosave] : undefined;
+  const title = t(TITLE[mode]);
+  const full = frame?.frame === 'full';
   return (
-    <form className="composer" aria-labelledby="composer-title" data-composer={status.step} onSubmit={submit} noValidate>
-      <h2 id="composer-title">{t(TITLE[mode])}</h2>
-      {temporary ? <p className="composer-hint" data-part="temporary">{t('mail.compose.temporary')}</p> : null}
-      {from ? <FromField {...from} from={fields.from} disabled={locked} /> : null}
-      <RecipientField id="composer-to" label={t('mail.compose.to')} {...recipients('to')} />
-      <RecipientField id="composer-cc" label={t('mail.compose.cc')} {...recipients('cc')} />
-      {bccOpen || fields.bcc ? <RecipientField id="composer-bcc" label={t('mail.compose.bcc')} {...recipients('bcc')} /> : (
-        <button type="button" data-action="show-bcc" disabled={locked} onClick={() => setBccOpen(true)}>
-          {t('mail.compose.bcc.show')}
+    <>
+    {min ? (
+      <div className="composer-min" role="group" aria-label={title}>
+        <button ref={reopen} type="button" className="btn btn-quiet" data-action="composer-open" title={t('mail.compose.open')} onClick={frame.onOpen}>
+          <span className="visually-hidden">{t('mail.compose.open')}</span>{' '}<span className="composer-min-subject" dir="auto">{fields.subject || title}</span>
         </button>
-      )}
-      <label htmlFor="composer-subject">{t('mail.compose.subject')}</label>
-      <input id="composer-subject" type="text" {...field('subject')} />
-      <label id="composer-body-label" htmlFor="composer-body">{t('mail.compose.body')}</label>
-      {rich ? <FormatSwitch on={rich.on} disabled={locked || busy} onToggle={rich.onToggle} /> : null}
-      {rich?.on ? (
-        <RichTextArea doc={rich.doc} inline={rich.inline} readOnly={locked} labelledBy="composer-body-label"
-          onChange={rich.onHtml} onInline={rich.onInline}
-          {...(rich.handle ? { handleRef: rich.handle } : {})} {...(rich.load ? { load: rich.load } : {})}
-          {...(rich.options ? { options: rich.options } : {})} />
-      ) : (
-        <textarea id="composer-body" rows={12} {...field('body')} onPaste={pasteBody} />
-      )}
-      {rich?.notice ? <p role="status" data-rich-notice={rich.notice}>{t(`mail.compose.rich.${rich.notice}`)}</p> : null}
-      {attachments ? <AttachmentControls a={attachments} locked={locked} /> : null}
-      {signature ? (
-        <details className="composer-signature" data-part="signature">
-          <summary>{t('mail.compose.signature')}</summary>
-          <label htmlFor="composer-signature">{t('mail.compose.signature.label')}</label>
-          <textarea id="composer-signature" rows={3} value={signature.value} readOnly={locked} dir="auto"
-            onChange={(e) => signature.onChange(e.currentTarget.value)} onBlur={() => signature.onCommit?.()} />
-          <p className="composer-hint">{t('mail.compose.signature.hint')}</p>
-        </details>
-      ) : null}
-      {quote ? (
-        <details className="composer-quote" data-part="quote">
-          <summary>{t(mode === 'forward' ? 'mail.compose.quote.forwarded' : 'mail.compose.quote.history')}</summary>
-          <pre dir="auto" aria-label={t('mail.compose.quote.history')}>{quote}</pre>
-        </details>
-      ) : null}
-      {status.step === 'review' ? <Review review={status.review} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : null}
-      <div className="composer-actions">
-        {queued ? (
-          <button type="button" onClick={onCancelSend}>{t('mail.compose.cancelSend')}</button>
-        ) : holding ? (
-          <>
-            <span data-part="countdown">{t('mail.compose.holding', { seconds: String(secondsLeft(status.until, now ?? status.until)) })}</span>
-            <button type="button" data-action="undo-send" onClick={onUndoSend}>{t('mail.compose.undo')}</button>
-          </>
-        ) : reviewing ? null : (
-          <>
-            <button type="button" onClick={onSave} disabled={busy}>{t('mail.compose.save')}</button>
-            <button type="submit" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
-              {schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
-            </button>
-            {schedule ? <SendLater schedule={schedule} disabled={busy} /> : null}
-            {undoSeconds !== undefined && onUndoSecondsChange && !schedule?.sendAt ? (
+        <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip="end" onClick={frame.onClose} />
+      </div>
+    ) : null}
+    <form ref={form} className="composer" aria-labelledby="composer-title" data-composer={status.step} data-mode={answers ? 'reply' : 'new'} data-frame={frame?.frame} inert={min}
+      onSubmit={submit} noValidate
+      onFocus={(e) => {
+        if (e.target.id !== '' && e.target.matches(IS_FIELD)) lastField.current = e.target.id;
+      }}
+      onKeyDown={(e) => {
+        // menus and the suggestion list take their Escape themselves
+        if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing || !frame) return;
+        e.preventDefault();
+        frame.onClose();
+      }}>
+      <header className="composer-head">
+        <h2 id="composer-title">{title}</h2>
+        {subjectOpen ? null : (
+          <span className="composer-about">
+            <span className="composer-about-subject" dir="auto" title={fields.subject}>{fields.subject || t('mail.message.noSubject')}</span>
+            <button type="button" className="btn btn-link" data-action="change-subject" disabled={locked} onClick={() => show('composer-subject', setSubjectOpen)}>{t('mail.compose.changeSubject')}</button>
+          </span>
+        )}
+        {shortState ? <span className="composer-hint" role="status" data-autosave={autosave ?? undefined}><Icon of={check} small />{t(shortState)}</span> : null}
+        <span className="spacer" />
+        {frame?.onMinimize ? <IconButton icon={minus} data-action="composer-minimize" label={t('mail.compose.minimize')} tooltip="end" onClick={frame.onMinimize} /> : null}
+        {frame?.onResize ? (
+          <IconButton icon={maximize2} data-action={full ? 'composer-shrink' : 'composer-expand'} label={t(full ? 'mail.compose.shrink' : 'mail.compose.expand')} tooltip="end" onClick={frame.onResize} />
+        ) : null}
+        {frame ? <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip="end" onClick={frame.onClose} /> : null}
+      </header>
+      <div className="composer-scroll">
+        <div className="composer-rows">
+          {from ? <FromField {...from} from={fields.from} disabled={locked} /> : null}
+          <RecipientField {...recipients('to')}>
+            {ccOpen ? null : <button type="button" className="btn btn-link" data-action="show-cc" disabled={locked} onClick={() => show('composer-cc', setCcOpen)}>{t('mail.compose.cc')}</button>}
+            {bccOpen ? null : <button type="button" className="btn btn-link" data-action="show-bcc" disabled={locked} onClick={() => show('composer-bcc', setBccOpen)}>{t('mail.compose.bcc')}</button>}
+          </RecipientField>
+          {ccOpen ? <RecipientField {...recipients('cc')} /> : null}
+          {bccOpen ? <RecipientField {...recipients('bcc')} /> : null}
+          <div className="composer-row" data-field="subject" hidden={!subjectOpen}>
+            <label htmlFor="composer-subject">{t('mail.compose.subject')}</label>
+            <input id="composer-subject" type="text" dir="auto" {...field('subject')} />
+          </div>
+        </div>
+        <label id="composer-body-label" className="visually-hidden" htmlFor="composer-body">{t('mail.compose.body')}</label>
+        {rich?.on ? (
+          <RichTextArea doc={rich.doc} inline={rich.inline} readOnly={locked} labelledBy="composer-body-label"
+            onChange={rich.onHtml} onInline={rich.onInline} onState={rich.onState} pending={rich.pending}
+            {...(rich.handle ? { handleRef: rich.handle } : {})} {...(rich.load ? { load: rich.load } : {})}
+            {...(rich.options ? { options: rich.options } : {})} />
+        ) : (
+          <textarea ref={body} id="composer-body" className="composer-body" dir="auto" {...field('body')} onPaste={pasteBody} />
+        )}
+        {signature ? (
+          <div className="composer-signature">
+            {signature.value.trim() ? <p className="composer-signature-text" dir="auto">{signature.value}</p> : null}
+            <details data-part="signature">
+              <summary>{t('mail.compose.signature')}</summary>
+              <div className="field">
+                <label htmlFor="composer-signature">{t('mail.compose.signature.label')}</label>
+                <textarea id="composer-signature" className="input" rows={3} value={signature.value} readOnly={locked} dir="auto"
+                  onChange={(e) => signature.onChange(e.currentTarget.value)} onBlur={() => signature.onCommit?.()} />
+                <p className="field-hint">{t('mail.compose.signature.hint')}</p>
+              </div>
+            </details>
+          </div>
+        ) : null}
+        {quote ? (
+          <details className="composer-quote" data-part="quote">
+            <summary>{t(mode === 'forward' ? 'mail.compose.quote.forwarded' : 'mail.compose.quote.history')}</summary>
+            <pre dir="auto" aria-label={t('mail.compose.quote.history')}>{quote}</pre>
+          </details>
+        ) : null}
+        {attachments ? <AttachmentCards a={attachments} locked={locked} /> : null}
+        {extra}
+      </div>
+      <div className="composer-foot">
+        <Notices {...{ status, autosave, size, schedule, rich, temporary, locked, busy }} />
+        {status.step === 'review' ? <Review review={status.review} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : (
+          <div className="composer-actions">
+            {queued ? (
+              <button type="button" className="btn btn-secondary" data-action="cancel-send" onClick={onCancelSend}>{t('mail.compose.cancelSend')}</button>
+            ) : holding ? (
               <>
-                <label htmlFor="composer-undo">{t('mail.compose.undoWindow')}</label>
-                <select id="composer-undo" value={undoSeconds} onChange={(e) => onUndoSecondsChange(Number(e.currentTarget.value))}>
-                  {UNDO_SEND_CHOICES.map((s) => (
-                    <option key={s} value={s}>{t('mail.compose.undoWindowOption', { seconds: String(s) })}</option>
-                  ))}
-                </select>
+                <span data-part="countdown">{t('mail.compose.holding', { seconds: String(secondsLeft(status.until, now ?? status.until)) })}</span>
+                <button type="button" className="btn btn-secondary" data-action="undo-send" onClick={onUndoSend}>{t('mail.compose.undo')}</button>
               </>
-            ) : null}
-          </>
+            ) : (
+              <>
+                <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
+                  <Icon of={sendIcon} />{schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
+                </button>
+                {schedule && !schedule.sendAt ? <SendLater schedule={schedule} disabled={busy} /> : null}
+                {autosaves ? null : <button type="button" className="btn btn-quiet" data-action="save-draft" onClick={onSave} disabled={busy}>{t('mail.compose.save')}</button>}
+                {rich ? <FormatTools rich={rich} disabled={busy} body={body} /> : null}
+                {attachments ? <AttachButton a={attachments} locked={busy} /> : null}
+                <span className="spacer" />
+                {frame ? <IconButton icon={trash2} data-action="composer-delete" label={t('mail.compose.delete')} tooltip="end" onClick={frame.onDelete} /> : null}
+              </>
+            )}
+          </div>
         )}
       </div>
-      <div aria-live="polite">
-        {status.step === 'saved' && <p role="status">{t('mail.compose.saved')}</p>}
-        {status.step === 'editing' && autosave ? <p role="status" data-autosave={autosave}>{t(`mail.compose.autosave.${autosave}`)}</p> : null}
-        {holding && <p role="status">{t('mail.compose.holdingNote')}</p>}
-        {status.step === 'undone' && <p role="status">{t('mail.compose.undone')}</p>}
-        {status.step === 'queued' && <p role="status">{t('mail.compose.queued')}</p>}
-        {status.step === 'scheduled' && (
-          <p role="status" data-send-state="waiting_for_sync">{t('mail.compose.scheduled', { time: time(status.at) })}</p>
-        )}
-        {size?.state === 'near' && sizeParams && <p role="status" data-size="near">{t('mail.compose.size.near', sizeParams)}</p>}
-        {status.step === 'error' && <p role="alert">{t(problemMessage(status.problem))}</p>}
-      </div>
-      {over && sizeParams ? <p role="alert" data-size="over">{t('mail.compose.size.over', sizeParams)}</p> : null}
     </form>
+    </>
   );
 }
 
@@ -507,9 +707,13 @@ export interface ComposerHandle {
   changed(): boolean;
   /** The chosen time of "Send later"; it is not part of the draft. */
   sendAt(): Date | null;
+  /** Its message is queued (scheduled): there is nothing left to write. */
+  queued(): boolean;
 }
 
 export interface ComposerProps {
+  /** P22.05: where the composer stands, decided by the workspace. */
+  window?: ComposerWindow | null;
   handle?: RefObject<ComposerHandle | null>;
   /** The send time chosen before the composer was closed for another screen (P22.02). */
   sendAt?: Date | null;
@@ -606,7 +810,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 export function Composer({
   store, accountId: givenAccount, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
-  richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null,
+  richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null, window: frame,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
@@ -708,7 +912,8 @@ export function Composer({
   const queuedDraft = useRef<LocalDraft | null>(draft?.status === 'pending_send' ? draft : null);
   const [status, setStatus] = useState<ComposerStatus>(() => startStatus(draft));
   const [sendAt, setSendAt] = useState<Date | null>(startSendAt);
-  useImperativeHandle(handle, () => ({ changed: () => changes.current > 0, sendAt: () => sendAt }), [sendAt]);
+  const dispatchedNow = isQueued(status);
+  useImperativeHandle(handle, () => ({ changed: () => changes.current > 0, sendAt: () => sendAt, queued: () => dispatchedNow }), [sendAt, dispatchedNow]);
   const clock = schedule?.now ?? (() => new Date());
   // P12.19: a reopened draft keeps its attachments; a new forward starts with every original attachment kept.
   const originalFiles = reply?.mode === 'forward' && !draft ? reply.original.attachments ?? [] : [];
@@ -725,6 +930,8 @@ export function Composer({
   const [richDoc, setRichDoc] = useState(() => ({ html: fields.html ?? '', version: 0 }));
   const [richNotice, setRichNotice] = useState<RichNotice | null>(null);
   const richHandle = useRef<RichEditorHandle | null>(null);
+  const [editorState, setEditorState] = useState<EditorState>('loading');
+  const pendingFormat = useRef<PendingFormat | null>(null);
 
   useEffect(() => {
     if (ownProp) return;
@@ -910,6 +1117,11 @@ export function Composer({
     };
     open.current = { save: saveOpen, leave, unsaved };
   });
+  // P22.05: a minimized draft is out of sight, so it is saved as if it were closed.
+  const minimized = frame?.frame === 'min';
+  useEffect(() => {
+    if (minimized) void open.current.save().catch(() => undefined);
+  }, [minimized, change]);
   // P21.07: a moved draft is saved at once, so the one it came from is not in the way.
   useEffect(() => {
     if (autosaveOn && movedFrom.current.size > 0) save().catch(fail);
@@ -1163,6 +1375,29 @@ export function Composer({
     providerTurn.current = providerTurn.current.then(held).catch(() => undefined);
   }, [sending, dispatched]);
 
+  const toggleRich = (on: boolean) => {
+    edited();
+    setRichNotice(null);
+    setStatus({ step: 'editing' });
+    setEditorState('loading');
+    if (on) {
+      const html = textToHtml(fields.body);
+      showRich(html);
+      setFields((f) => ({ ...f, html }));
+      return;
+    }
+    // Back to plain text: the text stays (a reopened draft's signature and quote become part of it).
+    const html = richHandle.current?.flush() ?? fields.html ?? '';
+    const text = htmlToText(html);
+    const body = richTail ? composeBody({ text, quote: htmlToText(richTail) }) : text;
+    setRichTail('');
+    setFields((f) => {
+      const { html: _drop, ...rest } = f;
+      void _drop;
+      return { ...rest, body };
+    });
+  };
+
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
   const schedNow = clock();
   const offers = mailboxes?.some((m) => m.accountId === accountId) ? mailboxes : [{ accountId, label: own[0] ?? '' }, ...(mailboxes ?? [])];
@@ -1172,7 +1407,6 @@ export function Composer({
   });
   const senderKnown = fromMailboxes.some((m) => m.accountId === accountId && (m.senders.length > 0 || m.label !== ''));
   return (
-    <>
     <ComposerView
       fields={fields}
       status={status}
@@ -1200,29 +1434,16 @@ export function Composer({
         inline,
         notice: richNotice,
         handle: richHandle,
+        state: editorState,
+        onState: setEditorState,
+        pending: pendingFormat,
         ...(richEditor?.load ? { load: richEditor.load } : {}),
         ...(richEditor?.options ? { options: richEditor.options } : {}),
-        onToggle: (on) => {
-          edited();
-          setRichNotice(null);
-          setStatus({ step: 'editing' });
-          if (on) {
-            const html = textToHtml(fields.body);
-            showRich(html);
-            setFields((f) => ({ ...f, html }));
-            return;
-          }
-          // Back to plain text: the text stays (a reopened draft's signature and quote become part of it).
-          const html = richHandle.current?.flush() ?? fields.html ?? '';
-          const text = htmlToText(html);
-          const body = richTail ? composeBody({ text, quote: htmlToText(richTail) }) : text;
-          setRichTail('');
-          setFields((f) => {
-            const { html: _drop, ...rest } = f;
-            void _drop;
-            return { ...rest, body };
-          });
+        onFormat: (first) => {
+          pendingFormat.current = first;
+          toggleRich(true);
         },
+        onToggle: toggleRich,
         onHtml: (html) => {
           edited();
           setUndoBody(null);
@@ -1273,6 +1494,8 @@ export function Composer({
         },
       }}
       autosave={autosaveNote}
+      autosaves={autosaveOn}
+      window={frame ?? null}
       temporary={autosave?.temporary === true}
       {...(signatureOn ? {
         signature: {
@@ -1287,12 +1510,6 @@ export function Composer({
       } : {})}
       now={now}
       size={size}
-      undoSeconds={undoS}
-      onUndoSecondsChange={(s) => {
-        const v = undoSendSeconds(s);
-        setUndoS(v);
-        void store.call('setSetting', UNDO_SEND_SETTING, v).catch(() => undefined);
-      }}
       onChange={(f) => {
         if (f.body !== fields.body) setUndoBody(null);
         edited();
@@ -1352,22 +1569,21 @@ export function Composer({
           setStatus({ step: 'editing' });
         }, fail);
       }}
+      {...(ai && !queued ? { extra: (
+        <div className="composer-ai">
+          <button type="button" className="btn btn-link" data-action="ai-toggle" aria-expanded={aiOpen} onClick={() => setAiOpen((o) => !o)}>{t('ai.open')}</button>
+          {undoBody !== null ? (
+            <button type="button" className="btn btn-link" data-action="ai-undo" onClick={() => {
+              setBody(undoBody);
+              setUndoBody(null);
+              setStatus({ step: 'editing' });
+            }}>{t('ai.undo')}</button>
+          ) : null}
+          {aiOpen ? (
+            <AiPanel source={ai} subject={{ kind: 'draft', accountId, draftText: fields.body }} currentDraft={fields.body} onApply={applyAi} />
+          ) : null}
+        </div>
+      ) } : {})}
     />
-    {ai && !queued ? (
-      <div className="composer-ai">
-        <button type="button" data-action="ai-toggle" aria-expanded={aiOpen} onClick={() => setAiOpen((o) => !o)}>{t('ai.open')}</button>
-        {undoBody !== null ? (
-          <button type="button" data-action="ai-undo" onClick={() => {
-            setBody(undoBody);
-            setUndoBody(null);
-            setStatus({ step: 'editing' });
-          }}>{t('ai.undo')}</button>
-        ) : null}
-        {aiOpen ? (
-          <AiPanel source={ai} subject={{ kind: 'draft', accountId, draftText: fields.body }} currentDraft={fields.body} onApply={applyAi} />
-        ) : null}
-      </div>
-    ) : null}
-    </>
   );
 }

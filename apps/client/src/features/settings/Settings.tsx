@@ -47,6 +47,7 @@ import { DeveloperSettings } from '../developer/DeveloperSettings';
 import type { DeveloperSource } from '../developer/developerSettings';
 import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { MarkReadSetting } from '../mail/MailActions';
+import { UNDO_SEND_CHOICES, UNDO_SEND_SETTING, undoSendSeconds } from '../../composer/undoSend';
 import { MARK_READ_SETTING, type MarkReadPreference, markReadPreference } from '../mail/mailActions';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { ScreenerSetting } from '../mail/Screener';
@@ -267,13 +268,16 @@ export function Settings(props: SettingsProps) {
   );
 }
 
-/** Both are read from this device; the lists follow the Screener as soon as they are read again. */
+/** All are read from this device; the lists follow the Screener as soon as they are read again. */
 function ReadingSettings({ store, markRead, screener, hours, onChanged }: ReadingOptions & { store: MailStoreCaller; onChanged: (() => void) | undefined }) {
+  const t = useT();
   const [choice, setChoice] = useState<MarkReadPreference | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
+  const [undo, setUndo] = useState<number | null>(null);
   useEffect(() => {
     let live = true;
     store.call('getSetting', MARK_READ_SETTING).then((v) => live && setChoice(markReadPreference(v)), () => undefined);
+    store.call('getSetting', UNDO_SEND_SETTING).then((v) => live && setUndo(undoSendSeconds(v)), () => undefined);
     store.call('getScreener').then((v) => live && setOn(v.enabled), () => undefined);
     return () => {
       live = false;
@@ -304,6 +308,18 @@ function ReadingSettings({ store, markRead, screener, hours, onChanged }: Readin
     <>
       {markRead && choice !== null ? <MarkReadSetting value={choice} onChange={choose} /> : null}
       {screener && on !== null ? <ScreenerSetting on={on} onChange={turn} /> : null}
+      {undo !== null ? (
+        <div className="field">
+          <label htmlFor="settings-undo-send">{t('mail.compose.undoWindow')}</label>
+          <select id="settings-undo-send" className="input" value={undo} onChange={(e) => {
+            const seconds = undoSendSeconds(Number(e.currentTarget.value));
+            setUndo(seconds);
+            void store.call('setSetting', UNDO_SEND_SETTING, seconds).catch(() => undefined);
+          }}>
+            {[...new Set([...UNDO_SEND_CHOICES, undo])].sort((a, b) => a - b).map((s) => <option key={s} value={s}>{t('mail.compose.undoWindowOption', { seconds: s })}</option>)}
+          </select>
+        </div>
+      ) : null}
       {hours && working ? <WorkingHoursEditor value={working} onSave={(input) => hours.setWorkingHours(input).then(() => undefined)} /> : null}
     </>
   );

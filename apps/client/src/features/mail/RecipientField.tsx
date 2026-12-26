@@ -2,11 +2,13 @@
 // To, Cc and Bcc with suggestions (P21.12, UX-04): an ARIA combobox over the people of this device's mail. The arrow keys
 // choose, Enter, Tab or a click inserts the address and the focus stays; Escape or leaving the field closes the list.
 // Without a chosen row every key does what it does in a plain field.
-import { type KeyboardEvent, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import { suggestRecipients, withRecipient, type RecipientIndex } from '../../composer/recipients';
 
 export interface RecipientFieldProps {
+  /** Which row it is. */
+  field: 'to' | 'cc' | 'bcc';
   id: string;
   label: string;
   value: string;
@@ -16,9 +18,11 @@ export interface RecipientFieldProps {
   people: readonly RecipientIndex[];
   /** The field took the focus: the people are needed soon. */
   onNeeded?: (() => void) | undefined;
+  /** The links at the end of the row. */
+  children?: ReactNode;
 }
 
-export function RecipientField({ id, label, value, readOnly, onChange, people, onNeeded }: RecipientFieldProps) {
+export function RecipientField({ field, id, label, value, readOnly, onChange, people, onNeeded, children }: RecipientFieldProps) {
   const t = useT();
   // the text the list was opened for: any other text (a restored draft, an insert) shows none
   const [asked, setAsked] = useState<string | null>(null);
@@ -47,7 +51,7 @@ export function RecipientField({ id, label, value, readOnly, onChange, people, o
     e.stopPropagation();
   };
   return (
-    <>
+    <div className="composer-row" data-field={field}>
       <label htmlFor={id}>{label}</label>
       <div className="recipient-field">
         <input id={id} type="text" inputMode="email" autoComplete="off" autoCapitalize="none" spellCheck={false}
@@ -73,6 +77,7 @@ export function RecipientField({ id, label, value, readOnly, onChange, people, o
           {open ? t(found.length === 1 ? 'mail.compose.suggestionsOne' : 'mail.compose.suggestionsCount', { count: found.length }) : ''}
         </span>
       </div>
-    </>
+      {children}
+    </div>
   );
 }

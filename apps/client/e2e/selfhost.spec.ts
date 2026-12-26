@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, request, test, type ElectronApplication, type Page } from '@playwright/test';
 import { CLIENT, launchShell, shellEnv, virtualDisplay } from './electron-support';
+import { shortUndo } from './session-support';
 
 const SERVER = process.env['SELFHOST_URL'] ?? '';
 const CODE = process.env['SELFHOST_BOOTSTRAP_CODE'] ?? '';
@@ -103,12 +104,11 @@ async function readAndSend(page: Page, surface: 'web' | 'electron', before: numb
 
   const subject = `Self-host ${surface} ${TOKEN}`;
   const marker = `${surface} üzerinden ${TOKEN}`;
+  await shortUndo(page);
   await page.getByRole('button', { name: 'New message', exact: true }).first().click();
   await page.locator('#composer-to').fill(MAIL_USER);
   await page.locator('#composer-subject').fill(subject);
   await page.locator('#composer-body').fill(`Merhaba, bu mesaj ${marker} kendi sunucumuzdan gönderildi.`);
-  const undo = page.locator('#composer-undo');
-  if (await undo.count()) await undo.selectOption('5');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const confirm = page.locator('[data-action="confirm-send"]');
   if (await confirm.count()) await confirm.click();

@@ -113,6 +113,10 @@ export interface RichEditor {
   /** Inserts clipboard or drop data at the selection, through the same paste policy as a paste or a drop. */
   paste(data: TransferData): void;
   setEditable(editable: boolean): void;
+  /** The focus with the cursor where it was. */
+  focus(): void;
+  /** Selects by offsets in the plain text the document was made from (`textToHtml`: one paragraph per line). */
+  select(start: number, end: number): void;
   format(kind: TextFormatType): void;
   block(kind: BlockKind): void;
   list(kind: ListKind): void;
@@ -309,6 +313,37 @@ export function mountRichEditor(host: HTMLElement, o: RichEditorOptions): RichEd
     },
     setEditable(editable) {
       editor.setEditable(editable);
+    },
+    focus() {
+      editor.focus();
+    },
+    select(start, end) {
+      editor.update(() => {
+        const lines = $getRoot().getChildren().filter($isElementNode);
+        const at = (offset: number): [string, number, 'text' | 'element'] | null => {
+          let left = offset;
+          for (const line of lines) {
+            const texts = line.getAllTextNodes();
+            const size = texts.reduce((sum, x) => sum + x.getTextContentSize(), 0);
+            if (left > size && line !== lines.at(-1)) {
+              left -= size + 1;
+              continue;
+            }
+            for (const text of texts) {
+              if (left <= text.getTextContentSize()) return [text.getKey(), left, 'text'];
+              left -= text.getTextContentSize();
+            }
+            return [line.getKey(), line.getChildrenSize(), 'element'];
+          }
+          return null;
+        };
+        const [from, to] = [at(start), at(end)];
+        if (!from || !to) return;
+        const range = $createRangeSelection();
+        range.anchor.set(...from);
+        range.focus.set(...to);
+        $setSelection(range);
+      }, { discrete: true });
     },
     format(kind) {
       editor.dispatchCommand(FORMAT_TEXT_COMMAND, kind);

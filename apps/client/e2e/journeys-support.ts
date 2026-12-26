@@ -271,8 +271,6 @@ export async function readComposeSend(page: Page, harnessUrl: string, fake: E2EB
   await page.locator('#composer-to').fill('mehmet.ozturk@example.com.tr');
   await page.locator('#composer-subject').fill('Gündem: perşembe 10:00');
   await page.locator('#composer-body').fill('Merhaba Mehmet,\ngündem için teşekkürler. — Ayşe');
-  const undo = page.locator('#composer-undo');
-  if (await undo.count()) await undo.selectOption('5');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const confirm = page.locator('[data-action="confirm-send"]');
   if (await confirm.count()) await confirm.click();

@@ -105,13 +105,20 @@ export async function expectMail(page: Page): Promise<void> {
   await expect(page.locator('section.signin')).toHaveCount(0);
 }
 
+/** The shortest undo delay, chosen where the user chooses it. */
+export async function shortUndo(page: Page): Promise<void> {
+  await page.locator('[data-action="settings"]').click();
+  await page.locator('#settings-undo-send').selectOption('5');
+  await page.locator('[data-action="settings-back"]').click();
+}
+
 /** A mail written and sent without a connection; it waits in the local queue. */
 export async function sendOffline(page: Page, subject: string): Promise<void> {
+  await shortUndo(page);
   await page.getByRole('button', { name: 'New message', exact: true }).click();
   await page.locator('#composer-to').fill('ayse.yilmaz@example.com.tr');
   await page.locator('#composer-subject').fill(subject);
   await page.locator('#composer-body').fill('Merhaba,\nçevrimdışı yazıldı.');
-  await page.locator('#composer-undo').selectOption('5');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   // P21.06: the composer closes; the outgoing bar says that the message waits for the connection
   await expect(page.locator('.outgoing [data-send="waiting"]')).toBeVisible({ timeout: 15_000 });

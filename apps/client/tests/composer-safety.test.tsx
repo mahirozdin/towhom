@@ -161,15 +161,10 @@ describe('Undo Send', () => {
     await ui.unmount();
   });
 
-  it('the window is a device setting chosen in the composer; a reopened held send keeps counting down', async () => {
+  it('the window is the device setting (chosen in Settings, P22.05); a reopened held send keeps counting down', async () => {
     const store = await openStore();
-    await store.setSetting('compose.undoSendSeconds', 20);
+    await store.setSetting('compose.undoSendSeconds', 30);
     const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME] });
-    const select = () => ui.el.querySelector<HTMLSelectElement>('#composer-undo');
-    expect(select()?.value).toBe('20');
-    expect([...(select()?.options ?? [])].map((o) => o.textContent)).toEqual(['5 s', '10 s', '20 s', '30 s']);
-    await ui.type('#composer-undo', '30');
-    expect(await store.getSetting('compose.undoSendSeconds')).toBe(30);
     await ui.type('#composer-to', 'can@acme.com.tr');
     await ui.send();
     expect(ui.text('[data-part="countdown"]')).toBe('Sending in 30 s.');
@@ -306,6 +301,7 @@ describe('what changes after Send (P20.14)', () => {
   it.each(['#composer-to', '#composer-cc', '#composer-bcc'])(
     'a recipient typed in %s while Send saves is never sent to without being in the review', async (sel) => {
       const ui = await slowSaves();
+      await ui.click('[data-action="show-cc"]');
       await ui.click('[data-action="show-bcc"]');
       await ui.type('#composer-to', 'bora@client.example');
       await ui.send();

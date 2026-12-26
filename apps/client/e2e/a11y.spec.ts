@@ -683,6 +683,7 @@ test('Ctrl+Enter sends from the rich editor and leaves no line break in it (P21.
   await page.keyboard.press('c');
   await expect(page.locator('#composer-to')).toBeFocused();
   await page.keyboard.type('can@acme.com.tr');
+  await page.locator('[data-action="format-more"]').click();
   await page.locator('[data-action="format-rich"]').click();
   await page.locator('.composer-rich-root').click();
   await page.keyboard.type('Merhaba ece');

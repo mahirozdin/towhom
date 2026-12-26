@@ -479,10 +479,10 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
     await ui.unmount();
   });
 
-  // P12 review r2: a save waiting for its turn is not dropped because Save (or the send review) took the composer out of
+  // P12 review r2: a save waiting for its turn is not dropped because the send (its review, or Undo) took the composer out of
   // editing meanwhile; the first answer here is a 503 that wrote nothing, so the waiting save goes from revision 1.
+  // A composer that saves by itself has no Save button (P22.05).
   it.each([
-    ['Save', 'saved'],
     ['Send, then Back to editing', 'review'],
     ['Send, then Undo', 'undo'],
   ])('an autosave waiting for its turn still reaches the provider after %s', async (_name, way) => {
@@ -512,21 +512,15 @@ describe('the composer attaches, removes and keeps files in the sealed local dra
       await settle();
     }
     expect(ops).toEqual(['update@1:ilk']);
-    if (way === 'saved') {
-      await ui.click('.composer-actions button[type="button"]');
-    } else {
-      await act(async () => {
-        ui.el.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-      });
-      await settle();
-      expect(ui.el.querySelector(way === 'review' ? '[data-action="confirm-send"]' : '[data-action="undo-send"]')).not.toBeNull();
-    }
+    await act(async () => {
+      ui.el.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(ui.el.querySelector(way === 'review' ? '[data-action="confirm-send"]' : '[data-action="undo-send"]')).not.toBeNull();
     release();
     for (let i = 0; i < 10; i++) await settle();
-    if (way !== 'saved') {
-      expect(ops).toEqual(['update@1:ilk']); // nothing is written while the message is on its way out
-      await ui.click(way === 'review' ? '[data-action="review-back"]' : '[data-action="undo-send"]');
-    }
+    expect(ops).toEqual(['update@1:ilk']); // nothing is written while the message is on its way out
+    await ui.click(way === 'review' ? '[data-action="review-back"]' : '[data-action="undo-send"]');
     for (let i = 0; i < 50 && ops.length < 2; i++) await settle();
     await settle();
     expect(ops).toEqual(['update@1:ilk', 'update@1:son']);
