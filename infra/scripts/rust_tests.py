@@ -4,6 +4,7 @@
 
   python3 infra/scripts/rust_tests.py --manifest-path backend/Cargo.toml --locked --workspace
   python3 infra/scripts/rust_tests.py --manifest-path backend/Cargo.toml --locked -p <spec> [-p <spec>…]
+  python3 infra/scripts/rust_tests.py --each --manifest-path backend/Cargo.toml -p <spec> [-p <spec>…]
 
 `cargo test` runs one binary after the other; most suites wait for their own database or mail server, so 15 of the
 Rust lane's 17 minutes were spent on an idle CPU. This runner builds once (`cargo test --no-run`), then runs every
@@ -12,6 +13,9 @@ test binary cargo reports, from its package directory as cargo does, plus the do
   BACKGROUND  long suites that mostly wait: started first, beside everything else
   pool        every other suite, TOWHOM_TEST_JOBS at a time (default: a third of the CPUs, 2–8), FIRST ones first
   EXCLUSIVE   suites that assert tight times: one at a time, after the pool has drained
+
+--each builds every package by itself, as one `cargo test -p` per package does: built together, a package would also
+get the dependency features the others switch on, and one that does not compile alone would pass. K1 uses it.
 
 With TOWHOM_TEST_DATABASE_URL every database suite uses that one server, and roles belong to the whole server: two
 migrations at once would both create `towhom_app` and one would fail. Then every suite runs one at a time, as
@@ -86,6 +90,17 @@ def doctest_args(args):
     return rest + [x for s in keep for x in ('-p', s)]
 
 
+def split_packages(args):
+    """One argument list per `-p` of args (--each)."""
+    rest, specs, it = [], [], iter(args)
+    for a in it:
+        if a == '-p':
+            specs.append(next(it))
+        else:
+            rest.append(a)
+    return [rest + ['-p', s] for s in dict.fromkeys(specs)]
+
+
 def run_one(label, cmd, cwd=None, env=None):
     t0 = time.monotonic()
     p = subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -98,10 +113,16 @@ def run_one(label, cmd, cwd=None, env=None):
 
 def main(args):
     t0 = time.monotonic()
-    suites = build(args)
-    if suites is None:
-        print('FAILED build (cargo test --no-run)')
-        return 1
+    builds = [args]
+    if args[:1] == ['--each']:
+        builds = split_packages(args[1:])
+    suites = []
+    for b in builds:
+        built = build(b)
+        if built is None:
+            print(f"FAILED build (cargo test {' '.join(b)} --no-run)")
+            return 1
+        suites += built
     if not suites:
         print('FAILED no test binary was built')
         return 1
@@ -124,9 +145,9 @@ def main(args):
             concurrent.futures.ThreadPoolExecutor(jobs) as front:
         waiting = [back.submit(suite, s) for s in background]
         running = [front.submit(suite, s) for s in pool]
-        docs = doctest_args(args)
-        if docs is not None:
-            running.append(front.submit(run_one, 'doctests', ['cargo', 'test', *docs, '--doc']))
+        for docs in map(doctest_args, builds):
+            if docs is not None:
+                running.append(front.submit(run_one, 'doctests', ['cargo', 'test', *docs, '--doc']))
         results += [f.result() for f in running]
         results += [suite(s) for s in exclusive]
         results += [f.result() for f in waiting]

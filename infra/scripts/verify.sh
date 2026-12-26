@@ -90,6 +90,7 @@ case "$mode" in
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi
+    crates=() crate_specs=()
     for p in "$@"; do
       case "$p" in
         backend/crates/*|backend/bin/*)  # package name = directory name (backend/README.md)
@@ -97,8 +98,8 @@ case "$mode" in
           if ! rust_present; then skip "cargo test -p $crate" "backend not present yet (TODO P4)"
           elif ! have cargo; then broken "cargo test -p $crate" "cargo is not installed"
           # select the member by its path spec: a bare name can be ambiguous (crates/mime vs registry mime)
-          else kind=${p#backend/}; kind=${kind%%/*}
-               run "cargo test -p $crate" cargo test --manifest-path backend/Cargo.toml -p "path+file://$PWD/backend/$kind/$crate"; fi ;;
+          else kind=${p#backend/}; kind=${kind%%/*}; spec="path+file://$PWD/backend/$kind/$crate"
+               case " ${crate_specs[*]} " in *" $spec "*) ;; *) crates+=("$crate"); crate_specs+=(-p "$spec") ;; esac; fi ;;
         apps/client/*)
           rel=${p#apps/client/}
           if ! ts_present || [ ! -f apps/client/package.json ]; then skip "client test $rel" "client not present yet (TODO P4)"
@@ -137,6 +138,10 @@ case "$mode" in
         *) : ;;  # docs/infra paths are covered by the gates above
       esac
     done
+    # Every named crate once, however many of its files are named: built one by one, their test binaries then run
+    # several at a time (rust_tests.py, as in K2).
+    [ ${#crates[@]} -gt 0 ] && run "cargo test -p ${crates[*]}" \
+      python3 infra/scripts/rust_tests.py --each --manifest-path backend/Cargo.toml "${crate_specs[@]}"
     ;;
   batch)
     # Three independent lanes run in parallel; inside a lane the steps run in order. Budget ≤ ~10 min

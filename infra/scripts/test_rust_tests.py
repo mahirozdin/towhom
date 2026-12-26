@@ -187,6 +187,24 @@ def test_packages_without_a_library_have_no_doctest_run():
         assert len(doc) == 1 and 'crates/pkg' in doc[0] and 'binonly' not in doc[0], doc
 
 
+def test_each_builds_every_package_by_itself():
+    # built together, a package would get the features of the others: one that does not compile alone would pass
+    with tempfile.TemporaryDirectory() as d:
+        make(d, {'a': {}})
+        pkg, only = f'path+file://{d}/backend/crates/pkg', f'path+file://{d}/backend/bin/binonly'
+        cmd = ['rust_tests.py', '--each', '--manifest-path', 'backend/Cargo.toml', '-p', pkg, '-p', only, '-p', pkg]
+        e = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], TMPDIR=d)
+        e.pop('TOWHOM_TEST_DATABASE_URL', None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, cmd[0]), *cmd[1:]], capture_output=True, text=True, env=e,
+                           cwd=d, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        log = open(os.path.join(d, 'cargo.log')).read().splitlines()
+        assert [ln.split(' -p ')[1:] for ln in log if '--no-run' in ln] == \
+            [[f'{s} --no-run --message-format=json-render-diagnostics'] for s in (pkg, only)], log
+        assert sum('--doc' in ln for ln in log) == 1, log  # the package with a library; the other has no doctests
+        assert '3 suites, 6 tests passed' in r.stdout, r.stdout
+
+
 def test_the_named_suites_exist():
     # drift guard: a renamed timing suite would silently move into the parallel pool
     root = os.path.abspath(os.path.join(HERE, '..', '..', 'backend'))
