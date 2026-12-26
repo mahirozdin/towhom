@@ -26,6 +26,7 @@ import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
+import { idleTurns } from './act-support';
 import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 
@@ -146,9 +147,7 @@ function web(path: string) {
   return createWebAdapter(scope);
 }
 
-const settle = async () => {
-  for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
-};
+const settle = () => idleTurns(50);
 
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;

@@ -2,7 +2,7 @@
 // Test support for the persisted session (P20.03): one device — an in-memory IndexedDB, database files and Web Locks
 // that outlive an App — with any number of tabs, each with its own surface and store Worker double, and a backend whose
 // refresh tokens rotate (every token names its generation, so a test sees which one was presented).
-import { StrictMode, act } from 'react';
+import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { App } from '../src/app/App';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
@@ -16,6 +16,7 @@ import type { LocalProfile } from '../src/store/profile';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
 import { FakeBackend } from './sync-support';
+import { type Step, busyElsewhere, cleanUpStep, counted, endSteps, endedElsewhere, startSteps, step } from './act-support';
 import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 
@@ -287,40 +288,48 @@ export interface Tab {
 
 /** The clock of the machine, also while a test fakes the timers. */
 const realTimeout = globalThis.setTimeout;
-/** Lets work on its way go on (crypto runs on other threads, so turns of the event loop alone are not enough). */
+/** Lets work on its way go on. */
 export const turns = async (n: number) => {
   for (let i = 0; i < n; i++) await new Promise((res) => realTimeout(res, 1));
 };
 /** Counts what the app does: storage, store and backend calls. */
 let activity = 0;
+const done = () => activity + endedElsewhere();
+/** With nothing on another thread, what is left runs in turns of the event loop: these many without anything new = quiet. */
+const IDLE_TURNS = 8;
 const quiet = async () => {
-  for (let idle = 0, seen = activity; idle < 20; idle++) {
+  for (let idle = 0, seen = done(); idle < IDLE_TURNS; idle++) {
     await turns(1);
-    if (seen === activity) continue;
-    seen = activity;
+    if (!busyElsewhere() && seen === done()) continue;
+    seen = done();
     idle = 0;
   }
 };
+
 /** Until the app did nothing for a while. React renders when an act ends, so a round that did something needs another. */
-export const settle = async () => {
-  for (let seen = -1; seen !== activity;) {
-    seen = activity;
-    await act(quiet);
+const settled = async (by: Step) => {
+  for (let seen = -1; seen !== done();) {
+    seen = done();
+    await by(quiet);
   }
-  await act(quiet);
+  await by(quiet);
 };
-/** The app's own chunks, loaded before a test so that a slow first import is not taken for quiet. */
-export const loadChunks = () => Promise.all([import('../src/app/mailArea'), import('../src/app/mailRuntimes')]);
+export const settle = () => settled(step);
+/** The app's own chunks, loaded before a test so that a slow first import is not taken for quiet and not part of a test's time. */
+export const loadChunks = () => Promise.all([
+  import('../src/app/mailArea'), import('../src/app/mailRuntimes'), import('../src/composer/lexicalEditor'),
+]);
 
 export class Device {
   readonly idb = new FakeIndexedDb();
   readonly locks = new FakeLocks();
   readonly channels = new FakeChannels();
   readonly files = new Map<string, Awaited<ReturnType<typeof memDb>>>();
-  private readonly tabs: Tab[] = [];
+  private readonly tabs: { leave(by: Step): Promise<void> }[] = [];
 
   /** The global IndexedDB is this device's. */
   install(): void {
+    startSteps();
     (globalThis as { indexedDB?: unknown }).indexedDB = this.idb;
   }
 
@@ -329,7 +338,7 @@ export class Device {
     const fix = (bind: unknown) => (Array.isArray(bind)
       ? bind.map((v) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v)) : bind);
     const fresh = async () => {
-      const db = await memDb();
+      const db = await counted(memDb());
       return wrapDb(db, {
         close: () => undefined,
         exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? db.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : db.exec(sql))) as never,
@@ -412,7 +421,7 @@ export class Device {
     document.body.append(el);
     let root: Root | null = createRoot(el);
     const adapter = createWebAdapter(scope);
-    await act(async () => root?.render(
+    await step(async () => root?.render(
       <StrictMode><App adapter={adapter} fetch={backend.fetch} localStore={() => store} connectivity={connectivity} appShell={false} /></StrictMode>,
     ));
     const find = <T extends Element>(selector: string): T => {
@@ -420,33 +429,35 @@ export class Device {
       if (!x) throw new Error(`no ${selector} in ${el.innerHTML}`);
       return x;
     };
+    const leave = async (by: Step) => {
+      const r = root;
+      root = null;
+      if (r) await by(async () => r.unmount());
+      el.remove();
+      await settled(by);
+    };
     const tab: Tab = {
       el, assigned, client, log,
       mute: channel.mute,
       text: () => el.textContent ?? '',
       has: (s) => el.querySelector(s) !== null,
-      click: (text) => act(async () => {
+      click: (text) => step(async () => {
         const b = [...el.querySelectorAll('button')].find((x) => x.textContent === text);
         if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
         b.click();
       }),
       ...ways(el),
-      type: (selector, value) => act(async () => {
+      type: (selector, value) => step(async () => {
         const input = find<HTMLInputElement | HTMLTextAreaElement>(selector);
         const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(input, value);
         input.dispatchEvent(new Event('input', { bubbles: true }));
       }),
-      submit: (selector) => act(async () => find<HTMLFormElement>(selector).requestSubmit()),
-      online: () => act(async () => fns.forEach((f) => f())),
-      unmount: async () => {
-        if (root) await act(async () => root?.unmount());
-        root = null;
-        el.remove();
-        await settle();
-      },
+      submit: (selector) => step(async () => find<HTMLFormElement>(selector).requestSubmit()),
+      online: () => step(async () => fns.forEach((f) => f())),
+      unmount: () => leave(step),
     };
-    this.tabs.push(tab);
+    this.tabs.push({ leave });
     if (o.settle !== false) await settle();
     return tab;
   }
@@ -459,10 +470,12 @@ export class Device {
     return this.open(backend, { ...surface, path: `/auth/callback?code=twc_1&state=${encodeURIComponent(state)}` });
   }
 
-  /** From the sign-in form to the authorization page; returns the login's state. */
+  /** From the sign-in form, once it is there, to the authorization page; returns the login's state. */
   async leaveToSignIn(start: Tab, publicComputer = false): Promise<string> {
+    // As long as it takes: the time-out of the test is the limit.
+    while (!start.has('[data-action="signin-continue"]')) await step(() => turns(5));
     if (publicComputer) {
-      await act(async () => (start.el.querySelector('input[data-signin="public-computer"]') as HTMLInputElement).click());
+      await step(async () => (start.el.querySelector('input[data-signin="public-computer"]') as HTMLInputElement).click());
     }
     await start.click('Continue in your browser');
     await settle();
@@ -471,7 +484,8 @@ export class Device {
   }
 
   async dispose(): Promise<void> {
-    for (const t of this.tabs) await t.unmount();
+    await endSteps();
+    for (const t of this.tabs) await t.leave(cleanUpStep);
     delete (globalThis as { indexedDB?: unknown }).indexedDB;
   }
 }

@@ -142,7 +142,7 @@ describe('onboarding journey — Gmail', () => {
   };
 
   it('guided app password, then one click to the inbox', async () => {
-    const api = fakeApi(['pending', 'connected']);
+    const api = fakeApi();
     const props = baseProps(api);
     await render(props);
     expect(text()).toContain('Step 3 of 4');
@@ -185,6 +185,8 @@ describe('onboarding journey — Gmail', () => {
     expect(text()).toContain('ayse@gmail.com');
     expect(el().querySelector('select, fieldset')).toBeNull();
     expect(el().querySelector('[data-action="onboarding-back"]')).toBeNull();
+    // Connected only now: on a busy machine more than one poll fits into the steps above.
+    api.getAccountSnapshot.mockImplementation(fakeApi(['connected']).getAccountSnapshot);
     for (let i = 0; i < 20 && !text().includes('Your mailbox is connected'); i++) await wait(20);
     expect(el().querySelector('h1')?.textContent).toBe('Your mailbox is connected');
     expect(el().querySelectorAll('.btn-primary')).toHaveLength(1);

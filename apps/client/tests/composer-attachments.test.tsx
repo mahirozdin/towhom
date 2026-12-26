@@ -177,7 +177,8 @@ describe('attachments in the local draft rules', () => {
     expect(checkDraft(input({ attachments: [] })).attachments).toEqual([]);
   });
 
-  it('refuses broken, empty, oversized and orphaned attachments', () => {
+  // Encodes and checks 36 MiB, seconds of plain work on a shared processor.
+  it('refuses broken, empty, oversized and orphaned attachments', { timeout: 30_000 }, () => {
     const problem = (over: Partial<DraftInput>) => {
       try {
         checkDraft(input(over));

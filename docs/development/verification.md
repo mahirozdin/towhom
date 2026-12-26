@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-26 — P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-26 — P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -33,7 +33,11 @@ or a missing step script is a `FAIL`, never a skip.
   cores) — and prints `TOTAL verify:batch <s>s`; above `VERIFY_BUDGET_S` (default 600) it prints `OVER BUDGET`.
   If it grows past that, parallelize further before accepting it: heavy integration and performance runs as
   separate steps. K1 needs no parallelization (narrow target).
-  A Playwright file under `apps/client/e2e/` has no vitest test of its own: the task runs that spec with Playwright.
+- **A busy machine** (P22.09): other sessions share the processors, so a test never proves an order of events with a short
+  time. "Does not happen yet" gets a limit far longer than the test, "happens in the end" a short one, as two tests.
+  A client test over the whole app waits with [`act-support.ts`](../../apps/client/tests/act-support.ts): crypto and
+  WebAssembly are counted, a finished test's `step` fails, and chunks load in `beforeAll`.
+- A Playwright file under `apps/client/e2e/` has no vitest test of its own: the task runs that spec with Playwright.
 - **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
   runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
   (`EXCLUSIVE`: `load_api`, `load_inference`, `preprocess`, `fuzz_smoke`, `serving`) run alone after the pool;

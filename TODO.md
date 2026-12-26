@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.09 (faz review) |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.10 (faz review) |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -755,7 +755,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
 - [x] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Also text size and default sender; choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
 - [x] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** No sideways scrolling at 360 px. [Spec](docs/development/live-mvp/p22-design.md#p2208--phone-width-and-empty-loading-error-offline-states).
-- [ ] **P22.09 — The merge gate is green on a busy machine.** Kritik yol. `wiring.rs:5374` and 16 vitest cases fail only under load. Causes: `leaveToSignIn` (`apps/client/tests/session-support.tsx`) presses before the lazy sign-in screen is there; the 1.5 s calm of the worker test runs out: prove "waits meanwhile" with a long calm, "asks again" with a short one. No product change, no longer time-outs only. Kaynak: P22 faz review.
+- [x] **P22.09 — The merge gate is green on a busy machine.** Kritik yol. `wiring.rs:5374` and 16 vitest cases fail only under load. Causes: `leaveToSignIn` (`apps/client/tests/session-support.tsx`) presses before the lazy sign-in screen is there; the 1.5 s calm of the worker test runs out: prove "waits meanwhile" with a long calm, "asks again" with a short one. No product change, no longer time-outs only. Kaynak: P22 faz review.
 - [ ] **P22.10 — A first search that fails says "no results".** `apps/client/src/features/mail/InboxList.tsx:147` returns the empty state before the error check, so Retry is out of reach. Kaynak: P22 faz review.
 - [ ] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** With `--bypass-lock` (`infra/smoke/run.sh:195`) the second server invalidates the shared cache, and the first can answer 504. Kaynak: P22 faz review.
 - [ ] **P22.12 — Undo pressed right after an action is not lost.** `Z` (or Undo) before the action is saved and the list read again does nothing (`apps/client/src/features/shell/useMailNotices.ts`, `undoable` is set in `settled`); it must take that action back once it is saved, and never the one before it.

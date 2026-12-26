@@ -44,6 +44,7 @@ import { type LocalProfile, profileDbFile, profileKey, SERVER_STAMP_SETTING } fr
 import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
+import { idleTurns } from './act-support';
 import { ways } from './app-support';
 import { account, memDb, wrapDb } from './store-support';
 import { FakeBackend, rng } from './sync-support';
@@ -182,9 +183,7 @@ function api() {
   return { client, net, drafts, sends, listed };
 }
 
-const settle = async () => {
-  for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
-};
+const settle = () => idleTurns(50);
 
 const SERVER_ID = { instanceId: SERVER, name: 'Example Mail' } as unknown as ServerIdentity;
 const noTimers = { setInterval: vi.fn(() => 1), clearInterval: vi.fn() };

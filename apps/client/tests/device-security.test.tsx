@@ -32,6 +32,7 @@ import { DEVICE_ID_KEY } from '../src/session/productSession';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
+import { idleTurns } from './act-support';
 import { ACC, ORG, storeDevice, ways } from './app-support';
 import { account } from './store-support';
 
@@ -74,9 +75,7 @@ async function mount(node: React.ReactElement, locale: Locale = 'en') {
   root = r;
   await act(async () => r.render(<StrictMode><I18nProvider locale={locale}>{node}</I18nProvider></StrictMode>));
   const el = host;
-  const settle = () => act(async () => {
-    for (let i = 0; i < 20; i++) await new Promise((res) => setTimeout(res, 0));
-  });
+  const settle = () => act(() => idleTurns(20));
   const button = (text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent === text);
   const click = async (text: string) => {
     const b = button(text);
@@ -476,9 +475,7 @@ async function mountApp(node: React.ReactElement) {
   root = r;
   await act(async () => r.render(<StrictMode>{node}</StrictMode>));
   const el = host;
-  const settle = () => act(async () => {
-    for (let i = 0; i < 30; i++) await new Promise((res) => setTimeout(res, 0));
-  });
+  const settle = () => act(() => idleTurns(30));
   const click = async (text: string) => {
     const b = [...el.querySelectorAll('button')].find((x) => x.textContent === text);
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);

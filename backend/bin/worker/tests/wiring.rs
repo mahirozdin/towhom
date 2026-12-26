@@ -264,8 +264,9 @@ struct Calls {
     fetches: Arc<AtomicU64>,
     answered: Progress,
     waits: Arc<AtomicU64>,
-    /// Every change of `watch_closely` (P21.17), and what `throttled_until` answers.
+    /// Every change of `watch_closely` (P21.17), how often it was said, and what `throttled_until` answers.
     closely: Arc<Mutex<Vec<bool>>>,
+    closely_said: Arc<AtomicU64>,
     throttled: Arc<Mutex<Option<std::time::Instant>>>,
     log: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -551,6 +552,7 @@ impl MailboxAdapter for TestAdapter {
     }
 
     fn watch_closely(&self, on: bool) {
+        self.calls.closely_said.fetch_add(1, Ordering::SeqCst);
         let mut said = self.calls.closely.lock().unwrap();
         if said.last().copied().unwrap_or(false) != on {
             said.push(on);
@@ -5337,47 +5339,84 @@ async fn the_wait_is_short_from_the_first_subscriber_to_the_last() {
     }
 }
 
-/// The throttling answer came to a connection that is gone: the next task of the account remembers it.
+/// An account with the app open whose task ended while the provider throttled it for `calm`, and its next task, which
+/// runs with an adapter that knows of no throttling.
+struct Restarted {
+    env: Env,
+    until: std::time::Instant,
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<Ended>,
+}
+
+impl Restarted {
+    async fn after_throttling(pool: &PgPool, calm: Duration) -> Self {
+        let now = Arc::new(AtomicI64::new(T0));
+        let env = Env::new();
+        mark_watched(pool, Duration::from_secs(600)).await;
+        let process = process(pool, "worker-a", &env, &now, CountingBodies::default());
+        let until = std::time::Instant::now() + calm;
+        *env.calls.throttled.lock().unwrap() = Some(until);
+        env.list_down.store(true, Ordering::SeqCst);
+        assert!(matches!(drive_once(&process).await, Ended::Failed(_)));
+
+        *env.calls.throttled.lock().unwrap() = None;
+        env.list_down.store(false, Ordering::SeqCst);
+        let lease = process.claim().await.unwrap().pop().expect("claimed again");
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(async move { process.drive(lease, stopped).await });
+        Self {
+            env,
+            until,
+            stop,
+            task,
+        }
+    }
+
+    async fn end(self) {
+        self.stop.send(true).unwrap();
+        assert_eq!(self.task.await.unwrap(), Ended::Shutdown);
+    }
+}
+
+/// The throttling answer came to a connection that is gone: the next task of the account remembers it. The calm is far
+/// longer than the test, so it cannot run out on a busy machine.
 #[tokio::test]
 async fn a_throttled_account_stays_on_the_long_wait_after_a_restart_of_its_task() {
     let server = TestServer::start().await.expect("test database");
     let db = server.fresh_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
-    let now = Arc::new(AtomicI64::new(T0));
-    let env = Env::new();
-    mark_watched(&pool, Duration::from_secs(600)).await;
-    let process = process(&pool, "worker-a", &env, &now, CountingBodies::default());
-    let calm = Duration::from_millis(1_500);
-    let until = std::time::Instant::now() + calm;
-    *env.calls.throttled.lock().unwrap() = Some(until);
-    env.list_down.store(true, Ordering::SeqCst);
-    assert!(matches!(drive_once(&process).await, Ended::Failed(_)));
-
-    // A new adapter that knows of no throttling.
-    *env.calls.throttled.lock().unwrap() = None;
-    env.list_down.store(false, Ordering::SeqCst);
-    let lease = process.claim().await.unwrap().pop().expect("claimed again");
-    let (stop, stopped) = watch::channel(false);
-    let task = tokio::spawn({
-        let process = process.clone();
-        async move { process.drive(lease, stopped).await }
-    });
-    let closely = &env.calls.closely;
-    eventually("the provider is asked often again", || async {
-        !closely.lock().unwrap().is_empty()
+    let next = Restarted::after_throttling(&pool, Duration::from_secs(3_600)).await;
+    let calls = &next.env.calls;
+    eventually("it waits, and looks for watchers meanwhile", || async {
+        calls.waits.load(Ordering::SeqCst) > 1 && calls.closely_said.load(Ordering::SeqCst) > 2
     })
     .await;
     assert!(
-        std::time::Instant::now() >= until,
+        calls.closely.lock().unwrap().is_empty(),
+        "nobody counts before the calm ends"
+    );
+    next.end().await;
+}
+
+/// The other half: the calm ends. A machine so busy that it is over before the next task starts changes nothing here.
+#[tokio::test]
+async fn a_throttled_account_is_asked_often_again_once_the_calm_is_over() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let next = Restarted::after_throttling(&pool, Duration::from_millis(500)).await;
+    let closely = &next.env.calls.closely;
+    eventually("the provider is asked often again", || async {
+        *closely.lock().unwrap() == [true]
+    })
+    .await;
+    assert!(
+        std::time::Instant::now() >= next.until,
         "not before the calm ended"
     );
-    assert!(
-        env.calls.waits.load(Ordering::SeqCst) > 1,
-        "it waited meanwhile"
-    );
-    stop.send(true).unwrap();
-    assert_eq!(task.await.unwrap(), Ended::Shutdown);
+    next.end().await;
 }
 
 /// The production adapter end to end: Gmail pushes nothing, the question after a short IDLE finds the mail, and it is one
