@@ -189,6 +189,16 @@ describe('after a session (P22.06)', () => {
     expect(s.el.textContent).not.toMatch(/\d|deleted/);
   });
 
+  it('after an expired session a public computer can still be chosen, and the choice is sent (P12.07)', async () => {
+    const s = await mount({ notice: 'signin.expired.body', leftBehind: true, removeLocalData: async () => true });
+    expect(s.find<HTMLInputElement>('[data-signin="public-computer"]')?.checked).toBe(false);
+    await s.press('[data-signin="public-computer"]');
+    await s.press(GO);
+    const official = await identity('', 'ToWhom', true);
+    await s.settle(() => s.calls[0]?.resolve(official));
+    expect(s.signIn.mock.calls).toEqual([[official, { publicComputer: true }]]);
+  });
+
   it('data is removed only after the question: the focus starts on "Keep it", Escape keeps it', async () => {
     const remove = vi.fn(async () => true);
     const s = await mount({ notice: 'signin.expired.body', leftBehind: true, removeLocalData: remove });

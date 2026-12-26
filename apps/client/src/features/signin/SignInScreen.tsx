@@ -134,7 +134,7 @@ export function SignInView({
           ) : (
             <button type="button" className="btn btn-link signin-more" data-action="setup-code" onClick={onSetupOpen}>{t('signin.setup.have')}</button>
           ) : null}
-          {onPublicComputerChange && !expired ? (
+          {onPublicComputerChange ? (
             <div className="check-row">
               <input id="signin-public" className="checkbox" type="checkbox" data-signin="public-computer" checked={!!publicComputer}
                 aria-describedby="signin-public-hint" onChange={(e) => onPublicComputerChange(e.target.checked)} />
