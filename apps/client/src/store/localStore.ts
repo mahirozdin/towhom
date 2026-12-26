@@ -28,8 +28,7 @@ import {
   setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
-  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, dropUndoneTx, enqueueActionTx, firstTryUnderWay,
-  foldersAreLabels, maybeApplied,
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
   listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
@@ -190,11 +189,6 @@ export class LocalStore {
   private hasher: TokenHasher;
   private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
-  /**
-   * The actions an undo queued behind an action whose first request is under way, until its answer (P20.26). Not
-   * stored: a request whose answer is lost with the app may have arrived, so the way back must stay then.
-   */
-  private readonly undoing = new Map<string, readonly string[]>();
 
   private constructor(
     private readonly db: SqlDb,
@@ -1108,21 +1102,9 @@ export class LocalStore {
     });
   }
 
-  /**
-   * Applies what the backend answered (or an operation poll) to an action. Null: the outcome is stale and ignored, or
-   * the action has left the outbox. It also leaves, with its undo, when it was undone while this request was under way
-   * and the backend has no record of it (P20.26).
-   */
+  /** Applies what the backend answered (or an operation poll) to an action; a stale outcome is ignored (null). */
   settleAction(actionId: string, outcome: ActionOutcome, now: string = new Date().toISOString()): Promise<LocalAction | null> {
-    return this.serial(() => {
-      const back = this.undoing.get(actionId);
-      const after = transaction(this.db, () => {
-        const a = settleActionTx(this.db, actionId, outcome, now);
-        return a && back && dropUndoneTx(this.db, a, back) ? null : a;
-      });
-      this.undoing.delete(actionId);
-      return after;
-    });
+    return this.serial(() => transaction(this.db, () => settleActionTx(this.db, actionId, outcome, now)));
   }
 
   /** The user's retry of a rolled-back action (FAILED / CONFLICT / UNKNOWN_OUTCOME). */
@@ -1142,8 +1124,7 @@ export class LocalStore {
    * state the user saw before it (`compensationFor`), queued behind it in per-account order. One that waits or failed
    * but may be done, or done for some of its messages (`maybeApplied`; P20.21, P20.24), is removed and restored the
    * same way, with one action per message: the backend refuses a whole action that names a message it no longer has, and
-   * that must not keep the others where they are. While the first request of an action is under way its answer decides: the
-   * restoring actions go again when the backend turns out to have no record of it (`settleAction`, P20.26).
+   * that must not keep the others where they are.
    */
   undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[] }> {
     return this.serial(async () => {
@@ -1169,7 +1150,6 @@ export class LocalStore {
         if (a && maybeDone && ROLLED_BACK_STATES.includes(a.state)) dismissActionTx(this.db, u.actionId);
         return plans.map((p, i) => enqueueActionTx(this.db, p.actionId, p.valid, sealed[i] as Uint8Array, now));
       });
-      if (a && firstTryUnderWay(a)) this.undoing.set(a.actionId, [...(this.undoing.get(a.actionId) ?? []), ...actions.map((x) => x.actionId)]);
       return { outcome: 'compensated' as const, actions };
     });
   }

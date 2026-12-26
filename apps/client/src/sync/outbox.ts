@@ -136,8 +136,7 @@ export class OutboxDispatcher {
     else if (outcome.uncounted) this.waits.set(action.actionId, (this.waits.get(action.actionId) ?? 0) + 1);
     total.sent++;
     const after = await this.opts.store.settleAction(action.actionId, outcome, this.now().toISOString());
-    // null after a retry: the action was undone meanwhile and is gone (P20.26), so the screen has to read again
-    if (outcome.type === 'retry' && after !== null) total.retrying++;
+    if (outcome.type === 'retry') total.retrying++;
     else if (outcome.type === 'operation' && (after === null || after.state === 'ACCEPTED')) total.accepted++;
     else total.rolledBack++;
   }
