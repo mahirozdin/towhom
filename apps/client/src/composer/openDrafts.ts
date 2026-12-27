@@ -11,8 +11,19 @@
 // outgoing bar could not read it from the store.
 // P22.16: and a composer tells of a send it holds for Undo (`held`): with a large file the store takes seconds to read its
 // drafts again, and the time to undo runs.
+// P22.22: the draft of an answer that closed before its original was read lacks it until then (`lacks`): whoever opens the
+// draft meanwhile gets the original too (`lacking`), so its composer waits for it like the first one did.
 import { createContext } from 'react';
 import type { LocalDraft } from '../store/drafts';
+import type { ReplyContext } from './reply';
+
+/** The original an answer still waits for. */
+export interface LateOriginal {
+  /** What was known of it at once. */
+  readonly reply: ReplyContext;
+  /** All of it; never rejects. */
+  readonly rest: Promise<ReplyContext>;
+}
 
 export interface OpenDraft {
   /** Saves what the composer holds as a local draft; rejects when that failed. */
@@ -26,6 +37,7 @@ export class OpenDrafts {
   private readonly closing = new Set<Promise<unknown>>();
   private readonly owners = new Map<string, number>();
   private readonly saving = new Map<string, Promise<unknown>>();
+  private readonly late = new Map<string, LateOriginal & { readonly edit: number | undefined }>();
   private readonly listeners = new Set<() => void>();
   private readonly heldListeners = new Set<(draft: LocalDraft) => void>();
   private readonly sentListeners = new Set<(draft: LocalDraft) => void>();
@@ -82,6 +94,20 @@ export class OpenDrafts {
 
   owned(draftId: string): boolean {
     return this.owners.has(draftId);
+  }
+
+  /** The stored draft, at this content number, lacks its original. Returns whether that still counts, and how to end it. */
+  lacks(draftId: string, edit: number | undefined, original: LateOriginal): { current(): boolean; end(): void } {
+    const mine = { ...original, edit };
+    this.late.set(draftId, mine);
+    const current = () => this.late.get(draftId) === mine;
+    return { current, end: () => void (current() && this.late.delete(draftId)) };
+  }
+
+  /** The original this draft lacks. Ask in the turn it was read from the store: later it may have got it. */
+  lacking(draft: LocalDraft): LateOriginal | undefined {
+    const late = this.late.get(draft.draftId);
+    return late && late.edit === draft.edit ? { reply: late.reply, rest: late.rest } : undefined;
   }
 
   /** Runs `save` (a provider save of this draft) after the ones before it. */

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-27 — P20.26, P22.18, P22.16, P22.15, P20.25, P22.03, P21.18, P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-27 — P22.22, P20.26, P22.18, P22.16, P22.15, P20.25, P22.03, P21.18, P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -285,7 +285,9 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   be lost). A composer nobody edited saves nothing. An unfinished address, or too many, does not stop the local save: the
   recipient fields stay as typed (`raw`), the draft stays on this device, and only `queueSend` refuses it.
   An answer closed before its original was read is saved at once and again with the recipients, quote and files, unless its `edit`
-  moved on or another composer owns it (P22.15). The draft keeps how it answers (`answers`: reply, reply all or forward) for the
+  moved on or another composer owns it (P22.15). Until then the page knows which drafts lack their original, by draft ID and `edit`
+  (`OpenDrafts.lacks`, memory only): a composer that opens such a draft waits for the original itself, holds Send back and adds it once
+  (P22.22). After a reload the original is not read again. The draft keeps how it answers (`answers`: reply, reply all or forward) for the
   composer that opens it again; the provider does not get it (P22.18).
 - **The Undo Send hold starts when the message is stored (P22.16).** Two writes, because the first holds the files and can take
   seconds: the queued draft with its send key and the length of the hold (`holdMs`), then `sendAfter`, counted by the store's clock

@@ -800,7 +800,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       }
       // an answer stands under its message, when that is the open one (P22.18)
       const under = (draft.answers === 'reply' || draft.answers === 'replyAll') && open?.messageId === draft.originalMessageId;
-      startComposing({ draftId, accountId: draft.accountId, draft, failure, under, from: stage });
+      startComposing({ draftId, accountId: draft.accountId, draft, ...openDrafts.lacking(draft), failure, under, from: stage });
       go('reader');
     }, () => undefined);
   };
@@ -832,7 +832,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       void openDrafts.closed().then(() => store.call('getDraft', was.draftId)).then((draft) => {
         if (paneTurn.current !== turn) return;
         const sendAt = was.sendAt ?? null;
-        if (draft?.status === 'draft') startComposing({ draftId: was.draftId, accountId: draft.accountId, draft, sendAt, ...sizeOf(was) });
+        if (draft?.status === 'draft') startComposing({ draftId: was.draftId, accountId: draft.accountId, draft, ...openDrafts.lacking(draft), sendAt, ...sizeOf(was) });
         // nobody typed in it, so there is no draft: the same composer again
         else if (!draft && !changed && !was.draft) startComposing({ ...was, sendAt });
         else {

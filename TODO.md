@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.22 (faz review) |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.23 (faz review) |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -727,7 +727,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.19 — First sign-in and settings say what happened.** A refused password shows no visible reason in "Other (IMAP)"; typed signatures are lost. [Points](docs/development/live-mvp/p22-walk.md#p2219--first-sign-in-and-settings-say-what-happened).
 - [x] **P22.20 — Phone: gestures, targets and heads.** Swipes do nothing on a touch screen; small targets; broken words. [Points](docs/development/live-mvp/p22-walk.md#p2220--phone-gestures-targets-and-heads).
 - [x] **P22.21 — Texts in English and Turkish.** "1 messages", two names for Spam, a lock button that reads as unlock. [Points](docs/development/live-mvp/p22-walk.md#p2221--texts-in-english-and-turkish).
-- [ ] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** `apps/client/src/features/mail/Composer.tsx:1267`: the reopened draft gets no `rest`, so Send is not held back. Kaynak: P22 faz review.
+- [x] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** `apps/client/src/features/mail/Composer.tsx:1267`: the reopened draft gets no `rest`, so Send is not held back. Kaynak: P22 faz review.
 - [ ] **P22.23 — The sign-out test does not prove that the question opens a second time.** `apps/client/e2e/p22-k2-repro.spec.ts:98` can pass without any retry. Kaynak: P22 faz review.
 - [ ] **P22.24 — A long self-host lock wait can time out the performance tests.** `infra/smoke/run.sh:146`: they give up after 1,000 s without progress. Kaynak: P22 faz review.
 - [ ] **P22.25 — Another density keeps the place in a list that is still loading.** Compact before the second page is there cuts the scroll position to the end (`apps/client/src/features/mail/InboxList.tsx`). `e2e/health.spec.ts` counts 3 changes instead of 2 when it runs slower than the 3 s of mark-as-read. Kaynak: P20 hakem.

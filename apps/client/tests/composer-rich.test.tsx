@@ -457,6 +457,40 @@ describe('the composer in rich text', () => {
     await again.unmount();
   });
 
+  it.each(['open', 'closed'])('a reopened draft whose original arrives late gets the quote after its signature, once (%s, P22.22)', async (way) => {
+    const store = await openStore();
+    const known: ReplyContext = { mode: 'reply', original: { ...reply.original, from: [], to: [], text: '' } };
+    let arrive: (full: ReplyContext) => void = () => undefined;
+    const rest = new Promise<ReplyContext>((res) => {
+      arrive = res;
+    });
+    const first = await render({ store: caller(store), reply: known, rest, signature: 'Ayşe\nAcme' });
+    await first.format('rich');
+    await first.paste('<p>Uygun, teşekkürler.</p>');
+    await first.unmount();
+    await settle();
+    const [d] = await store.listDrafts('acc-1');
+    expect(d?.html).toContain('towhom-signature');
+    expect(d?.html).not.toContain('towhom-quote');
+    const again = await render({ store: caller(store), draft: d as LocalDraft, reply: known, rest });
+    expect(again.el.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    if (way === 'closed') await again.unmount();
+    await act(async () => arrive(reply));
+    await settle();
+    if (way === 'open') {
+      expect(again.el.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
+      expect(again.el.querySelector('[data-part="quote"]')?.textContent).toMatch(/Ayşe[^]*Canary-Alinti-77/);
+      await again.click('[data-action="save-draft"]');
+      await again.unmount();
+    }
+    for (let i = 0; i < 50 && !(await store.listDrafts('acc-1'))[0]?.to.length; i++) await settle();
+    const [e] = await store.listDrafts('acc-1');
+    expect(e?.to).toEqual(['can@partner.com']);
+    expect(e?.html).toMatch(/Uygun[^]*towhom-signature[^]*towhom-quote[^]*Canary-Alinti-77/);
+    expect(e?.html?.match(/towhom-signature/g)?.length).toBe(1);
+    for (const text of [e?.html, e?.body]) expect(text?.match(/Canary-Alinti-77/g)?.length).toBe(1);
+  });
+
   it('keeps pasted images as cid: parts, saves only the referenced ones and sends them with the draft', async () => {
     const store = await openStore();
     const ui = await render({ store: caller(store) });

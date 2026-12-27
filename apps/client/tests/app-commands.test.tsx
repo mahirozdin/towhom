@@ -519,9 +519,9 @@ describe('typing right after an answer was asked for (P22.15)', () => {
   const TO = '[data-field="to"]';
   const SEND = '.composer button[type="submit"]';
   /** The message is open and read; what an answer reads of it now waits. */
-  async function reader() {
+  async function reader(over: Partial<Mail> = {}) {
     const device = slowSave();
-    const app = await start({ mails: [mail(ID, 30), mail('m-b', 20)], store: device.store });
+    const app = await start({ mails: [mail(ID, 30, over), mail('m-b', 20)], store: device.store });
     await app.key('j');
     await app.shown(`${reading(ID)}[data-reader="ready"]`);
     for (const method of ['getParticipants', 'getBody']) device.hold.add(method);
@@ -584,6 +584,86 @@ describe('typing right after an answer was asked for (P22.15)', () => {
     await app.press('[data-action="composer-close"]');
     await app.arrive();
     expect(await app.drafts()).toHaveLength(1);
+  }, TIMEOUT);
+
+  // P22.22: the draft of such an answer, opened again before the original was there
+  const COMPOSER = '.composer';
+  type Reader = Awaited<ReturnType<typeof reader>>;
+  const closeComposer = async (app: Reader) => {
+    await app.press('[data-action="composer-close"]');
+    await app.shown(COMPOSER, false);
+    await app.settle();
+  };
+  const openAgain = async (app: Reader) => {
+    if (!app.has('.draft-row')) await app.press('[data-library="drafts"]');
+    await app.shown('.draft-row');
+    await app.press('.draft-row');
+    await app.shown(COMPOSER);
+    await app.settle();
+  };
+  const times = (text: string | undefined, part: string) => (text ?? '').split(part).length - 1;
+
+  it('opened again from Drafts before the original was there: Send waits, and the draft gets all of it', async () => {
+    const app = await reader();
+    await app.key('r');
+    await app.type('#composer-body', 'Yarım kalan');
+    await closeComposer(app);
+    await openAgain(app);
+    expect(app.has(`${SEND}:disabled`)).toBe(true);
+    await app.shown('.composer [data-part="waiting"]');
+    await app.type('#composer-body', 'Yarım kalan, sonra bitti');
+    await app.arrive();
+    await app.shown(`${SEND}:not(:disabled)`);
+    expect(app.el.querySelector(TO)?.getAttribute('data-value')).toBe('ayse@example.com');
+    expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Yarım kalan, sonra bitti');
+    await app.press(SEND);
+    await app.shown('.outgoing [data-send="held"]');
+    const [sent] = await app.drafts();
+    expect(sent).toMatchObject({ status: 'pending_send', to: ['ayse@example.com'], subject: `Re: Konu ${ID}`, originalMessageId: ID });
+    expect(sent?.body).toMatch(/^Yarım kalan, sonra bitti\n\n[^]*Ayşe Yılmaz[^]*\n> Merhaba$/);
+    expect(times(sent?.body, '> Merhaba')).toBe(1);
+  }, TIMEOUT);
+
+  it('opened and closed again, as often as the user likes, the draft gets the original once', async () => {
+    const app = await reader();
+    await app.key('r');
+    await app.type('#composer-body', 'Yarım kalan');
+    await closeComposer(app);
+    await openAgain(app);
+    await closeComposer(app); // nothing typed
+    await openAgain(app);
+    await app.type('#composer-body', 'Yarım kaldı');
+    await closeComposer(app);
+    await app.arrive();
+    const [draft] = await app.drafts();
+    expect(draft).toMatchObject({ status: 'draft', to: ['ayse@example.com'] });
+    expect(draft?.body).toMatch(/^Yarım kaldı\n\n[^]*> Merhaba$/);
+    expect(times(draft?.body, '> Merhaba')).toBe(1);
+    // whole now: opened once more it waits for nothing and gets nothing twice
+    await openAgain(app);
+    expect(app.has(`${SEND}:not(:disabled)`)).toBe(true);
+    expect(app.el.querySelector(TO)?.getAttribute('data-value')).toBe('ayse@example.com');
+    expect(times(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value, '> Merhaba')).toBe(1);
+  }, TIMEOUT);
+
+  it('back from Settings before the original was there, a forward still gets its files', async () => {
+    const app = await reader({ attachments: [{ part_id: '2', filename: 'rapor.pdf', content_type: 'application/pdf', size: 2048, inline: false }] });
+    await app.key('f');
+    await app.type('#composer-to', 'can@acme.com.tr, ');
+    await app.type('#composer-body', 'Bilgine');
+    await app.openSettings();
+    await app.backToMail();
+    await app.shown(COMPOSER);
+    await app.settle();
+    expect(app.has(`${SEND}:disabled`)).toBe(true);
+    await app.arrive();
+    await app.shown(`${SEND}:not(:disabled)`);
+    await app.press(SEND);
+    await app.shown('.outgoing [data-send="held"]');
+    const [sent] = await app.drafts();
+    expect(sent).toMatchObject({ to: ['can@acme.com.tr'], subject: `Fwd: Konu ${ID}`, attachments: [{ name: 'rapor.pdf', original: '2' }] });
+    expect(sent?.attachments).toHaveLength(1);
+    expect(sent?.body).toMatch(/^Bilgine\n\n[^]*Merhaba$/);
   }, TIMEOUT);
 });
 
