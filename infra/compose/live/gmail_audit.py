@@ -7,7 +7,7 @@
     probe               one login; says whether Gmail throttles the account
     snapshot [--replace]  the state before a run, into .state/snapshot.json (no subject, address or label name)
     list [text]         where our tagged messages are: folder role, flags, a hash of the Message-ID
-    clean               moves our tagged messages to Trash
+    clean               moves our tagged messages to Trash; those in Spam it only counts (exit 1): move them by hand
     compare             the state now against the snapshot
 
 Exit 0 = done, 1 = a difference or something that was not done, 2 = refused before any login, 3 = Gmail refused (login,
@@ -346,7 +346,14 @@ def do_clean(box, args, state):
             box.ask('uid', 'MOVE', str(uid), folders['Trash'])
             moved += 1
     print(f'moved {moved}, not moved because it is no longer ours {refused}')
-    return 1 if refused else 0
+    # nothing is written in Spam, but the run is not clean while one of ours is there
+    if 'Junk' not in folders:
+        raise Problem('Gmail shows no folder for: Junk (Settings, Labels, Show in IMAP), so nobody knows what is left in Spam')
+    box.open(folders['Junk'])
+    spam = len(list(box.tagged()))
+    if spam:
+        print(f'still in Spam {spam}: move them to Trash by hand, then run clean again')
+    return 1 if refused or spam else 0
 
 
 COMMANDS = {'probe': do_probe, 'snapshot': do_snapshot, 'list': do_list, 'clean': do_clean, 'compare': do_compare}

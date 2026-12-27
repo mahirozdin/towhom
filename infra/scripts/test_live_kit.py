@@ -586,22 +586,41 @@ def test_clean_moves_our_messages_and_nothing_else():
     box = FakeGmail()
     ours = [box.add('[ToWhom test] A'), box.add('Re: [ToWhom test] B', PEER, labels=('Sent',))]
     others = [box.add('Invoice'), box.add('about [ToWhom test]'), box.add('[ToWhom test] C', 'third@towhom.test')]
-    in_trash, in_spam = box.add('[ToWhom test] D', labels=(), place='Trash'), box.add('[ToWhom test] E', labels=(), place='Junk')
+    in_trash = box.add('[ToWhom test] D', labels=(), place='Trash')
+    box.add('Lottery', 'x@towhom.test', labels=(), place='Junk')
     code, out = run_audit(box, 'clean')
     assert code == 0 and 'moved 2' in out, out
     assert sorted(writes(box)) == sorted(f'UID MOVE {u} {NAME["Trash"]}' for u in ours), writes(box)
     assert all(box.messages[u]['place'] == 'All' for u in others)
-    assert box.messages[in_trash]['place'] == 'Trash' and box.messages[in_spam]['place'] == 'Junk'
+    assert box.messages[in_trash]['place'] == 'Trash'
     assert not [c for c in box.commands if c in (f'SELECT {NAME["Trash"]}', f'SELECT {NAME["Junk"]}')]
     # each is read again directly before its move, alone
     for u in ours:
         at = box.commands.index(f'UID MOVE {u} {NAME["Trash"]}')
         assert box.commands[at - 1].startswith(f'UID FETCH {u} '), box.commands[at - 1]
     code, out = run_audit(box, 'list')
-    assert code == 0 and {x.split()[0] for x in out.splitlines()} == {'Trash', 'Junk'}, out
+    assert code == 0 and {x.split()[0] for x in out.splitlines()} == {'Trash'}, out
     source = text(os.path.join(LIVE, 'gmail_audit.py'))
     for word in ("'EXPUNGE'", '\\\\Deleted', "'STORE'", '.expunge', '.store(', 'conn.append', "'append'"):
         assert word not in source, word
+
+
+def test_clean_is_not_done_while_ours_are_in_spam():
+    """It never writes there, so it says what is left (step 32: our messages are in Trash only)."""
+    box = FakeGmail()
+    mine, in_spam = box.add('[ToWhom test] A'), box.add('[ToWhom test] E', PEER, labels=(), place='Junk')
+    code, out = run_audit(box, 'clean')
+    assert code == 1 and 'moved 1' in out and 'still in Spam 1' in out, (code, out)
+    assert writes(box) == [f'UID MOVE {mine} {NAME["Trash"]}'], writes(box)
+    assert box.messages[in_spam]['place'] == 'Junk' and f'SELECT {NAME["Junk"]}' not in box.commands
+    box.messages[in_spam].update(place='Trash')  # as a person does it
+    assert run_audit(box, 'clean')[0] == 0
+    # Gmail does not show the folder: ours are moved, but nobody can say that this was all
+    box = FakeGmail()
+    mine = box.add('[ToWhom test] A')
+    box.list = lambda: ('OK', [line for role, line in FOLDERS.items() if role != 'Junk'])
+    code, out = run_audit(box, 'clean')
+    assert code == 1 and 'Junk' in out and box.messages[mine]['place'] == 'Trash', (code, out)
 
 
 def test_clean_leaves_a_message_that_is_no_longer_ours():
