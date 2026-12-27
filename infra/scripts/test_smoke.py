@@ -5,8 +5,8 @@
 Runs the real smoke.sh against throwaway repositories with a stub infra/smoke/run.sh, so the harness
 contract is proven without the real toolchains: SKIP without an app, FAIL when the app exists but the flow
 is not wired, a failing flow fails the gate (sourced with `||`, so errexit does not apply inside it), and
-start_server / stop_server / the exit trap really stop the servers. No run leaves a process behind, a hung or stopped one
-neither. The real flow (backend + Vite +
+start_server / stop_server / the exit trap really stop the servers. No run leaves a process behind, a hung, stopped or
+killed one neither. The real flow (backend + Vite +
 Playwright, and its backend-down proof) runs in `npm run verify:smoke` itself.
 """
 import os
@@ -46,11 +46,14 @@ def run_bash(argv, env, timeout, grace=10):
     """bash ARGV in a session of its own, and nothing of that session is left afterwards (P22.26).
 
     At the timeout, or when this test is stopped, the script gets SIGTERM first, so its exit trap can clean up; what is
-    still there after `grace` seconds is killed. A timeout is a red result with the output so far. A run that ends by
-    itself must leave no process: the trap of smoke.sh is what is tested here.
+    still there after `grace` seconds is killed. When this test is killed itself, the watchdog does that. A timeout is a
+    red result with the output so far. A run that ends by itself must leave no process: the trap of smoke.sh is what is
+    tested here.
     """
-    proc = subprocess.Popen(['bash', *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, env=env, start_new_session=True)
+    # the session names itself to the watchdog before it runs anything, and keeps no hold on the pipe
+    entry = f'echo "+$$" >&{WATCH}; exec {WATCH}>&-; exec bash "$@"'
+    proc = subprocess.Popen(['bash', '-c', entry, 'bash', *argv], pass_fds=[WATCH], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
     ended = False
     try:
         try:
@@ -80,6 +83,7 @@ def run_bash(argv, env, timeout, grace=10):
             except subprocess.TimeoutExpired:
                 pass
         kill_session(proc.pid)
+        os.write(WATCH, f'-{proc.pid}\n'.encode())  # the number may be used again
 
 
 def kill_session(sid):
@@ -93,6 +97,32 @@ def kill_session(sid):
             except ProcessLookupError:
                 pass
         time.sleep(0.05)
+
+
+def start_watchdog():
+    """A process that kills the sessions still open when this test is gone, also after a SIGKILL (P22 review r1).
+
+    It has a session of its own, so a signal to the process group of the test misses it. The returned pipe takes "+SID"
+    and "-SID" lines; only this test holds it, so its end is the end of the test.
+    """
+    read, write = os.pipe()
+    if os.fork():
+        os.close(read)
+        return write
+    try:
+        os.setsid()
+        os.close(write)
+        sids = set()
+        with open(read) as lines:
+            for line in lines:
+                (sids.add if line[0] == '+' else sids.discard)(int(line[1:]))
+        for sid in sids:
+            kill_session(sid)
+    finally:
+        os._exit(0)
+
+
+WATCH = start_watchdog()
 
 
 def on_sigterm(*_):  # as an exception, so run_bash cleans up and the temporary directories go
@@ -274,6 +304,34 @@ echo "all started"
 touch "$PIDS/ready"
 wait_lane bench
 '''
+# P22 review r1: SIGKILL to the process group of the test, as when a gate run is killed: no handler and no `finally` runs.
+for stubborn in ('', '1'):
+    with tempfile.TemporaryDirectory() as root:
+        pids = os.path.join(root, 'pids')
+        os.makedirs(pids)
+        make_repo(root, flow=f'export PIDS={pids}\n' + HUNG)
+        test = os.fork()
+        if test == 0:  # a test process with a group of its own
+            try:
+                os.setpgid(0, 0)
+                WATCH = start_watchdog()
+                run(root, STUBBORN=stubborn)
+            finally:
+                os._exit(1)
+        deadline = time.monotonic() + 30
+        while not os.path.exists(os.path.join(pids, 'ready')) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.killpg(test, signal.SIGKILL)
+        os.waitpid(test, 0)
+        names = ['api', 'bench'] + (['stubborn'] if stubborn else [])
+        check(f'killed, stubborn {stubborn!r}: every process had started', all(os.path.exists(os.path.join(pids, n)) for n in names))
+        deadline = time.monotonic() + 10
+        while (left := [n for n in names if alive(os.path.join(pids, n))]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check(f'killed, stubborn {stubborn!r}: no process is left', not left, left)
+        for sid in {os.getsid(int(open(os.path.join(pids, n)).read())) for n in left}:  # a red result leaves none either
+            kill_session(sid)
+
 for how, stubborn in (('timeout', ''), ('timeout', '1'), ('stopped', '')):
     with tempfile.TemporaryDirectory() as root:
         pids = os.path.join(root, 'pids')
