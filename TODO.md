@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | — |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.22 (faz review) |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -670,6 +670,9 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.25 — Undo of an action refused with 429 queues no move.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P20.26 — Undo gives back every folder the message had.** The move back (`compensationFor`, `apps/client/src/store/outboxApply.ts:541`) has one target, so on JMAP a message of Inbox and Work comes back in Inbox alone, also when the first request was never applied. The undo names the folders the message had; JMAP sets exactly these, IMAP takes the home folder. `network.ts` stays as it is: a first attempt there was reverted (`park/towhom-202612261633-P20`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.27 — The separate security reviews of the phase are recorded.** For P20.02a, P20.03a, P20.04 and P20.13b. The finished text is commit `77f35fc4` on `park/towhom-202612261633-P20`; bring it back and check that it still matches the code. Kaynak: P20 faz review.
+- [ ] **P20.28 — A deleted main target does not block the undo to the other folders.** An undo names folder A as target and B as a further one: with A deleted it answers 404 and the mail stays in Archive (`backend/crates/service/src/actions.rs:404`). Kaynak: P20 faz review.
+- [ ] **P20.29 — An undo does not cut folders beyond 101 without saying so.** The client sends the target and 100 further folders and drops the rest (`apps/client/src/store/outboxApply.ts:588`). Kaynak: P20 faz review.
+- [ ] **P20.30 — A firm refusal of a move stays firm when the folder lookup fails.** After `forbidden`, a 429 from `Mailbox/get` turns it into a temporary error that is retried (`backend/crates/provider-jmap/src/adapter.rs:676`). Kaynak: P20 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
