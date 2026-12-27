@@ -107,9 +107,10 @@ export async function expectMail(page: Page): Promise<void> {
 /**
  * Signing out asks about the one draft on this device, and the member stays. The app waits 3 s for the count and then asks
  * without numbers (P20.02), so a busy machine asks again. It has to ask each time: a sign-out without a question ends the
- * session, and nothing here finds its button again.
+ * session, and nothing here finds its button again. Returns what each question named, in order (nothing without numbers).
  */
-export async function asksAboutDraft(page: Page): Promise<void> {
+export async function asksAboutDraft(page: Page): Promise<string[][]> {
+  const asked: string[][] = [];
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(async () => {
     await page.locator('[data-action="sign-out"]').click({ timeout: 5_000 });
@@ -117,8 +118,10 @@ export async function asksAboutDraft(page: Page): Promise<void> {
     await expect(question).toBeVisible({ timeout: 10_000 });
     const drafts = await question.locator('[data-unsent]').allTextContents();
     await question.getByRole('button', { name: 'Stay signed in', exact: true }).click();
+    asked.push(drafts);
     expect(drafts).toEqual(['Drafts: 1']);
   }).toPass({ timeout: 45_000 });
+  return asked;
 }
 
 /** The shortest undo delay, chosen where the user chooses it. */

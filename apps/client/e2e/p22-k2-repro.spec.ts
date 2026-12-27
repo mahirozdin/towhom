@@ -96,8 +96,11 @@ test.describe('in English', () => {
     await page.locator('#composer-subject').fill('Yarım kalan');
     await page.evaluate(() => { document.documentElement.dataset['storeLate'] = '3500'; });
     const quick = page.getByRole('alertdialog').waitFor().then(() => page.evaluate(() => { delete document.documentElement.dataset['storeLate']; }));
-    await asksAboutDraft(page);
+    const asked = await asksAboutDraft(page);
     await quick;
+    // The first question came without numbers; only one that opened again can name the draft.
+    expect(asked[0]).toEqual([]);
+    expect(asked.at(-1)).toEqual(['Drafts: 1']);
     expect(fake.ended).toBeNull();
   });
 });
