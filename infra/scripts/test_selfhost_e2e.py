@@ -616,6 +616,7 @@ def main():
     test_a_waiting_run_keeps_reporting()
     test_a_red_playwright_run_reaches_the_smoke_lane_whole()
     test_one_container_stays_open_for_the_whole_run()
+    test_the_seed_goes_to_the_mailbox_of_the_scenario()
     print('self-host e2e wiring tests passed')
 
 
