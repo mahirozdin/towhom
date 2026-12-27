@@ -322,7 +322,7 @@ audit() { python3 infra/compose/live/live_env.py exec -- python3 infra/compose/l
 audit probe                               # one login; exit 3 = Gmail throttles or refuses: stop, do not retry
 audit snapshot                            # the state before the run
 bash infra/compose/live/live.sh walk web  # or desktop; without a name both
-audit clean                               # our tagged messages to Trash
+audit clean                               # our tagged messages to Trash; exit 1 while one is in Spam: move it by hand
 audit compare                             # exit 1 = an untagged message changed
 bash infra/compose/live/live.sh down      # takes everything away; fails when anything is left
 ```
@@ -347,7 +347,8 @@ bash infra/compose/live/live.sh down --local
 - A step of the browser run uses only [live-support.ts](../../apps/client/e2e/live-support.ts): it opens, changes and
   sends tagged mail only, and a screenshot hides everything that is not proven to be ours or the app's own text.
 - Offline proof, on synthetic data: `infra/scripts/test_live_kit.py` (`gates:test`) and
-  `apps/client/tests/live-support.test.tsx` (client tests, over the real app).
+  `apps/client/tests/live-support.test.tsx` (client tests, over the real app); `live-reporter.test.ts` beside it runs a failing
+  step and checks that the terminal shows its number only.
 
 ## Where these run
 

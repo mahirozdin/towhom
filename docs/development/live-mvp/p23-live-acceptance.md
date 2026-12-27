@@ -132,7 +132,7 @@ reaches both ports reads the mailbox. Loopback is therefore the access control, 
 | `probe` | One login; prints whether the server sent a `THROTTLED` code, then logs out | No |
 | `snapshot` | Records the state before a run in `.state/` | No |
 | `list [text]` | Where our tagged messages are: folder role, flags, a hash of the `Message-ID` | No |
-| `clean` | Moves tagged messages to Trash | Yes, tagged messages only |
+| `clean` | Moves tagged messages to Trash; exit 1 while one of them is in Spam, which a person moves | Yes, tagged messages only |
 | `compare` | State now against the snapshot; exit 1 on any unexplained difference | No |
 
 **The tag rule.** A message is ours only when all of this holds; every other message is refused:
@@ -171,6 +171,7 @@ It prints the error kind only: server texts can contain the address.
 | `about [ToWhom test]`, `[ToWhom test`, `[towhom test] A`, empty, missing, broken encoding | Not ours |
 | Tagged subject from a third address; two `From` addresses | Not ours |
 | `clean` with 2 tagged and 3 untagged messages | Exactly 2 `UID MOVE`, each with one UID; no other writing command |
+| `clean` with a tagged message in Spam | No write in Spam, "still in Spam 1", exit 1; exit 0 once it is in Trash |
 | The subject changes between search and move (fake answers differently the second time) | 0 moves for that UID, exit 1 |
 | `compare` after no change | Exit 0 |
 | One untagged message became read while another became unread (equal counts) | Exit 1, 2 changed messages |
@@ -242,7 +243,8 @@ screenshot off.
 
 - `live.sh walk web` and `live.sh walk desktop` sign in on a fresh stack and end with one screenshot each, in which nothing
   but tagged mail and the app itself is readable. A person looks at both pictures.
-- Failure case: a step fails while real mail is on screen → the terminal shows the step number only.
+- Failure case: a step fails while real mail is on screen → the terminal shows the step number only. Proven with
+  the real Playwright and synthetic text in `apps/client/tests/live-reporter.test.ts`.
 
 **Out of scope (P23.01).** Reaching the kit from another device: the identity provider admits everyone, so the owner's
 trial over a private network needs its own decision about sign-in and must not be made by changing the bind address.
