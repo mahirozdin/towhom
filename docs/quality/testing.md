@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-27 — P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
+> Last updated: 2026-12-27 — P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -228,7 +228,8 @@ reach the host's system-browser path); the same probes unprotected on a plain pa
 control-required set. Red once each: sandbox with `allow-scripts` → 14/15 failed; frame font 14 → 15 px → every
 screenshot failed; remote resources kept unblocked → the newsletter count failed. WebKit still runs no host click
 handler inside the script-less frame (G-03 finding), so clicked links open nothing there; the probe check allows it
-and the open path stays with MV-01.
+and the open path stays with MV-01. The size of a message at every width is `apps/client/e2e/reader-fit.spec.ts` in the same three
+browsers (P22.31); scrollbars that take room are tested in Chromium only.
 
 Server pass today (P7.02, `cargo test -p mime`): escape probes, placeholder/pixel/link/CSS policy, text extraction,
 bounds and time-bounded pathological inputs, plus property tests whose output is re-parsed with html5ever and

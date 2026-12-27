@@ -4,7 +4,8 @@
 // profile). Messages: `text` (a text to two people, with files of every kind of preview), `news` (a 1200 px wide HTML
 // newsletter with blocked images and one-click unsubscribe), `spoof` (a sender's name that shows another address), `long` (the
 // last of nine messages of one conversation). All data is invented. Query parameters: `locale=tr`, `theme=dark|system`,
-// `contrast=more`, `density=compact`, `dir=rtl`, `textScale=0.85…2`.
+// `contrast=more`, `density=compact`, `dir=rtl`, `textScale=0.85…2`, `bodies=wide` (P22.31, e2e/reader-fit.spec.ts: messages
+// of every width and length, WIDE below).
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
@@ -72,6 +73,20 @@ Selin
   spoof: { kind: 'text', headers: LIST, content: 'Sayın müşterimiz,\n\nÖdemeniz sistemimize ulaşmadı.\n\nhttps://fatura-onay.example/kart' },
   long: { kind: 'text', headers: [], content: 'Acil çıkış koridorunu 1,40 metreye çıkardım.\n\nKuzey duvarı 40 cm kısaldı.' },
 };
+const paragraphs = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. Kuzey duvarındaki büyük paneli iki parçaya böldük; acil çıkış koridoru genişlediği için ölçüler değişti ve matbaa cuma günü bekliyor.`);
+/** Every body ends with "the last line". */
+const WIDE: Record<string, MessageBody> = {
+  letter: { kind: 'text', headers: [], content: `${paragraphs(14).join('\n\n')}\n\nthe last line` },
+  shop: { kind: 'html', headers: [], content: `<table width="600" align="center" cellpadding="0" cellspacing="0"><tr><td width="300">${paragraphs(3).join('<br>')}</td><td width="300" id="right" align="right">sağ kenar</td></tr>`
+    + `<tr><td colspan="2">${paragraphs(4).join('<br>')}</td></tr></table><p>the last line</p>` },
+  line: { kind: 'html', headers: [], content: `<div style="white-space: nowrap">${'uzun '.repeat(900)}</div><p>the last line</p>` },
+  prose: { kind: 'html', headers: [], content: `${paragraphs(14).map((p) => `<p>${p}</p>`).join('')}<p>the last line</p>` },
+  short: { kind: 'html', headers: [], content: '<div dir="ltr">Clause 7 looks too strict to me. the last line</div>' },
+  arabic: { kind: 'text', headers: [], content: 'موعد الاجتماع غدا!\n\nHello, Deniz!' },
+  links: { kind: 'text', source: 'Message-ID: <a1@arikanmimarlik.example>\r\n\r\nhttps://arikanmimarlik.example/', headers: [],
+    content: 'Çizimler: https://arikanmimarlik.example/cizimler/kuzey-duvari?surum=4.\nBana yaz: selin@arikanmimarlik.example' },
+};
+Object.assign(BODIES, WIDE);
 const bodySource: BodySource = async (_account, id) => BODIES[id] ?? { kind: 'text', content: `Koridor notu ${id}`, headers: [] };
 
 const fetches: string[] = [];
@@ -130,9 +145,19 @@ async function seed(): Promise<void> {
     person('to', ME, 'Selin Arıkan <selin@arikan.example>', 'can@example.com', 'ece@example.com'));
 }
 
-const seeded = seed();
+async function seedWide(): Promise<void> {
+  await store.call('upsertMessages', 'acc-a', Object.keys(WIDE).map((id, i) => msg(id, 100 + i)));
+  for (const id of Object.keys(WIDE)) await store.call('putEnvelope', id, { sender: 'Selin Arıkan <selin@arikan.example>', subject: `Genişlik: ${id}`, snippet: id }, person('to', ME));
+}
+
+const seeded = new URLSearchParams(globalThis.location.search).get('bodies') === 'wide' ? seed().then(seedWide) : seed();
 Object.assign(globalThis, { __towhomE2E: { seeded, fetches, saves, unsubscribed, reminders } });
-globalThis.open = (() => null) as typeof globalThis.open;
+const opened: string[] = [];
+Object.assign(globalThis, { __opened: opened });
+globalThis.open = ((url: string) => {
+  opened.push(url);
+  return null;
+}) as unknown as typeof globalThis.open;
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';

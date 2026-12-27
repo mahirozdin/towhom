@@ -45,7 +45,8 @@ ${under}
 .reader-head > .menu-layer { margin-block-start: -0.5rem; margin-inline-end: -0.5rem; }
 .reader-skeleton { gap: 0.75rem; padding-block: 0.5rem; }
 /* The sender's design is not inverted: HTML mail stands on white in both themes. The wrapper has the corners. */
-.reader-body { overflow: hidden; }
+/* no anchor for the browser: when the frame takes a new height, the place in the message is the distance from its top (P22.31) */
+.reader-body { overflow: hidden; overflow-anchor: none; }
 .reader-body[data-kind="html"] { position: relative; border-radius: var(--radius-md); }
 .reader-body[data-kind="html"]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--frame-line); pointer-events: none; }
 .reader-body[data-kind="html"] > .reader-frame { background: #FFFFFF; color-scheme: light; }

@@ -13,7 +13,7 @@ export default defineConfig({
   // workspace and reader scenarios (playwright.surfaces.config.ts, P11.06–P11.09, P12.09, P11.18; Android: playwright.mobile.config.ts, P12.14); the workspace's
   // Chromium visual baselines stay here (e2e/workspace-visual.spec.ts); the fresh self-host e2e needs its own stack
   // (playwright.selfhost.config.ts, infra/compose/e2e/run.sh, P16.04); a live run is started by a person (playwright.live.config.ts, P23.01)
-  testIgnore: [/html-corpus/, /selfhost\.spec\.ts$/, /live\.spec\.ts$/, /(actions|search|explorer|health|journeys|perf|startup|inbox|workspace|reader|session|back)(-electron|-android)?\.spec\.ts$/],
+  testIgnore: [/html-corpus/, /selfhost\.spec\.ts$/, /live\.spec\.ts$/, /(actions|search|explorer|health|journeys|perf|startup|inbox|workspace|reader|reader-fit|session|back)(-electron|-android)?\.spec\.ts$/],
   forbidOnly: true,
   retries: 0,
   workers: 1,

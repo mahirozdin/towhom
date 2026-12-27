@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -531,7 +531,9 @@ backend for the raw message on the click only and shows at most 1 MiB [PROPOSED]
 never kept. The header fields come with the body and are kept with it
 ([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. Both are in the More menu and take the focus when they open (P22.04). A
 server that sends none is reported as "not available". Locked by `apps/client/tests/app-message-details.test.tsx`. The message's
-attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
+attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded. **At every width (P22.31)** the message is
+whole: it takes its height again when the window, the pane or a phone turns, and keeps the place; a mail of a fixed width is made
+smaller until it fits, to half its size at most, then it scrolls sideways. Web and mail addresses in plain text are links.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
 (moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The

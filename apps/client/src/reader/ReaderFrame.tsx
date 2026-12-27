@@ -6,8 +6,11 @@
 // loaded them through the backend proxy (P11.04, reader/remote.ts), as data: URLs under the unchanged frame CSP.
 // P21.10: a key pressed while the focus is in the message is dispatched again on the frame element, so the app's
 // shortcuts work there too. The mail cannot send one itself: it has no scripts.
-import { useMemo, useRef } from 'react';
+// P22.31: the frame takes the size of its message again whenever its width changes (reader/fit.ts); web and mail addresses of
+// a text are links.
+import { useEffect, useMemo, useRef } from 'react';
 import { platform } from '../platform';
+import { fitFrame } from './fit';
 import { READER_SANDBOX, type ReaderTheme, externalLinkTarget, readerDocument } from './frame';
 import { type MailSanitizer, type Sanitized, mailSanitizer } from './sanitize';
 
@@ -26,21 +29,63 @@ export interface ReaderFrameProps {
   onSanitized?(result: Sanitized): void;
   /** The look of a text body (P22.04); an HTML body never takes it. */
   theme?: ReaderTheme;
+  /** Web and mail addresses of a text body are links (P22.31); the source of a message has none. */
+  links?: boolean;
 }
 
-export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized, theme }: ReaderFrameProps) {
+/** The size of the box that scrolls around the message. */
+function around(frame: HTMLElement): string {
+  const box = frame.closest<HTMLElement>('.reader-scroll');
+  return box ? `${box.offsetWidth} ${box.offsetHeight}` : '';
+}
+
+export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized, theme, links = true }: ReaderFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null);
   const result = useMemo(
     () => (sanitizer ?? mailSanitizer()).sanitize(body.content, {
-      kind: body.kind, ...(body.inline ? { inline: body.inline } : {}), ...(remoteImages ? { remote: remoteImages } : {}),
+      kind: body.kind, links, ...(body.inline ? { inline: body.inline } : {}), ...(remoteImages ? { remote: remoteImages } : {}),
     }),
-    [body, sanitizer, remoteImages],
+    [body, links, sanitizer, remoteImages],
   );
+  /** The width the message was measured at (0 while it is not shown) and the size of what scrolls around it; null before it is there. */
+  const measured = useRef<{ width: number; around: string } | null>(null);
+  const html = body.kind === 'html';
+  const fit = () => {
+    if (!ref.current) return;
+    measured.current = { width: ref.current.clientWidth, around: around(ref.current) };
+    if (measured.current.width > 0) fitFrame(ref.current, html);
+  };
+  const latest = useRef(fit);
+  useEffect(() => {
+    latest.current = fit;
+  });
+  useEffect(() => {
+    const frame = ref.current;
+    if (!frame || typeof ResizeObserver === 'undefined') return;
+    let next = 0;
+    // In the next frame: the new height would be another change of size inside the observer. Only the width counts: the
+    // height is what fit() sets.
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(next);
+      next = requestAnimationFrame(() => {
+        const last = measured.current;
+        if (!last || frame.clientWidth === last.width) return;
+        // Wider in the same room: the scrollbar beside the message left, because a narrower mail is a lower one. At the full
+        // width it would come back, and so on without end; the message stays whole at the size it has.
+        if (last.width > 0 && frame.clientWidth > last.width && last.around !== '' && around(frame) === last.around) return;
+        latest.current();
+      });
+    });
+    observer.observe(frame);
+    return () => {
+      cancelAnimationFrame(next);
+      observer.disconnect();
+    };
+  }, []);
   const onLoad = () => {
     const doc = ref.current?.contentDocument;
     if (!doc || !ref.current) return;
-    if (body.kind === 'text' && theme) ref.current.style.height = '0'; // a short text takes no more than it needs: a document is never lower than its frame
-    ref.current.style.height = `${doc.documentElement.scrollHeight}px`;
+    fit();
     doc.addEventListener('click', (e) => {
       const a = (e.target as Element | null)?.closest?.('a[href]');
       if (!a) return;

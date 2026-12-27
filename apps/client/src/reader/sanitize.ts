@@ -30,6 +30,8 @@ export interface Sanitized {
 
 export interface SanitizeOptions {
   kind?: 'html' | 'text';
+  /** Web and mail addresses of a text body become links (P22.31). */
+  links?: boolean;
   /** Inline parts by Content-ID (without "cid:"), as data: URLs. */
   inline?: Readonly<Record<string, string>>;
   /**
@@ -175,7 +177,7 @@ export function createMailSanitizer(win: Window & typeof globalThis): MailSaniti
     const simplified = (reason: 'size' | 'depth', text: string, depth: number, counts: SanitizeCounts): Sanitized =>
       ({ mode: 'simplified', reason, html: textToHtml(text), bytes, depth, counts });
     if (bytes > MAX_HTML_BYTES) return simplified('size', opts.kind === 'text' ? body.slice(0, MAX_HTML_BYTES) : simplifyText(body), 0, empty());
-    const source = opts.kind === 'text' ? textToHtml(body) : body;
+    const source = opts.kind === 'text' ? textToHtml(body, opts.links) : body;
     const inert = new win.DOMParser().parseFromString(source, 'text/html');
     const rawDepth = depthOf(inert.body ?? inert.createElement('body'));
     if (rawDepth > MAX_DEPTH) return simplified('depth', simplifyText(source), rawDepth, empty());

@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-27 — P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-27 — P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -387,6 +387,14 @@ the frame's own style, only when both numbers are in range and both colours are 
 app and the operating system. An HTML body never gets it: its document does not change by a byte with the look of the app, and the
 host puts a white ground with `color-scheme: light` behind it in both themes. Sandbox, CSP and sanitizer are the same for all
 (`apps/client/tests/reader.test.tsx`, `apps/client/e2e/reader-pane.spec.ts`).
+
+**Size and links (P22.31):** `reader/fit.ts` sizes the frame from the host: on load, and whenever the width of the frame changes
+(a `ResizeObserver` in `ReaderFrame.tsx`), the frame becomes as high as its message, and what scrolls around it keeps its place. An
+HTML message wider than the frame gets a `zoom` on its root element, at least 0.5; what is still wider scrolls sideways. The document,
+CSP and sandbox stay byte for byte the same. When only the scrollbar beside the message leaves, nothing is measured again: height and
+width would change each other without end. In a `text` body `policy.ts` (`textToHtml`) makes at most 1000 http(s) and mail addresses
+links, each part escaped by itself and the whole sanitized; the source of a message and a simplified copy have none, and each
+paragraph takes the direction of its own text (`apps/client/tests/reader-links.test.ts`, `apps/client/e2e/reader-fit.spec.ts`).
 
 **From the cache (P21.08):** cached HTML is as untrusted as fetched HTML. It is the output of the server pass, and every render
 runs the bounds, the client pass and the sandboxed frame again; the output of the client pass is never stored.

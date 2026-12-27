@@ -132,7 +132,7 @@ export const CORPUS: CorpusMessage[] = [
     expect: { cidResolved: 1, images: 1, links: 1, markers: ['Sayın Ayşe Yılmaz', 'İSTANBUL', 'TR-ĞÜŞ-4521', 'Iğdır ve Ilıca'] } },
   { id: 'rtl', kind: 'html', body: () => RTL, expect: { rtl: true, markers: ['مرحبا بك في حسابك الجديد', 'ORD-778', 'שלום, ההזמנה שלך נשלחה'] } },
   { id: 'cjk', kind: 'html', body: () => CJK, expect: { markers: ['会議の議事録を添付します', '北京大学合作协议草案已更新', '다음 주 회의 일정을'] } },
-  { id: 'plain', kind: 'text', body: () => PLAIN, expect: { tags: { pre: 1, b: 0 }, markers: ['> quoted line from Monday', 'Use <b>tags</b> literally & keep "quotes".'] } },
+  { id: 'plain', kind: 'text', body: () => PLAIN, expect: { links: 1, tags: { pre: 1, b: 0 }, markers: ['> quoted line from Monday', 'Use <b>tags</b> literally & keep "quotes".'] } },
   { id: 'css-remote', kind: 'html', body: () => CSS_REMOTE, expect: { remoteBlocked: 4, tags: { style: 1 }, markers: ['Spring sale', 'Up to 40% off', 'Ends Sunday'] } },
   { id: 'quoted-thread', kind: 'html', body: () => quotedThread(12), expect: { tags: { blockquote: 12 }, markers: ['Level 1 reply', 'Level 12 reply', 'person12@example.com wrote:'] } },
   { id: 'dark-mode', kind: 'html', body: () => DARK, expect: { tags: { meta: 0, style: 1 }, markers: ['Your weekly summary is ready.'] } },

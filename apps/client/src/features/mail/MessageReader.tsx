@@ -228,7 +228,7 @@ function SourceView({ source, onRetry, sanitizer }: { source: SourceStep; onRetr
     return (
       <div className="reader-source" data-source="ready">
         {source.step === 'ready' && source.cut ? <p className="reader-note" role="note">{t('mail.reader.sourceCut')}</p> : null}
-        <ReaderFrame body={frame} title={t('mail.reader.sourceTitle')} theme={theme} {...(sanitizer ? { sanitizer } : {})} />
+        <ReaderFrame body={frame} title={t('mail.reader.sourceTitle')} theme={theme} links={false} {...(sanitizer ? { sanitizer } : {})} />
       </div>
     );
   }
