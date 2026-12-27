@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! IMAP response grammar (RFC 3501 §7 / RFC 9051 §7), the part the adapter reads: status responses with their
 //! response codes, `CAPABILITY`, `LIST`/`XLIST`, `ENABLED`, `n EXISTS`, `n FETCH (…)`. Everything else is
-//! accepted and ignored (servers push unsolicited `STATUS`/`LIST`/`FLAGS` lines at any time, G-05).
+//! accepted and ignored (servers push unsolicited `STATUS`/`LIST`/`FLAGS` lines at any time, G-05). A `STATUS` line
+//! that cannot be read is ignored too.
 //!
 //! Input is one complete response as the [`crate::wire`] reader framed it: the line plus every literal it
 //! announced (`{n}` / `{n+}` / `~{n}` followed by CRLF and exactly `n` octets).
@@ -96,6 +97,12 @@ pub(crate) enum Untagged {
         attributes: Vec<String>,
         delimiter: Option<u8>,
         name: Vec<u8>,
+    },
+    /// `STATUS mailbox (item n …)` (RFC 3501 §7.2.4): the raw mailbox name and the two items the adapter asks for.
+    MailboxStatus {
+        name: Vec<u8>,
+        uidnext: Option<u32>,
+        uidvalidity: Option<u32>,
     },
     Exists(u32),
     /// `n EXPUNGE`: a sequence number (transient); only a change hint.
@@ -486,6 +493,30 @@ fn list_response(c: &mut Cursor<'_>) -> Result<Untagged> {
     })
 }
 
+/// `None` when the line is not of the form RFC 3501 gives it.
+fn mailbox_status(c: &mut Cursor<'_>) -> Option<Untagged> {
+    let values = c.values().ok()?;
+    let [name, Value::List(items)] = values.as_slice() else {
+        return None;
+    };
+    let item = |wanted: &str| {
+        items
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .find(|p| {
+                p[0].as_atom()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(wanted))
+            })
+            .and_then(|p| u32::try_from(p[1].as_number()?).ok())
+    };
+    Some(Untagged::MailboxStatus {
+        name: name.as_astring()?,
+        uidnext: item("UIDNEXT"),
+        uidvalidity: item("UIDVALIDITY"),
+    })
+}
+
 fn untagged(c: &mut Cursor<'_>) -> Result<Untagged> {
     let first = c.atom()?;
     if let Some(status) = status_of(&first) {
@@ -512,6 +543,7 @@ fn untagged(c: &mut Cursor<'_>) -> Result<Untagged> {
             c.skip_spaces();
             list_response(c)
         }
+        "STATUS" => Ok(mailbox_status(c).unwrap_or(Untagged::Other)),
         "SEARCH" => search_response(c.values()?),
         "ESEARCH" => esearch_response(c.values()?),
         "VANISHED" => {
@@ -754,7 +786,32 @@ mod tests {
         assert_eq!(items[3].as_number(), Some(37));
         assert_eq!(items[7], Value::Str(b"ab\r\nc".to_vec()));
         assert_eq!(untag("* 4 EXISTS\r\n"), Untagged::Exists(4));
-        assert_eq!(untag("* STATUS \"Sent\" (MESSAGES 2)\r\n"), Untagged::Other);
+        let status = |name: &str, uidnext, uidvalidity| Untagged::MailboxStatus {
+            name: name.into(),
+            uidnext,
+            uidvalidity,
+        };
+        assert_eq!(
+            untag("* STATUS \"Sent\" (MESSAGES 2)\r\n"),
+            status("Sent", None, None)
+        );
+        assert_eq!(
+            untag("* STATUS {4}\r\nSent (UIDNEXT 41 UIDVALIDITY 12)\r\n"),
+            status("Sent", Some(41), Some(12))
+        );
+        for odd in [
+            "",
+            " Sent",
+            " (UIDNEXT 4) Sent",
+            " Sent (UIDNEXT",
+            " Sent \"x",
+        ] {
+            assert_eq!(
+                untag(&format!("* STATUS{odd}\r\n")),
+                Untagged::Other,
+                "{odd}"
+            );
+        }
         assert_eq!(untag("* 3 EXPUNGE\r\n"), Untagged::Expunge(3));
         assert!(parse_response(b"*  junk\x01\r\n").is_err());
     }

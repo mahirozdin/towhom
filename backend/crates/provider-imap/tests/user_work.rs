@@ -16,8 +16,9 @@
 //!   for a notice reports the refusal instead of sleeping.
 //! * P20.31: a connection the server closed while it was idle is reported as lost, with its code, whether the server said
 //!   goodbye or not; the check before a draft save finds it with one `NOOP` and nothing is appended to it.
-//! * P20 review r2: a delete that lost its connection between the copy and the removal (no `MOVE`) is finished when it is
-//!   asked for again; Trash gets no second copy, and only an identical message there counts as the first one.
+//! * P20 root cause: a delete that lost its connection between the copy and the removal (no `MOVE`) is finished when it is
+//!   asked for again, by another adapter too; Trash gets no second copy. Only the copy that try can have made counts: in
+//!   doubt the message is copied again.
 
 mod support;
 
@@ -452,24 +453,23 @@ fn trash_id() -> FolderId {
     "01900000-0000-7000-8000-000000001001".parse().unwrap()
 }
 
+const MAIL: &str = "Subject: Taslak\r\n\r\nMerhaba\r\n";
+
 /// `* 1 FETCH` of the whole message `uid`.
-fn whole(uid: u32, raw: &str) -> String {
+fn whole(uid: u32, flags: &str, raw: &str) -> String {
     let n = raw.len();
-    format!("* 1 FETCH (UID {uid} FLAGS () BODY[] {{{n}}}\r\n{raw})\r\n")
+    format!("* 1 FETCH (UID {uid} FLAGS ({flags}) BODY[] {{{n}}}\r\n{raw})\r\n")
 }
 
-/// A server without `MOVE`: message 5 of INBOX, copied to Trash as 40 before the connection was lost. `there` is what
-/// Trash holds under that UID on the next connection.
-fn lost_after_copy(caps: &str, there: &str) -> Script {
-    let mail = "Subject: Taslak\r\n\r\nMerhaba\r\n";
-    assert_eq!(there.len(), mail.len());
-    let look = format!(
-        "UID SEARCH (UNDELETED LARGER {} SMALLER {})",
-        mail.len() - 1,
-        mail.len() + 1
-    );
-    let size = format!("* 1 FETCH (UID 5 RFC822.SIZE {})\r\n", mail.len());
+/// `* 1 FETCH` of the flags and the size of message `uid`.
+fn brief(uid: u32, flags: &str, size: usize) -> String {
+    format!("* 1 FETCH (UID {uid} FLAGS ({flags}) RFC822.SIZE {size})\r\n")
+}
+
+/// A server without `MOVE`, whose next message in Trash is 40: the starred message 5 of INBOX has `size` octets.
+fn no_move(caps: &str, size: usize) -> Script {
     let opened = |epoch: u32| format!("* 1 EXISTS\r\n* OK [UIDVALIDITY {epoch}] ok\r\n");
+    let whole_items = "(UID FLAGS BODY.PEEK[])";
     Script::new(ServerTls::Implicit, caps)
         .reply(
             "LIST",
@@ -480,33 +480,55 @@ fn lost_after_copy(caps: &str, there: &str) -> Script {
         .reply("SELECT", &opened(9), "OK [READ-WRITE] SELECT completed")
         .reply("EXAMINE \"INBOX\"", &opened(9), "OK EXAMINE completed")
         .reply("EXAMINE \"Trash\"", &opened(12), "OK EXAMINE completed")
-        .reply("UID FETCH 5 (UID RFC822.SIZE)", &size, "OK done")
         .reply(
-            "UID FETCH 5 (UID FLAGS BODY.PEEK[])",
-            &whole(5, mail),
+            "STATUS \"Trash\"",
+            "* STATUS \"Trash\" (UIDNEXT 40 UIDVALIDITY 12)\r\n",
+            "OK STATUS completed",
+        )
+        .reply(
+            "UID FETCH 5 (UID FLAGS RFC822.SIZE)",
+            &brief(5, "\\Flagged", size),
             "OK done",
         )
-        .reply(&look, "* SEARCH\r\n", "OK done")
-        .later(&look, "* SEARCH 40\r\n", "OK done")
-        .reply("UID FETCH 40 ", &whole(40, there), "OK done")
+        .reply(
+            &format!("UID FETCH 5 {whole_items}"),
+            &whole(5, "\\Flagged", MAIL),
+            "OK done",
+        )
         .reply("UID COPY 5 ", "", "OK [COPYUID 12 5 41] COPY completed")
         .reply("UID STORE", "", "OK STORE completed")
         .reply("UID EXPUNGE", "", "OK EXPUNGE completed")
-        // The connection closes before the source is marked.
-        .once("UID STORE", "", "")
 }
 
-/// Deletes message 5 twice, as the client does after a lost connection, and returns where it arrived.
-async fn delete_twice(srv: &Server, cert: &TestCert) -> u32 {
-    let adapter = adapter(srv, cert, 100).await;
-    adapter.use_folder_map([("INBOX", inbox_id()), ("Trash", trash_id())]);
-    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
-    let target = ProviderRef::new(account(), message_key(5));
-    let command = ProviderCommand::new(op, target, ProviderAction::Trash);
-    let e = adapter.apply(&command).await.expect_err("lost");
-    assert!(e.connection_lost());
-    let done = adapter.apply(&command).await.expect("deleted");
-    let Some(ProviderKey::Imap(key)) = done.new_key else {
+/// Deletes message 5 twice, as the client does after a lost connection, each time on a new adapter as the API process
+/// opens it. `kept`: both know the interrupted moves of the process. Returns where the message arrived.
+async fn delete_twice(srv: &Server, cert: &TestCert, kept: bool) -> u32 {
+    let mut config = AdapterConfig::new(
+        ImapServer {
+            host: HOST.into(),
+            port: srv.port,
+            security: Security::ImplicitTls,
+        },
+        None,
+    );
+    config.trust = cert.trust();
+    let mut done = Vec::new();
+    for _ in 0..2 {
+        if !kept {
+            config.unfinished = Default::default();
+        }
+        let guard = Arc::new(loopback_guard());
+        let adapter = ImapAdapter::new(account(), guard, config.clone(), TestLogin);
+        adapter.list_folders(&account()).await.expect("folders");
+        adapter.use_folder_map([("INBOX", inbox_id()), ("Trash", trash_id())]);
+        let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+        let target = ProviderRef::new(account(), message_key(5));
+        let command = ProviderCommand::new(op, target, ProviderAction::Trash);
+        done.push(adapter.apply(&command).await);
+    }
+    assert!(done[0].as_ref().expect_err("lost").connection_lost());
+    let done = done[1].as_ref().expect("deleted");
+    let Some(ProviderKey::Imap(key)) = &done.new_key else {
         panic!("no new key")
     };
     assert_eq!((key.folder, key.uidvalidity.get()), (trash_id(), 12));
@@ -518,30 +540,104 @@ fn count(srv: &Server, prefix: &str) -> usize {
     all.iter().filter(|c| c.starts_with(prefix)).count()
 }
 
+/// The copy was reported (`COPYUID`): it is found by its UID, whatever the size of the message.
 #[tokio::test]
 async fn a_delete_lost_after_its_copy_is_finished_without_a_second_copy() {
     let cert = test_cert(&[HOST]);
-    for caps in ["IMAP4rev1 UIDPLUS", "IMAP4rev1"] {
-        let there = "Subject: Taslak\r\n\r\nMerhaba\r\n";
-        let srv = start(lost_after_copy(caps, there), &cert).await;
-        assert_eq!(delete_twice(&srv, &cert).await, 40, "{caps}");
-        assert_eq!(count(&srv, "UID COPY"), 1, "{caps}");
+    for (lost, size) in [
+        ("UID STORE", 60),
+        ("UID STORE", 60 << 20),
+        ("UID EXPUNGE", 60),
+    ] {
+        let script = no_move("IMAP4rev1 UIDPLUS", size)
+            .reply(
+                "UID SEARCH (UID 41:41 UNDELETED)",
+                "* SEARCH 41\r\n",
+                "OK done",
+            )
+            .reply(
+                "UID FETCH 41 (UID FLAGS RFC822.SIZE)",
+                &brief(41, "\\Flagged", size),
+                "OK done",
+            )
+            .once(lost, "", "");
+        let srv = start(script, &cert).await;
+        assert_eq!(delete_twice(&srv, &cert, true).await, 41, "{lost} {size}");
+        assert_eq!(count(&srv, "UID COPY"), 1, "{lost} {size}");
         assert_eq!(count(&srv, "UID STORE 5 +FLAGS.SILENT (\\Deleted)"), 2);
-        let expunged = usize::from(caps.contains("UIDPLUS"));
-        assert_eq!(count(&srv, "UID EXPUNGE 5"), expunged);
         // The source is opened read-write again before it is marked.
         let all = commands(&srv);
         let opened = all.iter().rposition(|c| c.starts_with("SELECT \"INBOX\""));
         assert!(opened > all.iter().rposition(|c| c.starts_with("EXAMINE")));
+        assert_eq!(all.last().unwrap(), "UID EXPUNGE 5");
     }
 }
 
-/// An earlier revision of the draft in Trash can have the same length: it is not the copy, and the delete keeps both.
+/// The reported copy counts only while it is in Trash as it was made; and only this process knows about it.
 #[tokio::test]
-async fn a_message_of_the_same_size_in_trash_is_not_taken_for_the_copy() {
+async fn a_reported_copy_that_is_not_there_any_more_is_made_again() {
+    let cert = test_cert(&[HOST]);
+    let there = "* SEARCH 41\r\n";
+    let gone = "* SEARCH\r\n";
+    let new_epoch = "* 1 EXISTS\r\n* OK [UIDVALIDITY 13] ok\r\n";
+    for (found, flags, trash, kept) in [
+        (gone, "\\Flagged", None, true),
+        (there, "\\Seen", None, true),
+        (there, "\\Flagged", Some((new_epoch, "OK done")), true),
+        (there, "\\Flagged", Some(("", "NO [NOPERM] no")), true),
+        (there, "\\Flagged", None, false),
+    ] {
+        let mut script = no_move("IMAP4rev1 UIDPLUS", 60)
+            .reply("UID SEARCH (UID 41:41 UNDELETED)", found, "OK done")
+            .reply(
+                "UID FETCH 41 (UID FLAGS RFC822.SIZE)",
+                &brief(41, flags, 60),
+                "OK done",
+            )
+            .later("UID COPY 5 ", "", "OK [COPYUID 12 5 42] COPY completed")
+            .once("UID STORE", "", "");
+        if let Some((opened, answer)) = trash {
+            script = script.later("EXAMINE \"Trash\"", opened, answer);
+        }
+        let srv = start(script, &cert).await;
+        let at = delete_twice(&srv, &cert, kept).await;
+        assert_eq!((at, count(&srv, "UID COPY")), (42, 2), "{found} {flags}");
+    }
+}
+
+/// The connection closed on the copy itself, so nobody said whether it was made: only a message that arrived in Trash
+/// since then, with the same bytes and flags, is it.
+#[tokio::test]
+async fn a_copy_whose_answer_was_lost_is_told_from_other_messages() {
     let cert = test_cert(&[HOST]);
     let other = "Subject: Taslak\r\n\r\nGunaydi\r\n";
-    let srv = start(lost_after_copy("IMAP4rev1 UIDPLUS", other), &cert).await;
-    assert_eq!(delete_twice(&srv, &cert).await, 41);
-    assert_eq!(count(&srv, "UID COPY"), 2);
+    assert_eq!(other.len(), MAIL.len());
+    let look = format!(
+        "UID SEARCH (UID 40:* UNDELETED LARGER {} SMALLER {})",
+        MAIL.len() - 1,
+        MAIL.len() + 1
+    );
+    // 39 was there before (`40:*` also names the newest message).
+    for (uid, flags, raw, copies) in [
+        (40, "\\Flagged", MAIL, 1),
+        (40, "\\Flagged", other, 2),
+        (40, "\\Seen", MAIL, 2),
+        (39, "\\Flagged", MAIL, 2),
+    ] {
+        for caps in ["IMAP4rev1 UIDPLUS", "IMAP4rev1"] {
+            let script = no_move(caps, MAIL.len())
+                .reply(&look, &format!("* SEARCH {uid}\r\n"), "OK done")
+                .reply(
+                    &format!("UID FETCH {uid} (UID FLAGS BODY.PEEK[])"),
+                    &whole(uid, flags, raw),
+                    "OK done",
+                )
+                .once("UID COPY", "", "");
+            let srv = start(script, &cert).await;
+            let at = delete_twice(&srv, &cert, true).await;
+            let expected = if copies == 1 { uid } else { 41 };
+            assert_eq!((at, count(&srv, "UID COPY")), (expected, copies), "{uid}");
+            assert_eq!(count(&srv, "UID STORE"), 1);
+        }
+    }
 }

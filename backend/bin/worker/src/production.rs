@@ -359,6 +359,8 @@ pub struct ProductionConnector<K, O, D, R> {
     imap: fn(ImapServer, SmtpServer) -> AdapterConfig,
     jmap: fn(JmapServer) -> (provider_jmap::TlsTrust, provider_jmap::Limits),
     mail_roots: Vec<provider_imap::CertificateDer<'static>>,
+    /// Handed to every IMAP adapter: a lost connection costs the adapter, not what it left unfinished.
+    unfinished: provider_imap::UnfinishedMoves,
 }
 
 impl<K, O, D, R> std::fmt::Debug for ProductionConnector<K, O, D, R> {
@@ -413,6 +415,7 @@ where
             imap: default_imap,
             jmap: default_jmap,
             mail_roots: Vec::new(),
+            unfinished: Default::default(),
         }
     }
 
@@ -424,7 +427,7 @@ where
     }
 
     /// The IMAP + SMTP settings an account on `imap` / `smtp` connects with: the configured settings (public roots
-    /// in production) plus the operator's roots.
+    /// in production) plus the operator's roots, and the interrupted moves this connector's adapters share.
     pub fn imap_config(&self, imap: ImapServer, smtp: SmtpServer) -> AdapterConfig {
         let mut config = (self.imap)(imap, smtp);
         config.trust = self
@@ -432,6 +435,7 @@ where
             .iter()
             .cloned()
             .fold(config.trust, provider_imap::TlsTrust::with_root);
+        config.unfinished = self.unfinished.clone();
         config
     }
 

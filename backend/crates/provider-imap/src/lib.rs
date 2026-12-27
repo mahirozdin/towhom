@@ -81,6 +81,7 @@ pub mod session;
 pub mod smtp;
 pub mod tls;
 mod uidset;
+pub mod unfinished;
 pub mod watch;
 mod wire;
 
@@ -108,6 +109,7 @@ pub use smtp::{
     SmtpStage, Submitted, stable_message_id,
 };
 pub use tls::TlsTrust;
+pub use unfinished::UnfinishedMoves;
 pub use watch::{
     FolderSink, PollScheduler, SessionFactory, WatchConfig, WatchError, WatchPlan, WatchReport,
     default_backoff, plan_watch, watch_folder,

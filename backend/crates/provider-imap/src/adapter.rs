@@ -80,6 +80,7 @@ use crate::smtp::{
 };
 use crate::tls::TlsTrust;
 use crate::uidset::UidSet;
+use crate::unfinished::UnfinishedMoves;
 use crate::wire::Limits;
 
 /// How the account signs in, asked for every new connection and dropped after the login.
@@ -113,6 +114,8 @@ pub struct AdapterConfig {
     pub sent_copy: SentCopy,
     /// The archive folder the preset or the user chose (see [`archive_target`]).
     pub archive: Option<MailboxName>,
+    /// The process's interrupted moves: the next adapter of the account finishes what this one could not.
+    pub unfinished: UnfinishedMoves,
     /// Messages per snapshot page.
     pub page_size: usize,
     /// Length of one round of [`ImapAdapter::wait_for_change`] while the account is watched closely.
@@ -141,6 +144,7 @@ impl AdapterConfig {
             smtp_config: SmtpConfig::default(),
             sent_copy: SentCopy::default(),
             archive: None,
+            unfinished: UnfinishedMoves::default(),
             page_size: 500,
             short_round: SHORT_ROUND,
             calm: CALM_AFTER_THROTTLE,
@@ -339,7 +343,7 @@ fn invalid() -> ProviderError {
 }
 
 /// Connection-level failures: the connection is dropped and opened again on the next call.
-fn broken(e: &ImapError) -> bool {
+pub(crate) fn broken(e: &ImapError) -> bool {
     matches!(
         e,
         ImapError::ConnectionClosed
@@ -654,6 +658,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         .await?;
         s.progress = self.progress.clone();
         s.scans = self.scans.clone();
+        s.unfinished = self.config.unfinished.of(self.account.account());
         let mut refused = self.refused.lock().await;
         if *refused {
             return Err(err(ProviderErrorKind::Unauthorized));

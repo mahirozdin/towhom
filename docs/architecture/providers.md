@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-27 — P20.26, P21.17, P20.20, P21.06, P20 review r2
+> Last updated: 2026-12-27 — P20.26, P21.17, P20.20, P21.06, P20 root cause
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -319,10 +319,17 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `UID EXPUNGE` of exactly those UIDs (`UIDPLUS`). Without `UIDPLUS` the source copies are only flagged
   `\Deleted` (`CopyMarkDeleted`) — a plain `EXPUNGE`/`CLOSE` would also remove messages someone else marked, so
   it is never sent. Nothing is marked before the copy's tagged `OK` (a failure leaves both copies, never
-  neither). When the connection is lost in between, the client asks for the same delete or move again: without `MOVE` the
-  destination is therefore looked at first (P20 review r2). A message there that is not marked `\Deleted`, has the same
-  size (`UID SEARCH`, the newest 20) and the same bytes is the copy, and only the source is removed; the `Message-ID` is
-  not enough, because the revisions of a draft share it. A message too large to be read whole is copied without that look.
+  neither). When the connection is lost in between, the client asks for the same delete or move again; the
+  interrupted one is then finished, not copied a second time (P20 root cause,
+  [`unfinished.rs`](../../backend/crates/provider-imap/src/unfinished.rs)). An equal message in the destination alone proves
+  nothing (it may be another record with flags of its own), so only a copy the process remembers making counts:
+  `STATUS (UIDNEXT UIDVALIDITY)` of the destination before `UID COPY`, then the UID from `COPYUID`, kept in memory until the
+  source is removed and shared by all adapters of a connector. A reported copy counts while it is there, not `\Deleted`,
+  with the source's size and flags; when the copy's answer was lost (or had no `COPYUID`), a message counts that arrived
+  since then with the same bytes and flags (at most the newest 20 of that size). Everything else is copied again: a message
+  can end twice in the destination, never nowhere. That is so after a restart, in another process, for a copy without a
+  reported UID that is too large to be read whole, and in a folder the user may not read. A first move neither opens nor
+  searches the destination, and a refused `STATUS` changes nothing: a folder the user may only insert into takes mail.
   New UIDs come from `COPYUID` (untagged for MOVE, tagged for COPY), expanded in server order and
   bounded by the request; a chunk without it empties the whole mapping (the next delta re-identifies).
   `[TRYCREATE]` → `not_found`. Permanent delete (`delete_permanently`, "delete forever" / empty Trash) uses the

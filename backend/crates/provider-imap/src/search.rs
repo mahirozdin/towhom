@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 
 use crate::error::{ImapError, Result};
 use crate::parse::{Status, Untagged};
-use crate::session::{ImapSession, refusal};
+use crate::session::{ImapSession, UidRange, refusal};
 use crate::uidset::UidSet;
 use crate::wire::Arg;
 
@@ -86,6 +86,8 @@ pub enum SearchQuery {
     Seen(bool),
     /// `FLAGGED` or `UNFLAGGED`.
     Flagged(bool),
+    /// `UID n:m`: the UID is in this range.
+    Uids(UidRange),
     /// `UNDELETED`: not marked `\Deleted`.
     Undeleted,
     /// `LARGER n` (octets).
@@ -157,6 +159,7 @@ impl Encoder {
             SearchQuery::Seen(false) => self.key("UNSEEN"),
             SearchQuery::Flagged(true) => self.key("FLAGGED"),
             SearchQuery::Flagged(false) => self.key("UNFLAGGED"),
+            SearchQuery::Uids(range) => self.key(&format!("UID {}", range.to_set())),
             SearchQuery::Undeleted => self.key("UNDELETED"),
             SearchQuery::Larger(n) => self.key(&format!("LARGER {n}")),
             SearchQuery::Smaller(n) => self.key(&format!("SMALLER {n}")),

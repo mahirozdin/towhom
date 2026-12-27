@@ -20,6 +20,7 @@ use crate::mailbox::{Mailbox, MailboxName, MailboxState};
 use crate::parse::{Code, Response, Status, Untagged, Value, parse_response};
 use crate::sent::MessageIdScans;
 use crate::tls::{TlsTrust, handshake};
+use crate::unfinished::UnfinishedMoves;
 use crate::wire::{Arg, Encoded, Limits, Wire, encode};
 
 /// How the connection is secured. There is deliberately no plaintext variant (I-04 rule file: TLS only).
@@ -176,7 +177,7 @@ impl UidRange {
         uid >= self.first && self.last.is_none_or(|l| uid <= l)
     }
 
-    fn to_set(self) -> String {
+    pub(crate) fn to_set(self) -> String {
         match self.last {
             Some(l) => format!("{}:{}", self.first, l),
             None => format!("{}:*", self.first),
@@ -401,6 +402,8 @@ pub struct ImapSession {
     pub(crate) progress: provider_core::Progress,
     /// The Message-IDs whole-mailbox lookups already read; an adapter keeps them across its connections.
     pub(crate) scans: MessageIdScans,
+    /// Moves without `MOVE` that were interrupted; an adapter keeps them across its connections.
+    pub(crate) unfinished: UnfinishedMoves,
 }
 
 impl fmt::Debug for ImapSession {
@@ -498,6 +501,7 @@ impl ImapSession {
             qresync_enabled: false,
             progress: provider_core::Progress::default(),
             scans: MessageIdScans::default(),
+            unfinished: UnfinishedMoves::default(),
         };
         if session.caps.atoms().next().is_none() {
             session.refresh_capabilities().await?;
