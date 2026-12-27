@@ -146,6 +146,8 @@ export interface UndoResult {
   movingBack: number;
   /** The messages not undone, per mailbox. */
   left: { accountId: string; count: number }[];
+  /** Those of `movingBack` that keep the label the move gave them: it cannot be taken away (P22.33). */
+  labelStays?: number;
 }
 
 /**
@@ -158,14 +160,18 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
   const moves = r.request.kind !== 'set_read' && r.request.kind !== 'set_flagged';
   let undone = 0;
   let movingBack = 0;
+  let labelled = 0;
   const left = new Map<string, number>();
   for (const c of [...r.queued].reverse()) {
     let restored = 0;
     try {
-      const { outcome, actions } = await store.call('undoAction',
-        { actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior });
+      const { outcome, actions, labelStays } = await store.call('undoAction', {
+        actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior,
+        ...(r.request.targetFolderId === undefined ? {} : { targetFolderId: r.request.targetFolderId }),
+      });
       restored = outcome === 'compensated' ? new Set(actions.flatMap((a) => a.messageIds)).size : c.messageIds.length;
       if (moves && outcome === 'compensated') movingBack += restored;
+      labelled += labelStays?.length ?? 0;
     } catch {
       // nothing of this chunk was undone
     }
@@ -178,6 +184,7 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
     notUndone: [...left.values()].reduce((n, c) => n + c, 0),
     movingBack,
     left: [...left].map(([accountId, count]) => ({ accountId, count })),
+    ...(labelled === 0 ? {} : { labelStays: labelled }),
   };
 }
 

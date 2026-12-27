@@ -309,6 +309,7 @@ fn action_request_carries_idempotency_key_and_json_body() {
         value: Some(true),
         target_folder_id: None,
         also_folder_ids: None,
+        from_folder_id: None,
     };
     let req = api::create_action_request("key-1", None, None, &body);
     assert_eq!((req.method, req.path.as_str()), ("POST", "/v1/actions"));

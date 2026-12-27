@@ -99,6 +99,8 @@ pub struct ActionRequest {
     pub target_folder: Option<FolderId>,
     /// The further folders the message is in afterwards (`move` only, P20.26).
     pub also_folders: Vec<FolderId>,
+    /// A folder the message is not in afterwards (`move` only, P22.33): the label an undone move had added.
+    pub from_folder: Option<FolderId>,
 }
 
 impl ActionRequest {
@@ -136,11 +138,18 @@ impl ActionRequest {
                 "also_folder_ids holds 1-100 distinct folders besides target_folder_id, for move only",
             ));
         }
+        if let Some(from) = self.from_folder
+            && (self.kind != ActionKind::Move || also.contains(&from))
+        {
+            return Err(ServiceError::BadRequest(
+                "from_folder_id is a folder besides the other ones, for move only",
+            ));
+        }
         Ok(())
     }
 
     /// SHA-256 of the canonical payload: account, kind, value, folder, the sorted message IDs and, when there are any,
-    /// the sorted further folders (desired state: the order of the IDs does not change the intent).
+    /// the sorted further folders and the folder it leaves (desired state: the order of the IDs does not change the intent).
     pub fn digest(&self) -> [u8; 32] {
         let mut ids: Vec<String> = self.messages.iter().map(ToString::to_string).collect();
         ids.sort();
@@ -159,6 +168,10 @@ impl ActionRequest {
             also.sort();
             canonical.push('\n');
             canonical.push_str(&also.join(","));
+        }
+        if let Some(from) = self.from_folder {
+            canonical.push_str("\nfrom ");
+            canonical.push_str(&from.to_string());
         }
         Sha256::digest(canonical.as_bytes()).into()
     }
@@ -311,7 +324,7 @@ async fn existing(
     Ok(Some(operation(row.get(0), row.get(2), row.get(3))?))
 }
 
-/// The further folders of a move that are still there; `None` without any. One deleted since is left out, so an undo still
+/// The folders of `folders` that are still there; `None` without any. One deleted since is left out, so an undo still
 /// brings the message back; one the account never had is `NotFound`.
 async fn live_also(
     auth: &mut Authorized,
@@ -406,12 +419,14 @@ impl Service {
             }
         }
         let also = live_also(&mut auth, account, &request.also_folders).await?;
+        let from = live_also(&mut auth, account, request.from_folder.as_slice()).await?;
+        let from = from.and_then(|f| f.into_iter().next());
         let id = new_id()?;
         let inserted = sqlx::query(
             "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest,
                                            action, message_ids, desired_value, target_folder_id,
-                                           requested_by_membership_id, also_folder_ids)
-             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid, $10::uuid, $11::uuid[])
+                                           requested_by_membership_id, also_folder_ids, from_folder_id)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid, $10::uuid, $11::uuid[], $12::uuid)
              ON CONFLICT ON CONSTRAINT operation_dedupe_key DO NOTHING",
         )
         .bind(id.to_string())
@@ -425,6 +440,7 @@ impl Service {
         .bind(request.target_folder.map(|f| f.to_string()))
         .bind(membership.to_string())
         .bind(also)
+        .bind(from)
         .execute(&mut *auth.tx)
         .await?;
         if inserted.rows_affected() == 0 {
@@ -487,6 +503,7 @@ mod tests {
             value: None,
             target_folder: None,
             also_folders: Vec::new(),
+            from_folder: None,
         }
     }
 
@@ -528,6 +545,21 @@ mod tests {
                 "{kind:?} {:?}",
                 r.also_folders.len()
             );
+        }
+        // P22.33: the folder a move leaves is none of the others, and only a move has it.
+        for (kind, from, ok) in [
+            (ActionKind::Move, 2, true),
+            (ActionKind::Move, 0, false),
+            (ActionKind::Move, 1, false),
+            (ActionKind::Archive, 2, false),
+        ] {
+            let mut r = req(kind);
+            if kind == ActionKind::Move {
+                r.target_folder = Some(folder(0));
+                r.also_folders = vec![folder(1)];
+            }
+            r.from_folder = Some(folder(from));
+            assert_eq!(r.validate().is_ok(), ok, "{kind:?} {from}");
         }
         let mut r = req(ActionKind::Archive);
         r.messages.push(r.messages[0]);
@@ -571,5 +603,10 @@ mod tests {
         assert_ne!(plain.digest(), one.digest());
         assert_ne!(one.digest(), two.digest());
         assert_eq!(two.digest(), turned.digest());
+        // P22.33: so is the folder it leaves, and it is not one of the further folders.
+        let mut leaves = plain.clone();
+        leaves.from_folder = Some(id("01900000-0000-7000-8000-0000000a0005"));
+        assert_ne!(plain.digest(), leaves.digest());
+        assert_ne!(one.digest(), leaves.digest());
     }
 }

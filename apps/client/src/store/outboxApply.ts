@@ -71,6 +71,8 @@ export interface NewAction {
   targetFolderId?: string;
   /** Only for a move of a JMAP account (P20.26): the further folders the message is in afterwards. */
   alsoFolderIds?: string[];
+  /** Only for a move (P22.33): a folder the message is not in afterwards, the label an undone move had added. */
+  fromFolderId?: string;
 }
 
 export interface LocalAction {
@@ -82,6 +84,8 @@ export interface LocalAction {
   targetFolderId: string | null;
   /** The further folders of a move (P20.26). */
   alsoFolderIds: string[];
+  /** The folder a move leaves besides (P22.33). */
+  fromFolderId: string | null;
   messageIds: string[];
   /** Base revision of each message when the action was created (same order as messageIds). */
   baseRevisions: number[];
@@ -96,9 +100,9 @@ export interface LocalAction {
 }
 
 /** The desired state of an action. */
-type Intent = Pick<LocalAction, 'kind' | 'value' | 'targetFolderId'> & Partial<Pick<LocalAction, 'alsoFolderIds'>>;
+type Intent = Pick<LocalAction, 'kind' | 'value' | 'targetFolderId'> & Partial<Pick<LocalAction, 'alsoFolderIds' | 'fromFolderId'>>;
 /** What an action asks the backend for. */
-type ActionPayload = Pick<LocalAction, 'accountId' | 'kind' | 'messageIds' | 'value' | 'targetFolderId' | 'alsoFolderIds'>;
+type ActionPayload = Pick<LocalAction, 'accountId' | 'kind' | 'messageIds' | 'value' | 'targetFolderId' | 'alsoFolderIds' | 'fromFolderId'>;
 
 /** The provider state one action can change: the per-field merge unit. */
 export interface FieldState {
@@ -153,7 +157,8 @@ export function applyIntent(
       return {
         ...s,
         folders: roles.all === null || roles.alone.has(a.targetFolderId)
-          ? [...new Set([a.targetFolderId, ...(a.alsoFolderIds ?? [])])].sort() : relabelled(s.folders, roles, roles.all, a.targetFolderId),
+          ? [...new Set([a.targetFolderId, ...(a.alsoFolderIds ?? [])])].sort()
+          : relabelled(s.folders, roles, roles.all, a.targetFolderId).filter((f) => f !== a.fromFolderId),
       };
     case 'archive': {
       if (roles.all !== null) {
@@ -207,7 +212,7 @@ function baseOf(db: SqlDb, accountId: string, messageId: string): BaseRow | null
 }
 
 const ACTION_COLS = `action_id, account_id, seq, kind, value, target_folder_id, state, idempotency_key, attempts, not_before,
-  operation_id, error_code, created_at, updated_at, also_folder_ids`;
+  operation_id, error_code, created_at, updated_at, also_folder_ids, from_folder_id`;
 
 const folderIdsOf = (json: unknown): string[] => (json === null ? [] : JSON.parse(String(json)) as string[]);
 
@@ -232,6 +237,7 @@ function toAction(db: SqlDb, r: unknown[]): LocalAction {
     createdAt: String(r[12]),
     updatedAt: String(r[13]),
     alsoFolderIds: folderIdsOf(r[14]),
+    fromFolderId: r[15] === null ? null : String(r[15]),
   };
 }
 
@@ -256,6 +262,7 @@ export function requestOf(a: ActionPayload): MailActionRequest {
   if (a.kind === 'set_read' || a.kind === 'set_flagged') body.value = a.value === true;
   if (a.kind === 'move' && a.targetFolderId !== null) body.target_folder_id = a.targetFolderId;
   if (a.alsoFolderIds.length > 0) body.also_folder_ids = [...a.alsoFolderIds];
+  if (a.fromFolderId !== null) body.from_folder_id = a.fromFolderId;
   return body;
 }
 
@@ -274,7 +281,11 @@ export function validateNewAction(db: SqlDb, n: NewAction, actionId: string): Ac
     || new Set([n.targetFolderId, ...alsoFolderIds]).size !== alsoFolderIds.length + 1)) {
     throw new OutboxError(`only a move takes further folders: at most ${MAX_ALSO_FOLDERS} distinct ones besides its target folder`);
   }
-  for (const id of n.targetFolderId === undefined ? [] : [n.targetFolderId, ...alsoFolderIds]) {
+  const from = n.fromFolderId === undefined ? [] : [n.fromFolderId];
+  if (from.some((f) => n.kind !== 'move' || f === n.targetFolderId || alsoFolderIds.includes(f))) {
+    throw new OutboxError('only a move leaves a folder, and it is none of those the message goes to');
+  }
+  for (const id of n.targetFolderId === undefined ? [] : [n.targetFolderId, ...alsoFolderIds, ...from]) {
     if (db.selectValue('SELECT 1 FROM folders WHERE folder_id = ? AND account_id = ?', [id, n.accountId]) === undefined) {
       throw new OutboxError('unknown target folder');
     }
@@ -284,7 +295,10 @@ export function validateNewAction(db: SqlDb, n: NewAction, actionId: string): Ac
       throw new OutboxError('unknown message of this account');
     }
   }
-  return { accountId: n.accountId, kind: n.kind, messageIds: ids, value: flagKind ? (n.value as boolean) : null, targetFolderId: n.targetFolderId ?? null, alsoFolderIds };
+  return {
+    accountId: n.accountId, kind: n.kind, messageIds: ids, value: flagKind ? (n.value as boolean) : null,
+    targetFolderId: n.targetFolderId ?? null, alsoFolderIds, fromFolderId: n.fromFolderId ?? null,
+  };
 }
 
 const samePayload = (a: ActionPayload, b: ActionPayload) =>
@@ -306,9 +320,9 @@ export function enqueueActionTx(
   assertTransition('CREATED', 'QUEUED');
   const seq = Number(db.selectValue('SELECT coalesce(max(seq), 0) + 1 FROM pending_actions WHERE account_id = ?', [a.accountId]));
   run(db, `INSERT INTO pending_actions (action_id, account_id, seq, kind, state, payload, created_at, value, target_folder_id,
-    idempotency_key, attempts, updated_at, also_folder_ids) VALUES (?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?, 0, ?, ?)`,
+    idempotency_key, attempts, updated_at, also_folder_ids, from_folder_id) VALUES (?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
   [actionId, a.accountId, seq, a.kind, sealedPayload, now, a.value === null ? null : (a.value ? 1 : 0), a.targetFolderId, actionId, now,
-    a.alsoFolderIds.length === 0 ? null : JSON.stringify(a.alsoFolderIds)]);
+    a.alsoFolderIds.length === 0 ? null : JSON.stringify(a.alsoFolderIds), a.fromFolderId]);
   a.messageIds.forEach((mid, ord) => {
     const base = baseOf(db, a.accountId, mid);
     run(db, 'INSERT INTO pending_action_messages (action_id, ord, message_id, base_revision) VALUES (?, ?, ?, ?)',
@@ -337,19 +351,19 @@ function dropReconciled(db: SqlDb, a: LocalAction, now: string): void {
 export function recomputeOverlay(db: SqlDb, accountId: string): void {
   run(db, 'DELETE FROM overlay_locations WHERE message IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
   run(db, 'DELETE FROM message_overlay WHERE message IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
-  const rows = db.selectArrays(`SELECT m.message_id, a.kind, a.value, a.target_folder_id, a.also_folder_ids FROM pending_actions a
+  const rows = db.selectArrays(`SELECT m.message_id, a.kind, a.value, a.target_folder_id, a.also_folder_ids, a.from_folder_id FROM pending_actions a
     JOIN pending_action_messages m ON m.action_id = a.action_id
     WHERE a.account_id = ? AND a.state IN (${ACTIVE_SQL}) ORDER BY a.seq, m.ord`, [accountId]);
   if (rows.length === 0) return;
   const roles = folderRoles(db, accountId);
   const known = new Set(db.selectArrays('SELECT folder_id FROM folders WHERE account_id = ?', [accountId]).map((r) => String(r[0])));
   const byMessage = new Map<string, Intent[]>();
-  for (const [mid, kind, value, target, also] of rows) {
+  for (const [mid, kind, value, target, also, from] of rows) {
     if (target !== null && !known.has(String(target))) continue; // move target gone at the provider: provider truth
     const list = byMessage.get(String(mid)) ?? [];
     list.push({
       kind: String(kind) as MailActionKind, value: value === null ? null : value === 1, targetFolderId: target === null ? null : String(target),
-      alsoFolderIds: folderIdsOf(also).filter((f) => known.has(f)),
+      alsoFolderIds: folderIdsOf(also).filter((f) => known.has(f)), fromFolderId: from === null ? null : String(from),
     });
     byMessage.set(String(mid), list);
   }
@@ -548,6 +562,8 @@ export interface UndoRequest {
   actionId: string;
   accountId: string;
   kind: MailActionKind;
+  /** move: where it went. */
+  targetFolderId?: string;
   prior: PriorState[];
 }
 
@@ -567,13 +583,16 @@ export function cancelActionTx(db: SqlDb, actionId: string): void {
  * or reconciled) back to the state the user saw before it: set_read / set_flagged restore each message's previous
  * value; archive / trash / move move each message back to its previous provider inbox folder, else its first previous
  * folder other than Gmail's All Mail. On JMAP a move replaces the whole set of folders, so it also names the others the
- * message had (P20.26); an IMAP move has one target (on Gmail a label the action added stays). Messages that no longer
- * exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
+ * message had (P20.26); an IMAP move has one target. On Gmail a move added a label: the move back leaves it again, for the
+ * messages that did not have it before (P22.33); `labelStays` are those where that is not possible. Messages that no
+ * longer exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
  */
-export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): NewAction[] {
+export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): { actions: NewAction[]; labelStays: string[] } {
   const known = new Set(db.selectArrays('SELECT folder_id FROM folders WHERE account_id = ?', [u.accountId]).map((r) => String(r[0])));
   const roles = folderRoles(db, u.accountId);
   const sets = db.selectValue('SELECT protocol FROM accounts WHERE account_id = ?', [u.accountId]) === 'jmap';
+  const added = addedLabel(db, u, roles);
+  const labelStays: string[] = [];
   const live = u.prior.filter((p) => db.selectValue('SELECT 1 FROM messages WHERE message_id = ? AND account_id = ?', [p.messageId, u.accountId]) !== undefined);
   const groups = new Map<string, string[]>();
   const add = (key: string, id: string) => groups.set(key, [...(groups.get(key) ?? []), id]);
@@ -586,7 +605,10 @@ export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): Ne
         Number(a === roles.all) - Number(b === roles.all) || (a < b ? -1 : 1))[0];
       if (home === undefined) continue;
       const others = sets ? [...new Set(folders)].filter((f) => f !== home).sort().slice(0, MAX_ALSO_FOLDERS) : [];
-      add(JSON.stringify([home, ...others]), p.messageId);
+      // Trash and Spam take every label along
+      const leaves = added !== null && !p.folderIds.includes(added.folderId) && !roles.alone.has(home) ? added : null;
+      if (leaves?.stays) labelStays.push(p.messageId);
+      add(JSON.stringify([leaves === null || leaves.stays ? null : leaves.folderId, home, ...others]), p.messageId);
     }
   }
   const out: NewAction[] = [];
@@ -597,9 +619,28 @@ export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): Ne
         out.push({ accountId: u.accountId, kind: u.kind, messageIds, value: key === 'true' });
         continue;
       }
-      const [targetFolderId, ...alsoFolderIds] = JSON.parse(key) as [string, ...string[]];
-      out.push({ accountId: u.accountId, kind: 'move', messageIds, targetFolderId, ...(alsoFolderIds.length === 0 ? {} : { alsoFolderIds }) });
+      const [from, targetFolderId, ...alsoFolderIds] = JSON.parse(key) as [string | null, string, ...string[]];
+      out.push({
+        accountId: u.accountId, kind: 'move', messageIds, targetFolderId,
+        ...(alsoFolderIds.length === 0 ? {} : { alsoFolderIds }), ...(from === null ? {} : { fromFolderId: from }),
+      });
     }
   }
-  return out;
+  return { actions: out, labelStays };
+}
+
+/** What Gmail shows as a folder but no move takes away: All Mail, and what follows a message's own state. */
+const NOT_TAKEN = ['all', 'drafts', 'sent', 'flagged'];
+
+/**
+ * The label a move added, in an account whose folders are labels. It is taken away by a move to All Mail (ADR-0031), so it
+ * `stays` where All Mail is hidden from the app. A message that went to INBOX, Trash or Spam leaves it with any move.
+ */
+function addedLabel(db: SqlDb, u: Omit<UndoRequest, 'actionId'>, roles: FolderRoles): { folderId: string; stays: boolean } | null {
+  const folderId = u.kind === 'move' ? u.targetFolderId : undefined;
+  if (folderId === undefined || roles.inbox.has(folderId) || roles.alone.has(folderId) || !foldersAreLabels(db, u.accountId)) return null;
+  const role = db.selectArrays('SELECT role FROM folders WHERE folder_id = ? AND account_id = ?', [folderId, u.accountId])[0];
+  if (role === undefined) return null; // the label is gone, and with it every copy there
+  const allMail = db.selectValue("SELECT 1 FROM folders WHERE account_id = ? AND role = 'all' LIMIT 1", [u.accountId]);
+  return { folderId, stays: allMail === undefined || NOT_TAKEN.includes(String(role[0])) };
 }

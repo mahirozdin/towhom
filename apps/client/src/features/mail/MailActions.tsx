@@ -252,7 +252,8 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
   if (notice.phase === 'saving') text = t('mail.actions.summary', { label, count: notice.total });
   else if (notice.phase === 'undoing') text = t('mail.actions.undoing');
   else if (notice.phase === 'undone') {
-    const { undone, notUndone, movingBack, left } = notice.undo;
+    const { undone, notUndone, movingBack, left, labelStays = 0 } = notice.undo;
+    const label = labelStays > 0 ? folders.find((f) => f.folderId === request.targetFolderId)?.name : undefined;
     // a message the provider may still have in Trash is never called "Undone" (P20.09)
     text = [
       movingBack > 0
@@ -265,6 +266,7 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
         if (folder === undefined) return [];
         return [t('mail.actions.undoLeft', { count, folder })];
       }),
+      ...(label === undefined ? [] : [t('mail.actions.undoLabelStays', { folder: label })]),
     ].join(' ');
   }
   else {
@@ -276,7 +278,7 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
         reason: t(`mail.actions.reason.${r.failed[0]?.reason ?? 'error'}`),
       });
   }
-  const partial = (notice.phase === 'done' && failedCount(notice.result) > 0) || (notice.phase === 'undone' && notice.undo.notUndone > 0);
+  const partial = (notice.phase === 'done' && failedCount(notice.result) > 0) || (notice.phase === 'undone' && notice.undo.notUndone + (notice.undo.labelStays ?? 0) > 0);
   const canUndo = notice.phase === 'saving' || (notice.phase === 'done' && notice.result.queued.length > 0);
   // What did not work stays until the user has seen it (P22.02).
   const settled = (notice.phase === 'done' || notice.phase === 'undone') && !partial;

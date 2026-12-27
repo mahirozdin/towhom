@@ -94,7 +94,8 @@ What Gmail did, observed on messages created for the test (single observations, 
   disposable.
 - Expected result for the test account: one row per message (about 1,600) [TARGET], and fewer envelope downloads.
 - A send recorded before the change stays reconcilable: its stored hash matches the ID it was submitted with.
-- Undo has one target folder. Archive keeps the other labels, so nothing else needs restoring.
+- Undo has one target folder. Archive keeps the other labels, so nothing else needs restoring. The undo of a move to a label
+  also takes that label away, with `UID MOVE` from the label to `\All` (P22.33).
 - Not measured live: archive with a user label, trashing a message that is only in `\All`, a permanent `NO` on a
   folder, and grouping cost on very large mailboxes. Those Gmail cases belong to the live acceptance run (P23.02).
 - When the tasks land, update [providers](../architecture/providers.md) (archive map, identity, submission),

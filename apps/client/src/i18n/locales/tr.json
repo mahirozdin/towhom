@@ -476,6 +476,7 @@
   "mail.actions.undoFailed": "Geri alınamadı.",
   "mail.actions.undoLeft": "{count} ileti şu klasörde: {folder}.",
   "mail.actions.undoLeftOne": "1 ileti şu klasörde: {folder}.",
+  "mail.actions.undoLabelStays": "{folder} etiketi kaldırılamıyor, iletide kalıyor.",
   "mail.actions.dismiss": "Kapat",
   "commands.palette.title": "Komutlar",
   "commands.palette.input": "Komut",

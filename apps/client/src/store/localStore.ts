@@ -1151,9 +1151,9 @@ export class LocalStore {
    * state the user saw before it (`compensationFor`), queued behind it in per-account order. One that waits or failed
    * but may be done, or done for some of its messages (`maybeApplied`; P20.21, P20.24), is removed and restored the
    * same way, with one action per message: the backend refuses a whole action that names a message it no longer has, and
-   * that must not keep the others where they are.
+   * that must not keep the others where they are. `labelStays`: the messages that keep the label a move gave them (P22.33).
    */
-  undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[] }> {
+  undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[]; labelStays?: string[] }> {
     return this.serial(async () => {
       const a = readAction(this.db, u.actionId);
       if (a && a.accountId !== u.accountId) throw new Error('local store: undo names another mailbox');
@@ -1166,7 +1166,7 @@ export class LocalStore {
         transaction(this.db, () => dismissActionTx(this.db, u.actionId));
         return { outcome: 'dismissed' as const, actions: [] };
       }
-      const back = compensationFor(this.db, u);
+      const { actions: back, labelStays } = compensationFor(this.db, u);
       const plans = (maybeDone ? back.flatMap((n) => n.messageIds.map((id) => ({ ...n, messageIds: [id] }))) : back).map((n) => {
         const actionId = crypto.randomUUID();
         return { actionId, valid: validateNewAction(this.db, n, actionId) };
@@ -1177,7 +1177,7 @@ export class LocalStore {
         if (a && maybeDone && ROLLED_BACK_STATES.includes(a.state)) dismissActionTx(this.db, u.actionId);
         return plans.map((p, i) => enqueueActionTx(this.db, p.actionId, p.valid, sealed[i] as Uint8Array, now));
       });
-      return { outcome: 'compensated' as const, actions };
+      return { outcome: 'compensated' as const, actions, ...(labelStays.length === 0 ? {} : { labelStays }) };
     });
   }
 

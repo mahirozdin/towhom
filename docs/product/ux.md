@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -539,7 +539,7 @@ smaller until it fits, to half its size at most, then it scrolls sideways. Web a
 (moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
 list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
 notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
-actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26). A selection across mailboxes becomes one
+actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26; on Gmail without the label the move added, P22.33). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 "Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
@@ -547,7 +547,8 @@ back." instead: the provider still has to do it. So does the undo of an action t
 may be done, so every message is sent back (P20.21). So does the undo of an action whose answer was lost, because it may
 be done; without a network nothing was sent, and it is simply undone (P20.24); the same when the server
 refused it because of too many requests (P20.25). Else "2 of 3 undone." or "Could not be undone.", followed by
-where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
+where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder. Where a Gmail label cannot be
+taken away again (All Mail is hidden from the app) the notice adds "The label {folder} cannot be removed and stays." and waits to be closed (P22.33).
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
 its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32). Another provider's
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).

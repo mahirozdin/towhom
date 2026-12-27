@@ -476,6 +476,7 @@
   "mail.actions.undoFailed": "Could not be undone.",
   "mail.actions.undoLeft": "{count} messages are in {folder}.",
   "mail.actions.undoLeftOne": "1 message is in {folder}.",
+  "mail.actions.undoLabelStays": "The label {folder} cannot be removed and stays.",
   "mail.actions.dismiss": "Dismiss",
   "commands.palette.title": "Commands",
   "commands.palette.input": "Command",

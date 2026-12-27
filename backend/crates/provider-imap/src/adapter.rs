@@ -1885,11 +1885,63 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
         self.check(command.target.account())?;
         let named = *self.imap_key(command.target.key())?;
-        let outcome = self.apply_at(self.followed(named), command.action).await?;
+        let mut outcome = self.apply_at(self.followed(named), command.action).await?;
         if let Some(ProviderKey::Imap(to)) = outcome.new_key {
             self.remember_move(named, to);
         }
+        if let (ProviderAction::Move { to }, Some(label)) = (command.action, command.from)
+            && self.gmail().await?
+            && self.take_label(self.followed(named), label, to).await?
+        {
+            outcome.applied = true;
+        }
         Ok(outcome)
+    }
+
+    /// P22.33: after a move to `to`, takes the Gmail message that `key` names out of `label` with the command that archives:
+    /// `UID MOVE` from there to All Mail. The message reached `to` first, so a failure here leaves a label too many, never
+    /// too few. `false`: it did not have the label. INBOX, Trash and Spam are left with the move itself.
+    async fn take_label(
+        &self,
+        key: ImapKey,
+        label: FolderId,
+        to: FolderId,
+    ) -> Result<bool, ProviderError> {
+        let source = self.folder(label)?;
+        if holds_alone(self.folder(to)?.special)
+            || holds_alone(source.special)
+            || source.name.is_inbox()
+        {
+            return Ok(false);
+        }
+        let all = self.special(SpecialUse::All);
+        let (Some((_, all)), None | Some(SpecialUse::Important | SpecialUse::Archive)) =
+            (all, source.special)
+        else {
+            return Err(err(ProviderErrorKind::Unsupported));
+        };
+        let named = self.folder(key.folder)?;
+        let moved = self
+            .with_session(async |s| {
+                if !s.capabilities().has("MOVE") {
+                    return Err(ImapError::Unsupported);
+                }
+                let gm = gmail_id(s, &named.name, &key).await?;
+                let first = self.known_copy(label, gm);
+                let moved = transfer_gmail(s, &source.name, first, gm, &all, false).await?;
+                Ok(moved.map(|(uidvalidity, uid, _)| ImapKey {
+                    folder: label,
+                    uidvalidity,
+                    uid,
+                    gm_msgid: Some(gm),
+                    ..key
+                }))
+            })
+            .await?;
+        if let Some(copy) = moved {
+            self.note_write(copy, Write::Gone);
+        }
+        Ok(moved.is_some())
     }
 
     async fn apply_at(

@@ -5146,6 +5146,75 @@ async fn gmail_env(server: &TestServer) -> GmailEnv {
     }
 }
 
+/// P22.33: the undo of a move to a label names that label; it is gone at the provider and in the row with the operation.
+#[tokio::test]
+async fn the_undo_of_a_gmail_move_takes_the_label_away() {
+    use imap_support::gmail::{ALL, IMPORTANT, INBOX, LABEL};
+    let server = TestServer::start().await.expect("test database");
+    let GmailEnv {
+        db,
+        pool,
+        gmail,
+        mut w,
+        _srv,
+        ..
+    } = gmail_env(&server).await;
+    let id: String = sqlx::query_scalar(
+        "SELECT id::text FROM messages WHERE deleted_at IS NULL AND provider_key LIKE '%:' || $1::text",
+    )
+    .bind(GM.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let id: Uuid = id.parse().unwrap();
+    let mut folders = std::collections::HashMap::new();
+    for name in [INBOX, ALL, LABEL, IMPORTANT] {
+        let f: String = sqlx::query_scalar("SELECT id::text FROM folders WHERE provider_id = $1")
+            .bind(name)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        folders.insert(name, f);
+    }
+    let target = |name: &str| Some(FolderId::from_uuid(folders[name].parse().unwrap()));
+    let places = |names: &[&str]| {
+        let mut v: Vec<String> = names.iter().map(|n| folders[n].clone()).collect();
+        v.sort();
+        v
+    };
+    let stored = async || -> Vec<String> {
+        let (_, _, at) = row_of(&db, id).await;
+        at.into_iter().map(|(f, _)| f).collect()
+    };
+    let there = ("move", None, target(IMPORTANT));
+    record(&pool, uuid(0xab21), there, &[id], T0, 8).await;
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    assert_eq!(stored().await, places(&[ALL, LABEL, IMPORTANT]));
+
+    let back = uuid(0xab22);
+    record(&pool, back, ("move", None, target(INBOX)), &[id], T0, 8).await;
+    sqlx::query("UPDATE operation_dedupe SET from_folder_id = $2::uuid WHERE id = $1::uuid")
+        .bind(back.to_string())
+        .bind(&folders[IMPORTANT])
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(w.run_actions().await.unwrap(), [ActionResult::Applied]);
+    let at: Vec<&str> = gmail
+        .lock()
+        .unwrap()
+        .mail(GM)
+        .copies
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(at, [LABEL, INBOX, ALL]);
+    assert_eq!(stored().await, places(&[INBOX, ALL, LABEL]));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(stored().await, places(&[INBOX, ALL, LABEL]));
+}
+
 /// Archive (`trash`: delete) and undo of one Gmail message through the worker and the real adapter.
 async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bool) {
     use imap_support::gmail::{ALL, FOLDERS, INBOX, LABEL, TRASH};

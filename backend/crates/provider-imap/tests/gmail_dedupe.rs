@@ -163,13 +163,22 @@ impl Env {
         key: &ProviderKey,
         action: ProviderAction,
     ) -> Result<(bool, Option<ProviderKey>), ProviderErrorKind> {
+        self.act_out_of(key, action, None).await
+    }
+
+    /// `label`: the folder the message is not in afterwards (P22.33).
+    async fn act_out_of(
+        &self,
+        key: &ProviderKey,
+        action: ProviderAction,
+        label: Option<&str>,
+    ) -> Result<(bool, Option<ProviderKey>), ProviderErrorKind> {
         let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
         self.adapter
-            .apply(&ProviderCommand::new(
-                op,
-                ProviderRef::new(self.account, key.clone()),
-                action,
-            ))
+            .apply(
+                &ProviderCommand::new(op, ProviderRef::new(self.account, key.clone()), action)
+                    .out_of(label.map(folder_id)),
+            )
             .await
             .map(|o| (o.applied, o.new_key))
             .map_err(|e| e.kind())
@@ -617,6 +626,73 @@ async fn a_move_to_a_label_leaves_inbox_and_keeps_the_other_labels() {
     e.snapshot().await;
     let done = e.act(&e.key_in(GM, ALL), to(SPAM)).await;
     assert_eq!(done, Ok((true, Some(e.key_in(GM, SPAM)))));
+}
+
+/// P22.33: the undo of a move to a label takes that label away, before and after a sync; the others stay.
+#[tokio::test]
+async fn the_undo_of_a_move_to_a_label_takes_the_label_away() {
+    for synced in [true, false] {
+        for (folders, home) in [
+            (vec![INBOX, STARRED, IMPORTANT], INBOX),
+            (vec![STARRED], STARRED),
+            (vec![], ALL),
+        ] {
+            let mut e =
+                Env::new(with(GM, if folders.is_empty() { &[ALL] } else { &folders })).await;
+            e.snapshot().await;
+            let before = e.folders_of(GM);
+            let key = e.key_in(GM, ALL);
+            assert_eq!(e.act(&key, to(LABEL)).await, Ok((true, None)));
+            assert!(e.folders_of(GM).contains(&LABEL));
+            if synced {
+                e.delta().await;
+            }
+            let back = e.act_out_of(&key, to(home), Some(LABEL)).await;
+            assert_eq!(back, Ok((true, None)), "{home}");
+            assert_eq!(e.folders_of(GM), before, "{home}");
+            e.delta().await;
+            // Asked for again: nothing changes, and it is no error.
+            let again = e.act_out_of(&key, to(home), Some(LABEL)).await;
+            assert!(matches!(again, Ok((_, None))), "{home}: {again:?}");
+            assert_eq!(e.folders_of(GM), before, "{home}");
+            assert!(e.delta().await.is_empty());
+        }
+    }
+    // Without the folder it leaves, a move keeps every label.
+    let e = Env::new(with(GM, &[INBOX, LABEL])).await;
+    let key = e.key_in(GM, ALL);
+    assert_eq!(e.act(&key, to(INBOX)).await, Ok((true, None)));
+    assert_eq!(e.folders_of(GM), [LABEL, INBOX, ALL]);
+}
+
+/// Only a label can be taken away, and only with a visible All Mail: else the message is back and the command says that
+/// it is not all done.
+#[tokio::test]
+async fn a_label_that_cannot_be_taken_away_is_not_reported_as_gone() {
+    let mut g = with(GM, &[STARRED, LABEL]);
+    g.hidden = vec![ALL];
+    let e = Env::new(g).await;
+    let key = e.key_in(GM, STARRED);
+    assert_eq!(
+        e.act_out_of(&key, to(INBOX), Some(LABEL)).await,
+        Err(ProviderErrorKind::Unsupported)
+    );
+    assert_eq!(e.folders_of(GM), [LABEL, INBOX, STARRED, ALL]);
+
+    let e = Env::new(with(GM, &[SENT])).await;
+    let key = e.key_in(GM, ALL);
+    for never in [SENT, ALL] {
+        assert_eq!(
+            e.act_out_of(&key, to(INBOX), Some(never)).await,
+            Err(ProviderErrorKind::Unsupported)
+        );
+    }
+    assert_eq!(e.folders_of(GM), [INBOX, SENT, ALL]);
+    // Trash takes every label along, and a move to a label leaves INBOX by itself.
+    assert!(e.act_out_of(&key, to(LABEL), Some(INBOX)).await.is_ok());
+    assert_eq!(e.folders_of(GM), [LABEL, SENT, ALL]);
+    assert!(e.act_out_of(&key, to(TRASH), Some(LABEL)).await.is_ok());
+    assert_eq!(e.folders_of(GM), [TRASH]);
 }
 
 #[tokio::test]

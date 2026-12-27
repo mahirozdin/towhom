@@ -1062,7 +1062,8 @@ impl PgSyncStore {
     /// On Gmail (P20.11) the row is in several folders. `to` is the one the user moved the message to, when there is one:
     /// the message is there and in the folder of its key. It is out of INBOX unless that is `to`, and in Trash or Spam it
     /// is nowhere else. An archive or a move to a label usually keeps the key (`old` = `new`): only the folders change
-    /// then, so the client's base follows with the operation and not a sync later.
+    /// then, so the client's base follows with the operation and not a sync later. `from` is the label such a move also
+    /// took away (P22.33).
     ///
     /// A row is left as it is when the old key has no live row, the new key already belongs to a live row or its folder
     /// is not a live one: the next delta tells the truth then.
@@ -1075,6 +1076,7 @@ impl PgSyncStore {
         conn: &mut PgConnection,
         moved: &[(ProviderKey, ProviderKey)],
         to: Option<FolderId>,
+        from: Option<FolderId>,
         generation: Option<u64>,
     ) -> Result<(), StoreError> {
         if moved.is_empty() {
@@ -1111,6 +1113,7 @@ impl PgSyncStore {
             .map_err(unavailable)?
             .unwrap_or(0),
         };
+        let taken = from.map(|f| f.uuid());
         for (old, new) in moved {
             let (ProviderKey::Imap(from), ProviderKey::Imap(at)) = (old, new) else {
                 continue;
@@ -1136,7 +1139,7 @@ impl PgSyncStore {
                 .folders
                 .iter()
                 .copied()
-                .filter(|f| *f != from.folder.uuid())
+                .filter(|f| *f != from.folder.uuid() && Some(*f) != taken)
                 .filter(|f| !(gmail && (inbox.contains(f) || alone.contains(&target))))
                 .chain([target])
                 .chain(to)

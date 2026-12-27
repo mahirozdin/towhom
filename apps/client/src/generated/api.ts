@@ -304,7 +304,7 @@ export interface ChangePage {
   has_more: boolean;
 }
 
-/** Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id` and may take `also_folder_ids`; archive and trash take none of them. */
+/** Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id` and may take `also_folder_ids` and `from_folder_id`; archive and trash take none of them. */
 export type MailActionKind = 'set_read' | 'set_flagged' | 'archive' | 'move' | 'trash';
 
 export interface MailActionRequest {
@@ -318,6 +318,8 @@ export interface MailActionRequest {
   target_folder_id?: string;
   /** Only for move: 1–100 distinct further folders of the account, besides `target_folder_id`, that the message is in afterwards (the undo of a move names the folders the message had). A JMAP account sets exactly these folders and `target_folder_id`; an IMAP account moves to `target_folder_id` alone. A folder deleted since is left out. */
   also_folder_ids?: string[];
+  /** Only for move: a folder of the account, not one of the others named here, that the message is not in afterwards. It matters where folders are labels (Gmail), because a move keeps the other labels there: the undo of a move to a label names that label. Without a visible All Mail folder or IMAP MOVE it cannot be taken away, and the operation fails. Elsewhere the message leaves its folder with the move. A folder deleted since is left out. */
+  from_folder_id?: string;
 }
 
 /** How the mailbox signs in: password or app_password send the credential with the request (vault, I-10); oauth2 starts the provider's OAuth flow instead. */

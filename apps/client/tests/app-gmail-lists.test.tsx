@@ -6,7 +6,8 @@
 //     has no headers for does say it;
 //   * Sent and Drafts name the recipients, "No recipient" when there is none, and a received list still names the sender;
 //   * a draft of the provider's Drafts folder is not answered, reported or waited for; one written on this device goes on here;
-//   * an archived search result stays where it is; a deleted one leaves.
+//   * an archived search result stays where it is; a deleted one leaves;
+//   * P22.33: the undo of a move to a label names the label, so the provider takes it away; where that cannot be, the notice says so.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalDraft } from '../src/store/drafts';
@@ -41,9 +42,9 @@ const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
 const reading = (id: string) => `.reader-message[data-message-id="${id}"]`;
 const bar = (action: string) => `.reader-bar [data-action="${action}"]`;
 
-async function start(o: { language?: string; envelopes?(s: Seen, answer: (s: Seen) => unknown): unknown } = {}) {
+async function start(o: { folders?: typeof FOLDERS; language?: string; envelopes?(s: Seen, answer: (s: Seen) => unknown): unknown } = {}) {
   const net: Net = { online: true };
-  const box = mailbox(net, ACC, { folders: FOLDERS, mails: MAILS });
+  const box = mailbox(net, ACC, { folders: o.folders ?? FOLDERS, mails: MAILS });
   box.feed.account = { ...box.feed.account, provider_preset: 'gmail' };
   net.routes?.unshift(
     { method: 'POST', path: '/v1/search', answer: () => ({ hits: [], complete: true }) },
@@ -217,5 +218,38 @@ describe('an action on a search result (gmail-7)', () => {
     await app.press(bar('trash'));
     await app.shown(row('m-b'), false);
     expect(app.has(reading('m-b'))).toBe(false);
+  }, TIMEOUT);
+});
+
+describe('undo of a move to a label (gmail-4, P22.33)', () => {
+  const requests = (app: Awaited<ReturnType<typeof start>>) => app.seen.filter((s) => s.method === 'POST' && s.path === '/v1/actions').map((s) => s.body);
+  const moveAndUndo = async (app: Awaited<ReturnType<typeof start>>, folderId: string, id: string) => {
+    await app.open(folderId, id);
+    await app.press(bar('move'));
+    await app.press('[data-folder-target="g-work"]');
+    await app.until(() => requests(app).length === 1); // it left the device: the undo is a move back
+    await app.shown('.mail-notice [data-action="undo"]');
+    await app.press('.mail-notice [data-action="undo"]');
+    await app.shown('.mail-notice[data-notice="undone"]');
+    await app.until(() => requests(app).length === 2);
+  };
+
+  it('asks the server to take the label away, and says that the message is on its way back', async () => {
+    const app = await start();
+    await moveAndUndo(app, 'g-inbox', 'm-b');
+    expect(requests(app)[0]).toEqual({ account_id: ACC, action: 'move', message_ids: ['m-b'], target_folder_id: 'g-work' });
+    expect(requests(app)[1]).toEqual({ account_id: ACC, action: 'move', message_ids: ['m-b'], target_folder_id: 'g-inbox', from_folder_id: 'g-work' });
+    expect(app.text('.mail-notice [role="status"]')).toBe('1 message is being moved back.');
+  }, TIMEOUT);
+
+  it.each([
+    ['en', '1 message is being moved back. The label İş cannot be removed and stays.'],
+    ['tr', '1 ileti geri taşınıyor. İş etiketi kaldırılamıyor, iletide kalıyor.'],
+  ])('says that the label stays where All Mail is hidden (%s)', async (language, text) => {
+    const app = await start({ language, folders: FOLDERS.filter((f) => f.folder_id !== 'g-all') });
+    await moveAndUndo(app, 'g-inbox', 'm-b');
+    expect(requests(app)[1]).toEqual({ account_id: ACC, action: 'move', message_ids: ['m-b'], target_folder_id: 'g-inbox' });
+    expect(app.text('.mail-notice [role="status"]')).toBe(text);
+    expect(app.has('.mail-notice[data-partial="true"]')).toBe(true);
   }, TIMEOUT);
 });

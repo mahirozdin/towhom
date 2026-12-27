@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-27 — P20.26, P21.17, P20.20, P21.06, P20 root cause
+> Last updated: 2026-12-27 — P22.33, P20.26, P21.17, P20.20, P21.06, P20 root cause
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -360,6 +360,11 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   is the canonical one afterwards and is given only when it changed: the Trash copy, or after a return from Trash the
   `\All` copy, looked up because its UID is new. Not measured live: trashing a message that is only in `\All`, and moving
   one with a user label (P23.02). Tests: `tests/gmail_dedupe.rs`.
+- **A label taken away (P22.33):** a move whose command names the folder it leaves (`ProviderCommand::from`: the undo of a
+  move to a label) is done first; then `UID MOVE` takes the copy out of that label into `\All`, the command that archives.
+  A failure in between leaves a label too many, never too few, and the operation fails. No copy under the label = done.
+  Not for All Mail, Drafts, Sent and Starred (`unsupported`), nor without a visible `\All` or `MOVE`. Tests:
+  `tests/gmail_dedupe.rs`. Not measured live: `UID MOVE` out of a user label (P23.02).
 - **Undo before the next sync (P20.09):** the worker stores a move's new key ([P20.10](sync.md#moved-messages-keep-their-row-p2010)), but not
   when another row holds it: then the stored key is still the one from before the move, so the adapter remembers its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
   the folder the key names is `applied: false` only when `UID SEARCH UID` finds the message there; else `not_found` (no

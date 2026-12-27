@@ -108,6 +108,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('ALTER TABLE sync_cursors DROP COLUMN notify_since');
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
+    db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -145,6 +146,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('ALTER TABLE body_cache DROP COLUMN headers');
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
+    db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
     db.exec('PRAGMA user_version = 16');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -163,6 +165,7 @@ describe('local store migrations (P6.01)', () => {
     await before.recordDraftProvider(draftId, { revision: 1, saved: 1 }); // the sealed draft holds the time, as it did
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
+    db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
     db.exec('PRAGMA user_version = 17');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(sendAfter).toBe('2030-01-07T09:00:10.000Z');

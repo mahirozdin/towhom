@@ -6375,7 +6375,7 @@ components:
       type: string
       description: >-
         Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id` and may take
-        `also_folder_ids`; archive and trash take none of them.
+        `also_folder_ids` and `from_folder_id`; archive and trash take none of them.
       enum:
         - set_read
         - set_flagged
@@ -6414,6 +6414,15 @@ components:
           items:
             type: string
             format: uuid
+        from_folder_id:
+          type: string
+          format: uuid
+          description: >-
+            Only for move: a folder of the account, not one of the others named here, that the message is not in
+            afterwards. It matters where folders are labels (Gmail), because a move keeps the other labels there: the
+            undo of a move to a label names that label. Without a visible All Mail folder or IMAP MOVE it cannot be
+            taken away, and the operation fails. Elsewhere the message leaves its folder with the move. A folder deleted
+            since is left out.
     CredentialMethod:
       type: string
       description: >-

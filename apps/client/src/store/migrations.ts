@@ -394,6 +394,12 @@ CREATE TABLE send_holds (
     // folder IDs besides target_folder_id (plain, like it); NULL = none.
     sql: 'ALTER TABLE pending_actions ADD COLUMN also_folder_ids TEXT;',
   },
+  {
+    version: 20,
+    name: 'the folder a move leaves (P22.33)',
+    // On Gmail a move adds a label and keeps the others: the undo names the label the move had added. NULL = none.
+    sql: 'ALTER TABLE pending_actions ADD COLUMN from_folder_id TEXT;',
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
