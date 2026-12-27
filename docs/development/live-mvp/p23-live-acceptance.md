@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-25 — P21.18, P21.17
+> Last updated: 2026-12-27 — P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -182,6 +182,8 @@ It prints the error kind only: server texts can contain the address.
 
 - `probe`, `snapshot`, then `compare` on the live account report no difference, and the unread count in Gmail is the same.
 - After `clean`, `list` shows our messages in Trash only.
+- **Both points above are open:** proven offline only, never run on the live account. P23.02 closes them, in condition 3
+  before the run and in step 32.
 - Failure case: `UIDVALIDITY` changed between the two states → exit 1 with that reason, no guess.
 
 #### P23.01c — Browser driver, mark-on-open guard and hiding screenshots
@@ -283,6 +285,7 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
 1. P20.08 is done. In the first live run Gmail reported `THROTTLED` while the old client downloaded every message.
 2. Steps 1–8 passed on the same commit.
 3. `gmail_audit.py probe` reports no `THROTTLED`; `snapshot` is written; the account's owner is not using the mailbox.
+   Then, before the app is connected, `compare` exits 0 with equal unread counts (open acceptance of P23.01b).
 4. The peer has sent four tagged messages: **A** plain text with Turkish letters, an emoji and ₺; **B** HTML with a table and a
    list; **C** a question to answer; **D** two attachments (a PDF and a file with Turkish letters in its name).
 
@@ -359,7 +362,7 @@ the local server. Times are recorded, and are pass criteria only where a value i
 | 29 | W, D | Switch English/Turkish, light/dark and the density; reload | Choices stay; no text in the other language; mail unchanged | Settings on this device |
 | 30 | W | 360 px width: list, reader, composer, settings | No sideways scrolling, no covered button | None |
 | 31 | W, then D | With an unsent draft, choose Sign out and cancel. Send or discard it. On D, remove the account | Sign-out warns about waiting work and cancelling loses nothing; removal asks for a recent sign-in, the mailbox disappears on both surfaces, the stored credential is gone, Gmail is unchanged | The ToWhom account is removed |
-| 32 | — | `gmail_audit.py clean`, `compare`, then `live.sh down` | `compare` exits 0: every untagged message has the same flags and labels as before; our messages are in Trash; no container, volume, image or `.state/` is left | Our tagged messages in Trash |
+| 32 | — | `gmail_audit.py clean`, `list`, `compare`, then `live.sh down` | `compare` exits 0: every untagged message has the same flags and labels as before; `list` shows our messages in Trash only (open acceptance of P23.01b); no container, volume, image or `.state/` is left | Our tagged messages in Trash |
 
 Outgoing mail for one full run on both surfaces: at most 8, all to the peer.
 
