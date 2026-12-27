@@ -437,11 +437,14 @@ describe('a composer and Settings (P22.02a)', () => {
     await app.press('[data-action="reply"]');
     await app.shown('form.composer');
     const fields = () => [app.el.querySelector('[data-field="to"]')?.getAttribute('data-value'), ...['subject', 'body'].map((f) => app.el.querySelector<HTMLInputElement>(`#composer-${f}`)?.value)];
+    // the composer opens at once; whom it answers follows (P22.15)
+    const answers = () => fields()[0]?.includes('ayse@example.com') === true;
+    await app.until(answers);
     const before = [app.el.querySelector('#composer-title')?.textContent, ...fields()];
-    expect(before[1]).toContain('ayse@example.com');
     await app.toSettings();
     await app.toMail();
     await app.shown('form.composer');
+    await app.until(answers);
     expect([app.el.querySelector('#composer-title')?.textContent, ...fields()]).toEqual(before);
     expect(await app.store.call('listDrafts')).toEqual([]);
   }, TIMEOUT);
