@@ -37,6 +37,12 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     /// the user's actions and sends still find Drafts, Sent and Trash.
     fn use_stored_folders(&self, map: &FolderMap, roles: &BTreeMap<String, FolderRole>);
 
+    /// Whether the connection the next call uses still answers (P20.31): asked before a call that must not be repeated
+    /// blindly. The default answers at once: a JMAP request opens its own connection.
+    fn check_connection(&self) -> impl Future<Output = Result<(), ProviderError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     /// Waits at most `max` for a provider change notice (IDLE / EventSource). `true`: a notice came; `false`: the
     /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it. Never drop
     /// a running wait to do something else: an IMAP connection would be left inside its IDLE. Keep it and run the other

@@ -185,6 +185,19 @@ impl ImapSession {
         })
     }
 
+    /// Asks the server with one `NOOP`, in any mailbox or none, whether the connection still answers (P20.31).
+    pub async fn ping(&mut self) -> Result<()> {
+        self.require_auth()?;
+        let done = self.command(&[Arg::Raw("NOOP")]).await?;
+        for u in &done.untagged {
+            self.notice(u);
+        }
+        if done.status != Status::Ok {
+            return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+        }
+        Ok(())
+    }
+
     /// Whether `u` announces a change; keeps the message count this connection knows.
     fn notice(&mut self, u: &Untagged) -> bool {
         if let Some((_, state)) = &mut self.selected {

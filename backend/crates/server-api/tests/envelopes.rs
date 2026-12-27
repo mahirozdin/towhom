@@ -414,6 +414,18 @@ async fn a_provider_failure_behind_a_503_is_logged_once_with_its_kind() {
             )]
         );
     }
+    // P20.31: the adapter's own code says why.
+    mail.lose_next_fetch(ORG_A, ACCT_A, "imap_connection_closed");
+    log::start_capture();
+    let one = step(&[MSG_A[0]], wire::EnvelopeParts::Preview);
+    let r = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &one).await;
+    assert_eq!(
+        log::finish_capture(),
+        [
+            r#"{"level":"warn","event":"provider.unavailable","error_code":"imap_connection_closed"}"#
+        ]
+    );
+    assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
     // An answer without a failure logs nothing.
     log::start_capture();
     let r = envelopes(&app, U_OWNER_A, ORG_A, ACCT_A, &ids(&[MSG_A[0]])).await;

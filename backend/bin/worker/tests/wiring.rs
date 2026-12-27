@@ -143,9 +143,27 @@ struct TestAdapter {
     imap_ids: Arc<AtomicBool>,
     removals: Removals,
     list_down: Arc<AtomicBool>,
+    lost: Lost,
     lists: Lists,
     password: Password,
     imap: Imap,
+}
+
+/// How many of the next `list_folders` and `check_connection` calls find their connection lost (P20.31).
+#[derive(Clone, Default)]
+struct Lost(Arc<AtomicU64>);
+
+impl Lost {
+    fn next(&self, calls: u64) {
+        self.0.store(calls, Ordering::SeqCst);
+    }
+    fn check(&self) -> Result<(), ProviderError> {
+        let take = |n: u64| n.checked_sub(1);
+        match self.0.try_update(Ordering::SeqCst, Ordering::SeqCst, take) {
+            Ok(_) => Err(ProviderError::new(ProviderErrorKind::Transient).as_connection_lost()),
+            Err(_) => Ok(()),
+        }
+    }
 }
 
 /// The mailbox lists to answer with next instead of the whole one.
@@ -508,6 +526,7 @@ impl MailboxAdapter for TestAdapter {
         if self.list_down.load(Ordering::SeqCst) {
             return Err(ProviderError::new(ProviderErrorKind::Transient));
         }
+        self.lost.check()?;
         self.password.check()?;
         if let Some(list) = self.lists.lock().unwrap().pop_front() {
             return Ok(list);
@@ -541,6 +560,11 @@ impl MailboxAdapter for TestAdapter {
         assert_eq!(roles.get("drafts"), Some(&FolderRole::Drafts), "{roles:?}");
         assert_eq!(roles.get("trash"), Some(&FolderRole::Trash), "{roles:?}");
         self.use_folder_map(map);
+    }
+
+    async fn check_connection(&self) -> Result<(), ProviderError> {
+        self.calls.note("check");
+        self.lost.check()
     }
 
     async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
@@ -583,6 +607,7 @@ struct Env {
     created: Arc<Mutex<Vec<RemoteFolder>>>,
     /// `list_folders` fails (transient) while this is set.
     list_down: Arc<AtomicBool>,
+    lost: Lost,
     lists: Lists,
     /// The submitted mail gets a `Message-ID` of its own and drafts are removed on request (IMAP/SMTP, P20.04).
     imap_ids: Arc<AtomicBool>,
@@ -608,6 +633,7 @@ impl Env {
             imap_ids: Arc::new(AtomicBool::new(false)),
             removals: Removals::default(),
             list_down: Arc::new(AtomicBool::new(false)),
+            lost: Lost::default(),
             lists: Lists::default(),
             password: Password::default(),
             imap: Imap::default(),
@@ -645,6 +671,7 @@ impl Env {
             imap_ids: self.imap_ids.clone(),
             removals: self.removals.clone(),
             list_down: self.list_down.clone(),
+            lost: self.lost.clone(),
             lists: self.lists.clone(),
             password: self.password.clone(),
             imap: self.imap.clone(),
@@ -4535,6 +4562,119 @@ async fn the_api_provider_port_never_repeats_a_refused_sign_in() {
     assert!(port.fetch_headers(&refs).await.is_err());
     env.password.refuse(false);
     assert!(port.fetch_headers(&refs).await.is_ok());
+}
+
+/// P20.31: a session the provider closed while it was idle does not fail the user's next call. Expected: a call that may
+/// be repeated is repeated once, on a new session, and only when a reused one was lost; a draft save is not repeated, the
+/// session is checked before it, so there is one copy; a submission is never repeated.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_survives_a_session_closed_while_idle() {
+    use provider_core::fake::{Op, ScriptedFailure};
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    synced(&pool, &env, &now, 1).await;
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: connects.clone(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    );
+    let count = || connects.swap(0, Ordering::SeqCst);
+    let a = account();
+    let refs = [ProviderRef::new(a, key(1))];
+    let lose = |op: Op, times: usize| {
+        for _ in 0..times {
+            let lost = ScriptedFailure::connection_lost("imap_connection_closed");
+            env.fake.script(&a, op, lost);
+        }
+    };
+    let draft = DraftMessage::new(b"Subject: d\r\n\r\nx\r\n".to_vec());
+
+    // The first session is lost at once: it was not idle, so the call fails.
+    lose(Op::FetchHeaders, 1);
+    let e = port.fetch_headers(&refs).await.unwrap_err();
+    assert_eq!(e.code(), "imap_connection_closed");
+    assert_eq!(count(), 1);
+
+    // A reused one: the same call is answered, by one new session.
+    port.fetch_headers(&refs).await.expect("opened");
+    assert_eq!(count(), 1);
+    lose(Op::FetchHeaders, 1);
+    assert!(port.fetch_headers(&refs).await.expect("repeated")[0].is_some());
+    assert_eq!(count(), 1);
+    lose(Op::Fetch, 1);
+    port.fetch_message(&refs[0], FetchFields::Full)
+        .await
+        .expect("repeated");
+    lose(Op::Apply, 1);
+    let op = OperationId::from_uuid(uuid(0x31));
+    let read = ProviderCommand::new(
+        op,
+        refs[0].clone(),
+        provider_core::ProviderAction::SetSeen(true),
+    );
+    port.apply(&read).await.expect("repeated");
+    assert_eq!(count(), 2);
+
+    // Lost again on the new session: once is enough.
+    lose(Op::FetchHeaders, 3);
+    assert!(
+        port.fetch_headers(&refs)
+            .await
+            .unwrap_err()
+            .connection_lost()
+    );
+    assert_eq!((count(), env.fake.pending_failures(&a)), (1, 1));
+    assert!(port.fetch_headers(&refs).await.is_err());
+    assert_eq!((count(), env.fake.pending_failures(&a)), (1, 0));
+
+    // A failure the provider answered with is not repeated.
+    port.fetch_headers(&refs).await.expect("opened");
+    count();
+    let busy = ScriptedFailure::new(ProviderErrorKind::Transient);
+    env.fake.script(&a, Op::FetchHeaders, busy);
+    assert!(port.fetch_headers(&refs).await.is_err());
+    assert_eq!(count(), 0);
+
+    // A draft save: the check meets the lost session, the save runs once on the new one.
+    port.fetch_headers(&refs).await.expect("opened");
+    count();
+    let drafts = env.fake.draft_count(&a);
+    env.lost.next(1);
+    port.save_draft(&a, &draft, None).await.expect("saved");
+    assert_eq!((count(), env.fake.draft_count(&a)), (1, drafts + 1));
+    // Lost during the save: the copy may be there, so only the client repeats it, with its own key.
+    let saves = env.fake.calls(&a, Op::SaveDraft);
+    lose(Op::SaveDraft, 1);
+    assert!(port.save_draft(&a, &draft, None).await.is_err());
+    assert_eq!(env.fake.calls(&a, Op::SaveDraft), saves + 1);
+    // A session that was just opened needs no check.
+    env.calls.take();
+    port.save_draft(&a, &draft, None).await.expect("saved");
+    assert!(!env.calls.take().contains(&"check"));
+
+    // The folder list a changed map asks for first meets the lost session.
+    count();
+    db.execute("UPDATE folders SET deleted_at = now() WHERE provider_id = 'trash'")
+        .await
+        .expect("folder gone");
+    env.lost.next(1);
+    port.fetch_headers(&refs).await.expect("listed again");
+    assert_eq!(count(), 1);
+
+    // A submission is never repeated.
+    let submissions = env.fake.calls(&a, Op::Submit);
+    lose(Op::Submit, 1);
+    let gone = ProviderDraftRef::new(a, key(1));
+    assert!(port.submit(&gone, op).await.unwrap_err().connection_lost());
+    assert_eq!(env.fake.calls(&a, Op::Submit), submissions + 1);
 }
 
 // ---------------------------------------------------------------- P20.10: a moved message keeps its row

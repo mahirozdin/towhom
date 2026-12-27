@@ -21,6 +21,13 @@
 //! user moved the state) or [`REFUSAL_PAUSE`] ends. An open account is dropped when the revision changes, so a renewed
 //! credential is used at once. Accounts are opened one call at a time, so parallel calls sign in once.
 //!
+//! **A session closed while idle (P20.31).** Providers close a quiet session long before [`OPEN_TTL`]. When a call on a
+//! reused session finds its connection lost ([`ProviderError::connection_lost`]), it is repeated once on a new session.
+//! Repeated are reads, desired-state actions and the calls that look before they write. A draft save is not: the lost one
+//! may have left a copy, so a reused session is checked first ([`MailboxAdapter::check_connection`]) and a save that is
+//! lost all the same fails; the client repeats it under its own idempotency key. A submission and a sender check are
+//! never repeated, nor are the calls with a sync cursor, which belongs to one session.
+//!
 //! It holds no lease and writes nothing: syncing stays the worker's. Nothing is persisted here (I-06); errors are
 //! taxonomy kinds only (a revoked credential is `unauthorized`).
 
@@ -68,13 +75,19 @@ struct Stored {
     map: FolderMap,
 }
 
-/// The adapter of one call, with the revision it was opened at.
-struct Handle<A>(Arc<A>, Revision);
+/// The adapter of one call.
+struct Handle<A> {
+    adapter: Arc<A>,
+    /// The revision it was opened at.
+    revision: Revision,
+    /// An earlier call opened it: its connection may have been closed since.
+    reused: bool,
+}
 
 impl<A> std::ops::Deref for Handle<A> {
     type Target = A;
     fn deref(&self) -> &A {
-        &self.0
+        &self.adapter
     }
 }
 
@@ -220,9 +233,22 @@ impl<C: Connector> ConnectedAccounts<C> {
             .map(|o| (o.adapter.clone(), o.map.clone()))
     }
 
-    /// The open adapter of `account`, opening it when needed. An open adapter whose stored folder map changed
-    /// since it was last given one enumerates the mailboxes again and gets the new map (P8.32).
+    /// The open adapter of `account`, opening it when needed. A reused one that turns out to be lost while its folder
+    /// map is refreshed is replaced once (P20.31).
     async fn adapter(&self, account: &AccountRef) -> Result<Handle<C::Adapter>, ProviderError> {
+        match self.current(account).await? {
+            Ok(handle) => Ok(handle),
+            Err(_lost) => self.current(account).await?,
+        }
+    }
+
+    /// The open adapter of `account`, opening it when needed. An open adapter whose stored folder map changed
+    /// since it was last given one enumerates the mailboxes again and gets the new map (P8.32). The inner error: the
+    /// connection of a reused adapter was lost, and the adapter is forgotten.
+    async fn current(
+        &self,
+        account: &AccountRef,
+    ) -> Result<Result<Handle<C::Adapter>, ProviderError>, ProviderError> {
         let mut stored = self.stored(account).await?;
         self.may_sign_in(account, &stored)?;
         let mut warm = self.warm(account, stored.revision);
@@ -243,7 +269,11 @@ impl<C: Connector> ConnectedAccounts<C> {
                     .open_account(account, stored)
                     .await
                     .inspect_err(|e| self.note_refusal(account, revision, e))?;
-                return Ok(Handle(adapter, revision));
+                return Ok(Ok(Handle {
+                    adapter,
+                    revision,
+                    reused: false,
+                }));
             }
         }
         let Some((adapter, given)) = warm else {
@@ -253,9 +283,13 @@ impl<C: Connector> ConnectedAccounts<C> {
         if map != given {
             let refreshed = list_confirmed(adapter.as_ref(), account, &map).await;
             if let Err(e) = refreshed {
-                self.lock().remove(account);
+                self.forget(account, &adapter);
                 self.note_refusal(account, revision, &e);
-                return Err(e);
+                return if e.connection_lost() {
+                    Ok(Err(e))
+                } else {
+                    Err(e)
+                };
             }
             adapter.use_folder_map(&map);
             if let Some(entry) = self.lock().get_mut(account)
@@ -264,7 +298,11 @@ impl<C: Connector> ConnectedAccounts<C> {
                 entry.map = map;
             }
         }
-        Ok(Handle(adapter, revision))
+        Ok(Ok(Handle {
+            adapter,
+            revision,
+            reused: true,
+        }))
     }
 
     /// Connects `account` and keeps it open.
@@ -304,24 +342,57 @@ impl<C: Connector> ConnectedAccounts<C> {
         r: provider_core::Result<T>,
     ) -> provider_core::Result<T> {
         if let Err(e) = &r {
-            self.note_refusal(account, used.1, e);
-            let mut open = self.lock();
-            if open
-                .get(account)
-                .is_some_and(|o| Arc::ptr_eq(&o.adapter, &used.0))
-            {
-                open.remove(account);
-            }
+            self.note_refusal(account, used.revision, e);
+            self.forget(account, &used.adapter);
         }
         r
     }
+
+    /// Drops `adapter`, unless another one took its place.
+    fn forget(&self, account: &AccountRef, adapter: &Arc<C::Adapter>) {
+        let mut open = self.lock();
+        if open
+            .get(account)
+            .is_some_and(|o| Arc::ptr_eq(&o.adapter, adapter))
+        {
+            open.remove(account);
+        }
+    }
+
+    /// A new session for a call that lost the connection of the reused one, `used` (P20.31); `None`: `result` is final.
+    async fn again<T>(
+        &self,
+        account: &AccountRef,
+        used: &Handle<C::Adapter>,
+        result: &provider_core::Result<T>,
+    ) -> provider_core::Result<Option<Handle<C::Adapter>>> {
+        match result {
+            Err(e) if used.reused && e.connection_lost() => self.adapter(account).await.map(Some),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// Runs `$call` on the account's session, and once more on a new one when it lost a reused one (P20.31). Only for calls
+/// that may run twice.
+macro_rules! repeatable {
+    ($self:ident, $account:ident, $a:ident => $call:expr) => {{
+        let $a = $self.adapter($account).await?;
+        let first = $call.await;
+        let first = $self.settle($account, &$a, first);
+        match $self.again($account, &$a, &first).await? {
+            None => first,
+            Some($a) => {
+                let second = $call.await;
+                $self.settle($account, &$a, second)
+            }
+        }
+    }};
 }
 
 impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
     async fn capabilities(&self, account: &AccountRef) -> provider_core::Result<Capabilities> {
-        let used = self.adapter(account).await?;
-        let r = used.capabilities(account).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.capabilities(account))
     }
 
     async fn bootstrap(
@@ -350,9 +421,7 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         fields: FetchFields,
     ) -> provider_core::Result<MessagePayload> {
         let account = message.account();
-        let used = self.adapter(account).await?;
-        let r = used.fetch_message(message, fields).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.fetch_message(message, fields))
     }
 
     /// `messages` belong to the account of the first one; the adapter refuses any other account.
@@ -364,9 +433,7 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
             return Ok(Vec::new());
         };
         let account = first.account();
-        let used = self.adapter(account).await?;
-        let r = used.fetch_headers(messages).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.fetch_headers(messages))
     }
 
     async fn search(
@@ -374,16 +441,12 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         account: &AccountRef,
         query: ProviderQuery,
     ) -> provider_core::Result<SearchPage> {
-        let used = self.adapter(account).await?;
-        let r = used.search(account, query).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.search(account, query.clone()))
     }
 
     async fn apply(&self, command: &ProviderCommand) -> provider_core::Result<CommandOutcome> {
         let account = command.target.account();
-        let used = self.adapter(account).await?;
-        let r = used.apply(command).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.apply(command))
     }
 
     async fn save_draft(
@@ -392,7 +455,15 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         draft: &DraftMessage,
         replaces: Option<&ProviderKey>,
     ) -> provider_core::Result<ProviderKey> {
-        let used = self.adapter(account).await?;
+        let mut used = self.adapter(account).await?;
+        if used.reused {
+            let answered = used.check_connection().await;
+            let answered = self.settle(account, &used, answered);
+            match self.again(account, &used, &answered).await? {
+                Some(new) => used = new,
+                None => answered?,
+            }
+        }
         let r = used.save_draft(account, draft, replaces).await;
         self.settle(account, &used, r)
     }
@@ -415,11 +486,7 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         draft_headers: &[u8],
         draft_id: &str,
     ) -> provider_core::Result<String> {
-        let used = self.adapter(account).await?;
-        let r = used
-            .outgoing_message_id(account, operation, draft_headers, draft_id)
-            .await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.outgoing_message_id(account, operation, draft_headers, draft_id))
     }
 
     async fn remove_draft(
@@ -428,9 +495,7 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         message_id: &str,
     ) -> provider_core::Result<()> {
         let account = draft.account();
-        let used = self.adapter(account).await?;
-        let r = used.remove_draft(draft, message_id).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.remove_draft(draft, message_id))
     }
 
     async fn file_sent_copy(
@@ -439,9 +504,7 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         operation: OperationId,
     ) -> provider_core::Result<()> {
         let account = draft.account();
-        let used = self.adapter(account).await?;
-        let r = used.file_sent_copy(draft, operation).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.file_sent_copy(draft, operation))
     }
 
     async fn find_by_message_id(
@@ -450,24 +513,18 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         folder: FolderId,
         message_id: &str,
     ) -> provider_core::Result<Vec<ProviderKey>> {
-        let used = self.adapter(account).await?;
-        let r = used.find_by_message_id(account, folder, message_id).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.find_by_message_id(account, folder, message_id))
     }
 
     async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
-        let used = self.adapter(account).await?;
-        let r = used.message_limit(account).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.message_limit(account))
     }
 
     async fn sender_identities(
         &self,
         account: &AccountRef,
     ) -> provider_core::Result<Vec<provider_core::SenderIdentity>> {
-        let used = self.adapter(account).await?;
-        let r = used.sender_identities(account).await;
-        self.settle(account, &used, r)
+        repeatable!(self, account, a => a.sender_identities(account))
     }
 
     async fn submit_sender_check(

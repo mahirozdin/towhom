@@ -673,7 +673,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] **P20.28 — A deleted main target does not block the undo to the other folders.** An undo names folder A as target and B as a further one: with A deleted it answers 404 and the mail stays in Archive (`backend/crates/service/src/actions.rs:404`). Kaynak: P20 faz review.
 - [ ] **P20.29 — An undo does not cut folders beyond 101 without saying so.** The client sends the target and 100 further folders and drops the rest (`apps/client/src/store/outboxApply.ts:588`). Kaynak: P20 faz review.
 - [ ] **P20.30 — A firm refusal of a move stays firm when the folder lookup fails.** After `forbidden`, a 429 from `Mailbox/get` turns it into a temporary error that is retried (`backend/crates/provider-jmap/src/adapter.rs:676`). Kaynak: P20 faz review. Kritik yol.
-- [ ] **P20.31 — A pause does not cost the first request.** A provider session that was closed while idle fails the next request with 503; the log does not say why. [Points](docs/development/live-mvp/p22-walk-2.md#p2031--a-pause-does-not-cost-the-first-request). Kritik yol.
+- [x] **P20.31 — A pause does not cost the first request.** A provider session that was closed while idle fails the next request with 503; the log does not say why. [Points](docs/development/live-mvp/p22-walk-2.md#p2031--a-pause-does-not-cost-the-first-request). Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.

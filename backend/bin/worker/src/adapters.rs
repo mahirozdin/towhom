@@ -85,6 +85,10 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
         );
     }
 
+    async fn check_connection(&self) -> Result<(), ProviderError> {
+        ImapAdapter::check_connection(self).await
+    }
+
     async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         ImapAdapter::wait_for_change(self, max).await
     }
@@ -316,6 +320,10 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapt
             Protocol::Imap(a) => MailboxAdapter::use_stored_folders(a.as_ref(), map, roles),
             Protocol::Jmap(a) => MailboxAdapter::use_stored_folders(a.as_ref(), map, roles),
         }
+    }
+
+    async fn check_connection(&self) -> Result<(), ProviderError> {
+        delegate!(self, a => MailboxAdapter::check_connection(a.as_ref()))
     }
 
     async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {

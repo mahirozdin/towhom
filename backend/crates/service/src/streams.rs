@@ -25,10 +25,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use domain::error::ProviderErrorKind;
 use domain::id::{MailboxAccountId, MessageId};
 use domain::log;
-use provider_core::{AccountRef, FetchFields, ProviderAdapter, ProviderRef};
+use provider_core::{AccountRef, FetchFields, ProviderAdapter, ProviderError, ProviderRef};
 use provider_sync::key::parse_key;
 use provider_sync::stream::{
     self, AttachmentStream, BodyKind, BodyStream, StreamError, StreamKeyring, StreamScope,
@@ -342,18 +341,19 @@ impl fmt::Debug for AttachmentInfo {
     }
 }
 
-/// The `503` of a provider failure, logged with its kind only (P21.18): the answer does not say why.
-pub(crate) fn provider_failure(kind: ProviderErrorKind) -> ServiceError {
+/// The `503` of a provider failure, logged with the adapter's code, or its kind when there is none (P21.18, P20.31): the
+/// answer does not say why.
+pub(crate) fn provider_failure(e: &ProviderError) -> ServiceError {
     log::emit(
         &log::Event::new(log::Level::Warn, "provider.unavailable")
-            .with(log::Field::ErrorCode, kind.as_str()),
+            .with(log::Field::ErrorCode, e.code()),
     );
     ServiceError::Unavailable
 }
 
 pub(crate) fn stream_error(e: StreamError) -> ServiceError {
     match e {
-        StreamError::Provider(e) => provider_failure(e.kind()),
+        StreamError::Provider(e) => provider_failure(&e),
         StreamError::TooLarge { .. } => ServiceError::TooLarge,
         StreamError::NotFound => ServiceError::NotFound,
     }

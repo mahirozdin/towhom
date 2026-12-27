@@ -64,6 +64,8 @@ pub struct ProviderError {
     kind: ProviderErrorKind,
     retry_after: Option<Duration>,
     source: ErrorSource,
+    code: Option<&'static str>,
+    connection_lost: bool,
 }
 
 /// Where a failure came from (P20.13): only a refusal of the mailbox's own sign-in stops the account (ADR-0033).
@@ -86,7 +88,37 @@ impl ProviderError {
             kind,
             retry_after: None,
             source: ErrorSource::Mailbox,
+            code: None,
+            connection_lost: false,
         }
+    }
+
+    /// The same error with the adapter's own stable code for the log (P20.31), such as `imap_timeout`. A code names the
+    /// failure only: no address, server text or mail content.
+    pub fn with_code(self, code: &'static str) -> Self {
+        Self {
+            code: Some(code),
+            ..self
+        }
+    }
+
+    /// The same error, marked as the loss of an established mailbox connection (closed, broken or silent): the same call
+    /// may succeed on a new one. Whether the provider carried out the lost call is not known.
+    pub fn as_connection_lost(self) -> Self {
+        Self {
+            connection_lost: true,
+            ..self
+        }
+    }
+
+    /// The code for the log: the adapter's, or the kind's when it gave none.
+    pub fn code(&self) -> &'static str {
+        self.code.unwrap_or_else(|| self.kind.as_str())
+    }
+
+    /// The mailbox connection was lost ([`Self::as_connection_lost`]).
+    pub fn connection_lost(&self) -> bool {
+        self.connection_lost
     }
 
     /// The same error, reported by `source`.

@@ -888,6 +888,16 @@ impl FakeMail {
             .script(&account, Op::Fetch, ScriptedFailure::new(kind));
     }
 
+    /// The next fetch of one message of `account` loses its connection; `code` is the adapter's code (P20.31).
+    pub fn lose_next_fetch(&self, org: &str, account: &str, code: &'static str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Fetch,
+            ScriptedFailure::connection_lost(code),
+        );
+    }
+
     /// The next bulk header read of `account` fails with `kind` (P21.18).
     pub fn refuse_next_headers(
         &self,

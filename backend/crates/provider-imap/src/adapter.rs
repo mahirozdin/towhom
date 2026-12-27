@@ -697,6 +697,11 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
     }
 
+    /// Whether the command connection still answers (P20.31), asked with a `NOOP`; opened when there is none.
+    pub async fn check_connection(&self) -> Result<(), ProviderError> {
+        self.with_session(async |s| s.ping().await).await
+    }
+
     /// The account's selectable mailboxes as folders for the sync layer: `(provider id = mailbox name, display
     /// name, special use, UIDVALIDITY)`. A name that is not valid UTF-8 is left out.
     pub async fn list_folders(

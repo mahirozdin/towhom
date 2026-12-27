@@ -14,6 +14,8 @@
 //!   notice still arrives. Its first open is a notice itself: what changed before it is never announced.
 //! * P20.13 (ADR-0033): a refused password is presented once by one adapter, whatever connection asks next, and the wait
 //!   for a notice reports the refusal instead of sleeping.
+//! * P20.31: a connection the server closed while it was idle is reported as lost, with its code, whether the server said
+//!   goodbye or not; the check before a draft save finds it with one `NOOP` and nothing is appended to it.
 
 mod support;
 
@@ -408,4 +410,38 @@ async fn a_refused_password_is_presented_once_per_adapter() {
         .filter(|c| c.starts_with("LOGIN"))
         .count();
     assert_eq!(logins, 1);
+}
+
+#[tokio::test]
+async fn a_connection_closed_while_idle_is_told_from_other_failures() {
+    let cert = test_cert(&[HOST]);
+    let script = script(vec![4]).reply("NOOP", "", "OK NOOP completed");
+    let once = script.once.clone();
+    let srv = start(script, &cert).await;
+    let adapter = adapter(&srv, &cert, 50).await;
+    let next = |prefix: &str, untagged: &str, tagged: &str| {
+        let reply = (prefix.to_owned(), untagged.to_owned(), tagged.to_owned());
+        once.lock().unwrap().push(reply);
+    };
+
+    adapter.check_connection().await.expect("still open");
+    assert_eq!(srv.accepted(), 1);
+    assert_eq!(commands(&srv).last().map(String::as_str), Some("NOOP"));
+    for goodbye in ["* BYE Session expired\r\n", ""] {
+        let before = srv.accepted();
+        next("", goodbye, "");
+        let e = adapter.check_connection().await.unwrap_err();
+        assert_eq!(e.kind(), ProviderErrorKind::Transient);
+        assert!(e.connection_lost(), "{}", e.code());
+        assert!(["imap_connection_closed", "imap_io"].contains(&e.code()));
+        // The next call opens a new connection.
+        adapter.check_connection().await.expect("a new connection");
+        assert_eq!(srv.accepted(), before + 1);
+    }
+
+    // An answer of the server is not a lost connection.
+    next("LIST", "", "NO [UNAVAILABLE] later");
+    let e = adapter.list_folders(&account()).await.unwrap_err();
+    assert!(!e.connection_lost());
+    assert!(e.code().starts_with("imap_"), "{}", e.code());
 }
