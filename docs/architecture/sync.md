@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-27 — P20.31, P20 root cause
+> Last updated: 2026-12-27 — P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -410,7 +410,8 @@ The feed never carries sender, subject, snippet or attachment metadata (I-06), s
 ([`sync/envelopes.ts`](../../apps/client/src/sync/envelopes.ts)), which asks `POST /v1/accounts/{id}/envelopes` one request
 at a time and seals each answer with `putEnvelope` (sender `"Name" <address>` from From, else Sender; participants per role).
 
-- **Step 1, `parts: headers` (P20.08):** the messages without an envelope, newest first, 50 per request. The list shows
+- **Step 1, `parts: headers` (P20.08):** the messages without an envelope, 50 per request: the rows on screen first
+  (P22.32), then newest first. The list shows
   sender and subject at once; snippet and attachments are unknown, so the attachment flag stays unknown and the screen
   shows nothing in their place.
 - **Step 2, `parts: preview`:** the full envelope of the messages that have only headers, 10 per request, because each
@@ -421,7 +422,8 @@ at a time and seals each answer with `putEnvelope` (sender `"Name" <address>` fr
 - **State:** the store keeps the step per message (`messages.envelope_state`), so a reload goes on where it stopped;
   headers never replace a full envelope, and a preview re-indexes search and the attachment explorer. A backend from
   before the steps answers step 1 with the full envelope, stored as complete.
-- **Failures:** IDs the backend lists as missing are not asked again by that runtime; a failed request changes nothing
+- **Failures:** IDs the backend lists as missing are not asked again by that runtime, and the store marks them
+  (`markEnvelopesMissing`), so the list stops waiting for them (P22.32); a failed request changes nothing
   and never fails the run. The fill has its own lane (P20.05): one per runtime, awaited by no run, at most 60 requests; a run
   that ends during a fill starts one more afterwards; answers stored within 200 ms refresh the list once (P21.18); a `429` or `503` pauses
   only the lane, for at least `Retry-After` (30 s without one); `stop()` aborts the request and nothing is written after it.

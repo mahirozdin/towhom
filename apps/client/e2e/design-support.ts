@@ -208,7 +208,7 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
   await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
   // the headers come after the list, and the files of the newest message after those
   await expect.poll(async () => {
-    const waits = await page.locator('.inbox-subject', { hasText: /^\((no subject|konu yok)\)$/ }).count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
+    const waits = await page.locator('.inbox-row[data-loading]').count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
     if (waits > 0) await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
     return waits;
   }, { timeout: 30_000, intervals: [100, 500] }).toBe(0);

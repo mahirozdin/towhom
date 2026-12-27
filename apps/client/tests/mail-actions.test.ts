@@ -21,7 +21,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageFlags } from '../src/generated/api';
 import {
-  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, movedBy, runBatch, splitBatch,
+  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, leavesSearch, markReadDelay, markReadPreference, moveTargets, movedBy, runBatch, splitBatch,
   spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
@@ -374,7 +374,7 @@ describe('batch actions (P11.06)', () => {
   const plain = (['inbox', 'all', 'trash', 'junk', null, 'sent'] as const).map((role) => (
     { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0 }));
   const gmail = plain.map((f) => ({ ...f, labels: true as const }));
-  const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds }) as unknown as StoredMessage;
+  const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds, flags: flags() }) as unknown as StoredMessage;
 
   it('on Gmail a row stays in a label list that its message stays in', () => {
     const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, gmail);
@@ -399,10 +399,35 @@ describe('batch actions (P11.06)', () => {
 
   it('offers only moves that change something', () => {
     const ids = (...m: StoredMessage[]) => moveTargets(m, gmail).map((f) => f.folderId);
-    expect(ids(at('g-all', 'g-inbox'))).toEqual(['g-all', 'g-trash', 'g-junk', 'g-label', 'g-sent']);
-    expect(ids(at('g-all', 'g-label'))).toEqual(['g-inbox', 'g-trash', 'g-junk', 'g-sent']);
+    expect(ids(at('g-all', 'g-inbox'))).toEqual(['g-all', 'g-trash', 'g-junk', 'g-label']);
+    expect(ids(at('g-all', 'g-label'))).toEqual(['g-inbox', 'g-trash', 'g-junk']);
     expect(ids(at('g-all', 'g-inbox'), at('g-all'))).toContain('g-inbox');
     expect(ids(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toEqual([]);
+  });
+
+  it('on Gmail no move goes to Starred, Drafts or Sent (P22.32)', () => {
+    const own = (labels: boolean) => (['inbox', 'flagged', 'important', 'drafts', 'sent', null] as const).map((role) => (
+      { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0, ...(labels ? { labels: true as const } : {}) }));
+    expect(moveTargets([at('g-inbox')], own(true)).map((f) => f.folderId)).toEqual(['g-important', 'g-label']);
+    expect(moveTargets([at('g-inbox')], own(false)).map((f) => f.folderId)).toEqual(['g-flagged', 'g-important', 'g-drafts', 'g-sent', 'g-label']);
+  });
+
+  it('a draft is not reported as spam (P22.32)', () => {
+    const drafts = [...gmail, { accountId: 'acc-g', folderId: 'g-drafts', name: 'Taslaklar', role: 'drafts' as const, unread: 0, total: 0, labels: true as const }];
+    expect(spamRequest([at('g-all', 'g-drafts')], drafts)).toBeNull();
+    expect(spamRequest([at('g-all'), { ...at('g-all'), flags: flags({ draft: true }) }], drafts)).toBeNull();
+    expect(spamRequest([at('g-all')], drafts)).not.toBeNull();
+  });
+
+  it('a search result leaves only when it no longer fits the search (P22.32)', () => {
+    const leaves = (r: Parameters<typeof leavesList>[0], query: Parameters<typeof leavesSearch>[1]) => leavesSearch(r, query, gmail);
+    const move = (role: string) => ({ kind: 'move', targetFolderId: `g-${role}`, targetAccountId: 'acc-g' }) as const;
+    const all = [{ kind: 'archive' as const }, { kind: 'trash' as const }, move('junk'), move('trash'), move('label'), { kind: 'set_read' as const, value: true }];
+    expect(all.map((r) => leaves(r, {}))).toEqual([false, true, true, true, false, false]);
+    expect(all.map((r) => leaves(r, { accountId: 'acc-g' }))).toEqual([false, true, true, true, false, false]);
+    expect(all.map((r) => leaves(r, { includeJunkTrash: true }))).toEqual([false, false, false, false, false, false]);
+    expect(all.map((r) => leaves(r, { accountId: 'acc-g', folderId: 'g-inbox' }))).toEqual([true, true, true, true, true, false]);
+    expect(all.map((r) => leaves(r, { accountId: 'acc-g', folderId: 'g-label', includeJunkTrash: true }))).toEqual([false, true, true, true, false, false]);
   });
 
   it('only messages that would go somewhere else count as archived or deleted (P22.17)', () => {

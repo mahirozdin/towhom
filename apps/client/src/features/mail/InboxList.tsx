@@ -56,6 +56,8 @@ export interface InboxListProps {
   rowBadge?(message: StoredMessage): string | null;
   /** P22.03: the words of the search whose results these are. */
   marks?: RowMarks;
+  /** P22.32: a list of sent mail or drafts: its rows name the recipients. */
+  outgoing?: boolean;
   /** P22.03: where the list stood, and over which rows, when a search took its place. */
   start?: ListPlace | null;
   /** P20.08: told the message IDs of the rendered rows whenever they change. */
@@ -82,7 +84,7 @@ function followPane(pane: HTMLElement, rows: HTMLElement | null, top: number, la
 }
 
 export function InboxList({
-  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, start = null, onVisible,
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, outgoing = false, start = null, onVisible,
 }: InboxListProps) {
   const t = useT();
   const today = useToday();
@@ -187,7 +189,7 @@ export function InboxList({
       {state.items.length === 0 ? <ListSkeleton /> : <ul ref={rows} aria-label={t('mail.inbox.label')} style={{ height: range.total }}>
         {rendered.map((m, i) => (
           <Row key={m.messageId} message={m} index={range.start + i} height={row} compact={compact} today={today} setSize={state.hasMore ? -1 : state.items.length}
-            current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}
+            current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance} outgoing={outgoing}
             {...(selection && !m.remoteOnly ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
             {...(account ? { account } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} {...(marks ? { marks } : {})} />
         ))}

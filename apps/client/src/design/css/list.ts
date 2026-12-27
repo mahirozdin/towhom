@@ -49,6 +49,10 @@ export const listCss = `
 .inbox-avatar { grid-area: 1 / 1 / 4 / 2; align-self: center; }
 .avatar-nobody { background: var(--color-current); color: var(--color-text-muted); }
 .inbox-sender { grid-area: 1 / 2; font-size: var(--font-size-base); line-height: ${line(1.25)}; }
+/* The lines stand where the text comes, in rows of the same height. */
+.inbox-line { display: flex; align-items: center; }
+.inbox-line > .skeleton-line { inline-size: 40%; }
+.inbox-subject.inbox-line > .skeleton-line { inline-size: 70%; }
 .inbox-meta { grid-area: 1 / 3; display: flex; align-items: center; justify-content: flex-end; gap: 0.375rem; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .inbox-meta > span { display: inline-flex; }
 .inbox-subject { grid-area: 2 / 2 / 3 / 4; font-size: var(--font-size-sm); line-height: ${line(1.1875)}; }

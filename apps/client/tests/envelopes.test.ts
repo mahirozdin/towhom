@@ -195,6 +195,17 @@ describe('EnvelopeFiller', () => {
     expect(previews.flat()).toHaveLength(30);
   });
 
+  it('asks for the headers of the rows on screen before those of newer messages (P22.32)', async () => {
+    const s = await store(120);
+    const b = backend((id) => ayse(id));
+    await new EnvelopeFiller({ api: b.api, store: s, accountId: ACC, maxRequests: 2 }).fill({ visible: () => ['m003', 'other-account', 'm003', 'm002'] });
+    const [first, second] = b.calls.map((c) => c.body.message_ids);
+    expect(first).toHaveLength(50);
+    expect(new Set(first).size).toBe(50);
+    expect(first?.slice(0, 3)).toEqual(['m003', 'm002', 'm119']);
+    expect(second?.[0]).toBe('m071');
+  });
+
   it('a long mailbox: rows on screen get a preview before every header is there', async () => {
     const s = await store(260);
     const b = backend((id) => ayse(id));
@@ -270,6 +281,45 @@ describe('EnvelopeFiller', () => {
     expect((await s.getMessage('m000'))?.envelope).toBeNull();
     expect(await filler.fill()).toBe(0);
     expect(steps(b.calls)).toEqual(['headers:3', 'preview:2']);
+  });
+
+  it('tells the store and the list which messages have no envelope; the next runtime asks once more (P22.32)', async () => {
+    const at = { db: await memDb(), keyStore: new MemoryKeyStore() };
+    const s = await store(1, at);
+    const none = backend(() => null);
+    const told = vi.fn();
+    expect(await s.getMessage('m000')).not.toHaveProperty('envelopeMissing');
+    const filler = new EnvelopeFiller({ api: none.api, store: s, accountId: ACC });
+    expect(await filler.fill({ onStored: told })).toBe(0);
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(await s.getMessage('m000')).toMatchObject({ envelope: null, envelopeMissing: true });
+
+    const reopened = await LocalStore.open({ ...at, profile: P });
+    expect(await reopened.getMessage('m000')).toMatchObject({ envelopeMissing: true });
+    await new EnvelopeFiller({ api: none.api, store: reopened, accountId: ACC }).fill({ onStored: told });
+    expect(told).toHaveBeenCalledTimes(1); // nothing new
+    const b = backend((id) => ayse(id));
+    await new EnvelopeFiller({ api: b.api, store: reopened, accountId: ACC, maxRequests: 1 }).fill();
+    const m = await reopened.getMessage('m000');
+    expect(m?.envelope?.subject).toBe('Yenileme özeti');
+    expect(m).not.toHaveProperty('envelopeMissing');
+  });
+
+  it('a message in Sent or Drafts says whom it goes to, any other does not (P22.32)', async () => {
+    const s = await store(1);
+    await s.upsertFolders(ACC, [folder('sent', 'Gönderilmiş', 'sent'), folder('drafts', 'Taslaklar', 'drafts')]);
+    await s.upsertMessages(ACC, ['s-to', 's-cc', 's-none', 's-wait'].map((id) => message(id, '2026-12-02T00:00:00Z', [id === 's-cc' ? 'drafts' : 'sent'])));
+    const known: Record<string, WireEnvelope> = {
+      m000: ayse('m000'), 's-to': ayse('s-to'), 's-none': wire('s-none', { subject: 'x' }),
+      's-cc': wire('s-cc', { from: [{ name: '', address: 'ben@ornek.com.tr' }], cc: [{ name: '', address: 'cem@ornek.com.tr' }], bcc: [{ name: 'Gizli', address: 'g@ornek.com.tr' }] }),
+    };
+    await new EnvelopeFiller({ api: backend((id) => known[id] ?? null).api, store: s, accountId: ACC }).fill();
+    const of = async (id: string) => (await s.getMessage(id))?.recipients;
+    expect(await of('m000')).toBeUndefined();
+    expect(await of('s-to')).toEqual(['"Bora" <bora@ornek.com.tr>']);
+    expect(await of('s-cc')).toEqual(['cem@ornek.com.tr', '"Gizli" <g@ornek.com.tr>']);
+    expect(await of('s-none')).toEqual([]);
+    expect(await of('s-wait')).toBeUndefined();
   });
 
   it('a failed request fills nothing and the next fill retries', async () => {

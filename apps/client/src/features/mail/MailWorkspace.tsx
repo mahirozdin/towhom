@@ -88,7 +88,7 @@ import { DEFAULT_SENDER_SETTING, LAST_SENDER_SETTING, newMessageSender } from '.
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
-import { DraftList } from './DraftsView';
+import { DraftList, draftOf } from './DraftsView';
 import { EntryPlaceContext, EntryPlaces } from './EntryList';
 import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
@@ -97,8 +97,8 @@ import { ActionBar, BulkBar } from './MailActions';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
-  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, leavesList, leavesView, markReadDelay,
-  markReadPreference, moveTargets, movedBy, nextOpen, optimisticFlags, runBatch,
+  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, isDraft, leavesList, leavesSearch, leavesView, markReadDelay,
+  markReadPreference, moveTargets, movedBy, nextOpen, optimisticState, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
 import { NothingFound } from './listStates';
@@ -702,7 +702,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       setOpen((o) => {
         if (o?.messageId !== openId) return o;
         if (o.remoteOnly) return { ...m, envelope: m.envelope?.attachments ? m.envelope : o.envelope };
-        return m.envelope ? { ...o, envelope: m.envelope } : o;
+        return m.envelope ? { ...o, envelope: m.envelope, ...(m.recipients ? { recipients: m.recipients } : {}) } : o;
       });
     }, () => undefined);
     return () => {
@@ -935,6 +935,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setComposing(false);
     if (under !== 'reader') go(under);
   };
+  /** P22.32: the open message is a draft: it is continued, not answered. Its copy on this device when it was written here. */
+  const openIsDraft = open !== null && isDraft(open, folders);
+  const ownDraft = openIsDraft ? draftOf(open, draftList ?? []) : undefined;
   const deleteDraft = async (d: Pick<LocalDraft, 'draftId'>) => {
     paneTurn.current++;
     // The composer goes first: its last save is what an Undo brings back.
@@ -1114,7 +1117,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const ids = targets.map((m) => m.messageId);
     // Starred and Sent decide by the message: the mailboxes differ (P22.03)
     const view = current.kind === 'view' && (current.view === 'starred' || current.view === 'sent') && !searching ? current.view : null;
-    const everywhere = view === null && leavesList(request, current.kind === 'folder' ? current : null, folders);
+    const everywhere = searching ? leavesSearch(request, query, folders) : view === null && leavesList(request, current.kind === 'folder' ? current : null, folders);
     const leaving = new Set(targets.filter((m) => everywhere || (view !== null && leavesView(request, view, m, folders))).map((m) => m.messageId));
     setLayer((prev) => {
       const next = new Map(prev);
@@ -1133,7 +1136,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         // the row leaves in this event; the reader (a new frame) may follow a frame later
         startTransition(() => leave(leaving));
       } else {
-        setOpen(optimisticFlags(open, request));
+        setOpen(optimisticState(open, request, folders));
       }
     }
     // only the rows are urgent; the selection bar and the notice follow in the next render. A quiet (automatic) action
@@ -1401,7 +1404,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     // the action first: a draft deleted before it may still be in the notice for a moment
     ...(notices.canUndo ? { 'mail.undo': () => notices.undo() }
       : actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts } : {}),
-    ...(open && panes.reader && !covers && frame !== 'reply' ? {
+    ...(open && !openIsDraft && panes.reader && !covers && frame !== 'reply' ? {
       'mail.reply': () => answer(open, 'reply'),
       'mail.replyAll': () => answer(open, 'replyAll'),
       'mail.forward': () => answer(open, 'forward'),
@@ -1503,6 +1506,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const emptyHint = [
     ...(stepKeys === '' ? [] : [t('mail.reader.emptyHint.move', { keys: stepKeys })]), ...(openKeys === undefined || (entry !== null && !OPENING.includes(entry)) ? [] : [t('mail.reader.emptyHint.open', { open: openKeys })]),
   ].join(', ');
+  /** The folder or view whose mail the user wrote: Sent or Drafts, also searched on its own. */
+  const listed = searching ? { accountId: query.accountId, folderId: query.folderId } : current.kind === 'folder' ? current : null;
+  const listedRole = folders.find((f) => f.accountId === listed?.accountId && f.folderId === listed?.folderId)?.role;
+  const outgoing = listedRole === 'sent' || listedRole === 'drafts' || (!searching && current.kind === 'view' && current.view === 'sent');
   /** The place of the open message in the list on screen. */
   const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
   /** Lists over every mailbox name the mailbox of a row when there are several. */
@@ -1634,7 +1641,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <DraftList drafts={draftList} currentId={composedId} onOpen={(id) => openDraft(id)} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
           ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : (
           <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? { start: foundPlace, ...(marks ? { marks } : {}) } : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
-            onOpen={openMessage}
+            onOpen={openMessage} outgoing={outgoing}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { account } : {})}
             showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
@@ -1686,7 +1693,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 ) : null}
               </div>
               {answering?.failed && answering.messageId === open.messageId ? <div className="reader-answer" data-answer="failed"><Notice tone="danger">{t('mail.search.remoteUnread')}</Notice></div> : null}
-              {frame === 'reply' ? null : <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
+              {frame === 'reply' ? null : openIsDraft ? (
+                <div className="reply-actions" data-draft={ownDraft ? 'own' : 'elsewhere'}>
+                  <p>{t(ownDraft ? 'mail.drafts.openOwn' : 'mail.drafts.openElsewhere')}</p>
+                  {ownDraft ? <button type="button" className="btn btn-primary" data-action="continue-draft" onClick={() => openDraft(ownDraft.draftId)}><Icon of={squarePen} />{t('mail.drafts.continue')}</button> : null}
+                </div>
+              ) : <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
                 <button type="button" className="btn btn-primary" data-action="reply" {...busyAnswer('reply')} onClick={() => answer(open, 'reply')}><Icon of={reply} />{t('mail.compose.reply')}</button>
                 <button type="button" className="btn btn-secondary" data-action="reply-all" {...busyAnswer('replyAll')} onClick={() => answer(open, 'replyAll')}><Icon of={replyAll} />{t('mail.compose.replyAll')}</button>
                 <button type="button" className="btn btn-secondary" data-action="forward" {...busyAnswer('forward')} onClick={() => answer(open, 'forward')}><Icon of={forward} />{t('mail.compose.forward')}</button>

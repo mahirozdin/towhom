@@ -9,7 +9,7 @@ import type { ReactNode } from 'react';
 import { Avatar } from '../../design/controls/Avatar';
 import { Icon, type IconShape } from '../../design/Icon';
 import { server } from '../../design/icons/entry';
-import { paperclip, refreshCw, star } from '../../design/icons/mail';
+import { mail, paperclip, refreshCw, star } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
 import type { StoredMessage } from '../../store/localStore';
@@ -40,6 +40,8 @@ export interface InboxRowProps {
   showImportance: boolean;
   rowAside?(message: StoredMessage): ReactNode;
   rowBadge?(message: StoredMessage): string | null;
+  /** A list of sent mail or drafts: the row says whom the message goes to, not who wrote it (P22.32). */
+  outgoing?: boolean;
   /** The words of the search whose result this is. */
   marks?: RowMarks;
 }
@@ -50,14 +52,17 @@ function Mark({ of, text, filled = false }: { of: IconShape; text: string; fille
 }
 
 export function InboxRowView({
-  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks,
+  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks, outgoing = false,
 }: InboxRowProps) {
   const t = useT();
   const locale = useLocale();
-  const raw = m.envelope?.sender.trim() ?? '';
-  const from = parseMailbox(raw);
-  const sender = from.name || from.address || t('mail.message.noSender');
-  const subject = m.envelope?.subject || t('mail.message.noSubject');
+  /** The headers are on their way (P22.32); `envelopeMissing`: they never come. */
+  const loading = m.envelope === null && !m.envelopeMissing && !m.remoteOnly;
+  const to = outgoing ? m.recipients : undefined;
+  const people = (to ?? [m.envelope?.sender ?? '']).map((raw) => raw.trim()).filter(Boolean);
+  const names = people.map((raw) => parseMailbox(raw)).map(({ name, address }) => name || address);
+  const sender = names.length === 0 ? t(to ? 'mail.drafts.noRecipient' : 'mail.message.noSender') : to ? t('mail.reader.to', { recipients: names.join(', ') }) : names.join(', ');
+  const subject = loading ? t('mail.message.loading') : m.envelope?.subject || t('mail.message.noSubject');
   const badge = rowBadge ? rowBadge(m) : null;
   const date = rowDate(m.receivedAt, today, locale, t);
   const mailbox = account?.(m.accountId);
@@ -72,12 +77,21 @@ export function InboxRowView({
         </label>
       ) : null}
       <button type="button" className="inbox-row" data-message-id={m.messageId} data-unread={!m.flags.seen}
-        data-pending={m.pending} data-flagged={m.flags.flagged} data-account={m.accountId} data-importance={m.importance.decision}
+        data-pending={m.pending} data-flagged={m.flags.flagged} data-account={m.accountId} data-importance={m.importance.decision} {...(loading ? { 'data-loading': true } : {})}
         aria-current={current} onClick={() => onOpen(m)}>
-        {compact ? null : <span className="inbox-avatar"><Avatar name={sender} /></span>}
+        {compact ? null : <span className="inbox-avatar">{loading || (to && names.length === 0) ? <span className="avatar avatar-nobody" aria-hidden="true"><Icon of={mail} /></span> : <Avatar name={names[0] ?? sender} />}</span>}
         {m.flags.seen ? null : <span className="inbox-unread"><span className="visually-hidden">{t('mail.message.unread')}</span></span>}
-        <span className="inbox-sender" title={raw || sender}><Marked text={sender} words={marks?.sender} /></span>
-        <span className="inbox-subject" title={subject}><Marked text={subject} words={marks?.subject} /></span>
+        {loading ? (
+          <>
+            <span className="inbox-sender inbox-line"><span className="visually-hidden">{subject}</span><span className="skeleton-line" /></span>
+            <span className="inbox-subject inbox-line"><span className="skeleton-line" /></span>
+          </>
+        ) : (
+          <>
+            <span className="inbox-sender" title={people.join(', ') || sender}><Marked text={sender} words={marks?.sender} /></span>
+            <span className="inbox-subject" title={subject}><Marked text={subject} words={marks?.subject} /></span>
+          </>
+        )}
         {!compact && m.envelope?.snippet ? <span className="inbox-snippet"><Marked text={m.envelope.snippet} words={marks?.snippet} /></span> : null}
         <span className="inbox-meta">
           {m.envelope?.hasAttachments ? <span className="inbox-attachment"><Mark of={paperclip} text={t('mail.message.attachment')} /></span> : null}

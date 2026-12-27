@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -549,7 +549,7 @@ be done; without a network nothing was sent, and it is simply undone (P20.24); t
 refused it because of too many requests (P20.25). Else "2 of 3 undone." or "Could not be undone.", followed by
 where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
-its other label lists and in All Mail, and the move menu names only folders that would change something. Another provider's
+its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32). Another provider's
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message" (Settings, Reading and writing): mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
@@ -788,8 +788,18 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
   {time}", with Undo. Undo and `Z` end it, or bring back the time it had before; pressed before the server answered, they wait
   for it. A refused one leaves nothing for `Z`. Of several messages only those the server took leave the list, and a line over
   the list counts the rest. An Undo that failed says so and stays.
-- **Archive and Delete are offered only where they change something (P22.17):** no Delete in Trash, no Archive for a message
-  that is already archived. Their keys do nothing there, and in a mixed selection only the messages that move are counted.
+- **Archive and Delete work only where they change something (P22.17):** not Delete in Trash, not Archive for a message
+  that is already archived. The buttons keep their place there and are off (P22.32), so a second click on Archive never meets
+  Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted.
+- **Lists tell the truth (P22.32):** a row whose headers are on their way shows two grey lines and says "Loading message…";
+  "(unknown sender)" and "(no subject)" are only for mail that has none, or whose headers the server cannot give. The Sent view
+  and the provider's Sent and Drafts folders name the recipients ("To: …", else Cc and Bcc, else "No recipient"), also when
+  that folder is searched.
+- **A draft in the provider's Drafts folder (P22.32)** has no answers, no Report spam and no follow-up. One line says that it is a
+  draft and goes on where it was written; when this device has the same draft (mailbox, subject, recipients), "Continue
+  writing" opens it in the composer.
+- **An action on a search result (P22.32)** takes the row away only when the message no longer fits: in one folder as in that
+  folder's list, else only when it goes to Trash or Spam and those were not searched.
 - Shift with a second checkbox gives the rows between the state that one gets (P22.17).
 - Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
 - New mail, an action or an undo never empties the list and never moves the row being read; at the very top of the list new mail is visible at once (P21.08). Another selection or search starts at the top.

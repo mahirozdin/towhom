@@ -15,6 +15,7 @@ import type { MailActionKind } from '../../generated/api';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { MailboxFolder } from '../../store/mailboxes';
+import type { SearchQuery } from '../../store/search';
 import { MAX_ACTION_MESSAGES, type PriorState, applyIntent, rolesOf } from '../../store/outboxApply';
 
 /** What the user asked for (one desired state; never a toggle). */
@@ -220,6 +221,17 @@ export function leavesList(r: ActionRequest, folder: { accountId: string; folder
 }
 
 /**
+ * The same for the results of a search (P22.32): a row leaves only when its message no longer fits the search. A search in
+ * one folder is that folder's list; any other holds mail of every folder, Spam and Trash only when they were asked for.
+ */
+export function leavesSearch(r: ActionRequest, query: Pick<SearchQuery, 'accountId' | 'folderId' | 'includeJunkTrash'>, folders: readonly MailboxFolder[]): boolean {
+  if (query.folderId !== undefined && query.accountId !== undefined) return leavesList(r, { accountId: query.accountId, folderId: query.folderId }, folders);
+  if (query.includeJunkTrash) return false;
+  const role = folders.find((f) => f.folderId === r.targetFolderId)?.role;
+  return r.kind === 'trash' || (r.kind === 'move' && (role === 'trash' || role === 'junk'));
+}
+
+/**
  * Whether the action takes this message out of Starred or Sent (P22.03). It depends on the message: its folders after the
  * action are those of its own mailbox, where they may be labels. The rules are those of the views (store/importance.ts).
  */
@@ -249,26 +261,35 @@ export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], fol
       roles.set(m.accountId, own);
     }
     if (own === null) return true;
-    const now = [...m.folderIds].sort();
-    return applyIntent({ seen: false, flagged: false, folders: now }, intentOf(r), own).folders.join('\n') !== now.join('\n');
+    return foldersAfter(r, m, own).join('\n') !== [...m.folderIds].sort().join('\n');
   });
 }
+
+const foldersAfter = (r: ActionRequest, m: StoredMessage, roles: ReturnType<typeof rolesIn>): string[] =>
+  applyIntent({ seen: false, flagged: false, folders: [...m.folderIds].sort() }, intentOf(r), roles).folders;
+
+/** A draft at the provider: nobody sent it, so it is not answered, reported as spam or waited for (P22.32). */
+export const isDraft = (m: StoredMessage, folders: readonly MailboxFolder[]): boolean =>
+  m.flags.draft || folders.some((f) => f.role === 'drafts' && f.accountId === m.accountId && m.folderIds.includes(f.folderId));
+
+/** What a label account's own state shows as folders: a star, a draft and a sent mail are not made by a move (P22.32). */
+const STATE_ROLES: readonly MailboxFolder['role'][] = ['flagged', 'drafts', 'sent'];
 
 /** The folders a move of `targets` can go to: those of their one mailbox where it would change something. */
 export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): MailboxFolder[] {
   const accountId = targets[0]?.accountId;
   if (targets.some((m) => m.accountId !== accountId)) return [];
   const own = folders.filter((f) => f.accountId === accountId);
-  return own.filter((f) => movedBy({ kind: 'move', targetFolderId: f.folderId }, targets, own).length > 0);
+  return own.filter((f) => !(f.labels === true && STATE_ROLES.includes(f.role)) && movedBy({ kind: 'move', targetFolderId: f.folderId }, targets, own).length > 0);
 }
 
 /**
  * "Report spam" (P21.02): a move to the Spam folder of the targets' one mailbox, for targets outside it; "Not spam": a
- * move to its inbox, for targets that are all in Spam. Null = neither is offered. Nothing tells the provider's filter.
+ * move to its inbox, for targets that are all in Spam. Null = neither is offered, nor for a draft. Nothing tells the provider's filter.
  */
 export function spamRequest(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): ActionRequest | null {
   const accountId = targets[0]?.accountId;
-  if (accountId === undefined || targets.some((m) => m.accountId !== accountId)) return null;
+  if (accountId === undefined || targets.some((m) => m.accountId !== accountId || isDraft(m, folders))) return null;
   const folderOf = (role: MailboxFolder['role']) => folders.find((f) => f.accountId === accountId && f.role === role)?.folderId;
   const junk = folderOf('junk');
   if (junk === undefined) return null;
@@ -287,11 +308,12 @@ export function nextOpen(rows: readonly StoredMessage[], openId: string, leaving
   return rows.slice(at + 1).find(stays) ?? rows.slice(0, at).reverse().find(stays) ?? null;
 }
 
-/** The flags a row shows right after a flag action, before the store's projection arrives. */
-export function optimisticFlags(m: StoredMessage, r: ActionRequest): StoredMessage {
+/** What the open message shows right after an action it stays open for, before the store's projection arrives. */
+export function optimisticState(m: StoredMessage, r: ActionRequest, folders: readonly MailboxFolder[]): StoredMessage {
   if (r.kind === 'set_read') return { ...m, flags: { ...m.flags, seen: r.value === true }, pending: true };
   if (r.kind === 'set_flagged') return { ...m, flags: { ...m.flags, flagged: r.value === true }, pending: true };
-  return m;
+  const own = folders.filter((f) => f.accountId === m.accountId);
+  return own.length === 0 ? m : { ...m, folderIds: foldersAfter(r, m, rolesIn(own)), pending: true };
 }
 
 /** Mark-read preference (a local user setting, sealed in the store). */

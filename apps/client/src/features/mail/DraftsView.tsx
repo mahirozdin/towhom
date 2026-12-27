@@ -8,7 +8,9 @@ import { x } from '../../design/icons/entry';
 import { StateView } from '../../design/controls/StateView';
 import { filePen, trash2 } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
+import { parseMailbox } from '../../reader/sender';
 import type { LocalDraft } from '../../store/drafts';
+import type { StoredMessage } from '../../store/localStore';
 import { EntryList } from './EntryList';
 import { EntryRow } from './EntryRow';
 import type { RowAccount } from './rowAccount';
@@ -62,6 +64,20 @@ export function DraftNoticeBar({ deleted, failed, onUndo, onDismiss }: DraftNoti
 export function draftRecipients(d: LocalDraft): string {
   const fields = d.raw ? [d.raw.to, d.raw.cc, d.raw.bcc] : [d.to.join(', '), d.cc.join(', '), (d.bcc ?? []).join(', ')];
   return fields.map((f) => f.split(/[,;\n]/).map((a) => a.trim()).filter(Boolean).join(', ')).filter(Boolean).join(', ');
+}
+
+const addressesOf = (list: readonly string[]) => list.map((a) => parseMailbox(a).address.toLowerCase()).sort().join('\n');
+
+/**
+ * The draft of this device that a message in the provider's Drafts folder is a copy of (P22.32). Nothing in the copy names it,
+ * so the mailbox, the subject and the recipients say it; one that was never saved there has no copy.
+ */
+export function draftOf(m: StoredMessage, drafts: readonly LocalDraft[]): LocalDraft | undefined {
+  if (!m.envelope || m.recipients === undefined) return undefined;
+  const subject = m.envelope.subject.trim();
+  const to = addressesOf(m.recipients);
+  return drafts.find((d) => d.accountId === m.accountId && d.provider?.revision != null && d.subject.trim() === subject
+    && addressesOf(d.to.length > 0 ? d.to : [...d.cc, ...(d.bcc ?? [])]) === to);
 }
 
 export function DraftList({ drafts, currentId, account, onOpen, onDelete }: DraftListProps) {
