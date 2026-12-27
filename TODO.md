@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | — |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -732,6 +732,9 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.24 — A long self-host lock wait can time out the performance tests.** `infra/smoke/run.sh:146`: they give up after 1,000 s without progress. Kaynak: P22 faz review.
 - [x] **P22.25 — Another density keeps the place in a list that is still loading.** Compact before the second page is there cuts the scroll position to the end (`apps/client/src/features/mail/InboxList.tsx`). `e2e/health.spec.ts` counts 3 changes instead of 2 when it runs slower than the 3 s of mark-as-read. Kaynak: P20 hakem.
 - [x] **P22.26 — The gate's own smoke test leaves no process behind.** Each run of `infra/scripts/test_smoke.py` leaves about 16 `smoke.sh` processes and a fake `towhom-api`. Kaynak: 2026-12-27.
+- [ ] **P22.27 — Bilinen sorun: a SIGKILL while a smoke test starts can leave its processes running.** `infra/scripts/test_smoke.py:111`: the run starts before the watchdog has a session of its own. Kaynak: P22 faz review.
+- [ ] **P22.28 — A lock wait with a leading zero is refused.** `SELFHOST_LOCK_WAIT=060` exits 2 in `infra/compose/e2e/run.sh:57`; it waited 60 s before. Kaynak: P22 faz review.
+- [ ] **P22.29 — A smaller window can leave the end of a loading list empty.** `apps/client/src/features/mail/InboxList.tsx:95` does not measure the kept room again. Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.
