@@ -1614,3 +1614,139 @@ async fn a_move_sets_exactly_the_folders_it_names() {
     assert!(adapter.apply(&to(&[])).await.unwrap().applied);
     assert_eq!(now(), ["mb-in"]);
 }
+
+// P20 review r1: a further folder of the move was deleted elsewhere and the folder map still holds it. The server
+// refuses the whole update; the message still comes back to the folders that are left. Only a folder that is gone is
+// dropped: another refusal, or a destination that is gone, fails as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_leaves_out_a_further_folder_deleted_at_the_provider() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{
+        AccountRef, ProviderAction, ProviderAdapter, ProviderCommand, ProviderErrorKind,
+        ProviderKey, ProviderRef,
+    };
+    use provider_jmap::JmapAdapter;
+
+    struct Mail {
+        there: Vec<&'static str>,
+        held: Vec<String>,
+        read_only: bool,
+        sets: usize,
+    }
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let mail = Arc::new(std::sync::Mutex::new(Mail {
+        there: vec!["mb-in", "mb-bills", "mb-arch"],
+        held: vec!["mb-arch".to_owned()],
+        read_only: false,
+        sets: 0,
+    }));
+    let served = mail.clone();
+    let server = jmap_server(cert(), json!({}), move |req| {
+        let mut m = served.lock().unwrap();
+        let mut out = Vec::new();
+        for c in calls(req) {
+            let (name, args, id) = (c[0].as_str().unwrap(), &c[1], c[2].clone());
+            let body = match name {
+                "Email/set" => {
+                    m.sets += 1;
+                    let mut held = m.held.clone();
+                    for (path, v) in args["update"]["e1"].as_object().unwrap() {
+                        let mb = path.strip_prefix("mailboxIds/").unwrap();
+                        held.retain(|x| x != mb);
+                        if *v == json!(true) {
+                            held.push(mb.to_owned());
+                        }
+                    }
+                    let error = if m.read_only {
+                        Some("forbidden")
+                    } else if held.iter().any(|h| !m.there.contains(&h.as_str())) {
+                        Some("invalidProperties")
+                    } else {
+                        None
+                    };
+                    match error {
+                        Some(t) => json!({"accountId": "a1", "oldState": "s1", "newState": "s1",
+                            "notUpdated": {"e1": {"type": t}}}),
+                        None => {
+                            m.held = held;
+                            json!({"accountId": "a1", "oldState": "s1", "newState": "s1",
+                                "updated": {"e1": null}})
+                        }
+                    }
+                }
+                "Mailbox/get" => {
+                    let list: Vec<Value> = m
+                        .there
+                        .iter()
+                        .map(|id| json!({"id": id, "name": id}))
+                        .collect();
+                    json!({"accountId": "a1", "state": "m1", "notFound": [], "list": list})
+                }
+                _ => {
+                    assert_eq!(name, "Email/get");
+                    let ids: serde_json::Map<String, Value> =
+                        m.held.iter().map(|b| (b.clone(), json!(true))).collect();
+                    json!({"accountId": "a1", "state": "s1", "notFound": [], "list": [{
+                        "id": "e1", "blobId": "b1", "threadId": "t1", "mailboxIds": ids,
+                        "keywords": {}, "size": 1}]})
+                }
+            };
+            out.push(json!([name, body, id]));
+        }
+        responses(out)
+    })
+    .await;
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    let folder = |i: u8| -> FolderId {
+        format!("01900000-0000-7000-8000-0000000010{i:02x}")
+            .parse()
+            .unwrap()
+    };
+    let (inbox, work, bills) = (folder(1), folder(2), folder(3));
+    adapter.use_folder_map([
+        ("mb-in", inbox),
+        ("mb-work", work),
+        ("mb-bills", bills),
+        ("mb-arch", folder(4)),
+    ]);
+    let key = ProviderKey::Jmap(domain::provider::JmapKey {
+        account: acct.account(),
+        email_id: domain::provider::OpaqueId::new("e1").unwrap(),
+    });
+    let back = |to: FolderId, also: &[FolderId]| {
+        ProviderCommand::new(
+            op,
+            ProviderRef::new(acct, key.clone()),
+            ProviderAction::Move { to },
+        )
+        .also_in(also.to_vec())
+    };
+    let now = || {
+        let mut b = mail.lock().unwrap().held.clone();
+        b.sort();
+        b
+    };
+
+    let done = adapter.apply(&back(inbox, &[work, bills])).await;
+    assert!(done.expect("the move back").applied);
+    assert_eq!(now(), ["mb-bills", "mb-in"]);
+    // The same undo again: nothing is left to change.
+    let again = adapter.apply(&back(inbox, &[work, bills])).await;
+    assert!(!again.expect("a replay").applied);
+    assert_eq!(now(), ["mb-bills", "mb-in"]);
+    // The destination itself is gone: the move fails, it does not turn into another one.
+    let gone = adapter.apply(&back(work, &[bills])).await.unwrap_err();
+    assert_eq!(gone.kind(), ProviderErrorKind::Permanent);
+    assert_eq!(now(), ["mb-bills", "mb-in"]);
+    // A refusal with every folder still there is not tried again.
+    let before = {
+        let mut m = mail.lock().unwrap();
+        m.read_only = true;
+        m.sets
+    };
+    let archived = adapter.apply(&back(folder(4), &[bills])).await.unwrap_err();
+    assert_eq!(archived.kind(), ProviderErrorKind::PermissionDenied);
+    assert_eq!(mail.lock().unwrap().sets, before + 1);
+}

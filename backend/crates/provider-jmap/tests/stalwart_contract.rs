@@ -610,6 +610,19 @@ async fn stalwart_worker_adapter() {
         seeded.push(import(n, second).await);
     }
 
+    // A user folder that is deleted later, while the adapter's folder map still holds it.
+    let short_lived = c
+        .call(&[Invocation::new(
+            "Mailbox/set",
+            json!({"accountId": account, "create": {"k": {"name": "Short-lived"}}}),
+        )])
+        .await
+        .expect("Mailbox/set create");
+    let short_lived = response_for(&short_lived, 0).unwrap()["created"]["k"]["id"]
+        .as_str()
+        .expect("a mailbox")
+        .to_owned();
+
     let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
     let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
     let adapter = JmapAdapter::new(acct, client(&stalwart, &cert).await).with_page_size(2);
@@ -786,6 +799,34 @@ async fn stalwart_worker_adapter() {
     at.sort();
     let mut both = vec![inbox_folder, second];
     both.sort();
+    assert_eq!(at, both);
+    // P20 review r1: a further folder deleted at the provider does not keep the message out of the others.
+    assert!(adapter.apply(&trash).await.expect("trash again").applied);
+    let gone = map.iter().find(|(m, _)| *m == short_lived).unwrap().1;
+    let r = c
+        .call(&[Invocation::new(
+            "Mailbox/set",
+            json!({"accountId": account, "destroy": [short_lived]}),
+        )])
+        .await
+        .expect("Mailbox/set destroy");
+    assert_eq!(
+        response_for(&r, 0).unwrap()["destroyed"],
+        json!([short_lived])
+    );
+    let back = ProviderAction::Move { to: inbox_folder };
+    let back = ProviderCommand::new(op, target.clone(), back).also_in(vec![gone, second]);
+    assert!(adapter.apply(&back).await.expect("move back").applied);
+    let delta = adapter
+        .changes(&acct, delta.cursor)
+        .await
+        .expect("delta after the second move back");
+    let at = delta.changes.iter().find_map(|ch| match ch {
+        RemoteChange::Upsert(m) if m.key == all[0].key => Some(m.locations.clone()),
+        _ => None,
+    });
+    let mut at = at.expect("the moved message");
+    at.sort();
     assert_eq!(at, both);
 
     // Drafts and submission.

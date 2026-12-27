@@ -524,7 +524,8 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   `Email` state first, then `Email/query` newest first in pages anchored on the previous page's last id (a lost
   anchor is `cursor_invalid`); delta = `Email/changes` + `Email/get` (ids gone before the read are tombstones);
   actions = keyword / `mailboxIds` patches under `ifInState` (a move leaves the message in exactly its target and
-  `ProviderCommand::also`, P20.26; `stateMismatch` → `conflict`, a replay that changes
+  `ProviderCommand::also`, P20.26; when the server refuses it, further folders that are gone there are left out and it is
+  sent once more; `stateMismatch` → `conflict`, a replay that changes
   nothing is not applied); drafts via upload + `Email/import`; submission via `EmailSubmission/set` with the
   sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); JMAP has no idempotency key, so
   a retried submission (lost response) first looks for the earlier acceptance and submits nothing when the draft

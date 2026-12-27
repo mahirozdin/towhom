@@ -642,12 +642,7 @@ impl<R: Resolve> JmapAdapter<R> {
                     .then(|| EmailPatch::new().mailbox(&m, present))
                     .transpose()?
             }
-            ProviderAction::Move { to } => move_to(
-                std::iter::once(&to)
-                    .chain(&command.also)
-                    .map(|f| self.mailbox_of(*f))
-                    .collect::<Result<_, _>>()?,
-            )?,
+            ProviderAction::Move { to } => move_to(self.folders_of(to, &command.also)?)?,
             ProviderAction::Archive => move_to(BTreeSet::from([self
                 .role("archive")
                 .ok_or(err(ProviderErrorKind::Unsupported))?]))?,
@@ -661,22 +656,78 @@ impl<R: Resolve> JmapAdapter<R> {
                 new_key: None,
             });
         };
+        let refused = match self.update(&id, &state, patch).await? {
+            None => {
+                return Ok(CommandOutcome {
+                    applied: true,
+                    new_key: None,
+                });
+            }
+            Some(e) => err(e),
+        };
+        // P20 review r1: the server refuses a whole move for one mailbox deleted since the folder map was read. The
+        // further folders that are gone are left out; the destination never is.
+        let ProviderAction::Move { to } = command.action else {
+            return Err(refused);
+        };
+        if command.also.is_empty() {
+            return Err(refused);
+        }
+        let (_, boxes) = self.client.mailboxes().await?;
+        let dest = self.mailbox_of(to)?;
+        let mut dests = self.folders_of(to, &command.also)?;
+        let named = dests.len();
+        dests.retain(|d| *d == dest || boxes.iter().any(|b| b.id == *d));
+        if dests.len() == named {
+            return Err(refused);
+        }
+        let applied = match move_to(dests)? {
+            None => false,
+            Some(patch) => match self.update(&id, &state, patch).await? {
+                None => true,
+                Some(e) => return Err(err(e)),
+            },
+        };
+        Ok(CommandOutcome {
+            applied,
+            new_key: None,
+        })
+    }
+
+    /// The mailboxes of a move: its destination and its further folders.
+    fn folders_of(
+        &self,
+        to: FolderId,
+        also: &[FolderId],
+    ) -> Result<BTreeSet<String>, ProviderError> {
+        std::iter::once(&to)
+            .chain(also)
+            .map(|f| self.mailbox_of(*f))
+            .collect()
+    }
+
+    /// Patches one `Email` under `ifInState`; `Some` is why the server refused this `Email` (nothing is changed).
+    async fn update(
+        &self,
+        id: &str,
+        state: &str,
+        patch: EmailPatch,
+    ) -> Result<Option<ProviderErrorKind>, ProviderError> {
         let set = EmailSet {
-            if_in_state: Some(state),
-            update: vec![(id.clone(), patch)],
+            if_in_state: Some(state.to_owned()),
+            update: vec![(id.to_owned(), patch)],
             destroy: Vec::new(),
         };
         match self.client.set_emails(&set).await? {
             SetOutcome::StateMismatch => Err(err(ProviderErrorKind::Conflict)),
-            SetOutcome::Applied(r) if r.updated.contains(&id) => Ok(CommandOutcome {
-                applied: true,
-                new_key: None,
-            }),
-            SetOutcome::Applied(r) => Err(match r.not_updated.first().map(|(_, t)| t.as_str()) {
-                Some("notFound") => err(ProviderErrorKind::NotFound),
-                Some("forbidden") => err(ProviderErrorKind::PermissionDenied),
-                _ => err(ProviderErrorKind::Permanent),
-            }),
+            SetOutcome::Applied(r) if r.updated.iter().any(|u| u == id) => Ok(None),
+            SetOutcome::Applied(r) => {
+                Ok(Some(match r.not_updated.first().map(|(_, t)| t.as_str()) {
+                    Some("notFound") => ProviderErrorKind::NotFound,
+                    Some("forbidden") => ProviderErrorKind::PermissionDenied,
+                    _ => ProviderErrorKind::Permanent,
+                }))
+            }
         }
     }
 
