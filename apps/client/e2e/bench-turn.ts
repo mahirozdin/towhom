@@ -10,16 +10,23 @@
 //   open        those are over too: the first bench may measure (run.sh)
 //   ready-<id>  this surface has seeded (benchTurn)
 //   done-<id>   this surface's process has ended, however it ended (run.sh)
+// and one kind of file that grows:
+//   progress-<lane>  the log of a functional lane (a link, run.sh), one line per test: the lane still moves
 // The time limit counts from the last step of the run (any new mark, also one that does not shorten this surface's own
-// wait), not from the start of the wait: on a loaded host the surfaces before it may together take longer than any one of
-// them, and only a run that stands still fails.
+// wait, and any growth of a lane's log), not from the start of the wait: on a loaded host the surfaces before it may
+// together take longer than any one of them, one functional lane alone may take longer than the limit, and only a run that
+// stands still fails. `extend` is told at every step how long the whole wait may now last, counted from its start, so that
+// the time limit of the calling test covers its own work only.
 // Without BENCH_TURN_DIR (a bench run by hand, the release gate) it returns at once.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface BenchTurn { dir: string | undefined; id: string | undefined; timeoutMs?: number; pollMs?: number }
 
-export async function benchTurn(o: BenchTurn = { dir: process.env['BENCH_TURN_DIR'], id: process.env['BENCH_TURN_ID'] }): Promise<void> {
+export async function benchTurn(
+  o: BenchTurn = { dir: process.env['BENCH_TURN_DIR'], id: process.env['BENCH_TURN_ID'] },
+  extend: (ms: number) => void = () => undefined,
+): Promise<void> {
   const { dir, id, timeoutMs = 1_000_000, pollMs = 100 } = o;
   if (!dir) return;
   const order = readFileSync(join(dir, 'order'), 'utf8').split('\n').filter((l) => l !== '');
@@ -32,13 +39,18 @@ export async function benchTurn(o: BenchTurn = { dir: process.env['BENCH_TURN_DI
     ...order.filter((s, i) => !has(`done-${s}`) && (i < mine || !has(`ready-${s}`))),
   ];
   const marks = ['quiet', 'open', ...order.flatMap((s) => [`ready-${s}`, `done-${s}`])];
-  let steps = -1;
+  // a link to a log that its lane has not started yet counts as an empty one
+  const reported = () => readdirSync(dir).filter((f) => f.startsWith('progress-'))
+    .map((f) => `${f}=${statSync(join(dir, f), { throwIfNoEntry: false })?.size ?? 0}`).sort().join(' ');
+  const start = Date.now();
+  let steps = '';
   let end = 0;
   for (let now = waiting(); now.length > 0; now = waiting()) {
-    const made = marks.filter(has).length;
+    const made = `${marks.filter(has).length} ${reported()}`;
     if (made !== steps) {
       steps = made;
       end = Date.now() + timeoutMs;
+      extend(end - start);
     }
     if (Date.now() > end) throw new Error(`bench turn of ${String(id)} did not come: no step for ${timeoutMs} ms; still waiting for ${now.join(', ')}`);
     await new Promise((r) => setTimeout(r, pollMs));

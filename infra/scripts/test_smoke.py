@@ -355,8 +355,10 @@ case "$name" in
     if [ "$name" = "$RED_LANE" ]; then ln -s /nonexistent/mark "$BENCH_TURN_DIR/done-$name"; exit 1; fi  # and no mark of it
     sleep 1; say seeded; touch "$BENCH_TURN_DIR/ready-$name"
     until [ -e "$BENCH_TURN_DIR/open" ]; do sleep 0.05; done
+    say "progress $(cd "$BENCH_TURN_DIR" && grep -l . progress-* 2>/dev/null | xargs)"
     say measured ;;
   *)
+    echo "[1/1] a test of $name"
     echo "args $name $*" >>"$EVENTS"
     if [ "$name" = feedback ]; then python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=5)' "$SMOKE_WEB_URL" || exit 1; fi
     sleep 0.3; say ended
@@ -391,7 +393,7 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
                  # a slow host cannot turn the order around (a flow that does wait gets it after 20 s, and fails below)
                  '#!/usr/bin/env bash\nif [ "$RED_LANE" = surfaces-2 ]; then\n'
                  '  for _ in $(seq 200); do grep -q "^args feedback" "$EVENTS" && break; sleep 0.1; done\nelse sleep 2; fi\n'
-                 'echo "lock wait ${SELFHOST_LOCK_WAIT:-0}" >>"$EVENTS"; echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
+                 'echo "selfhost-e2e: built"; echo "lock wait ${SELFHOST_LOCK_WAIT:-0}" >>"$EVENTS"; echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, 'w').write(body)
             os.chmod(path, 0o755)
@@ -426,6 +428,10 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
             quiet.append('built selfhost')
         check(f'they are measured after the lanes, the seeding and the image builds ({label})', set(quiet) <= set(before), detail)
         check(f'they are measured before the benches ({label})', not any(e.startswith('measured') for e in before), detail)
+        if 'bench' in scenarios and not red:  # P20 review r2: the app lane alone outlasted the time limit of the bench turns
+            want = ' '.join(f'progress-{n}' for n in (['selfhost'] if 'selfhost' in scenarios else []) + ['surfaces-1', 'surfaces-2'])
+            check(f'the benches see what the functional lanes report ({label})',
+                  sum(e.startswith(f'progress {want} ') for e in seen) == 8, detail)
         if red:
             check(f'a red measurement fails the smoke, no bench runs ({label})', r.returncode == 1 and 'FAIL smoke feedback' in out
                   and not any(e.startswith('measured') for e in seen), detail)

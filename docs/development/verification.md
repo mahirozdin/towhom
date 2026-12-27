@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-26 — P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-27 — P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -100,7 +100,8 @@ script, so the test agent only runs it and reads the result:
 run side by side while the eight bench surfaces build and seed. Times are measured only after the functional lanes, the
 image builds and all seeding are over: first the UX scenarios tagged `@timing` (≤ 50 ms action feedback, the lanes leave
 them out; at most 9 ms on an idle host, 50 and 91 ms beside the lanes), then the benches, one surface at a time
-([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)); a seeded
+([bench-turn.ts](../../apps/client/e2e/bench-turn.ts)). A waiting bench gives up only when the run stands still: 1,000 s
+without a new mark or a new line in the log of a functional lane (the `app` lane alone took over 1,100 s on 2026-12-27). A seeded
 store must outlast that wait, so Chromium's warm start uses a profile on disk (P17.35). The Electron runtime is unpacked once,
 before any lane starts: lanes that each unpacked it broke each other's launch (`spawn ETXTBSY`); a ready distribution in
 `ELECTRON_OVERRIDE_DIST_PATH`, at the path the electron package itself resolves (P17.36), is used as it is, without an

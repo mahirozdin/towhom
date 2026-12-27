@@ -306,7 +306,8 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
-  await benchTurn(); // P17.26: seeded beside the other surfaces, measured alone
+  const limit = info.timeout;
+  await benchTurn(undefined, (ms) => info.setTimeout(limit + ms)); // P17.26: seeded beside the other surfaces, measured alone
   const gate = ROWS === GATE_ROWS;
   const recordBaseline = gate && process.env['PERF_RECORD_BASELINE'] === '1';
   const baselines = readBaselines();

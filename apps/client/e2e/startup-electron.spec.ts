@@ -87,7 +87,8 @@ test('electron: warm start to the cached inbox and process-tree memory, idle and
     electron = String(await (app as unknown as ElectronApplication).evaluate(() => process.versions.electron));
     await close();
   }
-  await benchTurn(); // P17.26: seeded beside the other surfaces, measured alone
+  const limit = info.timeout;
+  await benchTurn(undefined, (ms) => info.setTimeout(limit + ms)); // P17.26: seeded beside the other surfaces, measured alone
 
   const measure = async (): Promise<StartupRun> => {
     const warm: number[] = [];
