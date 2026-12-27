@@ -116,7 +116,7 @@ export function AiSearch({ source, view, labels }: AiSearchProps) {
           ) : null}
           <p data-part="scope">
             {t(run.answer.scope.providerSearched ? 'ai.search.scope.provider' : 'ai.search.scope.local', {
-              candidates: run.answer.scope.candidates, local: run.answer.scope.local,
+              messages: t('mail.tree.entries', { count: run.answer.scope.candidates }), local: run.answer.scope.local,
             })}
             {' '}
             {t(run.answer.scope.reranked ? 'ai.search.reranked' : 'ai.search.lexical')}

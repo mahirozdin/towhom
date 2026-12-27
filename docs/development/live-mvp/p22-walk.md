@@ -1,6 +1,6 @@
 # P22: what four walks of the finished screens found
 
-> Last updated: 2026-12-26 — P22.15–P22.21
+> Last updated: 2026-12-27 — P22.15–P22.21
 > Source: four walks of the shipped app over an invented backend at commit 2759f50e (daily triage, writing, first sign-in and settings, phone), each repeated and checked by a second reader · Owner of: the scope of P22.15–P22.21
 
 The screens follow the [design specification](p22-design.md); this file lists what was wrong in use. Every point was repeated by

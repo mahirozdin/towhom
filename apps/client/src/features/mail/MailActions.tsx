@@ -248,14 +248,14 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
     // a message the provider may still have in Trash is never called "Undone" (P20.09)
     text = [
       movingBack > 0
-        ? notUndone > 0 ? t('mail.actions.undoMovingPartial', { done: undone, total: undone + notUndone })
-          : undone === 1 ? t('mail.actions.undoMovingOne') : t('mail.actions.undoMoving', { count: undone })
+        ? notUndone > 0 ? t('mail.actions.undoMovingPartial', { count: undone, total: undone + notUndone })
+          : t('mail.actions.undoMoving', { count: undone })
         : notUndone === 0 ? t('mail.actions.undone')
         : undone === 0 ? t('mail.actions.undoFailed') : t('mail.actions.undoPartial', { done: undone, total: undone + notUndone }),
       ...left.flatMap(({ accountId, count }) => {
         const folder = destinationFolder(request, accountId, folders)?.name;
         if (folder === undefined) return [];
-        return [count === 1 ? t('mail.actions.undoLeftOne', { folder }) : t('mail.actions.undoLeft', { count, folder })];
+        return [t('mail.actions.undoLeft', { count, folder })];
       }),
     ].join(' ');
   }
@@ -264,7 +264,7 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
     const failed = failedCount(r);
     text = failed === 0 ? t('mail.actions.summary', { label, count: doneCount(r) })
       : t('mail.actions.partial', {
-        label, done: doneCount(r), total: r.total, failed,
+        label, done: doneCount(r), count: r.total, failed,
         reason: t(`mail.actions.reason.${r.failed[0]?.reason ?? 'error'}`),
       });
   }

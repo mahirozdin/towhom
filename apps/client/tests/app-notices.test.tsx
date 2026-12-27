@@ -77,7 +77,7 @@ describe('the notices of the shell (P22.02b)', () => {
     await app.archive('m-b');
     await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-archive');
     await app.openSettings();
-    expect(app.el.querySelector(`${NOTICE} [role="status"]`)?.textContent).toBe('Archived: 1 messages');
+    expect(app.el.querySelector(`${NOTICE} [role="status"]`)?.textContent).toBe('Archived: 1 message');
     await app.press(`${NOTICE} [data-action="undo"]`);
     await app.shown(`${NOTICE}[data-notice="undone"]`);
     await app.until(() => app.box.feed.messages.get('m-b')?.folder_ids[0] === 'f-inbox');
@@ -109,7 +109,7 @@ describe('the notices of the shell (P22.02b)', () => {
     await app.archive('m-a');
     const card = app.el.querySelector(NOTICE) as HTMLElement;
     expect(card.querySelector('.mail-notice-time')?.getAttribute('aria-hidden')).toBe('true');
-    expect(card.querySelector('[role="status"]')?.textContent).toBe('Archived: 1 messages');
+    expect(card.querySelector('[role="status"]')?.textContent).toBe('Archived: 1 message');
     await act(async () => void card.dispatchEvent(new MouseEvent('pointerenter')));
     await app.wait(10_500);
     expect(app.has(NOTICE)).toBe(true);

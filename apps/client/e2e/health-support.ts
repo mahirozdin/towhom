@@ -123,7 +123,7 @@ export const SCENARIOS: Scenario[] = [
       await acc.locator('[data-action="scope-confirm"]').click();
       await expect(acc.locator('.scope-result')).toHaveText('Saved. 2 messages were removed from this device.');
       await expect(acc).toHaveAttribute('data-scope', '30');
-      await expect(acc.locator('.scope-held')).toHaveText(/^1 messages on this device/);
+      await expect(acc.locator('.scope-held')).toHaveText(/^1 message on this device/);
       expect(await h(page, (x) => x.body('a1'))).toBe('Cached body of a1');
       expect(await h(page, (x) => x.body('a2'))).toBeNull();
       expect(await h(page, (x) => x.body('a3'))).toBeNull();

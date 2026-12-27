@@ -262,7 +262,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
 
 function ReminderProblem({ partly }: { partly?: { count: number; total: number } }) {
   const t = useT();
-  return <p role="alert" className="reminder-error list-notice">{partly ? t('reminders.actionPartial', { failed: partly.count, total: partly.total }) : t('reminders.actionFailed')}</p>;
+  return <p role="alert" className="reminder-error list-notice">{partly ? t('reminders.actionPartial', { failed: partly.count, count: partly.total }) : t('reminders.actionFailed')}</p>;
 }
 
 const PRESET_ICON = { laterToday: clock, tomorrow: sun, nextWeek: calendar } as const;

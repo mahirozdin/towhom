@@ -253,7 +253,7 @@ describe('snooze and follow up on a message (UX-09)', () => {
     await r.click('.reader-bar [data-action="more"]');
     await r.click('[data-action="follow-up"]');
     expect(r.picker()?.getAttribute('data-reminder-picker')).toBe('followup');
-    expect(r.picker()?.querySelector('.menu-caption')?.textContent).toBe('Remind me if no reply to 1 message(s) by');
+    expect(r.picker()?.querySelector('.menu-caption')?.textContent).toBe('Remind me if no reply to 1 message by');
     const expected = `Fri ${new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(new Date('2026-12-11T06:00:00Z'))}`;
     expect(r.picker()?.querySelector('[data-preset="tomorrow"] .menu-detail')?.textContent?.trim()).toBe(expected);
     await r.click('[data-action="reminder-pick"]');

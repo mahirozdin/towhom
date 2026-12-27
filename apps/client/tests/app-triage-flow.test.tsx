@@ -191,7 +191,7 @@ describe('spam (P21.02b)', () => {
     const app = await start();
     await app.open('m-b');
     await app.onOpen('spam');
-    await app.notice('Moved to Spam: 1 messages');
+    await app.notice('Moved to Spam: 1 message');
     await app.reads('m-c');
     await app.show('.tree-item[data-folder-id="f-junk"]');
     await app.open('m-b');
@@ -200,7 +200,7 @@ describe('spam (P21.02b)', () => {
     expect(app.has(`${IN_READER} [data-action="spam"]`)).toBe(false);
     await app.press(`${IN_READER} [data-action="more"]`);
     await app.onOpen('not-spam');
-    await app.notice('Moved to Inbox: 1 messages');
+    await app.notice('Moved to Inbox: 1 message');
     expect(await app.requests(2)).toEqual([
       { action: 'move', message_ids: ['m-b'], target_folder_id: 'f-junk' },
       { action: 'move', message_ids: ['m-b'], target_folder_id: 'f-inbox' },

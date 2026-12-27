@@ -35,7 +35,7 @@
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 | P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) (park: park/towhom-202612261633-P20) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.21 |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | — |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -723,7 +723,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] ⛓P22.16 **P22.18 — The composer in daily use.** Send jumps on a phone; Reply all writes to oneself; a reopened reply loses its form. [Points](docs/development/live-mvp/p22-walk.md#p2218--the-composer-in-daily-use).
 - [x] **P22.19 — First sign-in and settings say what happened.** A refused password shows no visible reason in "Other (IMAP)"; typed signatures are lost. [Points](docs/development/live-mvp/p22-walk.md#p2219--first-sign-in-and-settings-say-what-happened).
 - [x] **P22.20 — Phone: gestures, targets and heads.** Swipes do nothing on a touch screen; small targets; broken words. [Points](docs/development/live-mvp/p22-walk.md#p2220--phone-gestures-targets-and-heads).
-- [ ] **P22.21 — Texts in English and Turkish.** "1 messages", two names for Spam, a lock button that reads as unlock. [Points](docs/development/live-mvp/p22-walk.md#p2221--texts-in-english-and-turkish).
+- [x] **P22.21 — Texts in English and Turkish.** "1 messages", two names for Spam, a lock button that reads as unlock. [Points](docs/development/live-mvp/p22-walk.md#p2221--texts-in-english-and-turkish).
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.

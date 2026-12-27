@@ -145,7 +145,8 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(b.el.textContent).toContain('Signed in to Example Mail.');
     expect(b.el.querySelector('section.signin')).toBeNull();
 
-    // Sign-out returns to the sign-in screen.
+    // Sign-out returns to the sign-in screen. The screen with the button is a chunk of its own: a busy machine needs longer.
+    for (const end = Date.now() + 10_000; !b.button('Sign out') && Date.now() < end;) await b.settle();
     await b.click('Sign out');
     expect(b.el.querySelector('section.signin')).not.toBeNull();
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();

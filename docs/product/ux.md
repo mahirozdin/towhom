@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -15,6 +15,8 @@ How the single component tree is built and shipped to six surfaces: [client arch
 - Platform-appropriate shortcuts (Cmd on macOS, Ctrl elsewhere), user-remappable, with collision detection against browser and OS shortcuts on web.
 
 Every user-facing string is localized in English and Turkish (I-14; [market and language](vision-and-scope.md#market-and-language)).
+One message is "1 message" everywhere, also for a screen reader; a text names a folder as the list of folders does (Turkish: Spam, Çöp Kutusu,
+Gönderilmiş); "offline" is "çevrimdışı" (P22.21, `apps/client/tests/texts.test.ts`).
 
 **Tokens in code (P4.09, direction B since P22.01):** [`apps/client/src/design/`](../../apps/client/src/design/tokens.ts) is
 the single source of the values; what each one is for stands in the

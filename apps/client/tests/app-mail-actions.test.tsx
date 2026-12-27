@@ -109,7 +109,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await act(async () => undefined);
     expect(app.has(row('m-b'))).toBe(false);
     expect(await app.requests(1)).toEqual([{ action: 'archive', message_ids: ['m-b'] }]);
-    await app.says('Archived: 1 messages');
+    await app.says('Archived: 1 message');
     expect(app.box.feed.messages.get('m-b')?.folder_ids).toEqual(['f-archive']);
   }, TIMEOUT);
 
@@ -159,7 +159,7 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.go(false);
     await openMail(app, 'm-b');
     await app.press(`${IN_READER} [data-action="archive"]`);
-    await app.says('Archived: 1 messages');
+    await app.says('Archived: 1 message');
     await app.wait(300);
     expect(app.has(row('m-b'))).toBe(false);
     expect(app.has(row('m-a'))).toBe(true);

@@ -107,7 +107,7 @@ describe('the undo notice of the workspace (P20.09)', () => {
       await settle();
       await act(async () => r.q('.mail-list .mail-actions [data-action="trash"]').click());
       await settle();
-      expect(r.q('.mail-notice [role="status"]').textContent).toBe('Moved to Trash: 1 messages');
+      expect(r.q('.mail-notice [role="status"]').textContent).toBe('Moved to Trash: 1 message');
       await act(async () => r.q('[data-action="undo"]').click());
       await settle();
       expect(r.q('.mail-notice [role="status"]').textContent).toBe(expected);

@@ -1,6 +1,6 @@
 # Engineering conventions
 
-> Last updated: 2026-12-09 — P7.04
+> Last updated: 2026-12-27 — P22.21
 > Source: blueprint §0.2 (document/ADR/language/quoting rules), §18.1, §18.2, §18.4 · Owner of: document rules, monorepo layout, engineering workflow and the feature Definition of Done
 
 ## Document rules
@@ -16,7 +16,8 @@
   quoted externally without re-verification at implementation time.
 - Documentation is written in English. All code, identifiers, schema names and commit messages are English.
   User-facing strings are localized (English and Turkish from day one, I-14): add each key to both
-  `apps/client/src/i18n/locales/en.json` and `tr.json` and read it through `useT()`.
+  `apps/client/src/i18n/locales/en.json` and `tr.json` and read it through `useT()`. A text that counts
+  takes `{count}` and has a second key `<key>One` for exactly one, which `translate` picks (P22.21).
 - Tag meanings (`[DECISION]`, `[DESIGN]`, `[PROPOSED]`, `[TARGET]`, `[GATE]`, `[TBD]`, `[RISK-ACCEPTED]`):
   [tag legend](../reference/decisions.md#tag-legend).
 - Items removed from the product and never to be reintroduced without an owner decision:
