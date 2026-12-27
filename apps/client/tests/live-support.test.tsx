@@ -90,9 +90,14 @@ function pageOf(app: MountedApp) {
   return { page: page as unknown as LivePage, pictures, filled, screenshot: page.screenshot };
 }
 
-async function start(mails: Mail[], over: Partial<Net> = {}) {
+/** `conversation`: these messages are one. */
+async function start(mails: Mail[], over: Partial<Net> = {}, conversation: string[] = []) {
   const net: Net = { online: true, accounts: [ACC], ...over };
   const box = mailbox(net, ACC, { folders: FOLDERS, mails });
+  for (const id of conversation) {
+    const meta = box.feed.messages.get(id);
+    if (meta) meta.thread_id = 't-conversation';
+  }
   const app = await openApp(net);
   const driver = pageOf(app);
   const shown = async (selector: string) => {
@@ -159,6 +164,29 @@ describe('shot', () => {
     await take(a);
     nothingPrivate(a.pictures[0]);
     expect(a.pictures[0]?.split('from a stranger').length).toBeLessThan(3);
+  }, TIMEOUT);
+
+  it('shows no other message of a conversation unless its own row proves the tag', async () => {
+    const texts: Record<string, string> = { 'm-1': 'Bizim gövde', 'm-2': 'Etiketsiz gizli gövde', 'm-3': 'Bizim ikinci gövde' };
+    const a = await start([
+      ours('m-1', 30), mail('m-2', 20, { from: { name: 'Karşı Taraf', address: PEER } }), ours('m-3', 10),
+    ], { routes: [{ method: 'GET', path: /\/stream-grant\?/, answer: () => ({ grant: 'g', url: '/unused', expires_at: '2099-01-01T00:00:00Z' }) },
+      { method: 'GET', path: /\/body\?/, answer: (s) => ({
+      kind: 'text', content: texts[/messages\/([^/]+)\/body/.exec(s.path)?.[1] ?? ''] ?? '', simplified: false, remote_images: 0, inline: [],
+    }) }] }, ['m-1', 'm-2', 'm-3']);
+    await a.press(row('m-1'));
+    await a.shown('.reader-thread');
+    for (const id of ['m-2', 'm-3']) {
+      await a.press(`.reader-collapsed[data-message-id="${id}"]`);
+      await a.shown(`.reader-message[data-message-id="${id}"]`);
+    }
+    await a.until(() => Object.values(texts).every((t) => readable().includes(t)));
+    for (const t of Object.values(texts)) expect(readable()).toContain(t);
+    await take(a);
+    expect(a.pictures[0]).toContain('Bizim gövde');
+    expect(a.pictures[0]).toContain('Bizim ikinci gövde');
+    expect(a.pictures[0]).not.toContain('Etiketsiz');
+    nothingPrivate(a.pictures[0]);
   }, TIMEOUT);
 
   it('refuses a page it does not know: no file', async () => {

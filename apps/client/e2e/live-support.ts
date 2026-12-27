@@ -70,6 +70,12 @@ export function inPage(job: Job): Answer {
   /** The sender of an expanded message: its address stands beside the name, or in place of a missing one. */
   const fromUs = (card: Element) =>
     isOwn(card.querySelector('.reader-address')?.getAttribute('data-sender-address') ?? card.querySelector('.reader-from b')?.textContent);
+  /** The message the reader was opened for: the only one of a conversation whose subject its heading shows. */
+  const openedCard = (reader: Element) => {
+    const cards = all('.reader-message', reader);
+    const current = all('.mail-list .inbox-row[aria-current="true"][data-message-id]')[0]?.dataset['messageId'];
+    return cards.find((c) => c.dataset['messageId'] === current) ?? (cards.length === 1 && current === undefined ? cards[0] : undefined);
+  };
   const press = (button: HTMLElement | null | undefined): Answer => {
     if (!button) return 'absent';
     if (button.matches(':disabled, [aria-disabled="true"]')) return 'the button is off';
@@ -91,9 +97,7 @@ export function inPage(job: Job): Answer {
     if (!reader || second) return 'not exactly one message is open';
     if (!tagged(reader.querySelector('#reader-subject')?.textContent)) return 'the open message is not a tagged one';
     // of a conversation the action changes the opened message only: the current row says which one that is
-    const cards = all('.reader-message', reader);
-    const current = all('.mail-list .inbox-row[aria-current="true"][data-message-id]')[0]?.dataset['messageId'];
-    const card = cards.find((c) => c.dataset['messageId'] === current) ?? (cards.length === 1 && current === undefined ? cards[0] : undefined);
+    const card = openedCard(reader);
     if (!card) return 'which message is open is not certain';
     if (!fromUs(card)) return 'the open message is not from the live account or the peer';
     return press(document.querySelector<HTMLElement>(`.reader-bar ${job.press}`));
@@ -122,13 +126,19 @@ export function inPage(job: Job): Answer {
   // outside them, is a page this function does not know.
   const UNITS = [['.inbox-item', '.inbox-subject'], ['article.reader', '#reader-subject'], ['form.composer', '#composer-subject'], ['[data-send]', '.outgoing-about strong']] as const;
   const proven = new Set<Element>();
+  /** Messages whose own subject and sender are proven: by their row, or by the reader opened for them. */
+  const provenIds = new Set<string | undefined>();
   for (const [unit, subject] of UNITS) {
     for (const el of all(unit)) {
       const at = el.querySelector(subject);
       if (!at) return `a ${unit} has no ${subject}`;
       const received = el.querySelector('.inbox-row[data-message-id]');
       if (tagged(at instanceof HTMLInputElement ? at.value : at.textContent)
-        && (!received || isOwn(received.querySelector('.inbox-sender')?.getAttribute('title')))) proven.add(el);
+        && (!received || isOwn(received.querySelector('.inbox-sender')?.getAttribute('title')))) {
+        proven.add(el);
+        const message = received ?? (unit === 'article.reader' ? openedCard(el) : null);
+        if (message) provenIds.add((message as HTMLElement).dataset['messageId']);
+      }
     }
   }
   const units = UNITS.map(([unit]) => unit).join();
@@ -150,8 +160,9 @@ export function inPage(job: Job): Answer {
     const unit = el.matches(units);
     if (unit && !proven.has(el)) return;
     const mine = ours || unit;
-    // never shown, not even with tagged mail: the mailbox's name, other people, the user's signature, messages whose sender is not proven
-    if (el.matches('.inbox-account, .reader-account, .recipient-suggestions, .composer-signature, .reader-collapsed') || (el.matches('.reader-message') && !fromUs(el))) return;
+    // never shown, not even with tagged mail: the mailbox's name, other people, the user's signature, messages of a
+    // conversation whose own subject and sender are not proven (the heading speaks for the opened one only)
+    if (el.matches('.inbox-account, .reader-account, .recipient-suggestions, .composer-signature, .reader-collapsed') || (el.matches('.reader-message') && !(provenIds.has((el as HTMLElement).dataset['messageId']) && fromUs(el)))) return;
     const children = [...el.children];
     if (holdsAddress(el.textContent) && !children.some((c) => holdsAddress(c.textContent))) return; // also one cut into pieces
     const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent?.trim() ?? '').filter((s) => s !== '');
