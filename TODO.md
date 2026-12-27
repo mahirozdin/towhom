@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.06 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.06, P23.07 |
 
 ## Sıradaki iş
 
@@ -668,7 +668,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.23 — A move outside Gmail is not shown as a label change.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.24 — Undo after a lost answer moves the mail back.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P20.25 — Undo of an action refused with 429 queues no move.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P20.26 — Undo gives back every folder the message had.** The move back (`compensationFor`, `apps/client/src/store/outboxApply.ts:541`) has one target, so on JMAP a message of Inbox and Work comes back in Inbox alone, also when the first request was never applied. The undo names the folders the message had; JMAP sets exactly these, IMAP takes the home folder. `network.ts` stays as it is: a first attempt there was reverted (`park/towhom-202612261633-P20`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.26 — Undo gives back every folder the message had.** [Detail](docs/todo/archive.md#closed-task-details-of-the-open-phase-p20). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.27 — The separate security reviews of the phase are recorded.** For P20.02a, P20.03a, P20.04 and P20.13b. The finished text is commit `77f35fc4` on `park/towhom-202612261633-P20`; bring it back and check that it still matches the code. Kaynak: P20 faz review.
 - [ ] **P20.28 — A deleted main target does not block the undo to the other folders.** An undo names folder A as target and B as a further one: with A deleted it answers 404 and the mail stays in Archive (`backend/crates/service/src/actions.rs:404`). Kaynak: P20 faz review.
 - [ ] **P20.29 — An undo does not cut folders beyond 101 without saying so.** The client sends the target and 100 further folders and drops the rest (`apps/client/src/store/outboxApply.ts:588`). Kaynak: P20 faz review.
@@ -771,6 +771,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] ⛓P23.06 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
 - [ ] ⛓P23.03 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
+- [ ] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** A failed `docker rm -f` is ignored and the leftover list omits it (`infra/compose/live/live.sh:143`). Kaynak: P23 faz review.
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.

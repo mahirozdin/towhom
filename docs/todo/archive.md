@@ -814,6 +814,7 @@ Moved from [TODO.md](../../TODO.md) for its size budget.
 - P20.21: Undo of a group with one failed move still moves the others back (`apps/client/src/features/mail/mailActions.ts:159`).
 - P20.22: A tab closed during the takeover save must not leave the mail closed (`apps/client/src/platform/activeTab.ts:276`).
 - P20.23: An IMAP account with `\All` but no Gmail extensions gets no All membership (`apps/client/src/store/outboxApply.ts:121`).
+- [x] **P20.26 — Undo gives back every folder the message had.** The move back (`compensationFor`, `apps/client/src/store/outboxApply.ts:541`) has one target, so on JMAP a message of Inbox and Work comes back in Inbox alone, also when the first request was never applied. The undo names the folders the message had; JMAP sets exactly these, IMAP takes the home folder. `network.ts` stays as it is: a first attempt there was reverted (`park/towhom-202612261633-P20`). Kaynak: P20 faz review. Kritik yol.
 
 ## P21 — closed task detail moved from TODO.md (size budget)
 
