@@ -17,7 +17,7 @@ export const HARNESS = '/e2e/harness/search.html';
 /** The harness URL with a query string on the surface under test (a path on the web, app://towhom in Electron). */
 export type HarnessUrl = (query: string) => string;
 
-type Harness = { serverCalls(): { account_ids: string[]; text?: string }[] };
+type Harness = { holdServer(): void; releaseServer(): void; serverCalls(): { account_ids: string[]; text?: string }[] };
 const h = <T,>(page: Page, fn: (x: Harness) => T | Promise<T>) =>
   page.evaluate(`(${fn.toString()})(globalThis.__towhomE2E)`) as Promise<T>;
 const rowIds = (page: Page) => page.locator('.inbox-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-message-id')));
@@ -49,12 +49,14 @@ export const SCENARIOS: { name: string; run: (page: Page, url: HarnessUrl) => Pr
     name: 'Turkish casing/diacritics and CJK; local results first, then the server completes and is marked',
     run: async (page, url) => {
       const errors = await open(page, url(''));
+      await h(page, (x) => x.holdServer());
       await search(page, 'isik');
       // local first: t2 (snippet "Işık"), t1 (subject "IŞIK"); x1 is in a disabled mailbox
       await expect.poll(() => rowIds(page)).toEqual(['t2', 't1']);
       await expect(page.locator('#workspace-list-title')).toHaveText('Search results');
       await expect(coverage(page).locator('[data-part="local"]'))
         .toHaveText('2 found on this device, in 2 mailboxes with 5 messages. Full text is on this device for 2 of 5 messages.');
+      await h(page, (x) => x.releaseServer());
       await serverSettled(page);
       await expect.poll(() => rowIds(page)).toEqual(['t2', 't1', 'old-1']);
       await expect(page.locator('.inbox-row[data-message-id="old-1"] .inbox-source')).toHaveText('From the server');

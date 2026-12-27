@@ -2,10 +2,14 @@
 // P22-K2 — what verify:smoke met by chance at the end of P22, forced here each time:
 //   * the scheduled sends are a list of their own (P22.03): back from the Inbox it is opened again (selfhost.spec.ts);
 //   * a network change of the host that takes a module from the page load after the sign-in (network-change.ts);
-//   * a server that answers late: a picture waits for what it changes on the screen (design-support.ts `settled`).
+//   * a server that answers late: a picture waits for what it changes on the screen (design-support.ts `settled`);
+//   * a busy machine: the store opens late after the sign-in (journeys-support.ts), and the count of the sign-out question
+//     comes after its time limit (session-support.ts `asksAboutDraft`).
 import { expect } from '@playwright/test';
 import { BOXES, DesignBackend, openDesign, row, settled, TIME_ZONE } from './design-support';
+import { ProductBackend, signInAndConnect } from './journeys-support';
 import { test } from './network-change';
+import { SessionBackend, asksAboutDraft, signIn } from './session-support';
 
 test.use({ locale: 'tr-TR', timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
 
@@ -58,4 +62,42 @@ test('a picture waits for a server that is late to mark the open message as read
   await settled(page, fake);
   await expect(page.locator('[data-view="all"] .tree-count')).toHaveText('4', { timeout: 1 });
   await expect(page.locator('[data-sync-foot]')).toHaveAttribute('data-level', 'ok', { timeout: 1 });
+});
+
+test.describe('in English', () => {
+  test.use({ locale: 'en-GB' });
+
+  test('the first screen after the sign-in may come late', async ({ page }) => {
+    test.setTimeout(90_000);
+    const fake = new ProductBackend();
+    await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    await page.route(/\/src\/app\/mailRuntimes\.ts/, async (route) => {
+      if (fake.authorize !== null) await new Promise((resolve) => { setTimeout(resolve, 8_000); });
+      await route.continue();
+    });
+    await signInAndConnect(page, '/', fake, { platform: 'web', redirectUri: (p) => `${new URL(p.url()).origin}/auth/callback`, completeSignIn: async () => undefined });
+  });
+
+  test('a sign-out that cannot count in time asks again', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage as (this: Worker, ...a: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...a: unknown[]) {
+        const wait = Number(document.documentElement.dataset['storeLate'] ?? 0);
+        if (wait > 0) setTimeout(() => post.apply(this, a), wait);
+        else post.apply(this, a);
+      };
+    });
+    const fake = new SessionBackend();
+    await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
+    await page.goto('/');
+    await signIn(page, fake);
+    await page.getByRole('button', { name: 'New message', exact: true }).click();
+    await page.locator('#composer-subject').fill('Yarım kalan');
+    await page.evaluate(() => { document.documentElement.dataset['storeLate'] = '3500'; });
+    const quick = page.getByRole('alertdialog').waitFor().then(() => page.evaluate(() => { delete document.documentElement.dataset['storeLate']; }));
+    await asksAboutDraft(page);
+    await quick;
+    expect(fake.ended).toBeNull();
+  });
 });

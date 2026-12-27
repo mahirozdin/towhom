@@ -76,7 +76,9 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.sync-health-explain')).toHaveText(/Nothing is lost\.$/);
       await expect(page.locator('.sync-health-waiting')).toHaveText('Changes waiting to be sent: 2.');
 
-      // back: the waiting change is sent and accepted
+      // back: the waiting change is sent and accepted. First every run has ended: one still under way would meet the server
+      // that is back, and take the notice with its button away
+      await expect(page.locator('[data-action="sync-retry"]')).toBeEnabled();
       await h(page, (x) => x.setNetwork('ok'));
       await page.locator('[data-action="sync-retry"]').click();
       await expect(line(page)).toHaveAttribute('data-level', 'ok');

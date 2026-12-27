@@ -186,7 +186,8 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   expect(fake.tokenBodies[0]).toMatchObject({ grant_type: 'authorization_code', code: CODE, redirect_uri: surface.redirectUri(page) });
   expect(fake.tokenBodies[0]?.['code_verifier']?.length ?? 0).toBeGreaterThanOrEqual(43);
   // onboarding step 3: iCloud with an app password, sent once with the session's token
-  await expect(signedIn).toContainText('Step 3 of 4');
+  // the store opens and the account list answers first, which takes as long as the way to the mail below
+  await expect(signedIn).toContainText('Step 3 of 4', { timeout: 45_000 });
   await page.locator('[data-preset="icloud"]').click();
   await page.locator('#password-email').fill('ayse.yilmaz@icloud.com');
   await page.locator('#password-secret').fill('abcd-efgh-ijkl-mnop');

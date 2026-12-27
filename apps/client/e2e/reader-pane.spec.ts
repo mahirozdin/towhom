@@ -108,14 +108,17 @@ test('a short text takes no more room than it needs', async ({ page }) => {
 test('the answers stay on screen below the text, and the warning stands before it', async ({ page }) => {
   await start(page, '', 1280, 600);
   await open(page, 'text');
+  // the frame of the text takes its height a moment after the message is ready: the end is where the scrolling ends then
+  await expect(async () => {
+    await page.locator('.reader-scroll').evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight; });
+    await expect(page.locator('.attachment').last()).toBeInViewport({ ratio: 1, timeout: 250 });
+  }).toPass({ timeout: 10_000 });
   const edges = await page.evaluate(() => {
     const scroll = document.querySelector('.reader-scroll') as HTMLElement;
-    scroll.scrollTop = scroll.scrollHeight;
     return { textEnds: scroll.getBoundingClientRect().bottom, answers: (document.querySelector('.reply-actions') as HTMLElement).getBoundingClientRect().top };
   });
   expect(edges.answers).toBeGreaterThanOrEqual(edges.textEnds);
   await expect(page.locator('.reply-actions')).toBeInViewport({ ratio: 1 });
-  await expect(page.locator('.attachment').last()).toBeInViewport({ ratio: 1 });
   await open(page, 'spoof');
   const y = async (selector: string) => (await page.locator(selector).first().boundingBox())?.y ?? NaN;
   expect(await y('.reader-message .notice[data-tone="warning"]')).toBeLessThan(await y('.reader-body'));

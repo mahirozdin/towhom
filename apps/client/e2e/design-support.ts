@@ -4,7 +4,7 @@
 // states (states.spec.ts). It answers the mail endpoints itself and leaves the sign-in to session-support.ts. The clock stands
 // at NOW; every name, address and text is invented (`.example`). `long` puts in what breaks a layout: a word without a place
 // to break, a 64-character address part and a five-digit count.
-import { expect, type Page, type Route } from '@playwright/test';
+import { expect, type Page, type Route, test } from '@playwright/test';
 import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta, ScheduledSend } from '../src/generated/api';
 import { FakeBackend, rng } from '../tests/sync-support';
 import { SessionBackend } from './session-support';
@@ -181,6 +181,8 @@ export class DesignBackend {
 
 /** Signs in and waits for the list. The page needs the time zone, the language and reduced motion from its context. */
 export async function openDesign(page: Page, fake: DesignBackend, look: Record<string, unknown> = {}, signsIn = true): Promise<void> {
+  // the waits below may take longer than the 30 s of a test in playwright.config.ts: they decide, not that limit
+  test.setTimeout(Math.max(test.info().timeout, 90_000));
   await page.clock.setFixedTime(NOW);
   // no key of the tests reaches a notification, and nobody was asked about them
   await page.addInitScript((appearance) => {

@@ -38,13 +38,20 @@ const good = async (page: Page) => {
   expect(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join()}`)).toEqual([]);
 };
 
-/** A finger that goes from one point to another in ten steps, as the browser itself sees it. */
+/**
+ * A finger that goes from one point to another in ten steps, as the browser itself sees it. No step waits for the answer to the
+ * one before: a swipe is a fast movement (SWIPE_MAX_MS), and on a busy machine twelve answers make it a slow one.
+ */
 async function finger(cdp: CDPSession, from: [number, number], to: [number, number]): Promise<void> {
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from[0], y: from[1] }] });
-  for (let i = 1; i <= 10; i++) {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from[0] + ((to[0] - from[0]) * i) / 10, y: from[1] + ((to[1] - from[1]) * i) / 10 }] });
-  }
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const sent: Promise<unknown>[] = [];
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: { x: number; y: number }[]) => {
+    sent.push(cdp.send('Input.dispatchTouchEvent', { type, touchPoints }));
+    return new Promise((resolve) => { setTimeout(resolve, 10); });
+  };
+  await touch('touchStart', [{ x: from[0], y: from[1] }]);
+  for (let i = 1; i <= 10; i++) await touch('touchMove', [{ x: from[0] + ((to[0] - from[0]) * i) / 10, y: from[1] + ((to[1] - from[1]) * i) / 10 }]);
+  await touch('touchEnd', []);
+  await Promise.all(sent);
 }
 
 test.describe('a finger on the list', () => {
@@ -71,10 +78,11 @@ test.describe('a finger on the list', () => {
     await expect(row(page, SELIN)).toHaveCount(0);
     await expect(page.locator('.mail-notice')).toBeVisible();
     await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
-    // the next press, once the browser has ended the movement of this one, is an ordinary one
-    await page.waitForTimeout(500);
-    await row(page, 'Contract draft v3').tap();
-    await expect(page.locator('#reader-subject')).toBeVisible();
+    // the next press is an ordinary one once the browser has ended the movement of this one: until then it only ends it
+    await expect(async () => {
+      if (!await page.locator('#reader-subject').isVisible()) await row(page, 'Contract draft v3').tap({ timeout: 1_000 });
+      await expect(page.locator('#reader-subject')).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 10_000 });
   });
 
   test('a finger that goes up scrolls the list and changes nothing', async ({ page, context }) => {
