@@ -39,19 +39,34 @@ const good = async (page: Page) => {
 };
 
 /**
- * A finger that goes from one point to another in ten steps, as the browser itself sees it. No step waits for the answer to the
- * one before: a swipe is a fast movement (SWIPE_MAX_MS), and on a busy machine twelve answers make it a slow one.
+ * The app with the time each event was made. The clock of openDesign gives an event the time the page first looked at it, so a
+ * page that gets no turn in the middle of a swipe would see a slow one.
+ */
+async function openTouch(page: Page): Promise<CDPSession> {
+  await page.addInitScript(() => {  // runs before the clock is there
+    Object.assign(globalThis, { madeAt: Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp') });
+  });
+  await openDesign(page, new DesignBackend());
+  await page.evaluate(() => { Object.defineProperty(Event.prototype, 'timeStamp', (globalThis as unknown as { madeAt: PropertyDescriptor }).madeAt); });
+  return page.context().newCDPSession(page);
+}
+/** How long the finger below is down. */
+const SWIPE_MS = 110;
+/**
+ * A finger that goes from one point to another in ten steps, as the browser itself sees it. A swipe is a fast movement
+ * (SWIPE_MAX_MS), so each step carries the time it was made, and all are sent at once: neither a busy page nor a test process
+ * that gets no turn between two steps makes it a slow one, or a long press.
  */
 async function finger(cdp: CDPSession, from: [number, number], to: [number, number]): Promise<void> {
-  const sent: Promise<unknown>[] = [];
-  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: { x: number; y: number }[]) => {
-    sent.push(cdp.send('Input.dispatchTouchEvent', { type, touchPoints }));
-    return new Promise((resolve) => { setTimeout(resolve, 10); });
-  };
-  await touch('touchStart', [{ x: from[0], y: from[1] }]);
-  for (let i = 1; i <= 10; i++) await touch('touchMove', [{ x: from[0] + ((to[0] - from[0]) * i) / 10, y: from[1] + ((to[1] - from[1]) * i) / 10 }]);
-  await touch('touchEnd', []);
-  await Promise.all(sent);
+  const start = Date.now() - SWIPE_MS;
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ms: number, touchPoints: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: (start + ms) / 1000 });
+  const steps = Array.from({ length: 10 }, (_, i) => (i + 1) / 10);
+  await Promise.all([
+    touch('touchStart', 0, [{ x: from[0], y: from[1] }]),
+    ...steps.map((s) => touch('touchMove', s * 100, [{ x: from[0] + (to[0] - from[0]) * s, y: from[1] + (to[1] - from[1]) * s }])),
+    touch('touchEnd', SWIPE_MS, []),
+  ]);
 }
 
 test.describe('a finger on the list', () => {
@@ -62,9 +77,15 @@ test.describe('a finger on the list', () => {
     return { ...b, middle: b.y + b.height / 2 };
   };
 
-  test('a swipe archives or toggles read, from the text and from the avatar, and opens nothing', async ({ page, context }) => {
-    await openDesign(page, new DesignBackend());
-    const cdp = await context.newCDPSession(page);
+  test('a swipe archives or toggles read, from the text and from the avatar, and opens nothing', async ({ page }) => {
+    const cdp = await openTouch(page);
+    const took = await page.evaluateHandle(() => {
+      const times: number[] = [];
+      let down = 0;
+      addEventListener('pointerdown', (e) => { down = e.timeStamp; }, true);
+      addEventListener('pointerup', (e) => { times.push(Math.round(e.timeStamp - down)); }, true);
+      return times;
+    });
     let b = await place(page, SELIN);
     await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'true');
     await finger(cdp, [b.x + 120, b.middle], [b.x + 290, b.middle + 6]);
@@ -78,6 +99,8 @@ test.describe('a finger on the list', () => {
     await expect(row(page, SELIN)).toHaveCount(0);
     await expect(page.locator('.mail-notice')).toBeVisible();
     await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+    // each swipe took the time it says, not the time this machine needed to send it
+    expect(await took.jsonValue()).toEqual([SWIPE_MS, SWIPE_MS, SWIPE_MS]);
     // the next press is an ordinary one once the browser has ended the movement of this one: until then it only ends it
     await expect(async () => {
       if (!await page.locator('#reader-subject').isVisible()) await row(page, 'Contract draft v3').tap({ timeout: 1_000 });
@@ -85,9 +108,8 @@ test.describe('a finger on the list', () => {
     }).toPass({ timeout: 10_000 });
   });
 
-  test('a finger that goes up scrolls the list and changes nothing', async ({ page, context }) => {
-    await openDesign(page, new DesignBackend());
-    const cdp = await context.newCDPSession(page);
+  test('a finger that goes up scrolls the list and changes nothing', async ({ page }) => {
+    const cdp = await openTouch(page);
     const unread = await page.locator('.inbox-row[data-unread="true"]').count();
     const b = await place(page, 'Marangoz teklifi geldi');
     await finger(cdp, [b.x + 200, b.middle], [b.x + 180, b.middle - 250]);
