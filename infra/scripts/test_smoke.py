@@ -5,13 +5,16 @@
 Runs the real smoke.sh against throwaway repositories with a stub infra/smoke/run.sh, so the harness
 contract is proven without the real toolchains: SKIP without an app, FAIL when the app exists but the flow
 is not wired, a failing flow fails the gate (sourced with `||`, so errexit does not apply inside it), and
-start_server / stop_server / the exit trap really stop the servers. The real flow (backend + Vite +
+start_server / stop_server / the exit trap really stop the servers. No run leaves a process behind, a hung or stopped one
+neither. The real flow (backend + Vite +
 Playwright, and its backend-down proof) runs in `npm run verify:smoke` itself.
 """
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,10 +30,81 @@ def make_repo(root, app=True, flow=None):
         open(os.path.join(root, 'infra', 'smoke', 'run.sh'), 'w').write(flow)
 
 
-def run(root, *args, **extra_env):
+def session_pids(sid):
+    """Every process of the session `sid`: smoke.sh gives its lanes process groups of their own, but not sessions."""
+    found = []
+    for pid in map(int, subprocess.run(['ps', '-A', '-o', 'pid='], capture_output=True, text=True, check=True).stdout.split()):
+        try:
+            if os.getsid(pid) == sid:
+                found.append(pid)
+        except OSError:  # ended meanwhile
+            pass
+    return found
+
+
+def run_bash(argv, env, timeout, grace=10):
+    """bash ARGV in a session of its own, and nothing of that session is left afterwards (P22.26).
+
+    At the timeout, or when this test is stopped, the script gets SIGTERM first, so its exit trap can clean up; what is
+    still there after `grace` seconds is killed. A timeout is a red result with the output so far. A run that ends by
+    itself must leave no process: the trap of smoke.sh is what is tested here.
+    """
+    proc = subprocess.Popen(['bash', *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=env, start_new_session=True)
+    ended = False
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            ended = True
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                out, err = proc.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                kill_session(proc.pid)
+                out, err = proc.communicate()
+            err += f'\ntimed out after {timeout} s'
+        if ended:
+            for _ in range(20):  # a killed process may need a moment to go
+                left = session_pids(proc.pid)
+                if not left:
+                    break
+                time.sleep(0.1)
+            check(f'{" ".join(argv)[-80:]!r} leaves no process behind', not left, f'{left}\n{out}{err}')
+        return subprocess.CompletedProcess(proc.args, proc.returncode if ended else proc.returncode or 1, out, err)
+    finally:
+        if proc.poll() is None:  # this test is being stopped
+            proc.terminate()
+            try:
+                proc.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+        kill_session(proc.pid)
+
+
+def kill_session(sid):
+    for _ in range(50):
+        pids = session_pids(sid)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.05)
+
+
+def on_sigterm(*_):  # as an exception, so run_bash cleans up and the temporary directories go
+    raise SystemExit(143)
+
+
+signal.signal(signal.SIGTERM, on_sigterm)
+
+
+def run(root, *args, timeout=60, grace=10, **extra_env):
     env = dict(os.environ, SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=root, **extra_env)
-    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'smoke.sh'), *args],
-                          capture_output=True, text=True, env=env, timeout=60)
+    return run_bash([os.path.join(root, 'infra', 'scripts', 'smoke.sh'), *args], env, timeout, grace)
 
 
 def alive(pidfile):
@@ -119,7 +193,7 @@ if start is not None:
                   'smoke_fail() { echo "SMOKE_FAIL $1"; }\n'
                   f'API_BIN={fake}; API_PORT=1\n' + '\n'.join(cmd) + '\n')
         env = dict(os.environ, DATABASE_URL='postgres://u:p@127.0.0.1:1/db', DATABASE_URL_FILE='/nonexistent')
-        r = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env, timeout=30)
+        r = run_bash(['-c', script], env, timeout=30)
         check('smoke backend ignores an exported database configuration',
               'DATABASE_URL=unset DATABASE_URL_FILE=unset' in r.stdout and '--fake-provider' in r.stdout,
               r.stdout + r.stderr)
@@ -155,8 +229,7 @@ for listing, want in (('', 'no Android device'), ('R58M\tunauthorized\n', 'unaut
         os.chmod(adb, 0o755)
         env = {k: v for k, v in os.environ.items() if k != 'ANDROID_SERIAL'}
         env.update(SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=sdk, ANDROID_HOME=sdk)
-        r = subprocess.run(['bash', os.path.join(REPO, 'infra', 'scripts', 'smoke.sh'), 'mobile'],
-                           capture_output=True, text=True, env=env, timeout=60)
+        r = run_bash([os.path.join(REPO, 'infra', 'scripts', 'smoke.sh'), 'mobile'], env, timeout=60)
         out = r.stdout + r.stderr
         check(f'smoke mobile without a ready device ({want}) → FAIL with the reason',
               r.returncode == 1 and 'FAIL smoke mobile' in out and want in out and 'PASS smoke' not in out, out)
@@ -187,6 +260,47 @@ with tempfile.TemporaryDirectory() as root:
     check('the exit trap lets a lane clean up', os.path.exists(os.path.join(pids, 'cleaned')), out)
     check('the exit trap ends the processes of a lane', os.path.exists(os.path.join(pids, 'child'))
           and not alive(os.path.join(pids, 'child')), out)
+
+# P22.26: a run that hangs, or a test that is stopped, leaves no process behind. A lane has its own process group, and
+# killing smoke.sh alone (what subprocess.run does at its timeout) skips the exit trap that ends the lanes and servers.
+HUNG = r'''
+start_server api -- bash -c 'echo $$ > "$PIDS/api"; exec sleep 300'
+bench() { trap 'echo cleaned > "$PIDS/cleaned"; exit 0' TERM; (bash -c 'echo $$ > "$PIDS/bench"; exec sleep 300'); }
+stubborn() { trap '' TERM; bash -c 'echo $$ > "$PIDS/stubborn"; exec sleep 300'; }
+start_lane bench bench
+[ -z "$STUBBORN" ] || start_lane stubborn stubborn
+for _ in $(seq 1 100); do [ -s "$PIDS/api" ] && [ -s "$PIDS/bench" ] && { [ -z "$STUBBORN" ] || [ -s "$PIDS/stubborn" ]; } && break; sleep 0.1; done
+echo "all started"
+touch "$PIDS/ready"
+wait_lane bench
+'''
+for how, stubborn in (('timeout', ''), ('timeout', '1'), ('stopped', '')):
+    with tempfile.TemporaryDirectory() as root:
+        pids = os.path.join(root, 'pids')
+        os.makedirs(pids)
+        make_repo(root, flow=f'export PIDS={pids}\n' + HUNG)
+        out, ended = '', threading.Event()
+        if how == 'stopped':  # SIGTERM to this process once the flow hangs, as when the gate run is stopped
+            def stop():
+                while not os.path.exists(os.path.join(pids, 'ready')) and not ended.wait(0.05):
+                    pass
+                if not ended.is_set():
+                    os.kill(os.getpid(), signal.SIGTERM)
+            threading.Thread(target=stop, daemon=True).start()
+        try:
+            r = run(root, timeout=30 if how == 'stopped' else 5, grace=1, STUBBORN=stubborn)
+            out = r.stdout + r.stderr
+            check(f'a hung run is red and keeps its output (stubborn: {stubborn!r})', how == 'timeout' and r.returncode != 0
+                  and 'all started' in out and 'timed out after 5 s' in out, f'rc={r.returncode}\n{out}')
+        except (SystemExit, subprocess.TimeoutExpired) as e:
+            check(f'{how} ends the run as expected', how == 'stopped' and isinstance(e, SystemExit) and e.code == 143, repr(e))
+        ended.set()
+        names = ['api', 'bench'] + (['stubborn'] if stubborn else [])
+        check(f'{how}, stubborn {stubborn!r}: every process had started', all(os.path.exists(os.path.join(pids, n)) for n in names), out)
+        left = [n for n in names if alive(os.path.join(pids, n))]
+        check(f'{how}, stubborn {stubborn!r}: no process is left', not left, f'{left}\n{out}')
+        if not stubborn:
+            check(f'{how}: the exit trap let the lane clean up', os.path.exists(os.path.join(pids, 'cleaned')), out)
 
 # P17 review r2: a Playwright lane that goes on after a failed test ends far from the error, so the report of a red lane
 # shows every failure block, not only the end of its log. The real finish_lane of infra/smoke/run.sh runs here.
@@ -452,4 +566,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (29 scenarios)')
+print('PASS test_smoke.py (32 scenarios)')
