@@ -7,3 +7,5 @@
 .git
 **/.hf-cache
 **/__pycache__
+.env.live
+infra/compose/live/.state

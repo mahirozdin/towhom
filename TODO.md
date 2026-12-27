@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.05 |
 
 ## Sıradaki iş
 
@@ -758,14 +758,14 @@ P23 runs on the finished screens.
 ## P23 — Live acceptance
 
 - **ID:** P23
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P22
 - **Amaç:** A real mailbox can be used for a day without lost mail, lost text or a wrong status.
 - **Blueprint:** — · docs: [live run](docs/quality/live-gmail-2026-12-24.md), [testing](docs/quality/testing.md)
 
 ### Alt işler
 Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/p23-live-acceptance.md).
-- [ ] **P23.01 — Live test kit in the repository.** Parts a, b, c: one command starts and removes a live stack; scripts touch only tagged test mail. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2301--live-test-kit-in-the-repository).
+- [x] **P23.01 — Live test kit in the repository.** Parts a, b, c: one command starts and removes a live stack; scripts touch only tagged test mail. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2301--live-test-kit-in-the-repository).
 - [ ] ⛓P23.01 **P23.05 — The local-server part of the acceptance.** Part P23.02a of the spec: `live.sh up --local` and steps 1–8, run and recorded; needs no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.05 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).

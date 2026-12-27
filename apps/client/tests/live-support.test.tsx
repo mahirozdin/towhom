@@ -1,0 +1,372 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P23.01c — the guards of a live acceptance run (e2e/live-support.ts) over the real <App/>, because shot() photographs the
+// whole app and act() presses its real buttons: a design change that moves or renames what the guards read turns this test
+// red instead of showing or changing somebody's mail. Expected values: docs/development/live-mvp/p23-live-acceptance.md,
+// "First red tests" of P23.01c. All mail and addresses are synthetic.
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type LivePage, TAG, act, compose, openMessage, ownAddresses, requireManualMarkOnOpen, send, shot } from '../e2e/live-support';
+import { replySubject } from '../src/composer/reply';
+import { step } from './act-support';
+import { ACC, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net } from './app-support';
+import { folder } from './store-support';
+
+cleanUpApps();
+
+const OWNER = 'live.owner@towhom.test';
+const PEER = 'live.peer@towhom.test';
+const OWN = [OWNER, PEER];
+const TIMEOUT = 60_000;
+let dir = '';
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'towhom-live-shots-'));
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+
+const mail = (id: string, minute: number, over: Partial<Mail> = {}): Mail => ({
+  id, receivedAt: `2026-12-20T09:${String(minute).padStart(2, '0')}:00Z`, folders: ['f-inbox'],
+  from: { name: 'Zeynep Gizli', address: 'zeynep@private.example' }, subject: `Fatura ${id}`, snippet: `Borcunuz ${id}`, ...over,
+});
+const ours = (id: string, minute: number, subject = `${TAG} Deneme ${id}`, over: Partial<Mail> = {}) =>
+  mail(id, minute, { from: { name: 'Canlı Hesap', address: OWNER }, subject, snippet: `Bizim metnimiz ${id}`, ...over });
+const FOLDERS = [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash'), folder('f-user', 'Özel klasör')];
+const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
+
+/** Everything a picture of the page would show as text: what CSS leaves visible, with the values of its fields. */
+function readable(): string {
+  const seen: string[] = [];
+  const visible = (el: Element) => getComputedStyle(el).visibility === 'visible';
+  for (const el of document.querySelectorAll('body, body *')) {
+    if (!visible(el)) continue;
+    for (const n of el.childNodes) if (n.nodeType === Node.TEXT_NODE && n.textContent?.trim()) seen.push(n.textContent.trim());
+    if ((el instanceof HTMLInputElement && el.type !== 'checkbox') || el instanceof HTMLTextAreaElement) seen.push(el.value);
+    if (el instanceof HTMLIFrameElement) seen.push(el.srcdoc);
+  }
+  return seen.join('\n');
+}
+
+/** The page of the driver over jsdom. `pictures`: what could be read when each screenshot was taken. */
+function pageOf(app: MountedApp) {
+  const pictures: string[] = [];
+  const filled: string[] = [];
+  const there = async (selector: string, wanted = true) => {
+    await app.until(() => (app.el.querySelector(selector) !== null) === wanted);
+    if ((app.el.querySelector(selector) !== null) !== wanted) throw new Error(`timeout: ${selector}`);
+  };
+  const page = {
+    evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+      let answer: unknown;
+      await step(async () => { answer = await fn(arg); });
+      return answer;
+    },
+    click: async (selector: string) => {
+      await there(selector);
+      await app.press(selector);
+    },
+    fill: async (selector: string, value: string) => {
+      await there(selector);
+      filled.push(selector);
+      await app.type(selector, value);
+    },
+    selectOption: async (selector: string, value: string) => step(() => {
+      const el = app.el.querySelector(selector) as HTMLSelectElement;
+      el.value = value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }),
+    waitForSelector: (selector: string, o?: { state?: string }) => there(selector, o?.state !== 'detached'),
+    waitForTimeout: (ms: number) => step(() => new Promise((res) => setTimeout(res, ms))),
+    frames: () => [null, ...document.querySelectorAll('iframe')].map((f) => ({ evaluate: async () => f?.srcdoc ?? '' })),
+    screenshot: vi.fn(async () => {
+      pictures.push(readable());
+      return Buffer.from('picture');
+    }),
+  };
+  return { page: page as unknown as LivePage, pictures, filled, screenshot: page.screenshot };
+}
+
+async function start(mails: Mail[], over: Partial<Net> = {}) {
+  const net: Net = { online: true, accounts: [ACC], ...over };
+  const box = mailbox(net, ACC, { folders: FOLDERS, mails });
+  const app = await openApp(net);
+  const driver = pageOf(app);
+  const shown = async (selector: string) => {
+    await app.until(() => app.el.querySelector(selector) !== null);
+    expect(app.el.querySelector(selector), selector).not.toBeNull();
+  };
+  await shown('.tree-item[data-view="all"]');
+  await app.press('.tree-item[data-view="all"]');
+  const first = mails[0];
+  if (first) await shown(row(first.id));
+  await app.settle();
+  const actions = () => app.seen.filter((s) => s.method === 'POST' && s.path === '/v1/actions').map((s) => s.body as Record<string, unknown>);
+  return { ...app, ...driver, box, shown, actions };
+}
+const take = (a: { page: LivePage }, name = 'picture') => shot(a.page, name, dir, OWN);
+const PRIVATE = ['Zeynep', 'zeynep@', 'Fatura', 'Borcunuz', 'Özel klasör', OWNER, PEER];
+const nothingPrivate = (text: string | undefined) => {
+  expect(text).toBeTruthy();
+  for (const p of PRIVATE) expect(text).not.toContain(p);
+};
+
+describe('shot', () => {
+  it('shows the tagged row and the app itself, and no other row', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20), mail('m-3', 10, { snippet: `about ${TAG}` })]);
+    const path = await take(a);
+    expect(path).toBe(join(dir, 'picture.png'));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    const text = a.pictures[0];
+    nothingPrivate(text);
+    expect(text).toContain(`${TAG} Deneme m-1`);
+    expect(text).toContain('Bizim metnimiz m-1');
+    expect(text).toContain('New message');
+    expect(text).toContain('All Inbox');
+    // m-3 has the tag in its snippet only
+    expect(text).not.toContain('about');
+    // the app looks as before
+    expect(document.querySelector('[data-live-shown], [data-live-cover]')).toBeNull();
+    expect(readable()).toContain('Fatura m-2');
+  }, TIMEOUT);
+
+  it('hides an open message that is not ours, and shows one that is', async () => {
+    const a = await start([mail('m-1', 30), ours('m-2', 20)]);
+    await a.press(row('m-1'));
+    await a.shown('article.reader');
+    await a.settle();
+    await take(a, 'other');
+    nothingPrivate(a.pictures[0]);
+    expect(a.pictures[0]).not.toContain('<html');
+    await a.press(row('m-2'));
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent === `${TAG} Deneme m-2`);
+    await a.settle();
+    await take(a, 'ours');
+    nothingPrivate(a.pictures[1]);
+    expect(a.pictures[1]?.split(`${TAG} Deneme m-2`)).toHaveLength(3); // the row and the reader
+    const mailboxName = a.el.querySelector('.reader-account')?.textContent;
+    expect(mailboxName).toBeTruthy();
+    expect(a.pictures[1]?.split('\n')).not.toContain(mailboxName);
+  }, TIMEOUT);
+
+  it('does not believe the tag of a message from somebody else', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20, { subject: `${TAG} from a stranger` })]);
+    await a.press(row('m-2'));
+    await a.shown('article.reader');
+    await take(a);
+    nothingPrivate(a.pictures[0]);
+    expect(a.pictures[0]?.split('from a stranger').length).toBeLessThan(3);
+  }, TIMEOUT);
+
+  it('refuses a page it does not know: no file', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20)]);
+    a.el.querySelector(`${row('m-2')} .inbox-subject`)?.setAttribute('class', 'renamed');
+    await expect(take(a)).rejects.toThrow(/no \.inbox-subject/);
+    a.el.querySelector(`${row('m-2')} .renamed`)?.setAttribute('class', 'inbox-subject');
+    const item = a.el.querySelector(row('m-2'))?.closest('li');
+    item?.setAttribute('class', 'renamed');
+    await expect(take(a)).rejects.toThrow(/where none is expected/);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(a.screenshot).not.toHaveBeenCalled();
+  }, TIMEOUT);
+
+  it('hides what is not mail: the notice of a send, addresses in Settings, an approval', async () => {
+    const approval = {
+      approval_id: 'ap-1', requester_name: 'Zeynep Agent', status: 'pending', payload_hash: 'h', expires_at: '2030-01-01T00:00:00Z', created_at: '2026-12-20T00:00:00Z',
+    };
+    const a = await start([ours('m-1', 30)], { routes: [
+      { method: 'GET', path: '/v1/approvals', answer: () => ({ approvals: [approval] }) },
+    ] });
+    // an outgoing message of the user, not of the run
+    await a.press('[data-action="compose"]');
+    await a.shown('#composer-to');
+    await a.type('#composer-to', 'zeynep@private.example');
+    await a.type('#composer-subject', 'Fatura cevabı');
+    await a.type('#composer-body', 'Borcunuz yok');
+    await take(a, 'composer');
+    nothingPrivate(a.pictures[0]);
+    await a.press('form.composer [data-action="send"]');
+    await a.shown('[data-send]');
+    await take(a, 'notice');
+    nothingPrivate(a.pictures[1]);
+
+    await a.openSettings('accounts');
+    await a.settle();
+    const secret = document.createElement('p');
+    secret.textContent = OWNER.toUpperCase();
+    a.el.querySelector('.settings')?.append(secret);
+    await take(a, 'accounts');
+    nothingPrivate(a.pictures[2]);
+    expect(a.pictures[2]?.toLowerCase()).not.toContain(OWNER);
+    await a.press('[data-settings-page="agents"]');
+    await a.shown('[data-approval-id="ap-1"]');
+    await take(a, 'approval');
+    nothingPrivate(a.pictures[3]);
+    expect(a.pictures[3]).toContain('Review');
+  }, TIMEOUT);
+
+  it('shows a tagged draft, but never an address, also one that a mark cuts into pieces', async () => {
+    const a = await start([ours('m-1', 30)]);
+    await compose(a.page, { subject: `${TAG} Merhaba`, to: PEER, body: 'Bizim gövde' }, OWN);
+    const subject = a.el.querySelector(`${row('m-1')} .inbox-snippet`) as HTMLElement;
+    subject.innerHTML = '<span>write to <mark>live.owner</mark>@towhom.test now</span>';
+    await take(a);
+    nothingPrivate(a.pictures[0]);
+    expect(a.pictures[0]).toContain('Bizim gövde');
+    expect(a.pictures[0]).not.toContain('live.owner');
+    expect(a.pictures[0]).not.toContain('live.peer');
+  }, TIMEOUT);
+
+  it('keeps no picture of something that changed while it was taken', async () => {
+    const a = await start([ours('m-1', 30)]);
+    const title = a.el.querySelector('#workspace-list-title') as HTMLElement;
+    let turn = 0;
+    a.screenshot.mockImplementation(async () => {
+      (title.firstChild as Text).data = `Zeynep ${++turn}`; // a shown element now says something else
+      return Buffer.from('picture');
+    });
+    await take(a).catch(() => undefined);
+    // the first picture is thrown away; the next one is taken with the element hidden
+    expect(a.screenshot.mock.calls.length).toBeGreaterThan(1);
+    a.screenshot.mockImplementation(async () => {
+      const late = document.createElement('p');
+      late.className = 'late';
+      late.textContent = 'Zeynep yazdı';
+      a.el.append(late);
+      a.pictures.push(readable());
+      return Buffer.from('picture');
+    });
+    await take(a, 'late'); // what appears later was never shown
+    nothingPrivate(a.pictures.at(-1));
+  }, TIMEOUT);
+
+  it('refuses a name that is a path', async () => {
+    const a = await start([ours('m-1', 30)]);
+    await expect(take(a, '../x')).rejects.toThrow(/named/);
+    expect(existsSync(join(dir, '..', 'x.png'))).toBe(false);
+  }, TIMEOUT);
+});
+
+describe('opening and changing mail', () => {
+  it('opens nothing before "When I open a message" is manual, and marks nothing after it', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20)]);
+    await expect(openMessage(a.page, 'Deneme m-1', OWN)).rejects.toThrow(/manual/);
+    await expect(act(a.page, 'archive', undefined, OWN)).rejects.toThrow(/manual/);
+    expect(a.el.querySelector('article.reader')).toBeNull();
+    await requireManualMarkOnOpen(a.page);
+    expect(await a.store.call('getSetting', 'mail.markRead')).toBe('manual');
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.shown('article.reader');
+    await a.settle();
+    await a.page.waitForTimeout(300);
+    expect(a.actions()).toEqual([]);
+    // only our own messages are opened
+    await expect(openMessage(a.page, 'Fatura m-2', OWN)).rejects.toThrow(/absent/);
+  }, TIMEOUT);
+
+  it('refuses when the setting was not kept', async () => {
+    const a = await start([ours('m-1', 30)]);
+    const call = a.store.call.bind(a.store) as (...x: unknown[]) => Promise<unknown>;
+    vi.spyOn(a.store, 'call').mockImplementation(((...x: unknown[]) => (x[0] === 'setSetting' && x[1] === 'mail.markRead' ? Promise.resolve() : call(...x))) as never);
+    await expect(requireManualMarkOnOpen(a.page)).rejects.toThrow(/not kept/);
+    await expect(openMessage(a.page, 'Deneme', OWN)).rejects.toThrow(/manual/);
+  }, TIMEOUT);
+
+  it('archives once: the message that opens next is somebody\'s mail', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20)]);
+    await requireManualMarkOnOpen(a.page);
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.shown('article.reader');
+    await act(a.page, 'archive', undefined, OWN);
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent === 'Fatura m-2');
+    expect(a.el.querySelector('#reader-subject')?.textContent).toBe('Fatura m-2');
+    for (const action of ['archive', 'trash', 'star', 'read'] as const) {
+      await expect(act(a.page, action, undefined, OWN)).rejects.toThrow(/not a tagged one/);
+    }
+    await a.until(() => a.actions().length > 0);
+    await a.settle();
+    expect(a.actions()).toHaveLength(1);
+    expect(JSON.stringify(a.actions()[0])).toContain('m-1');
+  }, TIMEOUT);
+
+  it('stars, marks and moves the open tagged message, also from the More menu', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20)]);
+    await requireManualMarkOnOpen(a.page);
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.shown('article.reader');
+    await act(a.page, 'star', undefined, OWN);
+    await act(a.page, 'read', undefined, OWN);
+    await act(a.page, 'move', 'f-user', OWN);
+    await a.until(() => a.actions().length >= 3);
+    await a.settle();
+    expect(a.actions()).toHaveLength(3);
+    for (const x of a.actions()) expect(JSON.stringify(x)).not.toContain('m-2');
+    await expect(act(a.page, 'move', undefined, OWN)).rejects.toThrow(/no such action/);
+  }, TIMEOUT);
+
+  it('refuses a tagged message of a stranger, and ticked rows', async () => {
+    const a = await start([mail('m-1', 30, { subject: `${TAG} from a stranger` }), ours('m-2', 20)]);
+    await requireManualMarkOnOpen(a.page);
+    await a.press(row('m-1'));
+    await a.shown('article.reader');
+    await expect(act(a.page, 'archive', undefined, OWN)).rejects.toThrow(/not from the live account/);
+    await openMessage(a.page, 'Deneme m-2', OWN);
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent?.includes('m-2') === true);
+    await a.press('[data-select="m-1"]');
+    await expect(act(a.page, 'archive', undefined, OWN)).rejects.toThrow(/ticked/);
+    expect(a.actions()).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('writing', () => {
+  const drafts = (a: MountedApp) => a.seen.filter((s) => s.path.startsWith('/v1/drafts') && s.method !== 'GET');
+
+  it('writes the subject first and sends to the peer', async () => {
+    const a = await start([ours('m-1', 30)]);
+    await compose(a.page, { subject: `${TAG} Merhaba`, to: PEER, body: 'Bizim gövde' }, OWN);
+    expect(a.filled).toEqual(['#composer-subject', '#composer-to', '#composer-body']);
+    await send(a.page, OWN);
+    const held = (await a.store.call('listDrafts')).map((d) => [d.subject, d.to, d.status]);
+    expect(held).toEqual([[`${TAG} Merhaba`, [PEER], 'pending_send']]);
+  }, TIMEOUT);
+
+  it('writes nothing without the tag or to somebody else', async () => {
+    const a = await start([ours('m-1', 30)]);
+    await expect(compose(a.page, { subject: 'Merhaba', to: PEER, body: '' }, OWN)).rejects.toThrow(/no tag/);
+    await expect(compose(a.page, { subject: `${TAG} x`, to: 'third@towhom.test', body: '' }, OWN)).rejects.toThrow(/recipient/);
+    expect(a.el.querySelector('form.composer')).toBeNull();
+  }, TIMEOUT);
+
+  it('refuses to send to a third address, in Bcc too, or without the tag', async () => {
+    const a = await start([ours('m-1', 30)]);
+    await compose(a.page, { subject: `${TAG} Merhaba`, to: PEER, body: 'Bizim gövde' }, OWN);
+    await a.press('[data-action="show-bcc"]');
+    for (const third of ['third@towhom.test', `${PEER}, third@towhom.test`, `"${PEER}" <third@towhom.test>`, `${PEER} third@towhom.test`]) {
+      await a.type('#composer-bcc', third);
+      await expect(send(a.page, OWN), third).rejects.toThrow(/a recipient is neither/);
+      while (a.el.querySelector('[data-field="bcc"] [data-action="remove-recipient"]')) await a.press('[data-field="bcc"] [data-action="remove-recipient"]');
+    }
+    await a.type('#composer-bcc', '');
+    await a.type('#composer-subject', 'Merhaba');
+    await expect(send(a.page, OWN)).rejects.toThrow(/no tag/);
+    expect(drafts(a).filter((s) => s.path.endsWith('/send'))).toEqual([]);
+    expect((await a.store.call('listDrafts')).filter((d) => d.status === 'pending_send')).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('the rules', () => {
+  it('needs both addresses of the run', () => {
+    expect(ownAddresses({ TOWHOM_LIVE_GMAIL_ADDRESS: OWNER.toUpperCase(), TOWHOM_LIVE_PEER_ADDRESS: PEER })).toEqual(OWN);
+    expect(() => ownAddresses({ TOWHOM_LIVE_GMAIL_ADDRESS: OWNER })).toThrow(/addresses/);
+  });
+
+  it('takes the reply prefixes away as the app does', async () => {
+    const subjects = [`Re: ${TAG} A`, `YNT: İLT: ${TAG} A`, `RE[2]: Fwd: ${TAG} A`, `Reply: ${TAG} A`, `about ${TAG}`, '[towhom test] A'];
+    const a = await start(subjects.map((s, i) => ours(`m-${i}`, 50 - i, s)));
+    await take(a);
+    for (const s of subjects) expect(a.pictures[0]?.includes(s), s).toBe(replySubject(s).startsWith(`Re: ${TAG}`));
+  }, TIMEOUT);
+});

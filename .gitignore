@@ -19,6 +19,7 @@ apps/shell-electron/release/
 !.env.example
 *.env
 !*.env.example
+!.env.live.example
 
 # Local workflow / setup scratch
 .faz/
@@ -54,3 +55,6 @@ desktop.ini
 
 # Production compose secrets and settings (infra/compose/init-secrets.sh, P16.01)
 infra/compose/secrets/
+
+# State of a live acceptance stack (infra/compose/live/live.sh, P23.01): secrets, browser profiles, screenshots
+infra/compose/live/.state/
