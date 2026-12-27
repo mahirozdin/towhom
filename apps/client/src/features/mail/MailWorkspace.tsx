@@ -1001,7 +1001,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     return () => showing?.(null);
   }, [showing, inboxShown]);
   const arrival = arrivals?.wanted ?? null;
-  const arrivalFocus = useRef(false);
+  // The message (or the list) takes the focus with the render that shows it. A flag in a ref could be taken by an effect of
+  // the render before, while the message is still inert behind a composer (P23 review r1).
+  const [arrivalFocus, setArrivalFocus] = useState(0);
+  const arrivalFocused = useRef(0);
   const takeArrival = useRef<() => void>(() => undefined);
   useEffect(() => {
     takeArrival.current = () => {
@@ -1010,23 +1013,23 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (arrival.messageId === null) {
         setFilter(null);
         select({ kind: 'view', view: 'all' });
-        arrivalFocus.current = true;
+        setArrivalFocus((n) => n + 1);
         return;
       }
       const turn = ++paneTurn.current;
       void store.call('getMessage', arrival.messageId).then((m) => {
         if (paneTurn.current !== turn || !m) return;
         openMessage(m);
-        arrivalFocus.current = true;
+        setArrivalFocus((n) => n + 1);
       }, () => undefined);
     };
   });
   useEffect(() => takeArrival.current(), [arrival]);
   useEffect(() => {
-    if (!arrivalFocus.current) return;
-    arrivalFocus.current = false;
+    if (arrivalFocused.current === arrivalFocus) return; // also when the workspace is on screen again
+    arrivalFocused.current = arrivalFocus;
     (document.getElementById('reader-subject') ?? listHeading.current)?.focus();
-  });
+  }, [arrivalFocus]);
   const rowNames = useMemo(() => rowAccounts(accounts ?? [], labels), [accounts, labels]);
   const account = useCallback((id: string) => rowNames.get(id), [rowNames]);
   /** The same for the reader, with the mailbox's own address: only that one is "you". */
@@ -1237,7 +1240,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** Saves and closes the composer; the message stays. */
   const closeComposer = () => {
     paneTurn.current++;
-    if (under === 'reader') arrivalFocus.current = true;
+    if (under === 'reader') setArrivalFocus((n) => n + 1);
     else {
       rowFocus.current = under === 'list' ? { messageId: lastRow.current, orList: true } : null;
       if (layout === 'one' && entry !== null) entryPlaces.goBack();
@@ -1256,7 +1259,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     onResize: layout === 'one' || (frame === 'window' && width < WINDOW_PX) ? undefined : () => setCompose((c) => ({ ...c, full: !c.full })),
     onClose: closeComposer,
     onDelete: () => {
-      if (under === 'reader') arrivalFocus.current = true;
+      if (under === 'reader') setArrivalFocus((n) => n + 1);
       else {
         rowFocus.current = under === 'list' ? { messageId: lastRow.current, orList: true } : null;
         go(under);

@@ -165,6 +165,42 @@ describe('the message stays beside its answer (P22.05a)', () => {
     expect(await app.drafts()).toHaveLength(1);
   }, TIMEOUT);
 
+  it.each(['Escape', 'Delete draft'])('%s while a render has not run its effects yet: the focus goes to the message', async (way) => {
+    const app = await start(1100); // the composer covers the message, which is inert until it closed
+    await app.open(A);
+    await app.tap('compose');
+    await app.shown(composer('window'));
+    // what jsdom does not know: nothing below `inert` takes the focus
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, o) {
+      if (!this.closest('[inert]')) focus.call(this, o);
+    });
+    // A busy machine: React gives the turn back after each piece of work, so a key can come between a commit and its effects.
+    let now = performance.now();
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+    let early = '';
+    const pressed = new Promise<void>((done) => {
+      const watch = new MutationObserver(() => {
+        watch.disconnect();
+        early = document.activeElement?.id ?? '';
+        if (way === 'Escape') document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        else app.el.querySelector<HTMLElement>('[data-action="composer-delete"]')?.click();
+        done();
+      });
+      watch.observe(app.el, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    vi.stubGlobal('innerWidth', 1000);
+    setTimeout(() => globalThis.dispatchEvent(new Event('resize')), 0);
+    await pressed;
+    await new Promise((res) => setTimeout(res, 100));
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    await app.settle();
+    expect(early).toBe('composer-to');
+    expect(app.has('form.composer')).toBe(false);
+    expect(document.activeElement?.id).toBe('reader-subject');
+  }, TIMEOUT);
+
   it('Delete draft closes the composer, deletes what was saved and offers Undo', async () => {
     const app = await start();
     await app.tap('compose');
