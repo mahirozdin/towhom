@@ -6,7 +6,8 @@
 //! * Flags are a desired state (`+FLAGS.SILENT` / `-FLAGS.SILENT`), never a toggle.
 //! * `UID MOVE` with the `COPYUID` mapping (untagged, RFC 6851); without MOVE, `UID COPY` + `\Deleted` +
 //!   `UID EXPUNGE` of exactly the copied UIDs (UIDPLUS); without UIDPLUS the copies are only flagged
-//!   `\Deleted`. A plain (global) `EXPUNGE` is never sent; a failed copy marks nothing.
+//!   `\Deleted`. A plain (global) `EXPUNGE` is never sent; a failed copy marks nothing. Without MOVE the destination
+//!   is looked at first for the copy of an earlier, lost try (P20 review r2, `tests/user_work.rs`).
 //! * Archive map: chosen folder > Gmail's `\All` folder > `\Archive`; Gmail archive is `UID MOVE` from INBOX,
 //!   never a label store, `\Deleted` or `EXPUNGE`; without `MOVE` or a visible `\All` it is unavailable (ADR-0031).
 //! * Search: user values are IMAP strings (a quote or CRLF cannot change the command), `CHARSET UTF-8` for
@@ -28,6 +29,9 @@ const HOST: &str = "imap.example.test";
 const SELECT_INBOX: &str = "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* 9 EXISTS\r\n\
 * OK [UIDVALIDITY 77] UIDs valid\r\n* OK [UIDNEXT 20] next\r\n";
 
+/// The sizes of messages 3 and 9.
+const SIZES: &str = "* 1 FETCH (UID 3 RFC822.SIZE 300)\r\n* 2 FETCH (UID 9 RFC822.SIZE 900)\r\n";
+
 fn nz(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
 }
@@ -43,6 +47,12 @@ fn script(caps: &str) -> Script {
         .reply("UID STORE", "", "OK STORE completed")
         .reply("UID EXPUNGE", "* 3 EXPUNGE\r\n", "OK EXPUNGE completed")
         .reply("EXPUNGE", "", "OK EXPUNGE completed")
+        .reply("UID FETCH", SIZES, "OK FETCH completed")
+        .reply(
+            "UID SEARCH (UNDELETED",
+            "* SEARCH\r\n",
+            "OK SEARCH completed",
+        )
 }
 
 async fn open(script: Script) -> (Server, ImapSession) {
@@ -206,6 +216,12 @@ async fn copy_and_safe_delete_with_uidplus() {
     assert_eq!(
         sent(&srv)[1..],
         [
+            "UID FETCH 3,9 (UID RFC822.SIZE)",
+            "EXAMINE \"Archive\"",
+            "UID SEARCH (UNDELETED LARGER 299 SMALLER 301)",
+            "EXAMINE \"Archive\"",
+            "UID SEARCH (UNDELETED LARGER 899 SMALLER 901)",
+            "SELECT \"INBOX\"",
             "UID COPY 3,9 \"Archive\"",
             "UID STORE 3,9 +FLAGS.SILENT (\\Deleted)",
             "UID EXPUNGE 3,9",
@@ -232,6 +248,10 @@ async fn copy_without_uidplus_only_marks_deleted() {
     assert_eq!(
         sent(&srv)[1..],
         [
+            "UID FETCH 3 (UID RFC822.SIZE)",
+            "EXAMINE \"Archive\"",
+            "UID SEARCH (UNDELETED LARGER 299 SMALLER 301)",
+            "SELECT \"INBOX\"",
             "UID COPY 3 \"Archive\"",
             "UID STORE 3 +FLAGS.SILENT (\\Deleted)",
             "UID STORE 5 +FLAGS.SILENT (\\Deleted)",
@@ -242,8 +262,9 @@ async fn copy_without_uidplus_only_marks_deleted() {
 
 #[tokio::test]
 async fn failed_copy_marks_nothing() {
-    let s =
-        script("IMAP4rev1 UIDPLUS").reply("UID COPY", "", "NO [TRYCREATE] Mailbox does not exist");
+    let s = script("IMAP4rev1 UIDPLUS")
+        .reply("EXAMINE \"Gone\"", "", "NO [NONEXISTENT] no such mailbox")
+        .reply("UID COPY", "", "NO [TRYCREATE] Mailbox does not exist");
     let (srv, mut s) = open(s).await;
     s.select(&inbox()).await.expect("select");
     assert_eq!(
@@ -251,7 +272,56 @@ async fn failed_copy_marks_nothing() {
             .await,
         Err(ImapError::NoSuchMailbox)
     );
-    assert_eq!(sent(&srv)[1..], ["UID COPY 3 \"Gone\""]);
+    assert_eq!(
+        sent(&srv)[1..],
+        [
+            "UID FETCH 3 (UID RFC822.SIZE)",
+            "EXAMINE \"Gone\"",
+            "SELECT \"INBOX\"",
+            "UID COPY 3 \"Gone\"",
+        ]
+    );
+}
+
+/// P20 review r2: of two messages, one was copied by an earlier try that was lost. Only the other one is copied.
+#[tokio::test]
+async fn a_copy_of_an_earlier_try_is_not_made_again() {
+    let whole = |uid: u32| {
+        let raw = "x".repeat(300);
+        format!("* 1 FETCH (UID {uid} FLAGS () BODY[] {{300}}\r\n{raw})\r\n")
+    };
+    let s = script("IMAP4rev1 UIDPLUS")
+        .reply(
+            "UID SEARCH (UNDELETED LARGER 299 ",
+            "* SEARCH 40\r\n",
+            "OK done",
+        )
+        .reply("UID FETCH 3 (UID FLAGS BODY.PEEK[])", &whole(3), "OK done")
+        .reply(
+            "UID FETCH 40 (UID FLAGS BODY.PEEK[])",
+            &whole(40),
+            "OK done",
+        )
+        .reply("UID COPY 9 ", "", "OK [COPYUID 77 9 41] COPY completed");
+    let (srv, mut s) = open(s).await;
+    s.select(&inbox()).await.expect("select");
+    let out = s
+        .move_messages(uv(), &[nz(3), nz(9)], &MailboxName::new("Archive"))
+        .await
+        .expect("move");
+    assert_eq!(out.dest_uidvalidity, Some(uv()));
+    assert_eq!(out.mapping, [(nz(3), nz(40)), (nz(9), nz(41))]);
+    let all = sent(&srv);
+    assert_eq!(
+        all[all.len() - 4..],
+        [
+            "SELECT \"INBOX\"",
+            "UID COPY 9 \"Archive\"",
+            "UID STORE 3,9 +FLAGS.SILENT (\\Deleted)",
+            "UID EXPUNGE 3,9",
+        ]
+    );
+    assert_no_global_expunge(&srv);
 }
 
 #[tokio::test]

@@ -86,6 +86,8 @@ pub enum SearchQuery {
     Seen(bool),
     /// `FLAGGED` or `UNFLAGGED`.
     Flagged(bool),
+    /// `UNDELETED`: not marked `\Deleted`.
+    Undeleted,
     /// `LARGER n` (octets).
     Larger(u32),
     /// `SMALLER n` (octets).
@@ -155,6 +157,7 @@ impl Encoder {
             SearchQuery::Seen(false) => self.key("UNSEEN"),
             SearchQuery::Flagged(true) => self.key("FLAGGED"),
             SearchQuery::Flagged(false) => self.key("UNFLAGGED"),
+            SearchQuery::Undeleted => self.key("UNDELETED"),
             SearchQuery::Larger(n) => self.key(&format!("LARGER {n}")),
             SearchQuery::Smaller(n) => self.key(&format!("SMALLER {n}")),
             SearchQuery::And(qs) => {

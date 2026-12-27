@@ -13,6 +13,8 @@
 //!   copied UIDs and `UID EXPUNGE` of exactly those UIDs when the server has `UIDPLUS` (RFC 4315). Without
 //!   `UIDPLUS` the source copies stay flagged `\Deleted` (another client's or the server's expunge removes
 //!   them): a plain `EXPUNGE` would also remove messages someone else marked, so it is never sent.
+//! * A move without `MOVE` that is asked for again (the connection was lost between the copy and the removal) does not
+//!   copy again: the destination is asked first for an identical message, which then is the copy (P20 review r2).
 //! * The new UIDs come from `COPYUID` (both sets in server order); without it the caller re-identifies the
 //!   copies in the next delta (`mapping` is empty and [`MoveOutcome::dest_uidvalidity`] is `None`).
 //! * Archive ([`archive_target`]): a folder chosen by the preset or the user, else on Gmail the `\All` folder,
@@ -24,14 +26,20 @@ use std::num::NonZeroU32;
 
 use crate::capability::ImapCapabilities;
 use crate::error::{ImapError, Result};
+use crate::fetch::RawSection;
 use crate::mailbox::{Mailbox, MailboxName, MailboxState, SpecialUse};
 use crate::parse::{Code, Status, Untagged};
+use crate::search::SearchQuery;
 use crate::session::{ImapSession, refusal};
 use crate::uidset::UidSet;
 use crate::wire::Arg;
 
 /// Ranges per command (keeps every command line far below server limits).
 const CHUNK_RANGES: usize = 200;
+/// The newest messages of one size that are compared when looking for an earlier copy.
+const COPIES_COMPARED: usize = 20;
+/// What a FETCH response holds beside the message, at most.
+const FETCH_OVERHEAD: u64 = 4096;
 
 /// A system flag the user can set or clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -343,10 +351,108 @@ impl ImapSession {
             MoveMethod::CopyMarkDeleted
         };
         // The copy completed (tagged OK) before anything is marked: a failure up to here leaves the source
-        // untouched; a failure after it leaves both copies, never neither.
-        let outcome = self.transfer("UID COPY", &set, dest, method).await?;
+        // untouched; a failure after it leaves both copies, never neither. The next try finds that copy.
+        let (epoch, copied) = self.copied_before(&source, uidvalidity, &set, dest).await?;
+        let fresh = set.without(copied.iter().map(|(s, _)| *s));
+        let mut outcome = MoveOutcome {
+            method,
+            dest_uidvalidity: epoch,
+            mapping: Vec::new(),
+        };
+        if !fresh.is_empty() {
+            outcome = self.transfer("UID COPY", &fresh, dest, method).await?;
+        }
+        // When the server did not say where the others went, the mapping stays empty: a partial one would look complete.
+        if outcome.dest_uidvalidity == epoch {
+            outcome.mapping.extend(copied);
+            outcome.mapping.sort_by_key(|(s, _)| *s);
+        }
         self.remove(&set, uidplus).await?;
         Ok(outcome)
+    }
+
+    /// The messages of `set` that `dest` already holds, as `(source UID, destination UID)` with the epoch of `dest`:
+    /// an earlier move copied them and was lost before it removed them. Only an identical message counts, not one with
+    /// the same `Message-ID` (the revisions of a draft share it), and not one marked `\Deleted`. One too large to be
+    /// read whole is not looked for. The source is selected again afterwards.
+    async fn copied_before(
+        &mut self,
+        source: &MailboxName,
+        uidvalidity: NonZeroU32,
+        set: &UidSet,
+        dest: &MailboxName,
+    ) -> Result<(Option<NonZeroU32>, Vec<(NonZeroU32, NonZeroU32)>)> {
+        let (sizes, _) = self.fetch_uids(set, "(UID RFC822.SIZE)", None).await?;
+        let mut epoch = None;
+        let mut copied = Vec::new();
+        for d in sizes {
+            let (Some(uid), Some(size)) = (d.uid, d.size) else {
+                continue;
+            };
+            if size == 0 || size + FETCH_OVERHEAD > self.limits.max_response as u64 {
+                continue;
+            }
+            match self.identical(source, uidvalidity, (uid, size), dest).await {
+                Ok(Some((e, copy))) => {
+                    epoch = Some(e);
+                    copied.push((uid, copy));
+                }
+                Ok(None) => {}
+                // A destination that cannot be opened or searched: the copy itself says what is wrong with it.
+                Err(
+                    ImapError::NoSuchMailbox
+                    | ImapError::MailboxUnavailable
+                    | ImapError::CommandRefused
+                    | ImapError::CommandRejected,
+                ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if !self.writable {
+            self.select(source).await?;
+            self.writable_mailbox(uidvalidity)?;
+        }
+        Ok((epoch, copied))
+    }
+
+    /// The newest message of `dest` with the bytes of `source`'s message `uid` of `size` octets, with the epoch of
+    /// `dest`.
+    async fn identical(
+        &mut self,
+        source: &MailboxName,
+        uidvalidity: NonZeroU32,
+        (uid, size): (NonZeroU32, u64),
+        dest: &MailboxName,
+    ) -> Result<Option<(NonZeroU32, NonZeroU32)>> {
+        let Some((below, above)) = u32::try_from(size)
+            .ok()
+            .and_then(|n| Some((n.checked_sub(1)?, n.checked_add(1)?)))
+        else {
+            return Ok(None);
+        };
+        let epoch = self.examine(dest).await?.uidvalidity;
+        let same_size = SearchQuery::And(vec![
+            SearchQuery::Undeleted,
+            SearchQuery::Larger(below),
+            SearchQuery::Smaller(above),
+        ]);
+        let found = self.search(&same_size, COPIES_COMPARED).await?;
+        if found.uids.is_empty() {
+            return Ok(None);
+        }
+        let Some((_, wanted)) = self
+            .fetch_raw(source, uidvalidity, uid, RawSection::Full)
+            .await?
+        else {
+            return Ok(None);
+        };
+        for copy in found.uids.into_iter().rev() {
+            let there = self.fetch_raw(dest, epoch, copy, RawSection::Full).await?;
+            if there.is_some_and(|(_, raw)| raw == wanted) {
+                return Ok(Some((epoch, copy)));
+            }
+        }
+        Ok(None)
     }
 
     /// `\Deleted` on exactly `set`, then `UID EXPUNGE` of exactly `set` when the server has UIDPLUS.

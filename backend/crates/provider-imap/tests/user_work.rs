@@ -16,6 +16,8 @@
 //!   for a notice reports the refusal instead of sleeping.
 //! * P20.31: a connection the server closed while it was idle is reported as lost, with its code, whether the server said
 //!   goodbye or not; the check before a draft save finds it with one `NOOP` and nothing is appended to it.
+//! * P20 review r2: a delete that lost its connection between the copy and the removal (no `MOVE`) is finished when it is
+//!   asked for again; Trash gets no second copy, and only an identical message there counts as the first one.
 
 mod support;
 
@@ -444,4 +446,102 @@ async fn a_connection_closed_while_idle_is_told_from_other_failures() {
     let e = adapter.list_folders(&account()).await.unwrap_err();
     assert!(!e.connection_lost());
     assert!(e.code().starts_with("imap_"), "{}", e.code());
+}
+
+fn trash_id() -> FolderId {
+    "01900000-0000-7000-8000-000000001001".parse().unwrap()
+}
+
+/// `* 1 FETCH` of the whole message `uid`.
+fn whole(uid: u32, raw: &str) -> String {
+    let n = raw.len();
+    format!("* 1 FETCH (UID {uid} FLAGS () BODY[] {{{n}}}\r\n{raw})\r\n")
+}
+
+/// A server without `MOVE`: message 5 of INBOX, copied to Trash as 40 before the connection was lost. `there` is what
+/// Trash holds under that UID on the next connection.
+fn lost_after_copy(caps: &str, there: &str) -> Script {
+    let mail = "Subject: Taslak\r\n\r\nMerhaba\r\n";
+    assert_eq!(there.len(), mail.len());
+    let look = format!(
+        "UID SEARCH (UNDELETED LARGER {} SMALLER {})",
+        mail.len() - 1,
+        mail.len() + 1
+    );
+    let size = format!("* 1 FETCH (UID 5 RFC822.SIZE {})\r\n", mail.len());
+    let opened = |epoch: u32| format!("* 1 EXISTS\r\n* OK [UIDVALIDITY {epoch}] ok\r\n");
+    Script::new(ServerTls::Implicit, caps)
+        .reply(
+            "LIST",
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n\
+             * LIST (\\HasNoChildren \\Trash) \"/\" \"Trash\"\r\n",
+            "OK LIST completed",
+        )
+        .reply("SELECT", &opened(9), "OK [READ-WRITE] SELECT completed")
+        .reply("EXAMINE \"INBOX\"", &opened(9), "OK EXAMINE completed")
+        .reply("EXAMINE \"Trash\"", &opened(12), "OK EXAMINE completed")
+        .reply("UID FETCH 5 (UID RFC822.SIZE)", &size, "OK done")
+        .reply(
+            "UID FETCH 5 (UID FLAGS BODY.PEEK[])",
+            &whole(5, mail),
+            "OK done",
+        )
+        .reply(&look, "* SEARCH\r\n", "OK done")
+        .later(&look, "* SEARCH 40\r\n", "OK done")
+        .reply("UID FETCH 40 ", &whole(40, there), "OK done")
+        .reply("UID COPY 5 ", "", "OK [COPYUID 12 5 41] COPY completed")
+        .reply("UID STORE", "", "OK STORE completed")
+        .reply("UID EXPUNGE", "", "OK EXPUNGE completed")
+        // The connection closes before the source is marked.
+        .once("UID STORE", "", "")
+}
+
+/// Deletes message 5 twice, as the client does after a lost connection, and returns where it arrived.
+async fn delete_twice(srv: &Server, cert: &TestCert) -> u32 {
+    let adapter = adapter(srv, cert, 100).await;
+    adapter.use_folder_map([("INBOX", inbox_id()), ("Trash", trash_id())]);
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let target = ProviderRef::new(account(), message_key(5));
+    let command = ProviderCommand::new(op, target, ProviderAction::Trash);
+    let e = adapter.apply(&command).await.expect_err("lost");
+    assert!(e.connection_lost());
+    let done = adapter.apply(&command).await.expect("deleted");
+    let Some(ProviderKey::Imap(key)) = done.new_key else {
+        panic!("no new key")
+    };
+    assert_eq!((key.folder, key.uidvalidity.get()), (trash_id(), 12));
+    key.uid.get()
+}
+
+fn count(srv: &Server, prefix: &str) -> usize {
+    let all = commands(srv);
+    all.iter().filter(|c| c.starts_with(prefix)).count()
+}
+
+#[tokio::test]
+async fn a_delete_lost_after_its_copy_is_finished_without_a_second_copy() {
+    let cert = test_cert(&[HOST]);
+    for caps in ["IMAP4rev1 UIDPLUS", "IMAP4rev1"] {
+        let there = "Subject: Taslak\r\n\r\nMerhaba\r\n";
+        let srv = start(lost_after_copy(caps, there), &cert).await;
+        assert_eq!(delete_twice(&srv, &cert).await, 40, "{caps}");
+        assert_eq!(count(&srv, "UID COPY"), 1, "{caps}");
+        assert_eq!(count(&srv, "UID STORE 5 +FLAGS.SILENT (\\Deleted)"), 2);
+        let expunged = usize::from(caps.contains("UIDPLUS"));
+        assert_eq!(count(&srv, "UID EXPUNGE 5"), expunged);
+        // The source is opened read-write again before it is marked.
+        let all = commands(&srv);
+        let opened = all.iter().rposition(|c| c.starts_with("SELECT \"INBOX\""));
+        assert!(opened > all.iter().rposition(|c| c.starts_with("EXAMINE")));
+    }
+}
+
+/// An earlier revision of the draft in Trash can have the same length: it is not the copy, and the delete keeps both.
+#[tokio::test]
+async fn a_message_of_the_same_size_in_trash_is_not_taken_for_the_copy() {
+    let cert = test_cert(&[HOST]);
+    let other = "Subject: Taslak\r\n\r\nGunaydi\r\n";
+    let srv = start(lost_after_copy("IMAP4rev1 UIDPLUS", other), &cert).await;
+    assert_eq!(delete_twice(&srv, &cert).await, 41);
+    assert_eq!(count(&srv, "UID COPY"), 2);
 }
