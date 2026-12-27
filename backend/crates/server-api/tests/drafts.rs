@@ -506,6 +506,7 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
                 message_ids: vec![MSG_A[0].to_owned()],
                 value: None,
                 target_folder_id: None,
+                also_folder_ids: None,
             },
         ),
         U_OWNER_A,

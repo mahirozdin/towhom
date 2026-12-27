@@ -612,6 +612,7 @@ async fn mailbox_grant_scopes_are_enforced_for_members_and_teams() {
                             message_ids: vec![MSG_A[1].to_owned()],
                             value: Some(n.is_multiple_of(2)),
                             target_folder_id: None,
+                            also_folder_ids: None,
                         },
                     ),
                     &bearer,

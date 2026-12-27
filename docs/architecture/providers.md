@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-25 — P21.17, P20.20, P21.06, P20 review r1
+> Last updated: 2026-12-27 — P20.26, P21.17, P20.20, P21.06, P20 review r1
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -523,7 +523,8 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
 - **Worker adapter (P8.22):** [`JmapAdapter`](../../backend/crates/provider-jmap/src/adapter.rs): snapshot =
   `Email` state first, then `Email/query` newest first in pages anchored on the previous page's last id (a lost
   anchor is `cursor_invalid`); delta = `Email/changes` + `Email/get` (ids gone before the read are tombstones);
-  actions = keyword / `mailboxIds` patches under `ifInState` (`stateMismatch` → `conflict`, a replay that changes
+  actions = keyword / `mailboxIds` patches under `ifInState` (a move leaves the message in exactly its target and
+  `ProviderCommand::also`, P20.26; `stateMismatch` → `conflict`, a replay that changes
   nothing is not applied); drafts via upload + `Email/import`; submission via `EmailSubmission/set` with the
   sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); JMAP has no idempotency key, so
   a retried submission (lost response) first looks for the earlier acceptance and submits nothing when the draft

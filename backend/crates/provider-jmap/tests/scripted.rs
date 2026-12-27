@@ -1517,3 +1517,100 @@ async fn an_oversized_header_block_degrades_to_its_fields_within_the_bound() {
         b"From: Ali <ali@example.test>\r\nSubject: Small\r\n\r\n"
     );
 }
+
+// P20.26: a message is in a set of mailboxes here. A move that names further folders (the undo of an archive) leaves it
+// in exactly those, whatever it was in; without them it is in the destination alone. A repeat writes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_sets_exactly_the_folders_it_names() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{
+        AccountRef, ProviderAction, ProviderAdapter, ProviderCommand, ProviderErrorKind,
+        ProviderKey, ProviderRef,
+    };
+    use provider_jmap::JmapAdapter;
+
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let boxes = Arc::new(std::sync::Mutex::new(vec!["mb-arch".to_owned()]));
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (held, wrote) = (boxes.clone(), writes.clone());
+    let server = jmap_server(cert(), json!({}), move |req| {
+        let mut held = held.lock().unwrap();
+        let mut out = Vec::new();
+        for c in calls(req) {
+            let (name, args, id) = (c[0].as_str().unwrap(), &c[1], c[2].clone());
+            if name == "Email/set" {
+                wrote.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(args["ifInState"], "s1");
+                for (path, v) in args["update"]["e1"].as_object().unwrap() {
+                    let mb = path.strip_prefix("mailboxIds/").unwrap();
+                    held.retain(|m| m != mb);
+                    if *v == json!(true) {
+                        held.push(mb.to_owned());
+                    }
+                }
+                out.push(
+                    json!([name, {"accountId": "a1", "oldState": "s1", "newState": "s1",
+                    "updated": {"e1": null}}, id]),
+                );
+                continue;
+            }
+            assert_eq!(name, "Email/get");
+            let ids: serde_json::Map<String, Value> =
+                held.iter().map(|m| (m.clone(), json!(true))).collect();
+            out.push(
+                json!([name, {"accountId": "a1", "state": "s1", "notFound": [], "list": [{
+                "id": "e1", "blobId": "b1", "threadId": "t1", "mailboxIds": ids, "keywords": {},
+                "size": 1}]}, id]),
+            );
+        }
+        responses(out)
+    })
+    .await;
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    let folder = |i: u8| -> FolderId {
+        format!("01900000-0000-7000-8000-0000000010{i:02x}")
+            .parse()
+            .unwrap()
+    };
+    let (inbox, work, bills) = (folder(1), folder(2), folder(3));
+    adapter.use_folder_map([
+        ("mb-in", inbox),
+        ("mb-work", work),
+        ("mb-bills", bills),
+        ("mb-arch", folder(4)),
+    ]);
+    let key = ProviderKey::Jmap(domain::provider::JmapKey {
+        account: acct.account(),
+        email_id: domain::provider::OpaqueId::new("e1").unwrap(),
+    });
+    let to = |also: &[FolderId]| {
+        ProviderCommand::new(
+            op,
+            ProviderRef::new(acct, key.clone()),
+            ProviderAction::Move { to: inbox },
+        )
+        .also_in(also.to_vec())
+    };
+    let now = || {
+        let mut b = boxes.lock().unwrap().clone();
+        b.sort();
+        b
+    };
+    let count = || writes.load(std::sync::atomic::Ordering::SeqCst);
+
+    assert!(adapter.apply(&to(&[work, bills])).await.unwrap().applied);
+    assert_eq!(now(), ["mb-bills", "mb-in", "mb-work"]);
+    assert!(!adapter.apply(&to(&[bills, work])).await.unwrap().applied);
+    assert_eq!(count(), 1, "already there: nothing is written");
+    // One of them left, another one came: both are put right.
+    assert!(adapter.apply(&to(&[work])).await.unwrap().applied);
+    assert_eq!(now(), ["mb-in", "mb-work"]);
+    // A folder the account does not have refuses the command, and nothing is written.
+    let refused = adapter.apply(&to(&[folder(9)])).await.unwrap_err();
+    assert_eq!(refused.kind(), ProviderErrorKind::NotFound);
+    assert_eq!(now(), ["mb-in", "mb-work"]);
+    assert!(adapter.apply(&to(&[])).await.unwrap().applied);
+    assert_eq!(now(), ["mb-in"]);
+}

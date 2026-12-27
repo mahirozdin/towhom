@@ -56,6 +56,8 @@ export function assertTransition(from: LocalActionState, to: LocalActionState): 
 }
 
 export const MAX_ACTION_MESSAGES = 100;
+/** Further folders of one move (contract `also_folder_ids`). */
+export const MAX_ALSO_FOLDERS = 100;
 
 export interface NewAction {
   /** Stable UUID of the action (the UI may pass its own; a repeat with the same payload returns the first action). */
@@ -67,6 +69,8 @@ export interface NewAction {
   value?: boolean;
   /** Destination folder for move. */
   targetFolderId?: string;
+  /** Only for a move of a JMAP account (P20.26): the further folders the message is in afterwards. */
+  alsoFolderIds?: string[];
 }
 
 export interface LocalAction {
@@ -76,6 +80,8 @@ export interface LocalAction {
   kind: MailActionKind;
   value: boolean | null;
   targetFolderId: string | null;
+  /** The further folders of a move (P20.26). */
+  alsoFolderIds: string[];
   messageIds: string[];
   /** Base revision of each message when the action was created (same order as messageIds). */
   baseRevisions: number[];
@@ -88,6 +94,11 @@ export interface LocalAction {
   createdAt: string;
   updatedAt: string;
 }
+
+/** The desired state of an action. */
+type Intent = Pick<LocalAction, 'kind' | 'value' | 'targetFolderId'> & Partial<Pick<LocalAction, 'alsoFolderIds'>>;
+/** What an action asks the backend for. */
+type ActionPayload = Pick<LocalAction, 'accountId' | 'kind' | 'messageIds' | 'value' | 'targetFolderId' | 'alsoFolderIds'>;
 
 /** The provider state one action can change: the per-field merge unit. */
 export interface FieldState {
@@ -130,7 +141,7 @@ const relabelled = (folders: readonly string[], roles: FolderRoles, all: string,
 
 /** The desired state of one action applied to `s` (pure; desired-state semantics, never a toggle). */
 export function applyIntent(
-  s: FieldState, a: Pick<LocalAction, 'kind' | 'value' | 'targetFolderId'>, roles: FolderRoles,
+  s: FieldState, a: Intent, roles: FolderRoles,
 ): FieldState {
   switch (a.kind) {
     case 'set_read':
@@ -142,7 +153,7 @@ export function applyIntent(
       return {
         ...s,
         folders: roles.all === null || roles.alone.has(a.targetFolderId)
-          ? [a.targetFolderId] : relabelled(s.folders, roles, roles.all, a.targetFolderId),
+          ? [...new Set([a.targetFolderId, ...(a.alsoFolderIds ?? [])])].sort() : relabelled(s.folders, roles, roles.all, a.targetFolderId),
       };
     case 'archive': {
       if (roles.all !== null) {
@@ -196,7 +207,9 @@ function baseOf(db: SqlDb, accountId: string, messageId: string): BaseRow | null
 }
 
 const ACTION_COLS = `action_id, account_id, seq, kind, value, target_folder_id, state, idempotency_key, attempts, not_before,
-  operation_id, error_code, created_at, updated_at`;
+  operation_id, error_code, created_at, updated_at, also_folder_ids`;
+
+const folderIdsOf = (json: unknown): string[] => (json === null ? [] : JSON.parse(String(json)) as string[]);
 
 function toAction(db: SqlDb, r: unknown[]): LocalAction {
   const actionId = String(r[0]);
@@ -218,6 +231,7 @@ function toAction(db: SqlDb, r: unknown[]): LocalAction {
     errorCode: r[11] === null ? null : String(r[11]),
     createdAt: String(r[12]),
     updatedAt: String(r[13]),
+    alsoFolderIds: folderIdsOf(r[14]),
   };
 }
 
@@ -237,15 +251,16 @@ export function listActionsTx(db: SqlDb, accountId?: string): LocalAction[] {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The request body an action sends (canonical: the same action always sends the same payload). */
-export function requestOf(a: Pick<LocalAction, 'accountId' | 'kind' | 'messageIds' | 'value' | 'targetFolderId'>): MailActionRequest {
+export function requestOf(a: ActionPayload): MailActionRequest {
   const body: MailActionRequest = { account_id: a.accountId, action: a.kind, message_ids: [...a.messageIds] };
   if (a.kind === 'set_read' || a.kind === 'set_flagged') body.value = a.value === true;
   if (a.kind === 'move' && a.targetFolderId !== null) body.target_folder_id = a.targetFolderId;
+  if (a.alsoFolderIds.length > 0) body.also_folder_ids = [...a.alsoFolderIds];
   return body;
 }
 
 /** Checks a new action against the request contract and the local base; returns its normalized form. */
-export function validateNewAction(db: SqlDb, n: NewAction, actionId: string): Pick<LocalAction, 'accountId' | 'kind' | 'messageIds' | 'value' | 'targetFolderId'> {
+export function validateNewAction(db: SqlDb, n: NewAction, actionId: string): ActionPayload {
   if (!UUID.test(actionId)) throw new OutboxError('action ID must be a UUID');
   const ids = [...new Set(n.messageIds)];
   if (ids.length !== n.messageIds.length) throw new OutboxError('duplicate message IDs');
@@ -254,19 +269,25 @@ export function validateNewAction(db: SqlDb, n: NewAction, actionId: string): Pi
   if (flagKind !== (typeof n.value === 'boolean')) throw new OutboxError(`${n.kind} ${flagKind ? 'needs' : 'takes no'} value`);
   if ((n.kind === 'move') !== (n.targetFolderId !== undefined)) throw new OutboxError(`${n.kind} ${n.kind === 'move' ? 'needs' : 'takes no'} target folder`);
   if (!['set_read', 'set_flagged', 'archive', 'move', 'trash'].includes(n.kind)) throw new OutboxError('unknown action kind');
-  if (n.targetFolderId !== undefined
-    && db.selectValue('SELECT 1 FROM folders WHERE folder_id = ? AND account_id = ?', [n.targetFolderId, n.accountId]) === undefined) {
-    throw new OutboxError('unknown target folder');
+  const alsoFolderIds = [...(n.alsoFolderIds ?? [])];
+  if (alsoFolderIds.length > 0 && (n.kind !== 'move' || alsoFolderIds.length > MAX_ALSO_FOLDERS
+    || new Set([n.targetFolderId, ...alsoFolderIds]).size !== alsoFolderIds.length + 1)) {
+    throw new OutboxError(`only a move takes further folders: at most ${MAX_ALSO_FOLDERS} distinct ones besides its target folder`);
+  }
+  for (const id of n.targetFolderId === undefined ? [] : [n.targetFolderId, ...alsoFolderIds]) {
+    if (db.selectValue('SELECT 1 FROM folders WHERE folder_id = ? AND account_id = ?', [id, n.accountId]) === undefined) {
+      throw new OutboxError('unknown target folder');
+    }
   }
   for (const id of ids) {
     if (db.selectValue('SELECT 1 FROM messages WHERE message_id = ? AND account_id = ?', [id, n.accountId]) === undefined) {
       throw new OutboxError('unknown message of this account');
     }
   }
-  return { accountId: n.accountId, kind: n.kind, messageIds: ids, value: flagKind ? (n.value as boolean) : null, targetFolderId: n.targetFolderId ?? null };
+  return { accountId: n.accountId, kind: n.kind, messageIds: ids, value: flagKind ? (n.value as boolean) : null, targetFolderId: n.targetFolderId ?? null, alsoFolderIds };
 }
 
-const samePayload = (a: Pick<LocalAction, 'kind' | 'messageIds' | 'value' | 'targetFolderId' | 'accountId'>, b: typeof a) =>
+const samePayload = (a: ActionPayload, b: ActionPayload) =>
   JSON.stringify(requestOf(a)) === JSON.stringify(requestOf(b));
 
 /**
@@ -285,8 +306,9 @@ export function enqueueActionTx(
   assertTransition('CREATED', 'QUEUED');
   const seq = Number(db.selectValue('SELECT coalesce(max(seq), 0) + 1 FROM pending_actions WHERE account_id = ?', [a.accountId]));
   run(db, `INSERT INTO pending_actions (action_id, account_id, seq, kind, state, payload, created_at, value, target_folder_id,
-    idempotency_key, attempts, updated_at) VALUES (?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?, 0, ?)`,
-  [actionId, a.accountId, seq, a.kind, sealedPayload, now, a.value === null ? null : (a.value ? 1 : 0), a.targetFolderId, actionId, now]);
+    idempotency_key, attempts, updated_at, also_folder_ids) VALUES (?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?, 0, ?, ?)`,
+  [actionId, a.accountId, seq, a.kind, sealedPayload, now, a.value === null ? null : (a.value ? 1 : 0), a.targetFolderId, actionId, now,
+    a.alsoFolderIds.length === 0 ? null : JSON.stringify(a.alsoFolderIds)]);
   a.messageIds.forEach((mid, ord) => {
     const base = baseOf(db, a.accountId, mid);
     run(db, 'INSERT INTO pending_action_messages (action_id, ord, message_id, base_revision) VALUES (?, ?, ?, ?)',
@@ -315,17 +337,20 @@ function dropReconciled(db: SqlDb, a: LocalAction, now: string): void {
 export function recomputeOverlay(db: SqlDb, accountId: string): void {
   run(db, 'DELETE FROM overlay_locations WHERE message IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
   run(db, 'DELETE FROM message_overlay WHERE message IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
-  const rows = db.selectArrays(`SELECT m.message_id, a.kind, a.value, a.target_folder_id FROM pending_actions a
+  const rows = db.selectArrays(`SELECT m.message_id, a.kind, a.value, a.target_folder_id, a.also_folder_ids FROM pending_actions a
     JOIN pending_action_messages m ON m.action_id = a.action_id
     WHERE a.account_id = ? AND a.state IN (${ACTIVE_SQL}) ORDER BY a.seq, m.ord`, [accountId]);
   if (rows.length === 0) return;
   const roles = folderRoles(db, accountId);
   const known = new Set(db.selectArrays('SELECT folder_id FROM folders WHERE account_id = ?', [accountId]).map((r) => String(r[0])));
-  const byMessage = new Map<string, { kind: MailActionKind; value: boolean | null; targetFolderId: string | null }[]>();
-  for (const [mid, kind, value, target] of rows) {
+  const byMessage = new Map<string, Intent[]>();
+  for (const [mid, kind, value, target, also] of rows) {
     if (target !== null && !known.has(String(target))) continue; // move target gone at the provider: provider truth
     const list = byMessage.get(String(mid)) ?? [];
-    list.push({ kind: String(kind) as MailActionKind, value: value === null ? null : value === 1, targetFolderId: target === null ? null : String(target) });
+    list.push({
+      kind: String(kind) as MailActionKind, value: value === null ? null : value === 1, targetFolderId: target === null ? null : String(target),
+      alsoFolderIds: folderIdsOf(also).filter((f) => known.has(f)),
+    });
     byMessage.set(String(mid), list);
   }
   for (const [mid, intents] of byMessage) {
@@ -541,12 +566,14 @@ export function cancelActionTx(db: SqlDb, actionId: string): void {
  * The desired-state actions that bring the messages of an action that already left the device (IN_FLIGHT, ACCEPTED
  * or reconciled) back to the state the user saw before it: set_read / set_flagged restore each message's previous
  * value; archive / trash / move move each message back to its previous provider inbox folder, else its first previous
- * folder other than Gmail's All Mail (a move has one target: a label the action added stays). Messages
- * that no longer exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
+ * folder other than Gmail's All Mail. On JMAP a move replaces the whole set of folders, so it also names the others the
+ * message had (P20.26); an IMAP move has one target (on Gmail a label the action added stays). Messages that no longer
+ * exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
  */
 export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): NewAction[] {
   const known = new Set(db.selectArrays('SELECT folder_id FROM folders WHERE account_id = ?', [u.accountId]).map((r) => String(r[0])));
   const roles = folderRoles(db, u.accountId);
+  const sets = db.selectValue('SELECT protocol FROM accounts WHERE account_id = ?', [u.accountId]) === 'jmap';
   const live = u.prior.filter((p) => db.selectValue('SELECT 1 FROM messages WHERE message_id = ? AND account_id = ?', [p.messageId, u.accountId]) !== undefined);
   const groups = new Map<string, string[]>();
   const add = (key: string, id: string) => groups.set(key, [...(groups.get(key) ?? []), id]);
@@ -557,16 +584,21 @@ export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): Ne
       const folders = p.folderIds.filter((f) => known.has(f));
       const home = folders.find((f) => roles.inbox.has(f)) ?? [...folders].sort((a, b) =>
         Number(a === roles.all) - Number(b === roles.all) || (a < b ? -1 : 1))[0];
-      if (home !== undefined) add(home, p.messageId);
+      if (home === undefined) continue;
+      const others = sets ? [...new Set(folders)].filter((f) => f !== home).sort().slice(0, MAX_ALSO_FOLDERS) : [];
+      add(JSON.stringify([home, ...others]), p.messageId);
     }
   }
   const out: NewAction[] = [];
   for (const [key, ids] of groups) {
     for (let i = 0; i < ids.length; i += MAX_ACTION_MESSAGES) {
       const messageIds = ids.slice(i, i + MAX_ACTION_MESSAGES);
-      out.push(u.kind === 'set_read' || u.kind === 'set_flagged'
-        ? { accountId: u.accountId, kind: u.kind, messageIds, value: key === 'true' }
-        : { accountId: u.accountId, kind: 'move', messageIds, targetFolderId: key });
+      if (u.kind === 'set_read' || u.kind === 'set_flagged') {
+        out.push({ accountId: u.accountId, kind: u.kind, messageIds, value: key === 'true' });
+        continue;
+      }
+      const [targetFolderId, ...alsoFolderIds] = JSON.parse(key) as [string, ...string[]];
+      out.push({ accountId: u.accountId, kind: 'move', messageIds, targetFolderId, ...(alsoFolderIds.length === 0 ? {} : { alsoFolderIds }) });
     }
   }
   return out;

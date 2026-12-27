@@ -499,6 +499,9 @@ pub struct ProviderCommand {
     pub target: ProviderRef,
     /// Desired state.
     pub action: ProviderAction,
+    /// Only for [`ProviderAction::Move`] (P20.26): the further folders the message is in afterwards. A provider whose
+    /// messages are in a set of mailboxes (JMAP) sets exactly these and the destination; IMAP takes the destination.
+    pub also: Vec<FolderId>,
 }
 
 impl ProviderCommand {
@@ -508,7 +511,15 @@ impl ProviderCommand {
             operation,
             target,
             action,
+            also: Vec::new(),
         }
+    }
+
+    /// The same command with the further folders of a move.
+    #[must_use]
+    pub fn also_in(mut self, folders: Vec<FolderId>) -> Self {
+        self.also = folders;
+        self
     }
 }
 

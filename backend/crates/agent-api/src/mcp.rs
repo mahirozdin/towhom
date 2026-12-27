@@ -822,6 +822,7 @@ async fn run(
                 messages: ids(&a.message_ids, "message_ids")?,
                 value: Some(a.value),
                 target_folder: None,
+                also_folders: Vec::new(),
             };
             let op = service
                 .submit_action(caller, &a.idempotency_key, &request)
@@ -836,6 +837,7 @@ async fn run(
                 messages: ids(&a.message_ids, "message_ids")?,
                 value: None,
                 target_folder: None,
+                also_folders: Vec::new(),
             };
             let op = service
                 .submit_action(caller, &a.idempotency_key, &request)

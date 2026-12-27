@@ -163,7 +163,11 @@ export class FakeBackend implements SyncApi, OutboxApi {
       if (body.action === 'set_read' && m.flags.seen !== body.value) this.setFlags(id, { seen: body.value === true });
       if (body.action === 'set_flagged' && m.flags.flagged !== body.value) this.setFlags(id, { flagged: body.value === true });
       let target: string[] | null = null;
-      if (body.action === 'move' && body.target_folder_id !== undefined) target = [body.target_folder_id];
+      if (body.action === 'move' && body.target_folder_id !== undefined) {
+        // JMAP sets exactly the folders a move names; IMAP takes the destination (P20.26)
+        const also = this.account.protocol === 'jmap' ? (body.also_folder_ids ?? []).filter((f) => this.folders.has(f)) : [];
+        target = [body.target_folder_id, ...also];
+      }
       if (body.action === 'trash') target = roleOf('trash').slice(0, 1);
       if (body.action === 'archive') {
         const inbox = new Set(roleOf('inbox'));

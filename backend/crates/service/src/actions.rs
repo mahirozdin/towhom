@@ -40,6 +40,8 @@ use crate::{
 
 /// Most messages one action may name.
 pub const MAX_MESSAGES: usize = 100;
+/// Further folders of one move (contract `also_folder_ids`).
+const MAX_ALSO_FOLDERS: usize = 100;
 /// Longest idempotency key (contract `Idempotency-Key`).
 pub const MAX_KEY_LEN: usize = 255;
 /// Job type of a recorded action.
@@ -95,6 +97,8 @@ pub struct ActionRequest {
     pub value: Option<bool>,
     /// Destination (`move` only).
     pub target_folder: Option<FolderId>,
+    /// The further folders the message is in afterwards (`move` only, P20.26).
+    pub also_folders: Vec<FolderId>,
 }
 
 impl ActionRequest {
@@ -119,15 +123,28 @@ impl ActionRequest {
                 "target_folder_id is required for move and not allowed otherwise",
             ));
         }
+        let mut also = self.also_folders.clone();
+        also.extend(self.target_folder);
+        also.sort();
+        also.dedup();
+        if !self.also_folders.is_empty()
+            && (self.kind != ActionKind::Move
+                || self.also_folders.len() > MAX_ALSO_FOLDERS
+                || also.len() != self.also_folders.len() + 1)
+        {
+            return Err(ServiceError::BadRequest(
+                "also_folder_ids holds 1-100 distinct folders besides target_folder_id, for move only",
+            ));
+        }
         Ok(())
     }
 
-    /// SHA-256 of the canonical payload: account, kind, value, folder and the sorted message IDs (desired state:
-    /// the order of the IDs does not change the intent).
+    /// SHA-256 of the canonical payload: account, kind, value, folder, the sorted message IDs and, when there are any,
+    /// the sorted further folders (desired state: the order of the IDs does not change the intent).
     pub fn digest(&self) -> [u8; 32] {
         let mut ids: Vec<String> = self.messages.iter().map(ToString::to_string).collect();
         ids.sort();
-        let canonical = format!(
+        let mut canonical = format!(
             "towhom.action.v1\n{}\n{}\n{}\n{}\n{}",
             self.account,
             self.kind.as_str(),
@@ -136,6 +153,13 @@ impl ActionRequest {
                 .map_or_else(|| "-".to_owned(), |f| f.to_string()),
             ids.join(",")
         );
+        // Only then, so that a request recorded before P20.26 keeps its digest.
+        if !self.also_folders.is_empty() {
+            let mut also: Vec<String> = self.also_folders.iter().map(ToString::to_string).collect();
+            also.sort();
+            canonical.push('\n');
+            canonical.push_str(&also.join(","));
+        }
         Sha256::digest(canonical.as_bytes()).into()
     }
 }
@@ -287,6 +311,32 @@ async fn existing(
     Ok(Some(operation(row.get(0), row.get(2), row.get(3))?))
 }
 
+/// The further folders of a move that are still there; `None` without any. One deleted since is left out, so an undo still
+/// brings the message back; one the account never had is `NotFound`.
+async fn live_also(
+    auth: &mut Authorized,
+    account: MailboxAccountId,
+    folders: &[FolderId],
+) -> Result<Option<Vec<String>>, ServiceError> {
+    if folders.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<String> = folders.iter().map(ToString::to_string).collect();
+    let known: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT id::text, deleted_at IS NULL FROM folders
+          WHERE mailbox_account_id = $1::uuid AND id = ANY($2::uuid[]) ORDER BY id",
+    )
+    .bind(account.to_string())
+    .bind(&ids)
+    .fetch_all(&mut *auth.tx)
+    .await?;
+    if known.len() != ids.len() {
+        return Err(ServiceError::NotFound);
+    }
+    let live: Vec<String> = known.into_iter().filter(|k| k.1).map(|k| k.0).collect();
+    Ok((!live.is_empty()).then_some(live))
+}
+
 /// An `Idempotency-Key`: 1–255 bytes, no control characters.
 pub(crate) fn validate_key(key: &str) -> Result<(), ServiceError> {
     if key.is_empty() || key.len() > MAX_KEY_LEN || key.chars().any(char::is_control) {
@@ -355,12 +405,13 @@ impl Service {
                 return Err(ServiceError::NotFound);
             }
         }
+        let also = live_also(&mut auth, account, &request.also_folders).await?;
         let id = new_id()?;
         let inserted = sqlx::query(
             "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest,
                                            action, message_ids, desired_value, target_folder_id,
-                                           requested_by_membership_id)
-             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid, $10::uuid)
+                                           requested_by_membership_id, also_folder_ids)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid, $10::uuid, $11::uuid[])
              ON CONFLICT ON CONSTRAINT operation_dedupe_key DO NOTHING",
         )
         .bind(id.to_string())
@@ -373,6 +424,7 @@ impl Service {
         .bind(request.value)
         .bind(request.target_folder.map(|f| f.to_string()))
         .bind(membership.to_string())
+        .bind(also)
         .execute(&mut *auth.tx)
         .await?;
         if inserted.rows_affected() == 0 {
@@ -434,6 +486,7 @@ mod tests {
             ],
             value: None,
             target_folder: None,
+            also_folders: Vec::new(),
         }
     }
 
@@ -455,6 +508,27 @@ mod tests {
         let mut r = req(ActionKind::Move);
         r.target_folder = Some(id("01900000-0000-7000-8000-0000000a0004"));
         assert!(r.validate().is_ok());
+        // P20.26: the further folders of a move are distinct, not its target, at most 100, and only a move has them.
+        let folder = |n: usize| id::<FolderId>(&format!("01900000-0000-7000-8000-0000000b{n:04x}"));
+        for (kind, also, ok) in [
+            (ActionKind::Move, vec![folder(1), folder(2)], true),
+            (ActionKind::Move, (1..=100).map(folder).collect(), true),
+            (ActionKind::Move, (1..=101).map(folder).collect(), false),
+            (ActionKind::Move, vec![folder(1), folder(1)], false),
+            (ActionKind::Move, vec![folder(0)], false),
+            (ActionKind::Archive, vec![folder(1)], false),
+            (ActionKind::Trash, vec![folder(1)], false),
+        ] {
+            let mut r = req(kind);
+            r.target_folder = (kind == ActionKind::Move).then(|| folder(0));
+            r.also_folders = also;
+            assert_eq!(
+                r.validate().is_ok(),
+                ok,
+                "{kind:?} {:?}",
+                r.also_folders.len()
+            );
+        }
         let mut r = req(ActionKind::Archive);
         r.messages.push(r.messages[0]);
         assert!(r.validate().is_err(), "duplicate IDs");
@@ -483,5 +557,19 @@ mod tests {
         let mut c = a.clone();
         c.messages.pop();
         assert_ne!(a.digest(), c.digest());
+
+        // P20.26: the further folders of a move are part of the payload, in any order.
+        let mut plain = req(ActionKind::Move);
+        plain.target_folder = Some(id("01900000-0000-7000-8000-0000000a0004"));
+        let mut one = plain.clone();
+        one.also_folders = vec![id("01900000-0000-7000-8000-0000000a0005")];
+        let mut two = one.clone();
+        two.also_folders
+            .push(id("01900000-0000-7000-8000-0000000a0003"));
+        let mut turned = two.clone();
+        turned.also_folders.reverse();
+        assert_ne!(plain.digest(), one.digest());
+        assert_ne!(one.digest(), two.digest());
+        assert_eq!(two.digest(), turned.digest());
     }
 }

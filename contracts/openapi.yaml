@@ -6374,8 +6374,8 @@ components:
     MailActionKind:
       type: string
       description: >-
-        Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id`; archive and
-        trash take neither.
+        Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id` and may take
+        `also_folder_ids`; archive and trash take none of them.
       enum:
         - set_read
         - set_flagged
@@ -6404,6 +6404,16 @@ components:
           type: string
           format: uuid
           description: Destination folder for move.
+        also_folder_ids:
+          type: array
+          description: >-
+            Only for move: 1–100 distinct further folders of the account, besides `target_folder_id`, that the message
+            is in afterwards (the undo of a move names the folders the message had). A JMAP account sets exactly these
+            folders and `target_folder_id`; an IMAP account moves to `target_folder_id` alone. A folder deleted since
+            is left out.
+          items:
+            type: string
+            format: uuid
     CredentialMethod:
       type: string
       description: >-

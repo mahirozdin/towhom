@@ -768,6 +768,7 @@ fn action(kind: wire::MailActionKind, messages: &[&str]) -> wire::MailActionRequ
         message_ids: messages.iter().map(|m| (*m).to_owned()).collect(),
         value,
         target_folder_id: folder,
+        also_folder_ids: None,
     }
 }
 

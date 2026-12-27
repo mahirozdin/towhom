@@ -811,6 +811,7 @@ async fn disconnect_cascade(f: &ApiFixture) {
                 messages: vec![id::<MessageId>(MSG_A[0])],
                 value: Some(true),
                 target_folder: None,
+                also_folders: Vec::new(),
             },
         )
         .await

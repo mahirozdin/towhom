@@ -150,6 +150,7 @@ fn action(account: &str, messages: &[&str], value: bool) -> wire::MailActionRequ
         message_ids: messages.iter().map(|m| (*m).to_owned()).collect(),
         value: Some(value),
         target_folder_id: None,
+        also_folder_ids: None,
     }
 }
 

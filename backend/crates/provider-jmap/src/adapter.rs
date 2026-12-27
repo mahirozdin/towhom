@@ -22,7 +22,7 @@
 //!
 //! Bodies are streamed into memory for the caller only (I-06); errors are taxonomy kinds only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
@@ -615,12 +615,16 @@ impl<R: Resolve> JmapAdapter<R> {
         let (state, e) = self.one(&id).await?;
         let flags = flags_of(&e.keywords);
         let in_box = |m: &str| e.mailbox_ids.iter().any(|x| x == m);
-        let move_to = |dest: String| -> Result<Option<EmailPatch>, ProviderError> {
-            if e.mailbox_ids.len() == 1 && in_box(&dest) {
+        // The message is in exactly `dests` afterwards.
+        let move_to = |dests: BTreeSet<String>| -> Result<Option<EmailPatch>, ProviderError> {
+            if e.mailbox_ids.len() == dests.len() && dests.iter().all(|d| in_box(d)) {
                 return Ok(None);
             }
-            let mut p = EmailPatch::new().mailbox(&dest, true)?;
-            for m in e.mailbox_ids.iter().filter(|m| **m != dest) {
+            let mut p = EmailPatch::new();
+            for d in &dests {
+                p = p.mailbox(d, true)?;
+            }
+            for m in e.mailbox_ids.iter().filter(|m| !dests.contains(*m)) {
                 p = p.mailbox(m, false)?;
             }
             Ok(Some(p))
@@ -638,15 +642,18 @@ impl<R: Resolve> JmapAdapter<R> {
                     .then(|| EmailPatch::new().mailbox(&m, present))
                     .transpose()?
             }
-            ProviderAction::Move { to } => move_to(self.mailbox_of(to)?)?,
-            ProviderAction::Archive => move_to(
-                self.role("archive")
-                    .ok_or(err(ProviderErrorKind::Unsupported))?,
+            ProviderAction::Move { to } => move_to(
+                std::iter::once(&to)
+                    .chain(&command.also)
+                    .map(|f| self.mailbox_of(*f))
+                    .collect::<Result<_, _>>()?,
             )?,
-            ProviderAction::Trash => move_to(
-                self.role("trash")
-                    .ok_or(err(ProviderErrorKind::Unsupported))?,
-            )?,
+            ProviderAction::Archive => move_to(BTreeSet::from([self
+                .role("archive")
+                .ok_or(err(ProviderErrorKind::Unsupported))?]))?,
+            ProviderAction::Trash => move_to(BTreeSet::from([self
+                .role("trash")
+                .ok_or(err(ProviderErrorKind::Unsupported))?]))?,
         };
         let Some(patch) = patch else {
             return Ok(CommandOutcome {

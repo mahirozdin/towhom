@@ -33,7 +33,7 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) (park: park/towhom-202612261633-P20) |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.27 (faz review) (park: park/towhom-202612261633-P20) |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.22 (faz review) |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
@@ -668,7 +668,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.23 — A move outside Gmail is not shown as a label change.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.24 — Undo after a lost answer moves the mail back.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P20.25 — Undo of an action refused with 429 queues no move.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [ ] **P20.26 — Undo gives back every folder the message had.** The move back (`compensationFor`, `apps/client/src/store/outboxApply.ts:541`) has one target, so on JMAP a message of Inbox and Work comes back in Inbox alone, also when the first request was never applied. The undo names the folders the message had; JMAP sets exactly these, IMAP takes the home folder. `network.ts` stays as it is: a first attempt there was reverted (`park/towhom-202612261633-P20`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.26 — Undo gives back every folder the message had.** The move back (`compensationFor`, `apps/client/src/store/outboxApply.ts:541`) has one target, so on JMAP a message of Inbox and Work comes back in Inbox alone, also when the first request was never applied. The undo names the folders the message had; JMAP sets exactly these, IMAP takes the home folder. `network.ts` stays as it is: a first attempt there was reverted (`park/towhom-202612261633-P20`). Kaynak: P20 faz review. Kritik yol.
 - [ ] **P20.27 — The separate security reviews of the phase are recorded.** For P20.02a, P20.03a, P20.04 and P20.13b. The finished text is commit `77f35fc4` on `park/towhom-202612261633-P20`; bring it back and check that it still matches the code. Kaynak: P20 faz review.
 
 ### Kabul kriterleri

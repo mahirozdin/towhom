@@ -768,6 +768,25 @@ async fn stalwart_worker_adapter() {
             .any(|ch| matches!(ch, RemoteChange::Upsert(m)
         if m.key == all[0].key && m.locations == vec![folder_of_role("trash")] && m.flags.flagged))
     );
+    // P20.26: back to every folder it had, not to the inbox alone.
+    let second = folder_of_role("junk");
+    let back = ProviderAction::Move { to: inbox_folder };
+    let back = ProviderCommand::new(op, target.clone(), back).also_in(vec![second]);
+    assert!(adapter.apply(&back).await.expect("move back").applied);
+    assert!(!adapter.apply(&back).await.expect("replay").applied);
+    let delta = adapter
+        .changes(&acct, delta.cursor)
+        .await
+        .expect("delta after the move back");
+    let at = delta.changes.iter().find_map(|ch| match ch {
+        RemoteChange::Upsert(m) if m.key == all[0].key => Some(m.locations.clone()),
+        _ => None,
+    });
+    let mut at = at.expect("the moved message");
+    at.sort();
+    let mut both = vec![inbox_folder, second];
+    both.sort();
+    assert_eq!(at, both);
 
     // Drafts and submission.
     let identities = c

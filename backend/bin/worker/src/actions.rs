@@ -121,7 +121,10 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
     let mut tx = tenant_tx(pool, lease.organization).await?;
     let Some(row) = sqlx::query(
         "SELECT action, ARRAY(SELECT x::text FROM unnest(message_ids) AS x), desired_value, target_folder_id::text,
-                state
+                state,
+                ARRAY(SELECT f.id::text FROM folders f
+                       WHERE f.id = ANY (also_folder_ids) AND f.mailbox_account_id = $2::uuid
+                         AND f.deleted_at IS NULL ORDER BY f.id)
            FROM operation_dedupe WHERE id = $1::uuid AND mailbox_account_id = $2::uuid",
     )
     .bind(operation.to_string())
@@ -139,6 +142,12 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         .get::<Option<&str>, _>(3)
         .map(|s| parse_uuid(s).map(FolderId::from_uuid))
         .transpose()?;
+    // P20.26: the further folders of a move, those that are still there.
+    let also = row
+        .get::<Vec<String>, _>(5)
+        .iter()
+        .map(|s| parse_uuid(s).map(FolderId::from_uuid))
+        .collect::<Result<Vec<_>, _>>()?;
     let action = action_for(row.get::<&str, _>(0), row.get(2), target);
     let keys = sqlx::query(
         "SELECT id::text, provider_key FROM messages
@@ -161,11 +170,10 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
             .find(|r| r.get::<&str, _>(0) == id)
             .and_then(|r| parse_key(lease.account, r.get::<&str, _>(1)));
         match key {
-            Some(k) => commands.push(ProviderCommand::new(
-                op,
-                ProviderRef::new(account, k),
-                action,
-            )),
+            Some(k) => commands.push(
+                ProviderCommand::new(op, ProviderRef::new(account, k), action)
+                    .also_in(also.clone()),
+            ),
             None => missing = true,
         }
     }

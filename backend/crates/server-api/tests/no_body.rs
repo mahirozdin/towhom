@@ -179,6 +179,7 @@ async fn canaries_never_reach_the_database_jobs_logs_or_traces() {
             message_ids: vec![MSG_A[0].to_owned()],
             value: Some(true),
             target_folder_id: None,
+            also_folder_ids: None,
         },
     );
     let mut json: serde_json::Value =

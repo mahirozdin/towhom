@@ -1678,6 +1678,46 @@ async fn a_folder_created_after_the_claim_is_mapped_on_the_next_delta_and_period
     assert_eq!(locations(&db, 3).await, vec![projects.to_string()]);
 }
 
+/// P20.26: the undo of an archive names every folder the message had. A folder deleted since the request, or one of
+/// another account, is left out; the message still comes back to the others.
+#[tokio::test]
+async fn a_move_with_further_folders_brings_a_message_back_to_each_of_them() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let mut env = Env::new();
+    env.extra.push(user_folder("work", "İş"));
+    env.extra.push(user_folder("bills", "Faturalar"));
+    let mut w = synced(&pool, &env, &now, 1).await;
+    let m = message_id(&db, 1).await;
+    let (inbox, work, bills) = (env.folder("inbox"), env.folder("work"), env.folder("bills"));
+    let mut both = vec![inbox.to_string(), work.to_string()];
+    both.sort();
+    let stray = uuid(0xf0f0);
+
+    record_action(&pool, uuid(0xa101), "trash", &[m], None, T0).await;
+    let back = uuid(0xa102);
+    record(&pool, back, ("move", None, Some(inbox)), &[m], T0, 8).await;
+    sqlx::query("UPDATE operation_dedupe SET also_folder_ids = $2::uuid[] WHERE id = $1::uuid")
+        .bind(back.to_string())
+        .bind(vec![bills.to_string(), stray.to_string(), work.to_string()])
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE folders SET deleted_at = now() WHERE id = $1::uuid")
+        .bind(bills.to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+    let done = w.cycle().await.unwrap().actions;
+    assert_eq!(done, [ActionResult::Applied, ActionResult::Applied]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(locations(&db, 1).await, both);
+}
+
 #[tokio::test]
 async fn an_action_job_out_of_attempts_fails_its_operation() {
     // P8 review r1: an account-level refusal on the last attempt dead-letters the job; the operation must not stay
