@@ -34,8 +34,11 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
 """
 
 import base64
+import contextlib
 import fcntl
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -49,6 +52,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -562,6 +566,40 @@ def test_one_container_stays_open_for_the_whole_run():
             assert args[-2] == 'sleep' and 3600 <= int(args[-1]) <= 14400, args
     finally:
         drop_reservation(project)
+
+
+def test_the_seed_goes_to_the_mailbox_of_the_scenario():
+    """selfhost.spec.ts connects alice: E2E_MAIL_USER of the caller's shell must not send the seed or the search to bob."""
+    spec = importlib.util.spec_from_file_location('provision', os.path.join(ROOT, 'infra', 'compose', 'e2e', 'provision.py'))
+    provision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provision)
+    users = []
+
+    class Imap:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def login(self, user, _password):
+            users.append(user)
+
+        create = logout = select = lambda self, *_a, **_k: ('OK', [b''])
+        append = lambda self, *_a: ('OK', [b''])  # noqa: E731
+        search = lambda self, *_a: ('OK', [b'1'])  # noqa: E731
+        list = lambda self: ('OK', [])  # noqa: E731
+
+    commands = {'seed': lambda: provision.seed('1', None, 'S', 't'), 'find': lambda: provision.find('1', None, 'S'),
+                'dump': lambda: provision.dump('1', None)}
+    seen = {}
+    with mock.patch.object(provision.imaplib, 'IMAP4_SSL', Imap), contextlib.redirect_stdout(io.StringIO()), \
+            mock.patch.dict(os.environ, {'E2E_MAIL_USER': 'bob@towhom.test', 'E2E_MAIL_PASSWORD': 'x'}):
+        for name, call in commands.items():
+            users.clear()
+            try:
+                call()
+            except SystemExit as e:
+                assert e.code == 0, (name, e.code)
+            seen[name] = list(users)
+    assert seen == {'seed': ['alice@towhom.test'], 'find': ['alice@towhom.test'], 'dump': ['bob@towhom.test']}, seen
 
 
 def main():

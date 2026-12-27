@@ -11,10 +11,10 @@
   provision.py append    IMAP_PORT CA_PEM FOLDER EPOCH   the message on standard input into FOLDER (made if missing), received then (P23.05)
   provision.py dump      IMAP_PORT CA_PEM                every message as JSON: folder, subject, Message-ID, flags, text (P23.05)
 
-Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password), E2E_MAIL_USER (append, dump, seed and
-find: whose mailbox, default alice). The calls are the ones the
-provider contract suites make (backend/crates/provider-imap/tests/stalwart_contract.rs). Stalwart applies the first two
-steps after a restart, which run.sh does in between.
+Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password), E2E_MAIL_USER (append and
+dump only: whose mailbox, default alice; seed and find are always alice's). The calls are the ones the provider contract
+suites make (backend/crates/provider-imap/tests/stalwart_contract.rs). Stalwart applies the first two steps after a
+restart, which run.sh does in between.
 """
 import base64
 import email
@@ -97,7 +97,11 @@ def password(url: str) -> None:
         alice: {'credentials/0/secret': os.environ['E2E_MAIL_PASSWORD']}}}, '0']])
 
 
-def imap(port: str, ca_pem: str) -> imaplib.IMAP4_SSL:
+def chosen_user() -> str:
+    return os.environ.get('E2E_MAIL_USER', USER)
+
+
+def imap(port: str, ca_pem: str, user: str = USER) -> imaplib.IMAP4_SSL:
     # The chain must verify against the run's test CA; the name is mail.towhom.test, reached through a loopback port.
     ctx = ssl.create_default_context(cafile=ca_pem)
     ctx.check_hostname = False
@@ -105,7 +109,7 @@ def imap(port: str, ca_pem: str) -> imaplib.IMAP4_SSL:
     while True:
         try:
             conn = imaplib.IMAP4_SSL('127.0.0.1', int(port), ssl_context=ctx, timeout=10)
-            conn.login(os.environ.get('E2E_MAIL_USER', USER), os.environ['E2E_MAIL_PASSWORD'])
+            conn.login(user, os.environ['E2E_MAIL_PASSWORD'])
             return conn
         except (OSError, imaplib.IMAP4.error, ssl.SSLError):
             if time.monotonic() > end:
@@ -142,7 +146,7 @@ def quoted(name: str) -> str:
 
 
 def append(port: str, ca_pem: str, folder: str, received: str) -> None:
-    conn = imap(port, ca_pem)
+    conn = imap(port, ca_pem, chosen_user())
     # refused when it is there; a folder with this name is where the provider archives (RFC 6154)
     conn.create(quoted(folder) + (r' (USE (\Archive))' if folder == 'Archive' else ''))
     typ, _ = conn.append(quoted(folder), None, imaplib.Time2Internaldate(float(received)), sys.stdin.buffer.read())
@@ -152,7 +156,7 @@ def append(port: str, ca_pem: str, folder: str, received: str) -> None:
 
 
 def dump(port: str, ca_pem: str) -> None:
-    conn = imap(port, ca_pem)
+    conn = imap(port, ca_pem, chosen_user())
     out = []
     for line in conn.list()[1]:
         if not (m := re.fullmatch(rb'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)', line)):
