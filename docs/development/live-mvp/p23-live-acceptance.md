@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-27 — P23.01
+> Last updated: 2026-12-27 — P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -274,6 +274,9 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
   `.env.live` and must not read it. All guards of P23.01a apply. Move the shared steps out of
   `infra/compose/e2e/run.sh` (certificates, Stalwart provisioning) into a sourced file instead of copying them; the
   self-host e2e must behave as before. Then implement and run steps 1–8.
+  As built (P23.05): `infra/compose/live/compose.local.yaml` puts labels and `restart: "no"` over the e2e overlay; the state is
+  in `.state-local/`, the images are `:live-local`; `walk --local [web|desktop [STEP]]` runs steps 1–8, whose server side is
+  `apps/client/e2e/live-local.ts`; the shared shell steps are in `infra/compose/e2e/mail-server.sh`.
 - **P23.02b — live part.** Implement steps 9–32 in `apps/client/e2e/live.spec.ts`, one test per number, in order, stopping at
   the first failure of a step marked **stop**. Run them on web and desktop. Steps that need the peer's side wait for a
   message from the peer and never read the peer's mailbox.
@@ -283,7 +286,8 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
 **Before a live run (all required)**
 
 1. P20.08 is done. In the first live run Gmail reported `THROTTLED` while the old client downloaded every message.
-2. Steps 1–8 passed on the same commit.
+2. Steps 1–8 passed on the same commit. In the first run F1 and F2 were open and step 4 could not run by design
+   ([record](../../quality/live-acceptance.md)); P23.06 closes the two findings before the live run.
 3. `gmail_audit.py probe` reports no `THROTTLED`; `snapshot` is written; the account's owner is not using the mailbox.
    Then, before the app is connected, `compare` exits 0 with equal unread counts (open acceptance of P23.01b).
 4. The peer has sent four tagged messages: **A** plain text with Turkish letters, an emoji and ₺; **B** HTML with a table and a

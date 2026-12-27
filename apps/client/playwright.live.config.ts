@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Playwright for a live acceptance run against a real mailbox (P23.01c), started by infra/compose/live/live.sh walk only.
+// Playwright for a live acceptance run against a real mailbox (P23.01c), and for its local part (P23.05), started by infra/compose/live/live.sh walk only.
 // Nothing is recorded: a trace, a video or an automatic screenshot would hold somebody's mail. Playwright's own notes on a
 // failed test (error-context.md, the text of the page) go into infra/compose/live/.state, which `live.sh down` deletes.
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ export default defineConfig({
   timeout: 120_000,
   reporter: [['./e2e/live-reporter.ts', { state }]],
   outputDir: join(state, 'playwright'),
-  use: { trace: 'off', video: 'off', screenshot: 'off' },
-  projects: [{ name: 'web' }, { name: 'desktop' }],
+  use: { actionTimeout: 60_000, trace: 'off', video: 'off', screenshot: 'off' },
+  // the title of a step names its surfaces, `5 [W D] …`, as the checklist does
+  projects: [{ name: 'web', grep: /\[[^\]]*W/ }, { name: 'desktop', grep: /\[[^\]]*D/ }],
 });

@@ -58,3 +58,4 @@ infra/compose/secrets/
 
 # State of a live acceptance stack (infra/compose/live/live.sh, P23.01): secrets, browser profiles, screenshots
 infra/compose/live/.state/
+infra/compose/live/.state-local/

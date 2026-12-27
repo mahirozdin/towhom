@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-27 — P23.01, P22.08, P21.01, P17.29, P17.28
+> Last updated: 2026-12-27 — P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -327,6 +327,18 @@ audit compare                             # exit 1 = an untagged message changed
 bash infra/compose/live/live.sh down      # takes everything away; fails when anything is left
 ```
 
+Steps 1–8 of the checklist could lock, train or bulk-change a real account, so they have a stack of their own (P23.05): the
+same commands with `--local`, which need no `.env.live` and never read it. Its mail server is the Stalwart of the self-host
+e2e with synthetic users. Both stacks can stand side by side. Results: [live-acceptance.md](live-acceptance.md).
+
+```bash
+bash infra/compose/live/live.sh up --local
+bash infra/compose/live/live.sh walk --local web    # about 10 minutes; then desktop. `walk --local web 6` repeats one step
+bash infra/compose/live/live.sh down --local
+```
+
+- Step 1 needs a fresh stack, step 3 a profile whose reading settings nobody has changed. The times and observations of a
+  local run are in `.state-local/notes.log`.
 - **Loopback is the access control.** The test identity provider signs every visitor in as the same user. Never publish
   the ports on another address. While `walk desktop` runs, Playwright controls Electron through a debugging port on
   loopback, which other users of the machine can reach too: use a machine of your own.

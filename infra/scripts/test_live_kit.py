@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Offline proof of the live test kit (P23.01, infra/compose/live/): `python3 test_live_kit.py` (exit 0 = passed).
+"""Offline proof of the live test kit (P23.01, P23.05, infra/compose/live/): `python3 test_live_kit.py` (exit 0 = passed).
 
-Expected values: docs/development/live-mvp/p23-live-acceptance.md, "First red tests" of P23.01a, b and c. Everything here is
+Expected values: docs/development/live-mvp/p23-live-acceptance.md, "First red tests" of P23.01a, b and c and P23.02. Everything here is
 synthetic. live.sh runs in a throwaway repository with a recording fake `docker` and a lock of its own, so neither the real
 `.env.live` nor a live stack of this machine is ever looked at; the Gmail script talks to an in-memory mailbox.
 """
@@ -38,21 +38,23 @@ def text(path):
 # --- a: the settings file, the stack and its guards -------------------------------------------------------------------
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
-# records every call and its environment; a project exists while $FAKE/stack does (`up` makes it, `down` removes it)
+# records every call and its environment; a project exists while $FAKE/stack does (`up` makes it, `down` removes it), and
+# the local one (towhom-live-local) while $FAKE/stack-local does
 echo "$*" >>"$FAKE/calls"
 env >>"$FAKE/env"
-owner=$(cat "$FAKE/owner" 2>/dev/null)
+case " $* " in *towhom-live-local*|*/.state-local*) l=-local ;; *) l= ;; esac
+owner=$(cat "$FAKE/owner$l" 2>/dev/null)
 case " $* " in
   *" build "*) while [ -e "$FAKE/hold" ]; do sleep 0.05; done; [ ! -e "$FAKE/fail-build" ] || { echo "no space left" >&2; exit 1; } ;;
-  *" down "*) rm -f "$FAKE/stack" ;;
-  " run "*) touch "$FAKE/keepalive" ;;
-  " rm -f "*) rm -f "$FAKE/keepalive" ;;
-  *" ps -q --status running api "*) [ ! -e "$FAKE/stack" ] || echo api1 ;;
+  *" down "*) rm -f "$FAKE/stack$l" ;;
+  " run "*) touch "$FAKE/keepalive$l" ;;
+  " rm -f "*) rm -f "$FAKE/${3%1}" ;;
+  *" ps -q --status running api "*) [ ! -e "$FAKE/stack$l" ] || echo api1 ;;
   *" logs --no-color migrate "*) echo "migrate-1 | TOWHOM_BOOTSTRAP_CODE=twb_fake-code_1" ;;
-  *" up "*) touch "$FAKE/stack"; echo "$FAKE_STATE" >"$FAKE/owner" ;;
-  *"towhom.live.keepalive="*) [ ! -e "$FAKE/keepalive" ] || echo keepalive1 ;;
-  *" --format {{.Label "*) [ ! -e "$FAKE/stack" ] || echo "$owner" ;;
-  *" --filter label=com.docker.compose.project=towhom-live "*) [ ! -e "$FAKE/stack" ] || echo part1 ;;
+  *" up "*) touch "$FAKE/stack$l"; echo "$TOWHOM_LIVE_STATE" >"$FAKE/owner$l" ;;
+  *"towhom.live.keepalive="*) [ ! -e "$FAKE/keepalive$l" ] || echo "keepalive${l}1" ;;
+  *" --format {{.Label "*) [ ! -e "$FAKE/stack$l" ] || echo "$owner" ;;
+  *" --filter label=com.docker.compose.project=towhom-live"*) [ ! -e "$FAKE/stack$l" ] || echo part1 ;;
 esac
 exit 0
 """
@@ -69,14 +71,20 @@ class Kit:
         os.makedirs(self.fake)
         for name in ('compose.yaml', 'init-secrets.sh', 'check-config.py', 'config.schema.json'):
             shutil.copy(os.path.join(ROOT, 'infra', 'compose', name), os.path.join(self.root, 'infra', 'compose'))
-        for name in ('live.sh', 'live_env.py', 'compose.live.yaml', 'gmail_audit.py'):
+        for name in ('live.sh', 'live_env.py', 'compose.live.yaml', 'compose.local.yaml', 'gmail_audit.py'):
             shutil.copy(os.path.join(LIVE, name), self.live)
+        e2e = os.path.join(self.root, 'infra', 'compose', 'e2e')
+        os.makedirs(e2e)
+        for name in ('compose.e2e.yaml', 'mail-server.sh'):
+            shutil.copy(os.path.join(ROOT, 'infra', 'compose', 'e2e', name), e2e)
+        with open(os.path.join(e2e, 'provision.py'), 'w') as f:  # no mail server answers here
+            f.write('import os, sys\nopen(os.environ["FAKE"] + "/provisioned", "a").write(sys.argv[1] + "\\n")\n')
         shutil.copy(os.path.join(ROOT, '.gitignore'), self.root)
         script = os.path.join(self.live, 'live.sh')
         source = text(script)
-        assert source.count('LOCK=/tmp/towhom-live.lock\n') == 1, 'live.sh must lock the fixed machine-wide path'
+        assert source.count('LOCK=/tmp/$PROJECT.lock\n') == 1, 'live.sh must lock the fixed machine-wide path'
         with open(script, 'w', encoding='utf-8') as f:  # a real run may hold that one
-            f.write(source.replace('LOCK=/tmp/towhom-live.lock\n', f'LOCK={tmp}/lock\n'))
+            f.write(source.replace('LOCK=/tmp/$PROJECT.lock\n', f'LOCK={tmp}/$PROJECT.lock\n'))
         subprocess.run(['git', 'init', '-q', self.root], check=True, env=self.env())
         with open(os.path.join(tmp, 'docker'), 'w') as f:
             f.write(FAKE_DOCKER)
@@ -84,7 +92,7 @@ class Kit:
 
     def env(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('TOWHOM_', 'COMPOSE_', 'GIT_'))}
-        return {**env, 'PATH': self.tmp + os.pathsep + env.get('PATH', ''), 'FAKE': self.fake, 'FAKE_STATE': os.path.realpath(self.live) + '/.state'}
+        return {**env, 'PATH': self.tmp + os.pathsep + env.get('PATH', ''), 'FAKE': self.fake}
 
     def settings(self, content=None, mode=0o600):
         path = os.path.join(self.root, '.env.live')
@@ -250,35 +258,172 @@ def test_walk_needs_a_stack_and_a_snapshot():
         assert k.run('walk', 'phone').returncode == 2
 
 
-def test_the_overlay_adds_only_the_identity_provider():
-    with tempfile.TemporaryDirectory() as state:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('TOWHOM_', 'COMPOSE_'))}
-        env.update({'TOWHOM_LIVE_STATE': state, 'TOWHOM_SECRETS_DIR': state, 'TOWHOM_LIVE_EGRESS_SUBNET': '10.232.7.0/24',
-                    'TOWHOM_LIVE_IDP_PORT': '19443', 'TOWHOM_HTTPS_PORT': '18443', 'TOWHOM_HTTP_PORT': '18080',
-                    'TOWHOM_BIND_ADDRESS': '127.0.0.1', 'TOWHOM_BACKEND_IMAGE': 'towhom-backend:live',
-                    'TOWHOM_PROXY_IMAGE': 'towhom-proxy:live', 'TOWHOM_DECISION_MODEL_IMAGE': 'towhom-decision-model:live'})
-        model = lambda *files: json.loads(subprocess.run(  # noqa: E731
-            ['docker', 'compose', '--env-file', '/dev/null', *[a for f in files for a in ('-f', f)], 'config', '--format', 'json'],
-            env=env, check=True, capture_output=True, text=True, timeout=60).stdout)
-        base = os.path.join(ROOT, 'infra', 'compose', 'compose.yaml')
-        production, live = model(base), model(base, os.path.join(LIVE, 'compose.live.yaml'))
-    services = live['services']
-    assert set(services) == set(production['services']) | {'idp'} and 'stalwart' not in services, sorted(services)
-    for name, s in services.items():
+def compose_model(state, *files):
+    """The merged model of infra/compose/`files`, with the settings live.sh gives."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('TOWHOM_', 'COMPOSE_'))}
+    env.update({'TOWHOM_LIVE_STATE': state, 'TOWHOM_SECRETS_DIR': state, 'TOWHOM_LIVE_EGRESS_SUBNET': '10.232.7.0/24',
+                'TOWHOM_LIVE_IDP_PORT': '19443', 'TOWHOM_HTTPS_PORT': '18443', 'TOWHOM_HTTP_PORT': '18080',
+                'TOWHOM_E2E_DIR': state + '/pki', 'TOWHOM_E2E_EGRESS_SUBNET': '10.232.7.0/24', 'TOWHOM_E2E_IDP_PORT': '19443',
+                'TOWHOM_E2E_STALWART_ADMIN': 'admin:x',
+                'TOWHOM_BIND_ADDRESS': '127.0.0.1', 'TOWHOM_BACKEND_IMAGE': 'towhom-backend:live',
+                'TOWHOM_PROXY_IMAGE': 'towhom-proxy:live', 'TOWHOM_DECISION_MODEL_IMAGE': 'towhom-decision-model:live'})
+    return json.loads(subprocess.run(
+        ['docker', 'compose', '--env-file', '/dev/null', *[a for f in files for a in ('-f', os.path.join(ROOT, 'infra', 'compose', f))],
+         'config', '--format', 'json'], env=env, check=True, capture_output=True, text=True, timeout=60).stdout)
+
+
+def guarded(model, state):
+    """What every stack of the kit keeps: loopback only, pinned images, nothing restarts, and it names its checkout."""
+    for name, s in model['services'].items():
         for port in s.get('ports', []):
             assert port['host_ip'] == '127.0.0.1', (name, port)
         assert s['image'] in IMAGES or re.search(r'@sha256:[0-9a-f]{64}$', s['image']), (name, s['image'])
         assert s['restart'] == 'no', (name, s['restart'])
         assert s['labels']['t3.project'] == 'towhom' and s['labels']['towhom.live.state'] == state, (name, s['labels'])
+    # what a stack leaves is found by the same label
+    for part in (*model['networks'].values(), *model['volumes'].values()):
+        assert part['labels']['towhom.live.state'] == state, part
+
+
+def test_the_overlay_adds_only_the_identity_provider():
+    with tempfile.TemporaryDirectory() as state:
+        production, live = compose_model(state, 'compose.yaml'), compose_model(state, 'compose.yaml', 'live/compose.live.yaml')
+    services = live['services']
+    assert set(services) == set(production['services']) | {'idp'} and 'stalwart' not in services, sorted(services)
+    guarded(live, state)
+    for name, s in services.items():
         assert 'TOWHOM_MAIL_CA_FILE' not in (s.get('environment') or {}), name
     assert services['worker']['environment']['TOWHOM_EGRESS_PRIVATE_ALLOW'] == ''
     assert services['api']['environment']['TOWHOM_EGRESS_PRIVATE_ALLOW'] == '10.232.7.0/24'
     assert '--real-providers' in services['api']['command']
     assert services['idp']['environment']['IDP_EMAIL'].endswith('@towhom.test')
     assert services['idp']['environment']['IDP_SUBJECT'] == 'live-owner'
-    # what a stack leaves is found by the same label
-    for part in (*live['networks'].values(), *live['volumes'].values()):
-        assert part['labels']['towhom.live.state'] == state, part
+
+
+# --- P23.05: the same kit with a mail server of its own ---------------------------------------------------------------
+
+def test_the_local_stack_is_the_self_host_e2e_under_the_guards_of_the_kit():
+    with tempfile.TemporaryDirectory() as state:
+        e2e = compose_model(state, 'compose.yaml', 'e2e/compose.e2e.yaml')
+        local = compose_model(state, 'compose.yaml', 'e2e/compose.e2e.yaml', 'live/compose.local.yaml')
+    assert set(local['services']) == set(e2e['services']) and 'stalwart' in local['services']
+    guarded(local, state)
+    for name, s in local['services'].items():  # labels and the restart policy, nothing else
+        assert {**s, 'labels': 0, 'restart': 0} == {**e2e['services'][name], 'labels': 0, 'restart': 0}, name
+
+
+def test_up_local_needs_no_settings_file_and_never_opens_it():
+    with kit() as k:
+        k.settings('not even readable', mode=0o000)
+        reader = os.path.join(k.live, 'live_env.py')
+        with open(reader, 'w') as f:
+            f.write('import os\nopen(os.environ["FAKE"] + "/env-read", "w").close()\n')
+        code = '\n'.join(line for line in text(os.path.join(k.live, 'live.sh')).splitlines() if not line.lstrip().startswith('#'))
+        assert '.env.live' not in code, 'only live_env.py knows the file'
+        up = k.run('up', '--local')
+        assert up.returncode == 0 and re.fullmatch(r'https://localhost:\d+\n', up.stdout), up
+        assert not os.path.exists(os.path.join(k.fake, 'env-read'))
+        state = k.state + '-local'
+        assert os.stat(state).st_mode & 0o777 == 0o700 and not os.path.exists(k.state)
+        assert text(os.path.join(state, 'setup-code')) == 'twb_fake-code_1\n'
+        composed = [c for c in k.recorded() if c.startswith('compose ')]
+        assert composed and all(' -p towhom-live-local ' in f' {c} ' and 'compose.live.yaml' not in c for c in composed), composed
+        assert k.recorded('provisioned') == ['wait', 'bootstrap', 'wait', 'accounts', 'wait'], k.recorded('provisioned')
+        assert k.run('status', '--local').returncode == 0
+        assert k.run('status').returncode == 1, 'no live stack runs'
+        secret = text(os.path.join(state, 'mail-password')).strip()
+        assert len(secret) > 20 and not [c for c in k.recorded() if secret in c]
+
+
+def test_the_live_and_the_local_stack_do_not_touch_each_other():
+    with kit() as k:
+        k.settings()
+        assert k.run('up', '--local').returncode == 0
+        up = k.run('up')
+        assert up.returncode == 0, up
+        before = len(k.recorded())
+        down = k.run('down', '--local')
+        assert down.returncode == 0, down
+        calls = k.recorded()[before:]
+        assert [re.search(r'-p (\S+)', c).group(1) for c in calls if ' down ' in f' {c} '] == ['towhom-live-local'], calls
+        removed = [c for c in calls if c.startswith('image rm ')]
+        assert len(removed) == 1 and set(removed[0].split()[2:]) == {i + '-local' for i in IMAGES}, removed
+        assert [c for c in calls if c.startswith('rm ')] == ['rm -f keepalive-local1'], calls
+        assert os.path.exists(k.state) and not os.path.exists(k.state + '-local')
+        assert k.run('status').returncode == 0
+        assert k.run('down').returncode == 0 and not os.path.exists(k.state)
+
+
+def test_walk_local_starts_without_settings_and_snapshot():
+    with kit() as k:
+        assert k.run('walk', '--local').returncode == 2, 'without a stack'
+        assert k.run('up', '--local').returncode == 0
+        bindir = os.path.join(k.root, 'apps', 'client', 'node_modules', '.bin')
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, 'playwright'), 'w') as f:
+            f.write('#!/usr/bin/env bash\necho "$LIVE_LOCAL ${LIVE_STATE_DIR##*/} $*" >>"$FAKE/walks"\n')
+        os.chmod(os.path.join(bindir, 'playwright'), 0o755)
+        assert k.run('walk', '--local').returncode == 0
+        assert k.run('walk', '--local', 'web', '5').returncode == 0
+        front = '1 .state-local test -c playwright.live.config.ts --project'
+        assert k.recorded('walks') == [f'{front} web', f'{front} desktop', rf'{front} web --grep \b5 \['], k.recorded('walks')
+        assert k.run('walk', '--local', 'web', '5; true').returncode == 2
+
+
+CHECKLIST = os.path.join(ROOT, 'docs', 'development', 'live-mvp', 'p23-live-acceptance.md')
+
+
+def checklist():
+    """Step number → its surfaces, from the specification."""
+    found = re.findall(r'^\| (\d+) \| (W, D|W, then D|W|D|—) \|', text(CHECKLIST), re.M)
+    steps = {int(n): {s for s in 'WD' if s in where} for n, where in found}
+    assert sorted(steps) == list(range(1, 33)) and len(found) == 32, sorted(steps)
+    return steps
+
+
+def record_problems(record, steps):
+    """What is missing in the record of an acceptance run."""
+    rows = re.findall(r'^\| (\d+) \| ([^|]*) \| ([^|]*) \| ([^|]*) \|$', record, re.M)
+    findings = set(re.findall(r'^\| (F\d+) \|', record, re.M))
+    problems = [f'step {n}: {sum(int(r[0]) == n for r in rows)} rows' for n in steps if sum(int(r[0]) == n for r in rows) != 1]
+    for number, web, desktop, note in rows:
+        surfaces = steps.get(int(number))
+        if surfaces is None:
+            problems.append(f'step {number} is not in the checklist')
+            continue
+        for surface, cell in (('W', web.strip()), ('D', desktop.strip())):
+            # a step without a surface (32) has its result under W
+            expected = surface in surfaces or (not surfaces and surface == 'W')
+            if not expected:
+                ok = cell == '—'
+            elif cell == 'NOT RUN':
+                ok = note.strip() not in ('', '—')
+            else:
+                ok = cell == 'PASS' or (re.fullmatch(r'FAIL (F\d+)(, F\d+)*', cell) and set(re.findall(r'F\d+', cell)) <= findings)
+            if not ok:
+                problems.append(f'step {number} {surface}: {cell or "empty"}')
+    return problems
+
+
+def test_every_step_has_a_recorded_result():
+    steps = checklist()
+    record = text(os.path.join(ROOT, 'docs', 'quality', 'live-acceptance.md'))
+    assert record_problems(record, steps) == [], record_problems(record, steps)
+    few = {1: {'W'}, 5: {'W', 'D'}, 32: set()}
+    good = '| 1 | PASS | — | |\n| 5 | FAIL F1 | NOT RUN | no display |\n| 32 | PASS | — | |\n| F1 | major |\n'.replace('| |', '|  |')
+    assert record_problems(good, few) == [], record_problems(good, few)
+    for old, new in (('| 1 | PASS', '| 1 | '), ('no display', ' '), ('| F1 | major |', ''), ('| 32 | PASS | — |  |\n', ''),
+                     ('PASS | — |  |\n| 5', 'PASS | PASS |  |\n| 5'), ('PASS', 'passed with exceptions')):
+        assert old in good and record_problems(good.replace(old, new), few), (old, new)
+
+
+def test_the_run_has_a_test_for_every_step_it_claims():
+    """The titles of live.spec.ts name the step and its surfaces, as the checklist does."""
+    titles = re.findall(r"^\s*test\('(\d+) \[([WD ]+)\]", text(os.path.join(CLIENT, 'e2e', 'live.spec.ts')), re.M)
+    steps = {**checklist(), 0: {'W', 'D'}}
+    assert set(range(9)) <= {int(n) for n, _ in titles} and len(titles) == len({n for n, _ in titles}), titles
+    for n, where in titles:
+        assert set(where.split()) == steps[int(n)], (n, where)
 
 
 def test_nothing_automatic_starts_the_kit():
@@ -296,11 +441,11 @@ def test_nothing_automatic_starts_the_kit():
 def test_the_example_is_committed_and_the_real_file_never_is():
     ignored = lambda f: subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', '--no-index', f]).returncode == 0  # noqa: E731
     assert not ignored('.env.live.example')
-    assert ignored('.env.live') and ignored('infra/compose/live/.state/x')
+    assert ignored('.env.live') and ignored('infra/compose/live/.state/x') and ignored('infra/compose/live/.state-local/x')
     values = [x for x in text(os.path.join(ROOT, '.env.live.example')).splitlines() if x and not x.startswith('#')]
     assert values == [f'{n}=' for n in NAMES], values
     context = text(os.path.join(ROOT, '.dockerignore')).splitlines()
-    assert '.env.live' in context and 'infra/compose/live/.state' in context
+    assert {'.env.live', 'infra/compose/live/.state', 'infra/compose/live/.state-local'} <= set(context)
 
 
 # --- b: the Gmail audit script ----------------------------------------------------------------------------------------

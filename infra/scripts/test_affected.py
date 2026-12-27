@@ -153,6 +153,7 @@ def test_smoke_runs_only_the_touched_surfaces():
               # P23.01: the live test kit is started by a person only
               'infra/compose/live/live.sh', 'infra/compose/live/compose.live.yaml', '.env.live.example',
               'apps/client/e2e/live.spec.ts', 'apps/client/e2e/live-support.ts', 'apps/client/e2e/live-reporter.ts',
+              'apps/client/e2e/live-local.ts', 'infra/compose/live/compose.local.yaml',
               'apps/client/playwright.live.config.ts']:
         assert not scope(f)['full'] and smoke(f) == set(), (f, smoke(f))
     for f in ['backend/crates/storage/src/lib.rs', 'backend/bin/api/src/main.rs', 'backend/migrations/0001.sql',

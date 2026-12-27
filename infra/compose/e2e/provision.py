@@ -8,15 +8,21 @@
   provision.py password  ADMIN_URL                       alice's password becomes E2E_MAIL_PASSWORD (P20.13)
   provision.py seed      IMAP_PORT CA_PEM SUBJECT TOKEN  one message in alice's INBOX over IMAPS (verified chain)
   provision.py find      IMAP_PORT CA_PEM SUBJECT        exit 0 when alice's INBOX holds a message with SUBJECT
+  provision.py append    IMAP_PORT CA_PEM FOLDER EPOCH   the message on standard input into FOLDER (made if missing), received then (P23.05)
+  provision.py dump      IMAP_PORT CA_PEM                every message as JSON: folder, subject, Message-ID, flags, text (P23.05)
 
-Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password). The calls are the ones the
+Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password), E2E_MAIL_USER (append, dump, seed and
+find: whose mailbox, default alice). The calls are the ones the
 provider contract suites make (backend/crates/provider-imap/tests/stalwart_contract.rs). Stalwart applies the first two
 steps after a restart, which run.sh does in between.
 """
 import base64
+import email
+import email.policy
 import imaplib
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -99,7 +105,7 @@ def imap(port: str, ca_pem: str) -> imaplib.IMAP4_SSL:
     while True:
         try:
             conn = imaplib.IMAP4_SSL('127.0.0.1', int(port), ssl_context=ctx, timeout=10)
-            conn.login(USER, os.environ['E2E_MAIL_PASSWORD'])
+            conn.login(os.environ.get('E2E_MAIL_USER', USER), os.environ['E2E_MAIL_PASSWORD'])
             return conn
         except (OSError, imaplib.IMAP4.error, ssl.SSLError):
             if time.monotonic() > end:
@@ -131,6 +137,41 @@ def find(port: str, ca_pem: str, subject: str) -> None:
     sys.exit(0 if typ == 'OK' and data and data[0].split() else 1)
 
 
+def quoted(name: str) -> str:
+    return '"' + name.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def append(port: str, ca_pem: str, folder: str, received: str) -> None:
+    conn = imap(port, ca_pem)
+    # refused when it is there; a folder with this name is where the provider archives (RFC 6154)
+    conn.create(quoted(folder) + (r' (USE (\Archive))' if folder == 'Archive' else ''))
+    typ, _ = conn.append(quoted(folder), None, imaplib.Time2Internaldate(float(received)), sys.stdin.buffer.read())
+    conn.logout()
+    if typ != 'OK':
+        sys.exit(f'IMAP APPEND answered {typ}')
+
+
+def dump(port: str, ca_pem: str) -> None:
+    conn = imap(port, ca_pem)
+    out = []
+    for line in conn.list()[1]:
+        if not (m := re.fullmatch(rb'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)', line)):
+            sys.exit(f'unexpected LIST answer {line!r}')
+        flags, name = m.groups()
+        if b'\\noselect' in flags.lower() or conn.select(name.decode(), readonly=True)[0] != 'OK':
+            continue
+        for part in conn.fetch('1:*', '(FLAGS BODY.PEEK[])')[1] or []:
+            if not isinstance(part, tuple):
+                continue
+            msg = email.message_from_bytes(part[1], policy=email.policy.default)
+            body = msg.get_body(('plain', 'html'))
+            out.append({'folder': name.decode().strip('"'), 'subject': str(msg['Subject'] or ''), 'id': str(msg['Message-ID'] or ''),
+                        'flags': [f.decode() for f in imaplib.ParseFlags(part[0])], 'text': body.get_content() if body else ''})
+    conn.logout()
+    print(json.dumps(out))
+
+
 if __name__ == '__main__':
     cmd, args = sys.argv[1], sys.argv[2:]
-    {'wait': wait, 'bootstrap': bootstrap, 'accounts': accounts, 'password': password, 'seed': seed, 'find': find}[cmd](*args)
+    {'wait': wait, 'bootstrap': bootstrap, 'accounts': accounts, 'password': password, 'seed': seed, 'find': find,
+     'append': append, 'dump': dump}[cmd](*args)

@@ -4,26 +4,38 @@
 # the production compose with a test identity provider, on loopback, against a REAL mail provider. Started by a person only:
 # it is no part of verify:batch, verify:smoke or CI. The privacy rules of docs/quality/live-gmail-2026-12-24.md bind every run.
 #
-#   live.sh up                  check .env.live, build the images, start the stack; prints its address and nothing else
-#   live.sh status              service states, number of messages in the ToWhom database, time left of the keepalive
-#   live.sh walk [web|desktop]  the acceptance spec on that surface (default: both); needs a snapshot (gmail_audit.py)
-#   live.sh down                containers, volumes, networks, images and state; fails when anything is left
+#   live.sh up                         check .env.live, build the images, start the stack; prints its address and nothing else
+#   live.sh status                     service states, number of messages in the ToWhom database, time left of the keepalive
+#   live.sh walk [web|desktop [STEP]]  the acceptance spec on that surface (default: both); needs a snapshot (gmail_audit.py)
+#   live.sh down                       containers, volumes, networks, images and state; fails when anything is left
 #
-# Everything a run writes is in infra/compose/live/.state/ (0700, git-ignored, outside the Docker build context). `up` puts
-# the one-time setup code there (.state/setup-code). Exit 2 = refused before anything was changed.
+# --local after the command (P23.05): the same for steps 1–8, which could lock, train or bulk-change a real account. Its stack
+# is towhom-live-local, with the synthetic mail server of the self-host e2e; it neither needs nor reads .env.live. Both stacks
+# can stand side by side.
 #
-# The project name, the image tags and the lock are fixed and no variable changes them: whatever runs under the name
-# towhom-live is a live stack. One checkout never takes down the stack of another one (label towhom.live.state).
+# Everything a run writes is in infra/compose/live/.state/ (.state-local/), 0700, git-ignored, outside the Docker build
+# context. `up` puts the one-time setup code there (setup-code). Exit 2 = refused before anything was changed.
+#
+# The project names, the image tags and the locks are fixed and no variable changes them: whatever runs under these names
+# is a stack of this kit. One checkout never takes down the stack of another one (label towhom.live.state).
 set -euo pipefail
 
 LIVE=$(cd "$(dirname "$0")" && pwd -P)
 COMPOSE_DIR=$(cd "$LIVE/.." && pwd -P)
 ROOT=$(cd "$COMPOSE_DIR/../.." && pwd -P)
-STATE="$LIVE/.state"
-PROJECT=towhom-live
-LOCK=/tmp/towhom-live.lock
+command=${1:-}
+[ $# -eq 0 ] || shift
+suffix=''
+if [ "${1:-}" = --local ]; then suffix=-local; shift; fi
+STATE="$LIVE/.state$suffix"
+PROJECT=towhom-live$suffix
+LOCK=/tmp/$PROJECT.lock
 KEEPALIVE_S=43200
-IMAGES=(towhom-backend:live towhom-proxy:live towhom-decision-model:live)
+IMAGES=("towhom-backend:live$suffix" "towhom-proxy:live$suffix" "towhom-decision-model:live$suffix")
+OVERLAYS=(-f "$LIVE/compose.live.yaml")
+[ -z "$suffix" ] || OVERLAYS=(-f "$COMPOSE_DIR/e2e/compose.e2e.yaml" -f "$LIVE/compose.local.yaml")
+# shellcheck source=infra/compose/e2e/mail-server.sh
+. "$COMPOSE_DIR/e2e/mail-server.sh"
 umask 077
 
 # Neither the operator's own ToWhom settings nor a mail credential exported in this shell reaches Docker.
@@ -68,6 +80,7 @@ require_own_stack() {
 
 keepalives() { docker ps -aq --filter "label=towhom.live.keepalive=$STATE" 2>/dev/null; }
 
+random() { python3 -c 'import secrets; print(secrets.token_hex(16))'; }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
 
 # A /24 in 10.232.0.0/16 that no Docker network and no host route uses (the self-host e2e takes its own from 10.231).
@@ -87,7 +100,7 @@ print(next(free))
 PY
 }
 
-# The settings of compose.yaml and compose.live.yaml, from .state/ports: every command after `up` agrees with it.
+# The settings of the compose files, from .state/ports: every command after `up` agrees with it.
 stack_env() {
   local key value
   while IFS='=' read -r key value; do
@@ -103,10 +116,14 @@ stack_env() {
   export TOWHOM_LIVE_STATE=$STATE TOWHOM_SECRETS_DIR=$STATE/secrets
   export TOWHOM_DOMAIN=localhost TOWHOM_BIND_ADDRESS=127.0.0.1 TOWHOM_CORS_ORIGINS=app://towhom
   export TOWHOM_BACKEND_IMAGE=${IMAGES[0]} TOWHOM_PROXY_IMAGE=${IMAGES[1]} TOWHOM_DECISION_MODEL_IMAGE=${IMAGES[2]}
+  [ -n "$suffix" ] || return 0
+  STALWART_ADMIN=$(cat "$STATE/mail-admin") && E2E_MAIL_PASSWORD=$(cat "$STATE/mail-password") || return 1
+  export STALWART_ADMIN E2E_MAIL_PASSWORD TOWHOM_E2E_STALWART_ADMIN=$STALWART_ADMIN TOWHOM_E2E_DIR=$STATE/pki
+  export TOWHOM_E2E_IDP_PORT=$TOWHOM_LIVE_IDP_PORT TOWHOM_E2E_EGRESS_SUBNET=$TOWHOM_LIVE_EGRESS_SUBNET
 }
 
 # --env-file: without it Compose reads infra/compose/.env, the settings of a real deployment.
-dc() { docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_DIR/compose.yaml" -f "$LIVE/compose.live.yaml" "$@"; }
+dc() { docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_DIR/compose.yaml" "${OVERLAYS[@]}" "$@"; }
 
 # Takes everything away and says what is left. Without compose files: it works from the project's labels, whatever is
 # missing in .state (and from /, where Compose finds no compose.yaml of its own accord).
@@ -155,21 +172,9 @@ undo_up() {
   exit "$rc"
 }
 
-certificates() {
-  mkdir -p "$STATE/pki" && cd "$STATE/pki" || return 1
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=ToWhom live test CA' \
-    -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.pem &&
-  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=idp -keyout idp.key -out idp.csr &&
-  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:idp.towhom.test,DNS:localhost\n' >idp.ext &&
-  openssl x509 -req -in idp.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile idp.ext -out idp.crt &&
-  cat idp.crt ca.pem >idp.pem &&
-  rm -f ca.key idp.csr idp.ext idp.crt ca.srl &&
-  chmod 0644 ./* && chmod 0755 .  # the containers' own users read them; .state itself is 0700
-}
-
 start_keepalive() {  # as in e2e/run.sh: this host stops dockerd while no container runs, and a build does not count as one
   local image
-  image=$(sed -n 's/^ *image: \(node:[^ ]*@sha256:[0-9a-f]*\) *$/\1/p' "$LIVE/compose.live.yaml")
+  image=$(sed -n 's/^ *image: \(node:[^ ]*@sha256:[0-9a-f]*\) *$/\1/p' "$LIVE/compose.live.yaml")  # the identity provider's image, the same in both stacks
   for _ in 1 2 3; do
     docker run -d --rm --init --name "$PROJECT-keepalive-$(python3 -c 'import secrets; print(secrets.token_hex(8))')" \
       --label t3.project=towhom --label "towhom.live.keepalive=$STATE" --network none --entrypoint "" \
@@ -180,12 +185,12 @@ start_keepalive() {  # as in e2e/run.sh: this host stops dockerd while no contai
 }
 
 cmd_up() {
-  python3 "$LIVE/live_env.py" check || exit 2
+  [ -n "$suffix" ] || python3 "$LIVE/live_env.py" check || exit 2
   reserve
   local parts subnet code
   parts=$(project_parts) || refuse "Docker does not answer"
-  [ -z "$parts" ] || refuse "the project $PROJECT already exists (${parts//$'\n'/, }); live.sh down in its checkout removes it"
-  [ ! -e "$STATE" ] || refuse "$STATE is left from an earlier run; live.sh down removes it"
+  [ -z "$parts" ] || refuse "the project $PROJECT already exists (${parts//$'\n'/, }); live.sh down${suffix:+ --local} in its checkout removes it"
+  [ ! -e "$STATE" ] || refuse "$STATE is left from an earlier run; live.sh down${suffix:+ --local} removes it"
 
   trap undo_up EXIT
   trap 'say "interrupted"; exit 130' INT
@@ -194,18 +199,28 @@ cmd_up() {
   start_keepalive || fail "could not start the keepalive container" "$STATE/keepalive.log"
   subnet=$(free_subnet 2>/dev/null) || fail "no free network in 10.232.0.0/16"
   printf 'http=%s\nhttps=%s\nidp=%s\nsubnet=%s\n' "$(free_port)" "$(free_port)" "$(free_port)" "$subnet" >"$STATE/ports"
-  stack_env || fail "the ports could not be chosen"
-  (certificates) >"$STATE/pki.log" 2>&1 || fail "openssl" "$STATE/pki.log"
+  if [ -n "$suffix" ]; then  # synthetic, for this stack only
+    printf 'admin:%s\n' "$(random)" >"$STATE/mail-admin"
+    printf 'local-%s\n' "$(random)" >"$STATE/mail-password"
+    cp "$STATE/mail-password" "$STATE/peer-password"  # step 2 changes the first one
+  fi
+  stack_env || fail "the settings of the stack could not be written"
+  test_certificates "$STATE/pki" 'ToWhom live test CA' idp 'DNS:idp.towhom.test,DNS:localhost' ${suffix:+mail DNS:mail.towhom.test} >"$STATE/pki.log" 2>&1 || fail "openssl" "$STATE/pki.log"
   bash "$COMPOSE_DIR/init-secrets.sh" "$TOWHOM_SECRETS_DIR" >"$STATE/secrets.log" 2>&1 || fail "init-secrets.sh" "$STATE/secrets.log"
-  # it refuses the names it does not know, and the overlay's own are none of its business
-  env -u TOWHOM_LIVE_STATE -u TOWHOM_LIVE_IDP_PORT -u TOWHOM_LIVE_EGRESS_SUBNET \
-    python3 "$COMPOSE_DIR/check-config.py" >"$STATE/check-config.log" 2>&1 || fail "check-config.py" "$STATE/check-config.log"
+  # it refuses the names it does not know, and the overlays' own are none of its business
+  local name others=()
+  while IFS= read -r name; do others+=(-u "$name"); done < <(compgen -e | grep -E '^TOWHOM_(LIVE|E2E)_')
+  env "${others[@]}" python3 "$COMPOSE_DIR/check-config.py" >"$STATE/check-config.log" 2>&1 || fail "check-config.py" "$STATE/check-config.log"
   say "building the images (the first build is slow)"
   long "$STATE/build.log" dc build || fail "docker compose build" "$STATE/build.log"
   say "starting the stack"
   long "$STATE/up.log" dc up -d --wait --wait-timeout 300 || fail "docker compose up" "$STATE/up.log"
   code=$(dc logs --no-color migrate 2>/dev/null | grep -o 'TOWHOM_BOOTSTRAP_CODE=twb_[A-Za-z0-9_-]*' | head -n 1 | cut -d= -f2) || true
   [ -n "$code" ] || fail "migrate printed no setup code"
+  if [ -n "$suffix" ]; then
+    say "setting up the mail server"
+    long "$STATE/provision.log" provision_mail_server "$STATE/pki" || fail "setting up the mail server" "$STATE/provision.log"
+  fi
   printf '%s\n' "$code" >"$STATE/setup-code"
   printf 'https://localhost:%s\n' "$TOWHOM_HTTPS_PORT" >"$STATE/url"
   say "ready; the setup code is in $STATE/setup-code"
@@ -232,14 +247,24 @@ cmd_status() {
 }
 
 cmd_walk() {
-  local surfaces=() s
+  local surfaces=() only=() run=() s
   case "${1:-}" in
     '') surfaces=(web desktop) ;;
     web | desktop) surfaces=("$1") ;;
     *) refuse "walk takes web or desktop" ;;
   esac
-  running_stack || refuse "no live stack is running from this checkout (live.sh up)"
-  [ -s "$STATE/snapshot.json" ] || refuse "no snapshot of the mailbox (gmail_audit.py snapshot)"
+  if [ -n "${2:-}" ]; then
+    [[ "$2" =~ ^[0-9]{1,2}$ ]] || refuse "a step is a number"
+    only=(--grep "\\b$2 \\[")
+  fi
+  running_stack || refuse "no such stack is running from this checkout (live.sh up${suffix:+ --local})"
+  if [ -n "$suffix" ]; then
+    export LIVE_LOCAL=1
+  else
+    unset LIVE_LOCAL
+    [ -s "$STATE/snapshot.json" ] || refuse "no snapshot of the mailbox (gmail_audit.py snapshot)"
+    run=(python3 "$LIVE/live_env.py" exec --)
+  fi
   mkdir -p "$STATE/tmp"
   eval "$(python3 "$ROOT/infra/scripts/toolchain.py" env 2>/dev/null)" || true
   # a socket path holds about 100 characters, fewer than a checkout may take: a short name for .state/tmp
@@ -249,8 +274,8 @@ cmd_walk() {
   cd "$ROOT/apps/client"
   for s in "${surfaces[@]}"; do
     # standard output is the reporter's (step number, pass or fail); what else is said may hold mail and stays in .state
-    LIVE_STATE_DIR="$STATE" TMPDIR="$short/t" python3 "$LIVE/live_env.py" exec -- \
-      node_modules/.bin/playwright test -c playwright.live.config.ts --project "$s" 2>>"$STATE/walk.log" ||
+    LIVE_STATE_DIR="$STATE" TMPDIR="$short/t" "${run[@]}" \
+      node_modules/.bin/playwright test -c playwright.live.config.ts --project "$s" "${only[@]}" 2>>"$STATE/walk.log" ||
       { say "FAIL — walk $s (details, which may hold mail: $STATE)"; exit 1; }
   done
 }
@@ -263,10 +288,10 @@ cmd_down() {
   say "removed"
 }
 
-case "${1:-}" in
+case "$command" in
   up) cmd_up ;;
   status) cmd_status ;;
-  walk) cmd_walk "${2:-}" ;;
+  walk) cmd_walk "$@" ;;
   down) cmd_down ;;
-  *) echo "usage: live.sh up | status | walk [web|desktop] | down" >&2; exit 2 ;;
+  *) echo "usage: live.sh up | status | walk | down [--local] [web|desktop [STEP]]" >&2; exit 2 ;;
 esac

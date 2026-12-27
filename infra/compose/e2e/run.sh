@@ -28,7 +28,7 @@
 # Flow: a throwaway test CA with leaf certificates for the identity provider (idp.towhom.test, localhost) and the mail server
 # (mail.towhom.test) → fresh secrets (init-secrets.sh) → settings checked (check-config.py) → `compose up --wait` of
 # compose.yaml + e2e/compose.e2e.yaml on free loopback ports and a free egress subnet → Stalwart provisioned
-# (provision.py: certificate, users alice and bob, one seeded message) → the one-time admin bootstrap code read from
+# (mail-server.sh, provision.py: certificate, users alice and bob, one seeded message) → the one-time admin bootstrap code read from
 # the migrate log (P16.10) → Playwright (apps/client/playwright.selfhost.config.ts, e2e/selfhost.spec.ts): the official
 # web client the api serves and the Electron shell sign in, connect Stalwart, read the seeded message and send one each
 # → alice's password changes on the mail server: one refused login in its log, the new password entered in the app
@@ -39,6 +39,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 COMPOSE_DIR=$(cd "$HERE/.." && pwd)
 ROOT=$(cd "$COMPOSE_DIR/../.." && pwd)
 CLIENT="$ROOT/apps/client"
+# shellcheck source=infra/compose/e2e/mail-server.sh
+. "$HERE/mail-server.sh"
 PROJECT=${SELFHOST_PROJECT:-towhom-selfhost-e2e}
 if ! [[ "$PROJECT" =~ ^towhom-selfhost-e2e(-[a-z0-9][a-z0-9_-]*)?$ ]]; then
   echo "FAIL selfhost-e2e — SELFHOST_PROJECT=$PROJECT is not the smoke's own project name" \
@@ -174,23 +176,8 @@ start_keepalive || fail "could not start the keepalive container" "$scratch/keep
 
 # 1. test CA and leaf certificates (EC P-256), the CA alone is what api and worker are told to trust
 step "test CA and certificates"
-mkdir -p "$TOWHOM_E2E_DIR"
-(
-  cd "$TOWHOM_E2E_DIR"
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=ToWhom self-host e2e test CA' \
-    -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.pem
-  leaf() {  # NAME SAN
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" -keyout "$1.key" -out "$1.csr"
-    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$2" >"$1.ext"
-    openssl x509 -req -in "$1.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile "$1.ext" -out "$1.crt"
-    cat "$1.crt" ca.pem >"$1.pem"
-  }
-  leaf idp 'DNS:idp.towhom.test,DNS:localhost'
-  leaf mail 'DNS:mail.towhom.test'
-  rm -f ca.key ./*.csr ./*.ext
-  chmod 0644 ./*
-) >"$scratch/pki.log" 2>&1 || fail "openssl" "$scratch/pki.log"
-chmod 0755 "$TOWHOM_E2E_DIR"
+test_certificates "$TOWHOM_E2E_DIR" 'ToWhom self-host e2e test CA' idp 'DNS:idp.towhom.test,DNS:localhost' mail 'DNS:mail.towhom.test' \
+  >"$scratch/pki.log" 2>&1 || fail "openssl" "$scratch/pki.log"
 
 bash "$COMPOSE_DIR/init-secrets.sh" "$TOWHOM_SECRETS_DIR" >/dev/null
 env -u TOWHOM_E2E_DIR -u TOWHOM_E2E_EGRESS_SUBNET -u TOWHOM_E2E_IDP_PORT -u TOWHOM_E2E_STALWART_ADMIN \
@@ -211,20 +198,11 @@ code=$(dc logs --no-color migrate | grep -o 'TOWHOM_BOOTSTRAP_CODE=twb_[A-Za-z0-
 [ -n "$code" ] || fail "migrate printed no admin bootstrap code"
 
 # 3. mail server: leave bootstrap mode, certificate + users, one message
-host_port() { dc port stalwart "$1" | sed -n 's/^127\.0\.0\.1://p' | head -n 1; }
-admin() { echo "http://127.0.0.1:$(host_port 8080)"; }
-provision() { python3 -I "$HERE/provision.py" "$@" >>"$scratch/provision.log" 2>&1; }
 step "provisioning Stalwart (mail.towhom.test)"
-provision wait "$(admin)" || fail "stalwart admin" "$scratch/provision.log"
-provision bootstrap "$(admin)" || fail "stalwart bootstrap" "$scratch/provision.log"
-dc restart stalwart >/dev/null 2>&1
-provision wait "$(admin)" || fail "stalwart restart" "$scratch/provision.log"
-provision accounts "$(admin)" "$TOWHOM_E2E_DIR/mail.pem" "$TOWHOM_E2E_DIR/mail.key" || fail "stalwart accounts" "$scratch/provision.log"
-dc restart stalwart >/dev/null 2>&1
-provision wait "$(admin)" || fail "stalwart restart" "$scratch/provision.log"
+provision_mail_server "$TOWHOM_E2E_DIR" >>"$scratch/provision.log" 2>&1 || fail "$provision_step" "$scratch/provision.log"
 token="e2e-$(rand | cut -c1-12)"
 seed_subject="Kendi sunucumuz hazır $token"
-provision seed "$(host_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "$seed_subject" "$token" || fail "seeding a message" "$scratch/provision.log"
+provision seed "$(mail_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "$seed_subject" "$token" >>"$scratch/provision.log" 2>&1 || fail "seeding a message" "$scratch/provision.log"
 
 # 4. the official apps
 step "Playwright: web client + Electron shell sign in, connect, read, send; a refused password is replaced"
@@ -243,7 +221,7 @@ grep -E '^selfhost ' "$scratch/playwright.log" || true
 # 5. both sends reached the mailbox over SMTP submission (checked over IMAPS, outside the apps); the password is the new one by now
 export E2E_MAIL_PASSWORD=$new_mail_password
 for surface in web electron; do
-  provision find "$(host_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "Self-host $surface $token" ||
+  provision find "$(mail_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "Self-host $surface $token" >>"$scratch/provision.log" 2>&1 ||
     fail "the message sent from $surface is not in alice's INBOX" "$scratch/provision.log"
 done
 step "PASS (fresh stack; web + Electron signed in with the bootstrap code, connected Stalwart, read and sent; the changed password was refused once and replaced)"
