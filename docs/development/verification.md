@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-27 — P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-27 — P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -156,7 +156,7 @@ client benches against `apps/client/e2e/startup-baseline.json` (memory: baseline
 `SELFHOST_PROJECT` other than `towhom-selfhost-e2e[-<suffix>]` or a project that already has containers, volumes or
 networks is refused before anything starts, so the teardown never reaches an existing deployment; since P16.29 a run
 reserves its project name with an exclusive `flock` on `/tmp/<project>.lock` (a fixed, not configurable path) held for
-the whole run, so a concurrent run on the same name is refused before any docker call and never tears the live one down; the smoke's own run waits up to 20 minutes for the live one to end (`SELFHOST_LOCK_WAIT`; the empty lock file stays behind and reserves nothing by itself); since P17.31 one idle container, `<project>-keepalive-<random>` (never a name another job could hold), stays open from before the build to the
+the whole run, so a concurrent run on the same name is refused before any docker call and never tears the live one down; the smoke's own run waits up to 20 minutes for the live one to end (`SELFHOST_LOCK_WAIT`) and says so every minute, which the waiting benches count as progress (P22.24; the empty lock file stays behind and reserves nothing by itself); since P17.31 one idle container, `<project>-keepalive-<random>` (never a name another job could hold), stays open from before the build to the
 end of the teardown, because the host stops Docker every 5 minutes while no container runs and a build does not count): the production compose from scratch plus a test
 identity provider and a provisioned Stalwart; the official web client (Chromium) and the Electron shell
 (`apps/client/playwright.selfhost.config.ts`, [e2e/selfhost.spec.ts](../../apps/client/e2e/selfhost.spec.ts)) sign in —

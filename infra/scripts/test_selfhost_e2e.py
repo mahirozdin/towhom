@@ -22,7 +22,8 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
   the same name is refused before any docker call (it never probes, starts or takes anything down), and the first
   run's teardown is its own single `down -v`; the reservation is the fixed /tmp/<project>.lock, so runs that ask for
   different lock directories still share it (P16 review r1); with SELFHOST_LOCK_WAIT, which the smoke sets, the second run
-  waits for the first one's end instead, still without a docker call (P22 review r2);
+  waits for the first one's end instead, still without a docker call (P22 review r2), and says so again and again, far
+  more often than the time a waiting bench allows without progress (P22.24);
 * the overlay pins TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED to `false` (P16.24): the test identity provider's callback
   carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in;
 * a red Playwright run reaches the smoke lane whole (P17.30): run.sh, driven to that step with fakes, and the real
@@ -435,6 +436,43 @@ def test_a_run_that_may_wait_starts_when_the_live_one_ends():
         drop_reservation(project)
 
 
+# The real flock, but a wait with a time limit ends at once, as if its whole time had passed: a line in $FLOCK_LOG tells it,
+# with the lines the run had printed until then.
+FAKE_FLOCK = r"""#!/usr/bin/env bash
+if [ "$1" = -w ]; then echo "$2 $(wc -l <"$RUN_OUTPUT")" >>"$FLOCK_LOG"; exit 1; fi
+exec "$REAL_FLOCK" "$@"
+"""
+
+
+def test_a_waiting_run_keeps_reporting():
+    # P22.24: a live run held the project for 17 minutes. The waiting lane had printed one line, so the benches, which count
+    # the lanes' logs as progress (apps/client/e2e/bench-turn.ts), gave up after 1,000 s without any and the smoke was red.
+    bench = open(os.path.join(ROOT, 'apps', 'client', 'e2e', 'bench-turn.ts')).read()
+    limit = int(re.search(r'timeoutMs = ([0-9_]+)', bench)[1]) / 1000
+    smoke_wait = int(re.search(r'SELFHOST_LOCK_WAIT=([0-9]+)', open(os.path.join(ROOT, 'infra', 'smoke', 'run.sh')).read())[1])
+    project = own_project()
+    try:
+        for may_wait in (smoke_wait, 100):  # 100: not a whole number of reports
+            with tempfile.TemporaryDirectory() as tmp, open(os.path.join('/tmp', project + '.lock'), 'w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                env, log, _ = fake_docker_env(tmp, project)
+                output, waits = os.path.join(tmp, 'output'), os.path.join(tmp, 'waits')
+                env.update(SELFHOST_LOCK_WAIT=str(may_wait), RUN_OUTPUT=output, FLOCK_LOG=waits, REAL_FLOCK=shutil.which('flock'))
+                with open(os.path.join(tmp, 'bin', 'flock'), 'w') as f:
+                    f.write(FAKE_FLOCK)
+                os.chmod(f.name, 0o755)
+                with open(output, 'w') as f:
+                    r = subprocess.run(['bash', os.path.join(E2E, 'run.sh')], env=env, stdout=f, stderr=subprocess.STDOUT, timeout=180)
+                out = open(output).read()
+                seen = [tuple(map(int, line.split())) for line in open(waits)]
+                assert r.returncode == 2 and 'in use by another run' in out and open(log).read() == '', (r.returncode, out)
+                assert sum(seconds for seconds, _ in seen) == may_wait, (may_wait, seen)  # neither shorter nor longer than allowed
+                assert max(seconds for seconds, _ in seen) <= limit / 10, (limit, seen)
+                assert [lines for _, lines in seen] == list(range(1, len(seen) + 1)), (seen, out)  # a new line before every wait
+    finally:
+        drop_reservation(project)
+
+
 # Playwright's line reporter with both self-host tests red; the second failure prints 100 lines after its error.
 FAKE_PLAYWRIGHT = r"""#!/usr/bin/env bash
 for i in 1 2; do
@@ -537,6 +575,7 @@ def main():
     test_teardown_never_deletes_an_existing_deployment()
     test_concurrent_run_never_tears_down_the_live_one()
     test_a_run_that_may_wait_starts_when_the_live_one_ends()
+    test_a_waiting_run_keeps_reporting()
     test_a_red_playwright_run_reaches_the_smoke_lane_whole()
     test_one_container_stays_open_for_the_whole_run()
     print('self-host e2e wiring tests passed')

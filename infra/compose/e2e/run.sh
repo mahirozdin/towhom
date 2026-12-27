@@ -18,7 +18,7 @@
 # flock on /tmp/<project>.lock, held until the run exits (the kernel drops it even on a crash). A second run on the
 # same name while the first is live — whose containers may not exist yet, so the probes cannot see it — is refused
 # before any docker call, so its EXIT trap never takes the live run's containers and volumes down; with SELFHOST_LOCK_WAIT
-# it first waits for the live run's end (P22 review r2). The lock file stays in /tmp, empty: only a held flock reserves. The lock path is
+# it first waits for the live run's end (P22 review r2) and reports that every minute (P22.24). The lock file stays in /tmp, empty: only a held flock reserves. The lock path is
 # fixed machine-wide and not configurable (P16 review r1): neither $TMPDIR (verify sets a per-worktree one) nor any
 # override decides it, because two runs that lock different files would both pass and one could take the other down.
 #
@@ -54,10 +54,20 @@ lock="$LOCK_DIR/$PROJECT.lock"
 exec {lock_fd}<"$lock" ||
   { echo "FAIL selfhost-e2e — cannot open the reservation $lock for compose project $PROJECT" >&2; exit 2; }
 LOCK_WAIT=${SELFHOST_LOCK_WAIT:-0}
-[[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "FAIL selfhost-e2e — SELFHOST_LOCK_WAIT=$LOCK_WAIT is not a number of seconds" >&2; exit 2; }
-if ! flock -n "$lock_fd" && {
-  [ "$LOCK_WAIT" = 0 ] || { echo "selfhost-e2e: another run holds $PROJECT; waiting up to ${LOCK_WAIT} s for its end"; ! flock -w "$LOCK_WAIT" "$lock_fd"; }
-}; then
+[[ "$LOCK_WAIT" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "FAIL selfhost-e2e — SELFHOST_LOCK_WAIT=$LOCK_WAIT is not a number of seconds" >&2; exit 2; }
+# One line a minute: the benches of verify:smoke give up when no lane's log grows for 1,000 s (e2e/bench-turn.ts), and a
+# live run may hold the project longer than that (P22.24).
+wait_for_lock() {
+  local waited=0 turn
+  while [ "$waited" -lt "$LOCK_WAIT" ]; do
+    echo "selfhost-e2e: another run holds $PROJECT; waiting for its end (${waited} of at most ${LOCK_WAIT} s)"
+    turn=$((LOCK_WAIT - waited < 60 ? LOCK_WAIT - waited : 60))
+    flock -w "$turn" "$lock_fd" && return 0
+    waited=$((waited + turn))
+  done
+  return 1
+}
+if ! flock -n "$lock_fd" && ! wait_for_lock; then
   echo "FAIL selfhost-e2e — compose project $PROJECT is in use by another run (reservation $lock is held);" \
     "refusing to run and tear it down. Wait for it, or use SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix>" >&2
   exit 2
