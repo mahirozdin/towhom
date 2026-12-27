@@ -391,7 +391,7 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
                  # a slow host cannot turn the order around (a flow that does wait gets it after 20 s, and fails below)
                  '#!/usr/bin/env bash\nif [ "$RED_LANE" = surfaces-2 ]; then\n'
                  '  for _ in $(seq 200); do grep -q "^args feedback" "$EVENTS" && break; sleep 0.1; done\nelse sleep 2; fi\n'
-                 'echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
+                 'echo "lock wait ${SELFHOST_LOCK_WAIT:-0}" >>"$EVENTS"; echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, 'w').write(body)
             os.chmod(path, 0o755)
@@ -412,6 +412,8 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
                   and 'red: surfaces-2' in out and 'built selfhost' not in seen[:(turn or [0])[0]]
                   and not any(e.startswith('measured') for e in seen), detail)
             continue
+        if 'selfhost' in scenarios:  # P22 review r2: another live run of the stack holds its name for some minutes
+            check(f'the self-host lane waits for a live run of its stack ({label})', 'lock wait 1200' in seen, detail)
         before = seen[:turn[0]] if turn else []
         if red == 'perf-webkit':  # crashed while seeding, and its mark could not be written (a full disk): no endless wait
             check(f'a bench that ended without a mark does not hold the run ({label})', r.returncode == 1

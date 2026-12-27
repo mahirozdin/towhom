@@ -21,7 +21,8 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
 * a concurrent run never tears down another run's project (P16.29): while one run holds the project, a second run on
   the same name is refused before any docker call (it never probes, starts or takes anything down), and the first
   run's teardown is its own single `down -v`; the reservation is the fixed /tmp/<project>.lock, so runs that ask for
-  different lock directories still share it (P16 review r1);
+  different lock directories still share it (P16 review r1); with SELFHOST_LOCK_WAIT, which the smoke sets, the second run
+  waits for the first one's end instead, still without a docker call (P22 review r2);
 * the overlay pins TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED to `false` (P16.24): the test identity provider's callback
   carries no RFC 9207 `iss`, so an operator's inherited `true` must not reach the api and fail the sign-in;
 * a red Playwright run reaches the smoke lane whole (P17.30): run.sh, driven to that step with fakes, and the real
@@ -32,6 +33,7 @@ The live run is `infra/compose/e2e/run.sh` (step 6 of verify:smoke). This test c
 """
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -403,6 +405,36 @@ def test_concurrent_run_never_tears_down_the_live_one():
         drop_reservation(project)
 
 
+def test_a_run_that_may_wait_starts_when_the_live_one_ends():
+    # P22 review r2: the smoke met a run of its own project (an earlier smoke whose lanes were still alive) and its lane was
+    # red without having run. With SELFHOST_LOCK_WAIT a run waits for the reservation, without any docker call; it goes on
+    # only once the live run has let go, and refuses as before when that takes longer than it may wait.
+    project = own_project()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = open(os.path.join('/tmp', project + '.lock'), 'w')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            env, log, _ = fake_docker_env(tmp, project)
+            r = subprocess.run(['bash', os.path.join(E2E, 'run.sh')], env=dict(env, SELFHOST_LOCK_WAIT='1'),
+                               capture_output=True, text=True, timeout=180)
+            assert r.returncode == 2 and 'in use by another run' in r.stderr, (r.returncode, r.stdout + r.stderr)
+            assert open(log).read() == '', open(log).read()
+            b = subprocess.Popen(['bash', os.path.join(E2E, 'run.sh')], env=dict(env, SELFHOST_LOCK_WAIT='120'),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                first = b.stdout.readline()
+                assert 'waiting' in first and project in first, first + b.stdout.read()
+                time.sleep(0.5)
+                assert b.poll() is None and open(log).read() == '', open(log).read()
+            finally:
+                lock.close()
+                out = b.communicate(timeout=180)[0]
+            d = downs(open(log).read().splitlines())
+            assert b.returncode == 1 and len(d) == 1, (b.returncode, d, out)  # fails at the fake bootstrap code, after up
+    finally:
+        drop_reservation(project)
+
+
 # Playwright's line reporter with both self-host tests red; the second failure prints 100 lines after its error.
 FAKE_PLAYWRIGHT = r"""#!/usr/bin/env bash
 for i in 1 2; do
@@ -504,6 +536,7 @@ def main():
     test_smoke_runs_the_e2e_and_the_default_run_skips_it()
     test_teardown_never_deletes_an_existing_deployment()
     test_concurrent_run_never_tears_down_the_live_one()
+    test_a_run_that_may_wait_starts_when_the_live_one_ends()
     test_a_red_playwright_run_reaches_the_smoke_lane_whole()
     test_one_container_stays_open_for_the_whole_run()
     print('self-host e2e wiring tests passed')

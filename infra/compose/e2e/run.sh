@@ -9,6 +9,7 @@
 #   SELFHOST_ARTIFACTS=<dir> …                         # keep Playwright output and service logs of a failed run
 #   SELFHOST_BUILT_MARK=<file> …                       # created once the images are built (verify:smoke waits for it)
 #   SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix> …    # another compose project name (default towhom-selfhost-e2e)
+#   SELFHOST_LOCK_WAIT=<seconds> …                     # wait that long for a live run of the same project (default 0: refuse)
 #
 # The teardown is `down -v` (containers and volumes), so it only ever touches a project this run created (P16.23):
 # SELFHOST_PROJECT must be the smoke's own name (towhom-selfhost-e2e or towhom-selfhost-e2e-<lowercase suffix>), and a
@@ -16,7 +17,8 @@
 # before anything starts and is never taken down. A run first reserves its project name (P16.29): an exclusive
 # flock on /tmp/<project>.lock, held until the run exits (the kernel drops it even on a crash). A second run on the
 # same name while the first is live — whose containers may not exist yet, so the probes cannot see it — is refused
-# before any docker call, so its EXIT trap never takes the live run's containers and volumes down. The lock path is
+# before any docker call, so its EXIT trap never takes the live run's containers and volumes down; with SELFHOST_LOCK_WAIT
+# it first waits for the live run's end (P22 review r2). The lock file stays in /tmp, empty: only a held flock reserves. The lock path is
 # fixed machine-wide and not configurable (P16 review r1): neither $TMPDIR (verify sets a per-worktree one) nor any
 # override decides it, because two runs that lock different files would both pass and one could take the other down.
 #
@@ -51,7 +53,11 @@ lock="$LOCK_DIR/$PROJECT.lock"
 [ -e "$lock" ] || (umask 022 && : >>"$lock") 2>/dev/null || true
 exec {lock_fd}<"$lock" ||
   { echo "FAIL selfhost-e2e — cannot open the reservation $lock for compose project $PROJECT" >&2; exit 2; }
-if ! flock -n "$lock_fd"; then
+LOCK_WAIT=${SELFHOST_LOCK_WAIT:-0}
+[[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "FAIL selfhost-e2e — SELFHOST_LOCK_WAIT=$LOCK_WAIT is not a number of seconds" >&2; exit 2; }
+if ! flock -n "$lock_fd" && {
+  [ "$LOCK_WAIT" = 0 ] || { echo "selfhost-e2e: another run holds $PROJECT; waiting up to ${LOCK_WAIT} s for its end"; ! flock -w "$LOCK_WAIT" "$lock_fd"; }
+}; then
   echo "FAIL selfhost-e2e — compose project $PROJECT is in use by another run (reservation $lock is held);" \
     "refusing to run and tear it down. Wait for it, or use SELFHOST_PROJECT=towhom-selfhost-e2e-<suffix>" >&2
   exit 2
