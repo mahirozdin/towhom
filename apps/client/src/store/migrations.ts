@@ -387,6 +387,13 @@ CREATE TABLE send_holds (
   send_after TEXT NOT NULL
 ) WITHOUT ROWID;`,
   },
+  {
+    version: 19,
+    name: 'further folders of a move (P20.26)',
+    // On JMAP a message is in a set of folders and a move replaces it: the undo names every folder it had. A JSON array of
+    // folder IDs besides target_folder_id (plain, like it); NULL = none.
+    sql: 'ALTER TABLE pending_actions ADD COLUMN also_folder_ids TEXT;',
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

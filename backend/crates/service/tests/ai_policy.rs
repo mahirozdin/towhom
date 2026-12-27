@@ -145,6 +145,7 @@ async fn mail_works(service: &Service, round: u8) {
                 messages: vec![id(MSG_A[0])],
                 value: Some(true),
                 target_folder: None,
+                also_folders: Vec::new(),
             },
         )
         .await

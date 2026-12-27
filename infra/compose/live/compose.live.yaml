@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Live acceptance overlay (P23.01, docs/development/live-mvp/p23-live-acceptance.md): layered over infra/compose/compose.yaml
+# by infra/compose/live/live.sh, never in a deployment. It adds the test identity provider of the self-host e2e and nothing
+# else: there is no mail server and no private mail CA, so api and worker reach the real provider with public roots.
+#
+# The identity provider signs EVERY visitor in as the same user, without a password. Loopback is therefore the access
+# control of this stack: no port may ever be published on another address.
+#
+# No service restarts by itself (compose.yaml says unless-stopped): a stack that holds a mail credential must not come back
+# after a reboot. `towhom.live.state` names the checkout a stack belongs to; `live.sh down` takes down no other one.
+#
+# Variables (live.sh sets them): TOWHOM_LIVE_STATE (the state directory), TOWHOM_LIVE_EGRESS_SUBNET, TOWHOM_LIVE_IDP_PORT,
+# TOWHOM_HTTPS_PORT.
+
+x-live-labels: &live-labels
+  t3.project: towhom
+  towhom.live.state: ${TOWHOM_LIVE_STATE:?}
+
+services:
+  idp:
+    image: node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    labels: *live-labels
+    command: ["node", "/live/idp.mjs"]
+    environment:
+      IDP_ISSUER: https://idp.towhom.test:8443
+      IDP_CLIENT_ID: towhom-live
+      IDP_REDIRECT_URI: https://localhost:${TOWHOM_HTTPS_PORT:?}/v1/auth/callback
+      IDP_CERT_FILE: /live/certs/idp.pem
+      IDP_KEY_FILE: /live/certs/idp.key
+      IDP_SUBJECT: live-owner
+      IDP_EMAIL: live-owner@towhom.test
+    volumes:
+      # relative paths resolve against the first compose file's directory (infra/compose)
+      - ./e2e/idp.mjs:/live/idp.mjs:ro
+      - ${TOWHOM_LIVE_STATE:?}/pki:/live/certs:ro
+    ports:
+      - "127.0.0.1:${TOWHOM_LIVE_IDP_PORT:?}:8443"
+    networks:
+      egress:
+        aliases: [idp.towhom.test]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('https').get({host:'127.0.0.1',port:8443,path:'/health',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  postgres:
+    restart: "no"
+    labels: *live-labels
+
+  decision-model:
+    labels: *live-labels
+
+  migrate:
+    labels: *live-labels
+
+  api:
+    restart: "no"
+    labels: *live-labels
+    environment:
+      TOWHOM_OIDC_ISSUER: https://idp.towhom.test:8443
+      TOWHOM_OIDC_CLIENT_ID: towhom-live
+      TOWHOM_OIDC_AUTHORIZATION_ENDPOINT: https://localhost:${TOWHOM_LIVE_IDP_PORT:?}/authorize
+      TOWHOM_OIDC_TOKEN_ENDPOINT: https://idp.towhom.test:8443/token
+      TOWHOM_OIDC_JWKS_URI: https://idp.towhom.test:8443/jwks
+      TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED: "false"
+      TOWHOM_OIDC_REDIRECT_URI: https://localhost:${TOWHOM_HTTPS_PORT:?}/v1/auth/callback
+      TOWHOM_OIDC_CA_FILE: /run/towhom-live/ca.pem
+      TOWHOM_SIGNIN_REDIRECT_URIS: https://localhost:${TOWHOM_HTTPS_PORT:?}/auth/callback towhom://auth/callback
+      TOWHOM_SIGNIN_DATA_REGION: live
+      # the api must reach idp; the worker needs no private network and gets none
+      TOWHOM_EGRESS_PRIVATE_ALLOW: ${TOWHOM_LIVE_EGRESS_SUBNET:?}
+    volumes:
+      - ${TOWHOM_LIVE_STATE:?}/pki/ca.pem:/run/towhom-live/ca.pem:ro
+    depends_on:
+      idp: {condition: service_healthy}
+
+  worker:
+    restart: "no"
+    labels: *live-labels
+    environment:
+      TOWHOM_EGRESS_PRIVATE_ALLOW: ""
+
+  proxy:
+    restart: "no"
+    labels: *live-labels
+
+networks:
+  edge:
+    labels: *live-labels
+  data:
+    labels: *live-labels
+  egress:
+    labels: *live-labels
+    ipam:
+      config:
+        - subnet: ${TOWHOM_LIVE_EGRESS_SUBNET:?}
+
+volumes:
+  db_data:
+    labels: *live-labels
+  proxy_data:
+    labels: *live-labels

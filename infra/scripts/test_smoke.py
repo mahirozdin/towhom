@@ -5,13 +5,16 @@
 Runs the real smoke.sh against throwaway repositories with a stub infra/smoke/run.sh, so the harness
 contract is proven without the real toolchains: SKIP without an app, FAIL when the app exists but the flow
 is not wired, a failing flow fails the gate (sourced with `||`, so errexit does not apply inside it), and
-start_server / stop_server / the exit trap really stop the servers. The real flow (backend + Vite +
+start_server / stop_server / the exit trap really stop the servers. No run leaves a process behind, a hung, stopped or
+killed one neither. The real flow (backend + Vite +
 Playwright, and its backend-down proof) runs in `npm run verify:smoke` itself.
 """
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,10 +30,111 @@ def make_repo(root, app=True, flow=None):
         open(os.path.join(root, 'infra', 'smoke', 'run.sh'), 'w').write(flow)
 
 
-def run(root, *args, **extra_env):
+def session_pids(sid):
+    """Every process of the session `sid`: smoke.sh gives its lanes process groups of their own, but not sessions."""
+    found = []
+    for pid in map(int, subprocess.run(['ps', '-A', '-o', 'pid='], capture_output=True, text=True, check=True).stdout.split()):
+        try:
+            if os.getsid(pid) == sid:
+                found.append(pid)
+        except OSError:  # ended meanwhile
+            pass
+    return found
+
+
+def run_bash(argv, env, timeout, grace=10):
+    """bash ARGV in a session of its own, and nothing of that session is left afterwards (P22.26).
+
+    At the timeout, or when this test is stopped, the script gets SIGTERM first, so its exit trap can clean up; what is
+    still there after `grace` seconds is killed. When this test is killed itself, the watchdog does that. A timeout is a
+    red result with the output so far. A run that ends by itself must leave no process: the trap of smoke.sh is what is
+    tested here.
+    """
+    # the session names itself to the watchdog before it runs anything, and keeps no hold on the pipe
+    entry = f'echo "+$$" >&{WATCH}; exec {WATCH}>&-; exec bash "$@"'
+    proc = subprocess.Popen(['bash', '-c', entry, 'bash', *argv], pass_fds=[WATCH], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+    ended = False
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            ended = True
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                out, err = proc.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                kill_session(proc.pid)
+                out, err = proc.communicate()
+            err += f'\ntimed out after {timeout} s'
+        if ended:
+            for _ in range(20):  # a killed process may need a moment to go
+                left = session_pids(proc.pid)
+                if not left:
+                    break
+                time.sleep(0.1)
+            check(f'{" ".join(argv)[-80:]!r} leaves no process behind', not left, f'{left}\n{out}{err}')
+        return subprocess.CompletedProcess(proc.args, proc.returncode if ended else proc.returncode or 1, out, err)
+    finally:
+        if proc.poll() is None:  # this test is being stopped
+            proc.terminate()
+            try:
+                proc.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+        kill_session(proc.pid)
+        os.write(WATCH, f'-{proc.pid}\n'.encode())  # the number may be used again
+
+
+def kill_session(sid):
+    for _ in range(50):
+        pids = session_pids(sid)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.05)
+
+
+def start_watchdog():
+    """A process that kills the sessions still open when this test is gone, also after a SIGKILL (P22 review r1).
+
+    It has a session of its own, so a signal to the process group of the test misses it. The returned pipe takes "+SID"
+    and "-SID" lines; only this test holds it, so its end is the end of the test.
+    """
+    read, write = os.pipe()
+    if os.fork():
+        os.close(read)
+        return write
+    try:
+        os.setsid()
+        os.close(write)
+        sids = set()
+        with open(read) as lines:
+            for line in lines:
+                (sids.add if line[0] == '+' else sids.discard)(int(line[1:]))
+        for sid in sids:
+            kill_session(sid)
+    finally:
+        os._exit(0)
+
+
+WATCH = start_watchdog()
+
+
+def on_sigterm(*_):  # as an exception, so run_bash cleans up and the temporary directories go
+    raise SystemExit(143)
+
+
+signal.signal(signal.SIGTERM, on_sigterm)
+
+
+def run(root, *args, timeout=60, grace=10, **extra_env):
     env = dict(os.environ, SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=root, **extra_env)
-    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'smoke.sh'), *args],
-                          capture_output=True, text=True, env=env, timeout=60)
+    return run_bash([os.path.join(root, 'infra', 'scripts', 'smoke.sh'), *args], env, timeout, grace)
 
 
 def alive(pidfile):
@@ -119,7 +223,7 @@ if start is not None:
                   'smoke_fail() { echo "SMOKE_FAIL $1"; }\n'
                   f'API_BIN={fake}; API_PORT=1\n' + '\n'.join(cmd) + '\n')
         env = dict(os.environ, DATABASE_URL='postgres://u:p@127.0.0.1:1/db', DATABASE_URL_FILE='/nonexistent')
-        r = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env, timeout=30)
+        r = run_bash(['-c', script], env, timeout=30)
         check('smoke backend ignores an exported database configuration',
               'DATABASE_URL=unset DATABASE_URL_FILE=unset' in r.stdout and '--fake-provider' in r.stdout,
               r.stdout + r.stderr)
@@ -155,8 +259,7 @@ for listing, want in (('', 'no Android device'), ('R58M\tunauthorized\n', 'unaut
         os.chmod(adb, 0o755)
         env = {k: v for k, v in os.environ.items() if k != 'ANDROID_SERIAL'}
         env.update(SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=sdk, ANDROID_HOME=sdk)
-        r = subprocess.run(['bash', os.path.join(REPO, 'infra', 'scripts', 'smoke.sh'), 'mobile'],
-                           capture_output=True, text=True, env=env, timeout=60)
+        r = run_bash([os.path.join(REPO, 'infra', 'scripts', 'smoke.sh'), 'mobile'], env, timeout=60)
         out = r.stdout + r.stderr
         check(f'smoke mobile without a ready device ({want}) → FAIL with the reason',
               r.returncode == 1 and 'FAIL smoke mobile' in out and want in out and 'PASS smoke' not in out, out)
@@ -187,6 +290,75 @@ with tempfile.TemporaryDirectory() as root:
     check('the exit trap lets a lane clean up', os.path.exists(os.path.join(pids, 'cleaned')), out)
     check('the exit trap ends the processes of a lane', os.path.exists(os.path.join(pids, 'child'))
           and not alive(os.path.join(pids, 'child')), out)
+
+# P22.26: a run that hangs, or a test that is stopped, leaves no process behind. A lane has its own process group, and
+# killing smoke.sh alone (what subprocess.run does at its timeout) skips the exit trap that ends the lanes and servers.
+HUNG = r'''
+start_server api -- bash -c 'echo $$ > "$PIDS/api"; exec sleep 300'
+bench() { trap 'echo cleaned > "$PIDS/cleaned"; exit 0' TERM; (bash -c 'echo $$ > "$PIDS/bench"; exec sleep 300'); }
+stubborn() { trap '' TERM; bash -c 'echo $$ > "$PIDS/stubborn"; exec sleep 300'; }
+start_lane bench bench
+[ -z "$STUBBORN" ] || start_lane stubborn stubborn
+for _ in $(seq 1 100); do [ -s "$PIDS/api" ] && [ -s "$PIDS/bench" ] && { [ -z "$STUBBORN" ] || [ -s "$PIDS/stubborn" ]; } && break; sleep 0.1; done
+echo "all started"
+touch "$PIDS/ready"
+wait_lane bench
+'''
+# P22 review r1: SIGKILL to the process group of the test, as when a gate run is killed: no handler and no `finally` runs.
+for stubborn in ('', '1'):
+    with tempfile.TemporaryDirectory() as root:
+        pids = os.path.join(root, 'pids')
+        os.makedirs(pids)
+        make_repo(root, flow=f'export PIDS={pids}\n' + HUNG)
+        test = os.fork()
+        if test == 0:  # a test process with a group of its own
+            try:
+                os.setpgid(0, 0)
+                WATCH = start_watchdog()
+                run(root, STUBBORN=stubborn)
+            finally:
+                os._exit(1)
+        deadline = time.monotonic() + 30
+        while not os.path.exists(os.path.join(pids, 'ready')) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.killpg(test, signal.SIGKILL)
+        os.waitpid(test, 0)
+        names = ['api', 'bench'] + (['stubborn'] if stubborn else [])
+        check(f'killed, stubborn {stubborn!r}: every process had started', all(os.path.exists(os.path.join(pids, n)) for n in names))
+        deadline = time.monotonic() + 10
+        while (left := [n for n in names if alive(os.path.join(pids, n))]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check(f'killed, stubborn {stubborn!r}: no process is left', not left, left)
+        for sid in {os.getsid(int(open(os.path.join(pids, n)).read())) for n in left}:  # a red result leaves none either
+            kill_session(sid)
+
+for how, stubborn in (('timeout', ''), ('timeout', '1'), ('stopped', '')):
+    with tempfile.TemporaryDirectory() as root:
+        pids = os.path.join(root, 'pids')
+        os.makedirs(pids)
+        make_repo(root, flow=f'export PIDS={pids}\n' + HUNG)
+        out, ended = '', threading.Event()
+        if how == 'stopped':  # SIGTERM to this process once the flow hangs, as when the gate run is stopped
+            def stop():
+                while not os.path.exists(os.path.join(pids, 'ready')) and not ended.wait(0.05):
+                    pass
+                if not ended.is_set():
+                    os.kill(os.getpid(), signal.SIGTERM)
+            threading.Thread(target=stop, daemon=True).start()
+        try:
+            r = run(root, timeout=30 if how == 'stopped' else 5, grace=1, STUBBORN=stubborn)
+            out = r.stdout + r.stderr
+            check(f'a hung run is red and keeps its output (stubborn: {stubborn!r})', how == 'timeout' and r.returncode != 0
+                  and 'all started' in out and 'timed out after 5 s' in out, f'rc={r.returncode}\n{out}')
+        except (SystemExit, subprocess.TimeoutExpired) as e:
+            check(f'{how} ends the run as expected', how == 'stopped' and isinstance(e, SystemExit) and e.code == 143, repr(e))
+        ended.set()
+        names = ['api', 'bench'] + (['stubborn'] if stubborn else [])
+        check(f'{how}, stubborn {stubborn!r}: every process had started', all(os.path.exists(os.path.join(pids, n)) for n in names), out)
+        left = [n for n in names if alive(os.path.join(pids, n))]
+        check(f'{how}, stubborn {stubborn!r}: no process is left', not left, f'{left}\n{out}')
+        if not stubborn:
+            check(f'{how}: the exit trap let the lane clean up', os.path.exists(os.path.join(pids, 'cleaned')), out)
 
 # P17 review r2: a Playwright lane that goes on after a failed test ends far from the error, so the report of a red lane
 # shows every failure block, not only the end of its log. The real finish_lane of infra/smoke/run.sh runs here.
@@ -355,8 +527,10 @@ case "$name" in
     if [ "$name" = "$RED_LANE" ]; then ln -s /nonexistent/mark "$BENCH_TURN_DIR/done-$name"; exit 1; fi  # and no mark of it
     sleep 1; say seeded; touch "$BENCH_TURN_DIR/ready-$name"
     until [ -e "$BENCH_TURN_DIR/open" ]; do sleep 0.05; done
+    say "progress $(cd "$BENCH_TURN_DIR" && grep -l . progress-* 2>/dev/null | xargs)"
     say measured ;;
   *)
+    echo "[1/1] a test of $name"
     echo "args $name $*" >>"$EVENTS"
     if [ "$name" = feedback ]; then python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=5)' "$SMOKE_WEB_URL" || exit 1; fi
     sleep 0.3; say ended
@@ -391,7 +565,7 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
                  # a slow host cannot turn the order around (a flow that does wait gets it after 20 s, and fails below)
                  '#!/usr/bin/env bash\nif [ "$RED_LANE" = surfaces-2 ]; then\n'
                  '  for _ in $(seq 200); do grep -q "^args feedback" "$EVENTS" && break; sleep 0.1; done\nelse sleep 2; fi\n'
-                 'echo "lock wait ${SELFHOST_LOCK_WAIT:-0}" >>"$EVENTS"; echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
+                 'echo "selfhost-e2e: built"; echo "lock wait ${SELFHOST_LOCK_WAIT:-0}" >>"$EVENTS"; echo "built selfhost" >>"$EVENTS"; touch "$SELFHOST_BUILT_MARK"\n')):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, 'w').write(body)
             os.chmod(path, 0o755)
@@ -426,6 +600,10 @@ for scenarios, red in (('surfaces bench selfhost', ''), ('surfaces', ''), ('surf
             quiet.append('built selfhost')
         check(f'they are measured after the lanes, the seeding and the image builds ({label})', set(quiet) <= set(before), detail)
         check(f'they are measured before the benches ({label})', not any(e.startswith('measured') for e in before), detail)
+        if 'bench' in scenarios and not red:  # P20 review r2: the app lane alone outlasted the time limit of the bench turns
+            want = ' '.join(f'progress-{n}' for n in (['selfhost'] if 'selfhost' in scenarios else []) + ['surfaces-1', 'surfaces-2'])
+            check(f'the benches see what the functional lanes report ({label})',
+                  sum(e.startswith(f'progress {want} ') for e in seen) == 8, detail)
         if red:
             check(f'a red measurement fails the smoke, no bench runs ({label})', r.returncode == 1 and 'FAIL smoke feedback' in out
                   and not any(e.startswith('measured') for e in seen), detail)
@@ -446,4 +624,4 @@ if failures:
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (29 scenarios)')
+print('PASS test_smoke.py (32 scenarios)')

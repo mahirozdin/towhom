@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-09 — P4.12
+> Last updated: 2026-12-27 — P23.01, P4.12
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -37,6 +37,8 @@ bash infra/scripts/bootstrap.sh   # frozen deps, .env from .env.example, Postgre
 npm run docs:check                # documentation gates (K1 for any doc change)
 npm run next                      # the next task slice
 ```
+
+Only for a live run against a real mailbox: `.env.live` from [.env.live.example](../../.env.live.example), mode 0600 ([live test kit](../quality/testing.md#live-test-kit-real-mailbox-started-by-a-person)).
 
 Every everyday command, with what it checks: [commands.md](commands.md). Which command runs at which layer
 (K1 task, K2 phase end, K3 CI, K4 human): [verification.md](verification.md).

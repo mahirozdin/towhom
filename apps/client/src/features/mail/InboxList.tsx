@@ -2,7 +2,8 @@
 // Inbox list (P6.07): a virtualized, cursor-paged list of Worker DTOs (StoredMessage from MessagePager). Only the
 // visible window is in the DOM; reaching the end of the loaded rows asks the pager for the next page.
 // P22.03: the height of a row follows density and text size (design rowHeight()); when it changes, the first visible row
-// stays at the top.
+// stays at the top. P22.25: also when the loaded rows then end above the foot of the pane: until the next page is there
+// the list keeps the room below them, or the browser would cut the place to the last row.
 // P11.01: the Unified Inbox adds the mailbox of each row, its importance state and a per-row control beside the row
 // button ("Why important?"); the plain per-account list passes none of them.
 // P21.08: when rows arrive or leave above, the first visible row stays where it is (virtualList.ts).
@@ -61,6 +62,12 @@ export interface InboxListProps {
   onVisible?(messageIds: readonly string[]): void;
 }
 
+/** Room for the pane to stand at `top` while more rows are to come; none once the `total` height of the rows is enough. */
+function keepRoom(pane: HTMLElement, rows: HTMLElement | null, top: number, total: number, hasMore: boolean): void {
+  const need = top + pane.clientHeight;
+  if (rows) rows.style.minHeight = hasMore && need > total ? `${need}px` : '';
+}
+
 export function InboxList({
   state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, start = null, onVisible,
 }: InboxListProps) {
@@ -71,6 +78,7 @@ export function InboxList({
   const [scrollTop, setScrollTop] = useState(start?.top ?? 0);
   const [height, setHeight] = useState(viewportHeight);
   const box = useRef<HTMLDivElement>(null);
+  const rows = useRef<HTMLUListElement>(null);
   /** The rows last shown and where the list stood then. */
   const held = useRef<ListPlace>(start ?? { items: state.items, top: 0 });
   // Shown again: a browser may have dropped the place of a list it did not show. Before the effect that reads it.
@@ -101,9 +109,12 @@ export function InboxList({
     // index × new + offset × new / old, in one step
     const top = (held.current.top * row) / before;
     held.current.top = top;
-    if (box.current) box.current.scrollTop = top;
+    if (box.current) {
+      keepRoom(box.current, rows.current, top, state.items.length * row, state.hasMore);
+      box.current.scrollTop = top;
+    }
     setScrollTop(top);
-  }, [row]);
+  }, [row, state.items, state.hasMore]);
   useLayoutEffect(() => {
     const before = held.current;
     if (before.items === state.items) return;
@@ -113,9 +124,10 @@ export function InboxList({
     const stood = el === null ? 0 : cut ? Math.max(el.scrollTop, before.top) : el.scrollTop;
     const top = anchoredScrollTop(before.items, state.items, stood, row);
     held.current = { items: state.items, top };
+    if (el !== null && rows.current?.style.minHeight) keepRoom(el, rows.current, top, state.items.length * row, state.hasMore);
     if (el !== null && el.scrollTop !== top) el.scrollTop = top;
     setScrollTop(top);
-  }, [state.items, row]);
+  }, [state.items, state.hasMore, row]);
   // P21.10: a message opened by a key may be outside the rows on screen: the list follows it.
   const followed = useRef(selectedId);
   useLayoutEffect(() => {
@@ -153,7 +165,7 @@ export function InboxList({
   return (
     <div ref={box} className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
       {...(selection && selection.selected.size > 0 ? { 'data-selecting': true } : {})}>
-      {state.items.length === 0 ? <ListSkeleton /> : <ul aria-label={t('mail.inbox.label')} style={{ height: range.total }}>
+      {state.items.length === 0 ? <ListSkeleton /> : <ul ref={rows} aria-label={t('mail.inbox.label')} style={{ height: range.total }}>
         {rendered.map((m, i) => (
           <Row key={m.messageId} message={m} index={range.start + i} height={row} compact={compact} today={today} setSize={state.hasMore ? -1 : state.items.length}
             current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}

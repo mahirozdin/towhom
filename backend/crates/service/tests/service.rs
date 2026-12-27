@@ -52,6 +52,7 @@ fn set_read(account: &str, messages: &[&str], value: bool) -> ActionRequest {
         messages: messages.iter().map(|m| id::<MessageId>(m)).collect(),
         value: Some(value),
         target_folder: None,
+        also_folders: Vec::new(),
     }
 }
 
@@ -381,6 +382,7 @@ async fn actions_and_operations(f: &ApiFixture) {
         messages: vec![id(MSG_A[2])],
         value: None,
         target_folder: Some(id(FOLDER_A_ARCHIVE)),
+        also_folders: Vec::new(),
     };
     let mut handles = Vec::new();
     for _ in 0..6 {
@@ -448,12 +450,51 @@ async fn actions_and_operations(f: &ApiFixture) {
                 ..move_req.clone()
             },
         ),
+        (
+            "x-4",
+            ActionRequest {
+                also_folders: vec![id(FOLDER_A_INBOX), id(FOLDER_B_INBOX)],
+                ..move_req.clone()
+            },
+        ),
     ] {
         assert_eq!(
             f.service.submit_action(&owner, key, &r).await,
             Err(ServiceError::NotFound),
             "{key}"
         );
+    }
+    // P20.26: a move names every folder the message is in afterwards; one deleted since is left out.
+    let gone = "01900000-0000-7000-8000-00000002a0ff";
+    f.exec(&format!(
+        "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name, deleted_at)
+         VALUES ('{gone}', '{ORG_A}', '{ACCT_A}', 'mb-gone', 'Gone', now())"
+    ))
+    .await;
+    for (key, also, stored) in [
+        (
+            "also-1",
+            vec![id(gone), id(FOLDER_A_INBOX)],
+            Some(vec![FOLDER_A_INBOX.to_owned()]),
+        ),
+        ("also-2", vec![id(gone)], None),
+        ("also-3", vec![], None),
+    ] {
+        let r = ActionRequest {
+            also_folders: also,
+            ..move_req.clone()
+        };
+        let op = f.service.submit_action(&owner, key, &r).await.expect(key);
+        let again = f.service.submit_action(&owner, key, &r).await;
+        assert_eq!(again.expect("replay").id, op.id);
+        let row: Option<Vec<String>> = sqlx::query_scalar(
+            "SELECT also_folder_ids::text[] FROM operation_dedupe WHERE id = $1::uuid",
+        )
+        .bind(op.id.to_string())
+        .fetch_one(f.admin_pool())
+        .await
+        .expect("row");
+        assert_eq!(row, stored, "{key}");
     }
     // Shape and key errors are 400.
     assert!(matches!(

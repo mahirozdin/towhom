@@ -115,7 +115,8 @@ test('start-up: cold first load to interactive and warm start to the cached inbo
     }
   };
   let profile = warmToo ? await seedProfile() : null;
-  await benchTurn(); // P17.26: seeded beside the other surfaces, measured alone
+  const limit = info.timeout;
+  await benchTurn(undefined, (ms) => info.setTimeout(limit + ms)); // P17.26: seeded beside the other surfaces, measured alone
 
   const calPage = await browser.newPage();
   const calibration = [...await calibrate(calPage)];

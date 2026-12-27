@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-26 — P22.08, P21.01, P17.29, P17.28
+> Last updated: 2026-12-27 — P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -306,6 +306,49 @@ provider code and an untrusted certificate sign nobody in. Client leg: `apps/cli
 Shown red once with the client-request check removed and with the backend's state returned instead of the client's.
 
 <sub>Blueprint §17.1</sub>
+
+## Live test kit (real mailbox, started by a person)
+
+[infra/compose/live/](../../infra/compose/live/live.sh) runs the production compose against a real Gmail account
+(P23.01, [specification](../development/live-mvp/p23-live-acceptance.md)). The
+[privacy rules of live runs](live-gmail-2026-12-24.md#privacy-rules-of-live-runs) bind every use. It is never automatic: no
+npm script, no K2, no smoke, no CI (`test_live_kit.py` checks that). It needs the git-ignored `.env.live` in the repository
+root, mode 0600, with the three names of [.env.live.example](../../.env.live.example): `TOWHOM_LIVE_GMAIL_ADDRESS`,
+`TOWHOM_LIVE_GMAIL_APP_PASSWORD` and `TOWHOM_LIVE_PEER_ADDRESS`. Only `live_env.py` reads the file.
+
+```bash
+bash infra/compose/live/live.sh up        # prints https://localhost:<port>; setup code in infra/compose/live/.state/setup-code
+audit() { python3 infra/compose/live/live_env.py exec -- python3 infra/compose/live/gmail_audit.py "$@"; }
+audit probe                               # one login; exit 3 = Gmail throttles or refuses: stop, do not retry
+audit snapshot                            # the state before the run
+bash infra/compose/live/live.sh walk web  # or desktop; without a name both
+audit clean                               # our tagged messages to Trash; exit 1 while one is in Spam: move it by hand
+audit compare                             # exit 1 = an untagged message changed
+bash infra/compose/live/live.sh down      # takes everything away; fails when anything is left
+```
+
+Steps 1–8 of the checklist could lock, train or bulk-change a real account, so they have a stack of their own (P23.05): the
+same commands with `--local`, which need no `.env.live` and never read it. Its mail server is the Stalwart of the self-host
+e2e with synthetic users. Both stacks can stand side by side. Results: [live-acceptance.md](live-acceptance.md).
+
+```bash
+bash infra/compose/live/live.sh up --local
+bash infra/compose/live/live.sh walk --local web    # about 10 minutes; then desktop. `walk --local web 6` repeats one step
+bash infra/compose/live/live.sh down --local
+```
+
+- Step 1 needs a fresh stack, step 3 a profile whose reading settings nobody has changed. The times and observations of a
+  local run are in `.state-local/notes.log`.
+- **Loopback is the access control.** The test identity provider signs every visitor in as the same user. Never publish
+  the ports on another address. While `walk desktop` runs, Playwright controls Electron through a debugging port on
+  loopback, which other users of the machine can reach too: use a machine of your own.
+- `.state/` (0700, git-ignored) holds the secrets, browser profiles, logs and screenshots of the run, and `down` deletes
+  it. Only the pictures of `shot()` are made to be looked at; `walk.log` and `playwright/` can hold real mail.
+- A step of the browser run uses only [live-support.ts](../../apps/client/e2e/live-support.ts): it opens, changes and
+  sends tagged mail only, and a screenshot hides everything that is not proven to be ours or the app's own text.
+- Offline proof, on synthetic data: `infra/scripts/test_live_kit.py` (`gates:test`) and
+  `apps/client/tests/live-support.test.tsx` (client tests, over the real app); `live-reporter.test.ts` beside it runs a failing
+  step and checks that the terminal shows its number only.
 
 ## Where these run
 

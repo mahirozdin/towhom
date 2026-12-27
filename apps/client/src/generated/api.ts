@@ -304,7 +304,7 @@ export interface ChangePage {
   has_more: boolean;
 }
 
-/** Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id`; archive and trash take neither. */
+/** Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id` and may take `also_folder_ids`; archive and trash take none of them. */
 export type MailActionKind = 'set_read' | 'set_flagged' | 'archive' | 'move' | 'trash';
 
 export interface MailActionRequest {
@@ -316,6 +316,8 @@ export interface MailActionRequest {
   value?: boolean;
   /** Destination folder for move. */
   target_folder_id?: string;
+  /** Only for move: 1–100 distinct further folders of the account, besides `target_folder_id`, that the message is in afterwards (the undo of a move names the folders the message had). A JMAP account sets exactly these folders and `target_folder_id`; an IMAP account moves to `target_folder_id` alone. A folder deleted since is left out. */
+  also_folder_ids?: string[];
 }
 
 /** How the mailbox signs in: password or app_password send the credential with the request (vault, I-10); oauth2 starts the provider's OAuth flow instead. */

@@ -2,7 +2,7 @@
 // P17.26 — turn-taking of the benches in verify:smoke (e2e/bench-turn.ts): the surfaces seed side by side, but each one
 // measures alone — after `open` (the functional e2e and the image build are over), after every surface has seeded, and
 // after every surface before it in the list has ended.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -95,6 +95,37 @@ describe('benchTurn', () => {
     mark('done-a');
     mark('done-b');
     await c;
+  });
+
+  it('counts what a functional lane reports as a step: one lane may run longer than the limit (P20 review r2)', async () => {
+    const limit = 1_000;
+    for (const m of ['ready-b', 'ready-c']) mark(m);
+    symlinkSync(join(dir, 'lane-app.log'), join(dir, 'progress-app')); // made before the lane writes its log
+    const a = turn('a', limit);
+    for (let i = 1; i <= 4; i++) {
+      await new Promise((r) => setTimeout(r, limit * 0.4));
+      appendFileSync(join(dir, 'lane-app.log'), `[${i}/4] a test\n`);
+    }
+    mark('open');
+    await a;
+  });
+
+  it('fails when the functional lane reports nothing more', async () => {
+    writeFileSync(join(dir, 'progress-app'), '[1/4] a test\n');
+    await expect(turn('a', 40)).rejects.toThrow(/no step for 40 ms.*the functional e2e/);
+  });
+
+  it('tells the caller how long the wait may last, so its own time limit does not count it (P20 review r2)', async () => {
+    const limits: number[] = [];
+    for (const m of ['ready-b', 'ready-c']) mark(m);
+    const a = benchTurn({ dir, id: 'a', timeoutMs: 1_000, pollMs: 5 }, (ms) => limits.push(ms));
+    await new Promise((r) => setTimeout(r, 200));
+    mark('quiet');
+    await new Promise((r) => setTimeout(r, 200));
+    mark('open');
+    await a;
+    expect(limits[0]).toBeGreaterThanOrEqual(1_000);
+    expect(limits.at(-1)).toBeGreaterThanOrEqual(1_150);
   });
 
   it('refuses a surface the run does not know', async () => {

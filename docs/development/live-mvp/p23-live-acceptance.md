@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-25 — P21.18, P21.17
+> Last updated: 2026-12-27 — P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -132,7 +132,7 @@ reaches both ports reads the mailbox. Loopback is therefore the access control, 
 | `probe` | One login; prints whether the server sent a `THROTTLED` code, then logs out | No |
 | `snapshot` | Records the state before a run in `.state/` | No |
 | `list [text]` | Where our tagged messages are: folder role, flags, a hash of the `Message-ID` | No |
-| `clean` | Moves tagged messages to Trash | Yes, tagged messages only |
+| `clean` | Moves tagged messages to Trash; exit 1 while one of them is in Spam, which a person moves | Yes, tagged messages only |
 | `compare` | State now against the snapshot; exit 1 on any unexplained difference | No |
 
 **The tag rule.** A message is ours only when all of this holds; every other message is refused:
@@ -171,6 +171,7 @@ It prints the error kind only: server texts can contain the address.
 | `about [ToWhom test]`, `[ToWhom test`, `[towhom test] A`, empty, missing, broken encoding | Not ours |
 | Tagged subject from a third address; two `From` addresses | Not ours |
 | `clean` with 2 tagged and 3 untagged messages | Exactly 2 `UID MOVE`, each with one UID; no other writing command |
+| `clean` with a tagged message in Spam | No write in Spam, "still in Spam 1", exit 1; exit 0 once it is in Trash |
 | The subject changes between search and move (fake answers differently the second time) | 0 moves for that UID, exit 1 |
 | `compare` after no change | Exit 0 |
 | One untagged message became read while another became unread (equal counts) | Exit 1, 2 changed messages |
@@ -182,6 +183,8 @@ It prints the error kind only: server texts can contain the address.
 
 - `probe`, `snapshot`, then `compare` on the live account report no difference, and the unread count in Gmail is the same.
 - After `clean`, `list` shows our messages in Trash only.
+- **Both points above are open:** proven offline only, never run on the live account. P23.02 closes them, in condition 3
+  before the run and in step 32.
 - Failure case: `UIDVALIDITY` changed between the two states → exit 1 with that reason, no guess.
 
 #### P23.01c — Browser driver, mark-on-open guard and hiding screenshots
@@ -240,7 +243,8 @@ screenshot off.
 
 - `live.sh walk web` and `live.sh walk desktop` sign in on a fresh stack and end with one screenshot each, in which nothing
   but tagged mail and the app itself is readable. A person looks at both pictures.
-- Failure case: a step fails while real mail is on screen → the terminal shows the step number only.
+- Failure case: a step fails while real mail is on screen → the terminal shows the step number only. Proven with
+  the real Playwright and synthetic text in `apps/client/tests/live-reporter.test.ts`.
 
 **Out of scope (P23.01).** Reaching the kit from another device: the identity provider admits everyone, so the owner's
 trial over a private network needs its own decision about sign-in and must not be made by changing the bind address.
@@ -272,6 +276,9 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
   `.env.live` and must not read it. All guards of P23.01a apply. Move the shared steps out of
   `infra/compose/e2e/run.sh` (certificates, Stalwart provisioning) into a sourced file instead of copying them; the
   self-host e2e must behave as before. Then implement and run steps 1–8.
+  As built (P23.05): `infra/compose/live/compose.local.yaml` puts labels and `restart: "no"` over the e2e overlay; the state is
+  in `.state-local/`, the images are `:live-local`; `walk --local [web|desktop [STEP]]` runs steps 1–8, whose server side is
+  `apps/client/e2e/live-local.ts`; the shared shell steps are in `infra/compose/e2e/mail-server.sh`.
 - **P23.02b — live part.** Implement steps 9–32 in `apps/client/e2e/live.spec.ts`, one test per number, in order, stopping at
   the first failure of a step marked **stop**. Run them on web and desktop. Steps that need the peer's side wait for a
   message from the peer and never read the peer's mailbox.
@@ -281,8 +288,10 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
 **Before a live run (all required)**
 
 1. P20.08 is done. In the first live run Gmail reported `THROTTLED` while the old client downloaded every message.
-2. Steps 1–8 passed on the same commit.
+2. Steps 1–8 passed on the same commit. In the first run F1 and F2 were open and step 4 could not run by design
+   ([record](../../quality/live-acceptance.md)); P23.06 closes the two findings before the live run.
 3. `gmail_audit.py probe` reports no `THROTTLED`; `snapshot` is written; the account's owner is not using the mailbox.
+   Then, before the app is connected, `compare` exits 0 with equal unread counts (open acceptance of P23.01b).
 4. The peer has sent four tagged messages: **A** plain text with Turkish letters, an emoji and ₺; **B** HTML with a table and a
    list; **C** a question to answer; **D** two attachments (a PDF and a file with Turkish letters in its name).
 
@@ -359,7 +368,7 @@ the local server. Times are recorded, and are pass criteria only where a value i
 | 29 | W, D | Switch English/Turkish, light/dark and the density; reload | Choices stay; no text in the other language; mail unchanged | Settings on this device |
 | 30 | W | 360 px width: list, reader, composer, settings | No sideways scrolling, no covered button | None |
 | 31 | W, then D | With an unsent draft, choose Sign out and cancel. Send or discard it. On D, remove the account | Sign-out warns about waiting work and cancelling loses nothing; removal asks for a recent sign-in, the mailbox disappears on both surfaces, the stored credential is gone, Gmail is unchanged | The ToWhom account is removed |
-| 32 | — | `gmail_audit.py clean`, `compare`, then `live.sh down` | `compare` exits 0: every untagged message has the same flags and labels as before; our messages are in Trash; no container, volume, image or `.state/` is left | Our tagged messages in Trash |
+| 32 | — | `gmail_audit.py clean`, `list`, `compare`, then `live.sh down` | `compare` exits 0: every untagged message has the same flags and labels as before; `list` shows our messages in Trash only (open acceptance of P23.01b); no container, volume, image or `.state/` is left | Our tagged messages in Trash |
 
 Outgoing mail for one full run on both surfaces: at most 8, all to the peer.
 

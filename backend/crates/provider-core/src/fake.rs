@@ -619,6 +619,13 @@ impl FakeProvider {
             let mut new_key = None;
             if let Some(to) = destination {
                 meta.locations = vec![to];
+                if matches!(command.action, ProviderAction::Move { .. })
+                    && matches!(meta.key, ProviderKey::Jmap(_))
+                {
+                    for f in &command.also {
+                        set_location(&mut meta.locations, *f, true);
+                    }
+                }
                 if let ProviderKey::Imap(k) = &meta.key
                     && k.folder != to
                 {

@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-25 — P21.15, P21.14, P21.13, P20.19, P20.17, P21.12, P21.11, P21.03, P21.07, P21.06
+> Last updated: 2026-12-27 — P20.26, P21.15, P21.14, P21.13, P20.19, P20.17, P21.12, P21.11, P21.03, P21.07, P21.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -400,6 +400,7 @@ Implemented in P6.11 (`service::signin` over `auth::oidc` / `auth::session`; con
 - **Grants:** any active grant scope on the account allows reads (snapshot, changes, live); `manage` is required to modify (`POST /v1/actions`). A member with only a read grant gets `403`, a member without a grant `404`.
 - **Quota:** `billing::quota` charges organization, user and mailbox subjects all-or-nothing in fixed windows, and only after authentication, authorization and the grant check, so an outsider cannot drain a tenant's quota. Limits are **[TBD]**; the default configuration is unlimited. Exceeded → `429 rate_limited` with `Retry-After`.
 - **Idempotency:** `POST /v1/actions` requires `Idempotency-Key`; the key plus a SHA-256 digest of the normalized payload is stored in `operation_dedupe`. The same key and payload replays the original operation; the same key with a different payload is `409 conflict`. The action and its `mail.action` job are written in one transaction (outbox).
+- **Folders of a move (P20.26):** `target_folder_id`, and optionally `also_folder_ids`: 1–100 distinct further folders the message is in afterwards. JMAP sets exactly these; IMAP takes `target_folder_id` alone. One deleted since is left out; one the account never had is `404`. The digest holds them only when there are any. A server from before this field ignores it and moves to the target.
 - **Snapshot:** the change-feed head is read before the first page and every page carries that same cursor (watermark), so changes committed while paging are replayed by `/changes`. Page tokens are opaque; folders come on the first page, messages newest first without tombstones (limit default 100, max 1000; changes default 500).
 - **Classification (P10.10):** a snapshot message carries the caller's `classification` (`MessageClassification`: decision, reason codes, provenance, score, model, message revision, Screener `allow` / `deny` / `none`; P10.11: taxonomy `categories` + `category_provenance`, absent while not decided) once the caller has one; `/changes` answers the caller's `priority.updated` changes with it and leaves other members' out ([classification in sync](../architecture/sync.md#classification-in-sync-p1010)).
 - **Live:** `WS /v1/live` takes the token in `Authorization` or as the subprotocol `towhom.bearer.<token>` (the server selects `towhom.v1`) and the organization in `X-Organization-Id` or `?organization_id=`; authentication and organization access are checked before the upgrade.

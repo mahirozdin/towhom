@@ -159,6 +159,10 @@ if want bench; then
   BENCH_TURNS="$SMOKE_TMP/bench-turns"
   mkdir -p "$BENCH_TURNS"
   printf '%s\n' "${BENCHES[@]}" >"$BENCH_TURNS/order"
+  # one functional lane may run longer than the time limit of a bench turn: its log shows that the run still moves
+  for lane in app corpus surfaces-1 surfaces-2 selfhost; do
+    if want "${lane%-[12]}"; then ln -s "$(lane_log "$lane")" "$BENCH_TURNS/progress-$lane"; fi
+  done
   bench_lane() {  # KIND-SURFACE; `done-<id>` whatever happened, so a crashed bench never holds the next one back
     local rc=0
     (BENCH_TURN_DIR="$BENCH_TURNS" BENCH_TURN_ID=$1 playwright_run "$1" "playwright.${1%%-*}.config.ts" --project="${1#*-}") || rc=$?

@@ -488,6 +488,24 @@ fn commands_are_desired_state_and_checked_against_capabilities() {
     let jpayload = run(p.fetch_message(&j, FetchFields::Headers)).expect("fetch");
     assert_eq!(jpayload.key(), &jmap_key("M1"));
 
+    // P20.26: a JMAP message is in every folder the move names; an IMAP one goes to the destination alone.
+    let (_, jcursor) = bootstrap_all(&p, &j_ref());
+    let away = ProviderCommand::new(
+        op_id(21),
+        j.clone(),
+        ProviderAction::Move { to: folder(WORK) },
+    );
+    assert!(run(p.apply(&away)).expect("away").applied);
+    let both = ProviderCommand::new(op_id(20), j, ProviderAction::Move { to: folder(INBOX) })
+        .also_in(vec![folder(WORK)]);
+    assert!(run(p.apply(&both)).expect("move").new_key.is_none());
+    let (changes, _) = drain(&p, &j_ref(), jcursor);
+    let at = changes.iter().rev().find_map(|c| match c {
+        RemoteChange::Upsert(m) => Some(m.locations.clone()),
+        RemoteChange::Vanished(_) => None,
+    });
+    assert_eq!(at, Some(vec![folder(INBOX), folder(WORK)]));
+
     // IMAP move: a new key in the destination folder (UIDPLUS), the old key is gone.
     let mv = ProviderCommand::new(
         op_id(8),

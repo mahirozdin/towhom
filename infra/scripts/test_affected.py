@@ -149,8 +149,13 @@ def test_smoke_runs_only_the_touched_surfaces():
               'tests/security/security.py', 'tests/load/api.rs', 'tests/injection-suite/cases.json',
               'backend/crates/storage/tests/vault.rs', 'apps/client/tests/composer.test.tsx',
               'apps/client/src/reader/x.test.tsx', 'apps/shell-capacitor/src/a.ts', 'tools/license-audit/a.py',
-              'apps/client/e2e/journeys-android.spec.ts', 'infra/smoke/mobile.sh']:
-        assert smoke(f) == set(), (f, smoke(f))
+              'apps/client/e2e/journeys-android.spec.ts', 'infra/smoke/mobile.sh',
+              # P23.01: the live test kit is started by a person only
+              'infra/compose/live/live.sh', 'infra/compose/live/compose.live.yaml', '.env.live.example',
+              'apps/client/e2e/live.spec.ts', 'apps/client/e2e/live-support.ts', 'apps/client/e2e/live-reporter.ts',
+              'apps/client/e2e/live-local.ts', 'infra/compose/live/compose.local.yaml',
+              'apps/client/playwright.live.config.ts']:
+        assert not scope(f)['full'] and smoke(f) == set(), (f, smoke(f))
     for f in ['backend/crates/storage/src/lib.rs', 'backend/bin/api/src/main.rs', 'backend/migrations/0001.sql',
               'backend/Cargo.lock']:
         assert smoke(f) == {'app', 'selfhost'}, (f, smoke(f))

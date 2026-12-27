@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Local part of the live acceptance (P23.05, live.sh --local): over compose.yaml and e2e/compose.e2e.yaml it adds the guards of
+# the live kit and nothing else. `towhom.live.state` names the checkout a stack belongs to, and no service comes back by itself.
+#
+# Variable (live.sh sets it): TOWHOM_LIVE_STATE.
+
+x-guard: &guard
+  restart: "no"
+  labels: &labels
+    t3.project: towhom
+    towhom.live.state: ${TOWHOM_LIVE_STATE:?}
+
+services:
+  idp: *guard
+  stalwart: *guard
+  postgres: *guard
+  decision-model: *guard
+  migrate: *guard
+  api: *guard
+  worker: *guard
+  proxy: *guard
+
+networks:
+  edge: {labels: *labels}
+  data: {labels: *labels}
+  egress: {labels: *labels}
+
+volumes:
+  db_data: {labels: *labels}
+  proxy_data: {labels: *labels}

@@ -100,7 +100,7 @@ import { RecipientField } from './RecipientField';
 import { FromField, type FromFieldProps } from './FromField';
 import { UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds } from '../../composer/undoSend';
 import { newDraftId } from '../../composer/draftId';
-import { OpenDraftsContext } from '../../composer/openDrafts';
+import { type OpenDrafts, OpenDraftsContext } from '../../composer/openDrafts';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
@@ -845,7 +845,10 @@ export interface ComposerProps {
   undoSendSeconds?: number;
   /** P12.01: Reply / Reply all / Forward of an original (recipients, subject and quoted history from it). */
   reply?: ReplyContext;
-  /** P22.15: the whole of `reply`, which then holds only what was known at once; it never rejects. */
+  /**
+   * P22.15: the whole of `reply`, which then holds only what was known at once; it never rejects. With a `draft`: that
+   * draft still lacks it (P22.22).
+   */
   rest?: Promise<ReplyContext> | undefined;
   /** P12.01: the mailbox signature; omitted = the device setting for this mailbox. */
   signature?: string;
@@ -929,7 +932,7 @@ export function Composer({
   const locale = useLocale();
   const [reply, setReply] = useState(givenReply);
   /** The rest of the original is on its way. */
-  const [waiting, setWaiting] = useState(rest !== undefined && !draft);
+  const [waiting, setWaiting] = useState(rest !== undefined);
   // A Reply all through `reply` is previewed like one through `replyAllOf` (P12.02 guards).
   const replyAllBase = replyAllOf ?? (reply?.mode === 'replyAll' ? reply.original : undefined);
   const [draftId, setDraftId] = useState(() => draft?.draftId ?? givenId ?? newId());
@@ -953,7 +956,8 @@ export function Composer({
     return pre ? { ...base, ...pre } : base;
   });
   const prefill = useRef<Pick<ComposerFields, 'to' | 'cc'> | null>(
-    (replyAllOf || (reply && reply.mode !== 'forward')) && !draft ? { to: fields.to, cc: fields.cc } : null);
+    draft ? (rest && reply?.mode !== 'forward' ? { to: '', cc: '' } : null)
+      : replyAllOf || (reply && reply.mode !== 'forward') ? { to: fields.to, cc: fields.cc } : null);
   // The quoted history of a new reply or forward (a reopened draft already holds it in its text).
   const quoteOf = (ctx: ReplyContext) => {
     const o = ctx.original;
@@ -1001,7 +1005,7 @@ export function Composer({
   /** The change the last finished local save has; null while one is on its way and after one failed. */
   const savedChange = useRef<number | null>(0);
   /** The content number the store gave that save. */
-  const savedEdit = useRef<number | undefined>(undefined);
+  const savedEdit = useRef<number | undefined>(draft?.edit);
   const openDrafts = useContext(OpenDraftsContext);
   /** The local save started last (a Save, a Send or an autosave), which may still fail. */
   const lastSave = useRef<Promise<unknown>>(Promise.resolve());
@@ -1169,8 +1173,8 @@ export function Composer({
   });
   // The saved body: the user's text, then (new messages) the signature, then the quoted history. A reopened rich draft
   // keeps what it saved after its document (P12.20).
-  const bodyOf = (f: ComposerFields, quoted = quote) => {
-    if (f.html !== undefined && richTail) return composeBody({ text: f.body, quote: htmlToText(richTail) });
+  const bodyOf = (f: ComposerFields, quoted = quote, tail = richTail) => {
+    if (f.html !== undefined && tail) return composeBody({ text: f.body, quote: htmlToText(tail) });
     return signatureOn || quoted ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote: quoted }) : f.body;
   };
   // P12.20: the composed HTML of a rich draft (document, then signature and quoted history outside it).
@@ -1196,13 +1200,13 @@ export function Composer({
   // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
   const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
   const answersAs = reply?.mode ?? draft?.answers;
-  const inputOf = (f: ComposerFields, quoted = quote) => ({
+  const inputOf = (f: ComposerFields, quoted = quote, tail = latest.current.richTail) => ({
     draftId, accountId, ...(f.from ? { from: f.from } : {}), ...typedRecipients({ to: bareRecipients(f.to), cc: bareRecipients(f.cc), bcc: bareRecipients(f.bcc ?? '') }),
-    subject: f.subject, body: bodyOf(f, quoted), ...richOf(f, latest.current.richTail, latest.current.inline, quoted), ...(originalMessageId ? { originalMessageId } : {}), ...(answersAs ? { answers: answersAs } : {}),
+    subject: f.subject, body: bodyOf(f, quoted, tail), ...richOf(f, tail, latest.current.inline, quoted), ...(originalMessageId ? { originalMessageId } : {}), ...(answersAs ? { answers: answersAs } : {}),
     ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
   /** The draft with the whole original: whom it goes to, before anyone typed meanwhile, its subject and a forward's files. */
-  const withOriginal = (full: ReplyContext, f: ComposerFields, files: DraftAttachment[] | undefined) => {
+  const withOriginal = (full: ReplyContext, f: ComposerFields, files: DraftAttachment[] | undefined, tail = '') => {
     const pre = prefillFields(full, undefined, latest.current.own);
     const both = (known: string | undefined, typed: string) => [known ?? '', typed].filter((x) => x.trim() !== '').join(', ');
     const originals = keptFiles(forwardedFiles(full));
@@ -1213,6 +1217,8 @@ export function Composer({
         subject: givenReply && f.subject === replyFieldsSubject(givenReply) ? replyFieldsSubject(full) : f.subject,
       },
       files: originals.length ? [...originals, ...(files ?? [])] : files,
+      // a reopened rich draft has its signature in the tail, and the quoted text follows it there (P22.22)
+      tail: tail && tail + composeHtml({ html: '', quote: quoteOf(full) }),
     };
   };
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
@@ -1237,6 +1243,8 @@ export function Composer({
   };
   /** What the composer held when it closed. */
   const closedWith = useRef(fields);
+  /** Set once it closed with a draft that lacks its original. */
+  const lacks = useRef<ReturnType<OpenDrafts['lacks']> | null>(null);
   const open = useRef({ save: async (): Promise<void> => undefined, leave: async (): Promise<void> => undefined, complete: async (): Promise<void> => undefined, unsaved });
   useEffect(() => {
     const saveOpen = async () => {
@@ -1252,23 +1260,35 @@ export function Composer({
     // in a second step, once it is read.
     const leave = async () => {
       closedWith.current = current();
-      if (!unsaved()) return;
-      const input = inputOf(closedWith.current);
-      persistSignature();
-      await saveLocal(input);
-      await reading.current;
-      const { attachments: files } = latest.current;
-      if (files !== undefined && files !== input.attachments) await saveLocal({ ...input, attachments: files });
+      try {
+        if (!unsaved()) return;
+        const input = inputOf(closedWith.current);
+        persistSignature();
+        await saveLocal(input);
+        await reading.current;
+        const { attachments: files } = latest.current;
+        if (files !== undefined && files !== input.attachments) await saveLocal({ ...input, attachments: files });
+      } finally {
+        // before anyone can read the draft again: whoever opens it now waits for the original too (P22.22)
+        if (rest && waiting && givenReply && savedEdit.current !== undefined) {
+          lacks.current = openDrafts.lacks(draftId, savedEdit.current, { reply: givenReply, rest });
+        }
+      }
     };
     // P22.15: closed before its original was read: the stored draft gets the rest, unless someone went on with it.
     const complete = async () => {
-      if (!rest || !waiting || changes.current === 0) return;
-      const full = await rest;
-      const d = await store.call('getDraft', draftId);
-      if (d?.status !== 'draft' || d.edit !== savedEdit.current || openDrafts.owned(draftId)) return;
-      const next = withOriginal(full, closedWith.current, latest.current.attachments);
-      await saveDraft(store, { ...inputOf(next.fields, quoteOf(full)), ...(next.files ? { attachments: next.files } : {}) });
-      openDrafts.changed();
+      const mine = lacks.current;
+      if (!rest || !mine) return;
+      try {
+        const full = await rest;
+        const d = await store.call('getDraft', draftId);
+        if (!mine.current() || d?.status !== 'draft' || d.edit !== savedEdit.current || openDrafts.owned(draftId)) return;
+        const next = withOriginal(full, closedWith.current, latest.current.attachments, latest.current.richTail);
+        await saveDraft(store, { ...inputOf(next.fields, quoteOf(full), next.tail), ...(next.files ? { attachments: next.files } : {}) });
+        openDrafts.changed();
+      } finally {
+        mine.end();
+      }
     };
     open.current = { save: saveOpen, leave, complete, unsaved };
   });
@@ -1533,16 +1553,17 @@ export function Composer({
   const arrive = useRef<(full: ReplyContext) => void>(() => undefined);
   useEffect(() => {
     arrive.current = (full) => {
-      const { pre } = withOriginal(full, fields, undefined);
+      const { pre, tail } = withOriginal(full, fields, undefined, richTail);
       if (prefill.current && pre) prefill.current = pre;
       setReply(full);
-      setQuote(quoteOf(full));
+      if (tail) setRichTail(tail);
+      else setQuote(quoteOf(full));
       setOffered(forwardedFiles(full));
       setAttachments((cur) => withOriginal(full, fields, cur).files);
       setFields((f) => withOriginal(full, f, undefined).fields);
       setWaiting(false);
       if (pre?.to || pre?.cc) readPeople();
-      if (changes.current === 0) return; // nobody typed: still no draft
+      if (changes.current === 0 && !draft) return; // nobody typed: still no draft
       edited();
       setStatus((s) => (s.step === 'saved' ? { step: 'editing' } : s));
     };
@@ -1657,7 +1678,7 @@ export function Composer({
       attachments={{
         list: attachments ?? [],
         ...(offered.length ? { original: offered, originalAway: accountId !== startAccount } : {}),
-        ...(reply?.mode === 'forward' && !draft && reply.original.attachmentsUnknown ? { originalUnknown: true } : {}),
+        ...(reply?.mode === 'forward' && (!draft || rest) && reply.original.attachmentsUnknown ? { originalUnknown: true } : {}),
         onAdd: (files) => {
           changed(); // picked: unsaved from here on, not only once the files are read
           const added = Promise.all(files.map((f) => attachFile(f, newId()))).then((read) => {

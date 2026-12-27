@@ -108,8 +108,9 @@ function oracle(db: MemDb, actions: LocalAction[], accountId = ACC): Projection[
   });
 }
 
-async function setup(seed = 11) {
+async function setup(seed = 11, protocol: 'imap' | 'jmap' = 'imap') {
   const s = seeded(seed);
+  s.b.account.protocol = protocol;
   const c = await crashable();
   let t = Date.parse(NOW);
   const clock = { now: () => new Date(t), advance: (ms: number) => { t += ms; } };
@@ -445,8 +446,8 @@ describe('outbox and optimistic projection (P6.05)', () => {
     ['a lost answer, then 429', ['lost', '429'], 'compensated'],
     ['429, then a lost answer', ['429', 'lost'], 'compensated'],
   ])('undo of an archive after %s: only a try that may have arrived is moved back (P20.25)', async (_l, tries, outcome) => {
-    const { b, store, engine, clock, work, inbox } = await setup();
-    // a JMAP message in two folders: a move replaces them all
+    const { b, store, engine, clock, work, inbox } = await setup(11, 'jmap');
+    // a JMAP message in two folders: the move back names both (P20.26)
     const m = b.createMessage(T0 + 600_000, [inbox.folder_id, work.folder_id]).message_id;
     await engine.sync(ACC);
     const both = [inbox.folder_id, work.folder_id].sort();
@@ -470,12 +471,97 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect((await store.listActions(ACC)).map((a) => a.state)).toEqual(['RETRY_WAIT']);
     const prior = [{ messageId: m, seen: false, flagged: false, folderIds: both }];
     expect((await store.undoAction({ actionId: uuid(25), accountId: ACC, kind: 'archive', prior }, NOW)).outcome).toBe(outcome);
-    expect((await store.listActions(ACC)).map((a) => [a.kind, a.targetFolderId])).toEqual(outcome === 'cancelled' ? [] : [['move', inbox.folder_id]]);
-    if (outcome === 'compensated') return;
+    expect((await store.listActions(ACC)).map((a) => [a.kind, a.targetFolderId, a.alsoFolderIds])).toEqual(outcome === 'cancelled' ? [] : [['move', inbox.folder_id, [work.folder_id]]]);
     b.deferApply = false;
     await new OutboxDispatcher({ api: b, store, now: clock.now }).flush();
     expect(b.messages.get(m)?.folder_ids.slice().sort()).toEqual(both);
     expect((await store.getMessage(m))?.folderIds).toEqual(both);
+  });
+
+  // P20.26: on JMAP a message is in a set of folders and a move replaces it, so the undo names every folder it had.
+  it.each<[string, 'archive' | 'trash' | 'move', 'applied' | 'waiting' | 'never']>([
+    ['an archive that was done', 'archive', 'applied'],
+    ['a delete that was done', 'trash', 'applied'],
+    ['a move that was done', 'move', 'applied'],
+    ['an archive in flight that the server refuses with 429', 'archive', 'never'],
+    ['an archive the worker has not done yet', 'archive', 'waiting'],
+  ])('on JMAP the undo of %s gives the message back every folder it had', async (_l, kind, how) => {
+    const s = seeded();
+    const { b, inbox, work, archive, ms } = s;
+    b.account.protocol = 'jmap';
+    b.account.provider_preset = 'fastmail';
+    const bills = b.addFolder('Faturalar').folder_id;
+    const [three, plain] = [idOf(ms, 0), idOf(ms, 1)];
+    const had = [inbox.folder_id, work.folder_id, bills].sort();
+    b.move(three, had);
+    const { store, reopen } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    await engine.sync(ACC);
+    const ids = [three, plain];
+    const prior = await Promise.all(ids.map(async (messageId) => ({
+      messageId, seen: false, flagged: false, folderIds: (await store.getMessage(messageId))?.folderIds ?? [],
+    })));
+    await store.enqueueAction({ actionId: uuid(26), accountId: ACC, kind, messageIds: ids, ...(kind === 'move' ? { targetFolderId: archive.folder_id } : {}) }, NOW);
+    const [sent] = await store.claimNextActions(NOW);
+    if (!sent) throw new Error('nothing was sent');
+    b.deferApply = how === 'waiting';
+    if (how !== 'never') {
+      const operation = await b.createAction({ idempotencyKey: sent.action.idempotencyKey, body: sent.request });
+      await store.settleAction(uuid(26), { type: 'operation', operation }, NOW);
+    }
+    const out = await store.undoAction({ actionId: uuid(26), accountId: ACC, kind, prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    if (how === 'never') {
+      await store.settleAction(uuid(26), { type: 'failed', code: 'rate_limited' }, NOW);
+      await store.dismissAction(uuid(26));
+    }
+    expect((await store.getMessage(three))?.folderIds, 'shown at once').toEqual(had);
+    expect((await store.getMessage(plain))?.folderIds).toEqual([inbox.folder_id]);
+    // the folders are kept over a restart
+    const later = await reopen();
+    expect((await later.listActions(ACC)).filter((a) => a.kind === 'move' && a.actionId !== uuid(26))).toEqual(out.actions);
+    b.applyDeferred();
+    b.deferApply = false;
+    await new OutboxDispatcher({ api: b, store: later, now: () => new Date(NOW) }).flush();
+    expect(b.messages.get(three)?.folder_ids.slice().sort()).toEqual(had);
+    expect(b.messages.get(plain)?.folder_ids).toEqual([inbox.folder_id]);
+    const moves = b.received.filter((r) => r.body.action === 'move' && r.key !== uuid(26)).map((r) => r.body);
+    expect(moves).toContainEqual({ account_id: ACC, action: 'move', message_ids: [three], target_folder_id: inbox.folder_id, also_folder_ids: had.filter((f) => f !== inbox.folder_id) });
+    expect(moves).toContainEqual({ account_id: ACC, action: 'move', message_ids: [plain], target_folder_id: inbox.folder_id });
+    await new SyncEngine({ api: b, store: later }).sync(ACC);
+    expect(await later.getMessage(three)).toMatchObject({ folderIds: had });
+  });
+
+  it('on JMAP an undo leaves out a folder that is gone, also one that goes while the undo waits (P20.26)', async () => {
+    const { b, inbox, work, ms } = seeded();
+    b.account.protocol = 'jmap';
+    const bills = b.addFolder('Faturalar').folder_id;
+    const m = idOf(ms, 0);
+    b.move(m, [inbox.folder_id, work.folder_id, bills]);
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    await engine.sync(ACC);
+    const prior = [{ messageId: m, seen: false, flagged: false, folderIds: [inbox.folder_id, work.folder_id, bills] }];
+    b.move(m, []);
+    b.deleteFolder(bills);
+    await engine.sync(ACC);
+    const out = await store.undoAction({ actionId: uuid(27), accountId: ACC, kind: 'archive', prior }, NOW);
+    expect(out.actions.map((a) => [a.targetFolderId, a.alsoFolderIds])).toEqual([[inbox.folder_id, [work.folder_id]]]);
+    b.deleteFolder(work.folder_id);
+    await engine.sync(ACC);
+    expect((await store.getMessage(m))?.folderIds).toEqual([inbox.folder_id]);
+  });
+
+  it('a move takes further folders only as distinct known folders besides its target, and only a move does (P20.26)', async () => {
+    const { store, ms, inbox, work, archive } = await setup();
+    const at = { accountId: ACC, messageIds: [idOf(ms, 0)] };
+    const target = { ...at, kind: 'move' as const, targetFolderId: inbox.folder_id };
+    for (const bad of [
+      { ...target, alsoFolderIds: ['nope'] }, { ...target, alsoFolderIds: [inbox.folder_id] },
+      { ...target, alsoFolderIds: [work.folder_id, work.folder_id] }, { ...at, kind: 'archive' as const, alsoFolderIds: [work.folder_id] },
+    ]) await expect(store.enqueueAction(bad, NOW)).rejects.toThrow('folder');
+    await store.enqueueAction({ ...target, actionId: uuid(28), alsoFolderIds: [work.folder_id] }, NOW);
+    await expect(store.enqueueAction({ ...target, actionId: uuid(28), alsoFolderIds: [archive.folder_id] }, NOW)).rejects.toThrow('different payload');
   });
 
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {

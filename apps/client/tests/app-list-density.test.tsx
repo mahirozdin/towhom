@@ -3,10 +3,18 @@
 // P22.03a — density and text size of the shipped list (docs/development/live-mvp/p22-design.md "Density"). Expected:
 //   * comfortable rows are 76 px, compact ones 48, and at text size 1.5 comfortable ones 114; a smaller text makes no row lower;
 //   * the first visible message stays the first when the height changes;
-//   * a higher window shows more rows without a scroll.
+//   * a higher window shows more rows without a scroll;
+//   * lower rows before the next page is there do not cut the place (P22.25): the message at the top stays there before and
+//     after the page comes, no empty space is left behind, and a list that is over ends at its last row.
 import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { saveAppearance } from '../src/design/appearance';
+import { InboxList } from '../src/features/mail/InboxList';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import { pendingImportance } from '../src/store/importance';
+import type { StoredMessage } from '../src/store/localStore';
+import type { PagerState } from '../src/store/mailbox';
 import { ACC, cleanUpApps, mailbox, openApp, type Net } from './app-support';
 import { folder } from './store-support';
 
@@ -74,4 +82,89 @@ describe('row height (P22.03a)', () => {
     expect(app.items().length).toBe(26);
     expect(before).toBeLessThan(26);
   }, TIMEOUT);
+});
+
+/** The list alone in a pane 640 px high that, like a browser, never stands below the end of its content. */
+async function pane(count: number, hasMore: boolean) {
+  const HEIGHT = 640;
+  const rows = (n: number) => Array.from({ length: n }, (_, i): StoredMessage => ({
+    messageId: id(i), accountId: ACC, threadId: `t-${i}`, receivedAt: new Date(Date.parse('2026-12-01T00:00:00Z') - i * 60_000).toISOString(),
+    size: 1, revision: 1, flags: { seen: true, flagged: false, answered: false, draft: false }, folderIds: ['f-inbox'], envelope: null, pending: false, importance: pendingImportance(),
+  }));
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(HEIGHT);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const more = vi.fn();
+  const show = (state: Partial<PagerState> & Pick<PagerState, 'items' | 'hasMore'>) => act(async () => root.render(
+    <I18nProvider locale="en"><InboxList state={{ loading: false, error: false, ...state }} selectedId={null} onOpen={() => undefined} onLoadMore={more} /></I18nProvider>,
+  ));
+  await show({ items: rows(count), hasMore });
+  const list = host.querySelector('.inbox') as HTMLElement;
+  const content = () => {
+    const ul = list.querySelector('ul') as HTMLElement;
+    return Math.max(parseFloat(ul.style.height), parseFloat(ul.style.minHeight) || 0);
+  };
+  let stands = 0;
+  const cut = () => (stands = Math.max(0, Math.min(stands, content() - HEIGHT)));
+  Object.defineProperty(list, 'scrollHeight', { get: content });
+  Object.defineProperty(list, 'scrollTop', { get: cut, set: (v: number) => { stands = v; cut(); } });
+  /** The browser tells of a place it changed itself. */
+  const frame = () => act(async () => void list.dispatchEvent(new Event('scroll')));
+  const change = async (density: 'compact' | 'comfortable') => {
+    await act(async () => saveAppearance(null, { density }));
+    await frame();
+  };
+  const scroll = async (top: number) => {
+    list.scrollTop = top;
+    await frame();
+  };
+  const close = () => act(async () => root.unmount()).then(() => host.remove());
+  return { rows, show, list, content, change, scroll, more, close, frame };
+}
+
+describe('another density while the list still loads (P22.25)', () => {
+  it('keeps the first visible message until the next page is there, and after it', async () => {
+    const p = await pane(50, true);
+    await p.scroll(40 * 76 + 38);
+    await p.change('compact');
+    // 50 rows of 48 px end at 2400: without room below, the list would stand at 1760, message 36
+    expect(p.list.scrollTop).toBe(40 * 48 + 24);
+    expect(p.more).toHaveBeenCalled();
+    await p.show({ items: p.rows(50), hasMore: true, loading: true });
+    await p.frame();
+    expect(p.list.scrollTop).toBe(40 * 48 + 24);
+    await p.show({ items: p.rows(100), hasMore: true });
+    await p.frame();
+    expect(p.list.scrollTop).toBe(40 * 48 + 24);
+    expect(p.content()).toBe(100 * 48);
+    await p.close();
+  });
+
+  it('and back before the page came leaves the place and no empty space', async () => {
+    const p = await pane(50, true);
+    await p.scroll(40 * 76 + 38);
+    await p.change('compact');
+    await p.change('comfortable');
+    expect(p.list.scrollTop).toBe(40 * 76 + 38);
+    expect(p.content()).toBe(50 * 76);
+    await p.close();
+  });
+
+  it('a last page that is short, or a list that is over, ends at its last row', async () => {
+    const p = await pane(50, true);
+    await p.scroll(40 * 76);
+    await p.change('compact');
+    await p.show({ items: p.rows(51), hasMore: false });
+    await p.frame();
+    expect(p.content()).toBe(51 * 48);
+    expect(p.list.scrollTop).toBe(51 * 48 - 640);
+    await p.close();
+    saveAppearance(null, { density: 'comfortable' });
+    const over = await pane(50, false);
+    await over.scroll(40 * 76);
+    await over.change('compact');
+    expect(over.content()).toBe(50 * 48);
+    expect(over.list.scrollTop).toBe(50 * 48 - 640);
+    await over.close();
+  });
 });

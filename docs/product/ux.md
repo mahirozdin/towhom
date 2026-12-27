@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -537,7 +537,7 @@ attachments are listed from its metadata as in UX-11 (P11.08), inline parts excl
 (moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
 list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
 notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
-actions back to the previous state (read/star value, previous inbox folder). A selection across mailboxes becomes one
+actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 "Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
@@ -802,7 +802,8 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
   second one removes it; the arrow keys walk the chips. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`.
 - **An answer opens before its original is read (P22.15).** What is typed is in it from the first letter; the recipients, the quoted text
   and a forward's files join it. Send waits for them (the text at most 30 s [PROPOSED], then it goes without a quote, as offline) and
-  says so after half a second. Closed before that, the draft still gets them. Only a search result whose headers are not known
+  says so after half a second. Closed before that, the draft still gets them; opened again before that, it
+  waits for them in the same way and Send with it (P22.22). Only a search result whose headers are not known
   opens its answer once they are: until then the button is busy, and single keys do nothing.
 - **`Enter` in a field never sends;** in Subject it goes on to the text (P22.15).
 - **While the message is stored after Send (P22.16)** the button says "Sending…" ("Scheduling…" for a chosen time), and after half a
