@@ -161,6 +161,7 @@ VIOLATIONS = [
     ('D0', 'required docs/README.md missing', [remove('docs/README.md')]),
     ('D1', 'broken relative link', [edit('docs/README.md', '[top](#docs)', '[x](product/missing.md)')]),
     ('D1', 'broken image', [edit('docs/product/vision.md', '[back]', '![img](img/none.png) [back]')]),
+    ('D1', 'link target cut by a sentence', [edit('docs/README.md', '(product/vision.md)', '(product/vis. v2 (P1.01) adds `x` (plain).ion.md)')]),
     ('D1', 'broken :line link', [edit('AGENTS.md', 'ARCHITECTURE.md:3', 'ARCH.md:3')]),
     ('D2', 'blueprint section without a row', [edit('docs/reference/blueprint-map.md',
                                                     '| §2 | References | [vision](../product/vision.md) | yes |\n', '')]),
