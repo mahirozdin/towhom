@@ -68,6 +68,19 @@ function keepRoom(pane: HTMLElement, rows: HTMLElement | null, top: number, tota
   if (rows) rows.style.minHeight = hasMore && need > total ? `${need}px` : '';
 }
 
+/**
+ * P22.29: room kept below the rows is measured again when the pane has another height. Told by the observer or by a scroll,
+ * whichever comes first: a pane that grew has already cut the place, `top` is where it stood. Room lower than the rows
+ * shows nothing, and stays for a pane that grows back. A pane that is not shown has no height.
+ */
+function followPane(pane: HTMLElement, rows: HTMLElement | null, top: number, last: { current: number }): void {
+  if (pane.clientHeight === 0 || pane.clientHeight === last.current) return;
+  last.current = pane.clientHeight;
+  if (!rows?.style.minHeight) return;
+  rows.style.minHeight = `${top + pane.clientHeight}px`;
+  if (pane.scrollTop < top) pane.scrollTop = top;
+}
+
 export function InboxList({
   state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, start = null, onVisible,
 }: InboxListProps) {
@@ -81,6 +94,8 @@ export function InboxList({
   const rows = useRef<HTMLUListElement>(null);
   /** The rows last shown and where the list stood then. */
   const held = useRef<ListPlace>(start ?? { items: state.items, top: 0 });
+  /** The height of the pane that `followPane` last saw. */
+  const paneHeight = useRef(0);
   // Shown again: a browser may have dropped the place of a list it did not show. Before the effect that reads it.
   useLayoutEffect(() => {
     if (box.current && box.current.scrollTop !== held.current.top) box.current.scrollTop = held.current.top;
@@ -92,7 +107,10 @@ export function InboxList({
   useEffect(() => {
     const el = box.current;
     if (!el) return undefined;
-    const measure = () => setHeight(el.clientHeight || viewportHeight);
+    const measure = () => {
+      setHeight(el.clientHeight || viewportHeight);
+      followPane(el, rows.current, held.current.top, paneHeight);
+    };
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', measure);
       return () => window.removeEventListener('resize', measure);
@@ -154,6 +172,7 @@ export function InboxList({
     if (renderedIds !== '') onVisible?.(renderedIds.split('\n'));
   }, [renderedIds, onVisible]);
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
+    followPane(e.currentTarget, rows.current, held.current.top, paneHeight);
     held.current.top = e.currentTarget.scrollTop;
     setScrollTop(e.currentTarget.scrollTop);
     setHeight(e.currentTarget.clientHeight || viewportHeight);
