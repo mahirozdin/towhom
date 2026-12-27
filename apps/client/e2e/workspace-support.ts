@@ -11,6 +11,7 @@
 //   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two panes with the sidebar as a drawer (P22.02), < 640 px a one-pane stack with
 //     Back buttons; resizing switches layout live;
 //   * new mail above a scrolled list moves nothing on screen; at the top it is visible (P21.08);
+//   * another density keeps the first message at the top, also before the next page is there (P22.25);
 //   * visual regression (Chromium baselines): workspace-visual.spec.ts;
 //   * nothing here writes a provider action (I-07).
 import { expect, type Page } from '@playwright/test';
@@ -249,6 +250,33 @@ export const SCENARIOS: Scenario[] = [
       expect((await whole())[0]).toBe('l1159');
       await density('comfortable');
       await expect.poll(async () => (await whole())[0]).toBe('l1159');
+    },
+  },
+  {
+    name: 'another density before the next page is there keeps the first message at the top (P22.25)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?long=1'));
+      await page.locator('.tree-item[data-folder-id="a-user"]').click();
+      await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
+      const list = page.locator('.inbox');
+      // in one step: the next page comes from the store Worker, so it cannot be there yet
+      const loaded = await list.evaluate((el) => {
+        const row = el.querySelector('li')?.getBoundingClientRect().height ?? 0;
+        el.scrollTop = 38 * row;
+        el.dispatchEvent(new Event('scroll'));
+        (globalThis as unknown as { __towhomE2E: { density(d: string): void } }).__towhomE2E.density('compact');
+        return Math.round((el.querySelector('ul')?.getBoundingClientRect().height ?? 0) / row);
+      });
+      expect(loaded).toBe(50);
+      const first = () => list.evaluate((el) => {
+        const top = el.getBoundingClientRect().top;
+        return [...el.querySelectorAll('.inbox-row')].find((r) => r.getBoundingClientRect().top >= top - 0.5)?.getAttribute('data-message-id');
+      });
+      // the second page: 100 rows of 48 px
+      await expect.poll(() => list.evaluate((el) => el.querySelector('ul')?.getBoundingClientRect().height)).toBeGreaterThanOrEqual(100 * 48);
+      expect(await first()).toBe('l1161');
+      expect(errors).toEqual([]);
     },
   },
   {
