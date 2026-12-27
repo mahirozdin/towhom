@@ -109,6 +109,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
+    for (const c of ['confirmed_at', 'throttled']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -147,6 +148,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
+    for (const c of ['confirmed_at', 'throttled']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 16');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -166,6 +168,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
+    for (const c of ['confirmed_at', 'throttled']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 17');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(sendAfter).toBe('2030-01-07T09:00:10.000Z');

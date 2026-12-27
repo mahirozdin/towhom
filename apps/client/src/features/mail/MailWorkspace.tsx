@@ -424,6 +424,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [opening, setOpening] = useState({ turn: 0, byUser: true });
   /** The opening whose read state is decided: marked by itself once, or set by the user. */
   const readDecided = useRef(-1);
+  /** The open message whose text is on the screen (P22.34). */
+  const [bodyShown, setBodyShown] = useState<string | null>(null);
   const tokens = useRef(0);
   const [query, setQuery] = useState<SearchQuery | null>(null);
   const [found, setFound] = useState<SearchView | null>(null);
@@ -1181,14 +1183,15 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   });
 
   // Mark-read preference: opening an unread message marks it read at once, after a moment, or never; at most once per
-  // opening, so a later "Mark as unread" stays (P21.02).
+  // opening, so a later "Mark as unread" stays (P21.02). Not before its text is there: a message that could not be shown
+  // is not read (P22.34).
   const markOpenRead = useRef<() => void>(() => undefined);
   useEffect(() => {
     markOpenRead.current = () => {
       if (open) act({ kind: 'set_read', value: true }, [open], true);
     };
   });
-  const openUnread = open !== null && !open.remoteOnly && !open.flags.seen;
+  const openUnread = open !== null && !open.remoteOnly && !open.flags.seen && bodyShown === open.messageId;
   useEffect(() => {
     if (!actions || !openUnread || markRead === null || readDecided.current === opening.turn) return undefined;
     // a message that opened by itself (the one before it left the list) is not read yet: never at once
@@ -1629,7 +1632,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : null}
           {taskNotice ? <TaskCorrectionNoticeBar notice={taskNotice} onDismiss={() => setTaskNotice(null)} /> : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
-          {rem.problem}
           {entry === null && state.error && state.items.length > 0 ? (
             <div className="list-notice"><Notice tone="danger" action={<button type="button" className="btn btn-link" data-action="list-retry" onClick={readAgain}>{t('mail.reader.retry')}</button>}>{t('mail.listError.body')}</Notice></div>
           ) : null}
@@ -1682,7 +1684,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <>
               <div key={open.messageId} className="reader-scroll" role="region" aria-labelledby="reader-subject" tabIndex={0}>
                 {open.remoteOnly ? <div className="reader-remote-only" data-remote-only="true"><Notice role="note">{t('mail.search.remoteOnly')}</Notice></div> : null}
-                <Reader message={open} account={readerAccounts.get(open.accountId)} store={store} bodySource={bodySource} readEnvelope={readEnvelope} onTools={takeTools}
+                <Reader message={open} account={readerAccounts.get(open.accountId)} store={store} bodySource={bodySource} readEnvelope={readEnvelope} onTools={takeTools} onShown={setBodyShown}
                   {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
                 {ai && !open.remoteOnly ? (
                   <MessageAi source={ai} store={store} message={open} onReplyDraft={(body) => {

@@ -312,6 +312,26 @@ describe('after Send (P21.06)', () => {
     await app.shown('.outgoing [data-send="sending"]');
   }, TIMEOUT);
 
+  it('a message that the server keeps because the mailbox needs a new sign-in says so, until it has one (P22.34)', async () => {
+    const app = await start();
+    const feed = app.net.feeds?.get(ACC);
+    const state = (connection_state: 'auth_required' | 'connected') => {
+      if (!feed) throw new Error('no feed');
+      feed.account = { ...feed.account, connection_state, revision: feed.account.revision + 1 };
+      feed.emit('account.updated', ACC, feed.account.revision, [{ key: 'connection_state', type: 'code', value: connection_state }]);
+    };
+    await app.send('Oturum bekler');
+    await app.shown('.outgoing [data-send="sending"]');
+    state('auth_required');
+    await app.run();
+    await app.shown('.outgoing [data-send="signIn"]');
+    expect(app.text('.outgoing .outgoing-state')).toBe('Waits until you sign in to this mailbox again.');
+    expect(app.has('.outgoing [data-action="undo-send"]')).toBe(false); // the server has it
+    state('connected');
+    await app.run();
+    await app.shown('.outgoing [data-send="sending"]');
+  }, TIMEOUT);
+
   it('a failed send is still there with its text after a reload; Dismiss asks before it goes', async () => {
     const app = await start();
     app.server.refuse = () => refused(400, 'bad_request');

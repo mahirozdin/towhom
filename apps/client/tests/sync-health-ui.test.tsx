@@ -50,8 +50,12 @@ class FakeRuntime implements HealthRuntime {
     this.health = { ...this.health, ...h };
     this.fns.forEach((f) => f());
   }
+  retries = 0;
   async kick() {
     this.kicks++;
+  }
+  async retryNow() {
+    this.retries++;
   }
 }
 
@@ -138,7 +142,7 @@ describe('sync health panel (P11.09, UX-13)', () => {
     expect(ui.text('.sync-health-status')).toBe('Offline. Last synced 90 minutes ago. Changes waiting to be sent: 1.');
     expect(ui.text('.sync-health-explain')).toMatch(/saved here and sent when the connection is back/);
     await ui.click('[data-action="sync-retry"]');
-    expect([a.kicks, b.kicks]).toEqual([1, 1]);
+    expect([a.retries, b.retries]).toEqual([1, 1]);
     // the connection is back: the runtime reports online, the line follows
     await act(async () => {
       a.set({ status: 'online', problem: null, lastSuccessAt: ago(0) });
@@ -147,6 +151,30 @@ describe('sync health panel (P11.09, UX-13)', () => {
     await settle();
     expect(ui.el.querySelector('.sync-health')?.getAttribute('data-level')).toBe('provider_outage'); // acc-b is degraded
     expect(ui.text('.sync-health-level')).toBe('A mail provider is having problems.');
+  });
+
+  it('up to date with changes that wait: the foot says so, and Offline as soon as the browser is (P22.34)', async () => {
+    const store = await seededStore();
+    await store.upsertAccount({ ...account('acc-b'), provider_preset: 'outlook', connection_state: 'connected', revision: 9 });
+    const ui = await render(store, [rt('acc-a'), rt('acc-b')], { locale: 'tr' });
+    expect(ui.text('[data-sync-foot]')).toBe('Güncel, 90 dakika önce');
+    const onLine = vi.spyOn(globalThis.navigator, 'onLine', 'get');
+    try {
+      onLine.mockReturnValue(false);
+      await act(async () => void globalThis.dispatchEvent(new Event('offline')));
+      expect(ui.text('[data-sync-foot]')).toBe('Çevrimdışı');
+      expect(ui.el.querySelector('.sync-health')?.getAttribute('data-level')).toBe('offline');
+      expect(ui.text('[data-sync-status]')).toBe('Çevrimdışı.');
+      onLine.mockReturnValue(true);
+      await act(async () => void globalThis.dispatchEvent(new Event('online')));
+      expect(ui.text('[data-sync-foot]')).toBe('Güncel, 90 dakika önce');
+    } finally {
+      onLine.mockRestore();
+    }
+    await store.enqueueAction({ accountId: 'acc-a', kind: 'archive', messageIds: ['a1'] });
+    host?.remove();
+    const waits = await render(store, [rt('acc-a'), rt('acc-b')]);
+    expect(waits.text('[data-sync-foot]')).toBe('Changes waiting to be sent: 1');
   });
 
   it('details: mailbox states, pending counts, rolled-back changes with reason, Try again and Dismiss', async () => {

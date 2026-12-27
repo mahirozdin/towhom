@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -233,7 +233,8 @@ Unsnooze, and whether this device gets a notification or the item only reappears
 sends with recipients and subject from the draft of this device, else "Scheduled message"; state, the pause / cancel reason
 and Cancel only for a member who may send; a read-only mailbox lists without Cancel) and, while there is one, **Follow-ups**
 (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop waiting). A change that did not go through
-is said over the list, and a list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
+is told in the [notices](#notices), on every screen (P22.34); without an answer for them, also after a reload, the live
+snoozes and follow-ups last read still hide and list (sealed in the local store). A list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
 hours editor (Settings, Notifications) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
@@ -419,6 +420,7 @@ the [notices](#notices) (`features/mail/OutgoingBar.tsx`, on every screen) says 
 | Will be sent in a moment, with the seconds left | Undo Send runs | Undo: the composer is back with the text |
 | Sending… | the server has it, or takes it now | — |
 | Waiting for the connection | a try did not get through | Undo |
+| Waits until you sign in to this mailbox again (P22.34) | the provider refused the sign-in of the mailbox; the message leaves once it is renewed | Undo while it is still on this device |
 | Sent. Your provider accepted the message (10 s) | the provider accepted it; never "delivered" | — |
 | Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
 | This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
@@ -554,7 +556,8 @@ its other label lists and in All Mail, and the move menu names only folders that
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message" (Settings, Reading and writing): mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
-Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most
+Nothing is marked before the stored preference was read, nothing when it cannot be read, and never before the text is on the
+screen: a message whose text did not load stays unread (P22.34). An opening marks at most
 once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
 **Next message (P21.02):** when the open message leaves the list (archive, delete, move, spam, snooze) the next older row
 of the same list opens, else the newer one, else none; one pane returns to the list. The user did not choose that message, so
@@ -644,8 +647,10 @@ to screen readers. The **state** is, most urgent first: Offline (no response at 
 mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
 the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
-that nothing is lost. **Retry now** runs every mailbox's sync at once (a change still in its retry back-off goes with
-the next run). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
+that nothing is lost. **Retry now** runs every mailbox's sync at once, and so do the connection coming back and the first sync
+that gets through again: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
+(P22.34). The state is Offline as soon as the browser says that there is no connection, and while a change waits the foot says
+"Changes waiting to be sent: {count}" and not "Up to date" (P22.34). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
 sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
 reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
 (back in the queue with a new idempotency key) and **Dismiss**, which the mail list follows; **storage** (what offline mail uses, the quota the
@@ -777,18 +782,19 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 | Search, not started | What is searched | none |
 | Search that could not run | The same as a list that cannot be read, never "no result" | Try again (runs the search again) |
 | No result | The filters by name; without a filter, to check the spelling | Remove filters (the words stay) |
-| Text of a message | Its own sentence for offline, not available and failed; reply and archive stay | Try again |
+| Text of a message | Its own sentence for offline, not available and failed; reply and archive stay. A request that got no answer is made once more before that, and a text that is missing comes by itself when the connection or the server is back (P22.34) | Try again; the focus stays with the message |
 | File preview | The same three; Save stays | Try again |
 
-Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.ts` and the baselines of `e2e/design-visual.spec.ts`.
+Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2e/{states,waiting}.spec.ts` and the baselines of `e2e/design-visual.spec.ts`.
 
 ### Mail actions and undo
 
 - Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
 - **Snooze and follow-up (P22.17)** are told once the server took them: "Snoozed until {time}" or "Waiting for a reply until
   {time}", with Undo. Undo and `Z` end it, or bring back the time it had before; pressed before the server answered, they wait
-  for it. A refused one leaves nothing for `Z`. Of several messages only those the server took leave the list, and a line over
-  the list counts the rest. An Undo that failed says so and stays.
+  for it. One that failed says what did not happen and why ("Not snoozed. This needs a connection."), stays until it is closed or
+  the next action comes (P22.34), and leaves nothing for `Z`. Of several messages only those the server took leave the list, and
+  the notice counts the rest. An Undo that failed says so and stays.
 - **Archive and Delete work only where they change something (P22.17):** not Delete in Trash, not Archive for a message
   that is already archived. The buttons keep their place there and are off (P22.32), so a second click on Archive never meets
   Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted.

@@ -29,7 +29,7 @@ import {
 } from './syncApply';
 import {
   CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
-  listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
+  listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction, wakeActionsTx, dropConfirmedTx,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
@@ -1132,6 +1132,16 @@ export class LocalStore {
   /** Applies what the backend answered (or an operation poll) to an action; a stale outcome is ignored (null). */
   settleAction(actionId: string, outcome: ActionOutcome, now: string = new Date().toISOString()): Promise<LocalAction | null> {
     return this.serial(() => transaction(this.db, () => settleActionTx(this.db, actionId, outcome, now)));
+  }
+
+  /** The waiting actions of an account are due at once, except those the server told to wait (P22.34); how many. */
+  wakeActions(accountId: string, now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(() => transaction(this.db, () => wakeActionsTx(this.db, accountId, now)));
+  }
+
+  /** After a complete read of the feed begun at `readFrom`: confirmed actions it should have shown long ago go (P22.34); how many. */
+  dropConfirmed(accountId: string, readFrom: string, now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(() => transaction(this.db, () => dropConfirmedTx(this.db, accountId, readFrom, now)));
   }
 
   /** The user's retry of a rolled-back action (FAILED / CONFLICT / UNKNOWN_OUTCOME). */

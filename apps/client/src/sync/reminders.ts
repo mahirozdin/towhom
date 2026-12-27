@@ -8,6 +8,8 @@
 import type {
   ApiClient, Reminder, ScheduledSend, SendState, WorkingHours, WorkingHoursChange,
 } from '../generated/api';
+import { UnansweredError } from '../store/mailbox';
+import { noAnswer } from './network';
 
 export type RemindersApi = Pick<
   ApiClient,
@@ -119,6 +121,11 @@ function hoursView(w: WorkingHours): WorkingHoursView {
   };
 }
 
+/** What the user asked for and nothing answered, as the features know it (P22.34). */
+const told = <T,>(request: Promise<T>): Promise<T> => request.catch((e: unknown) => {
+  throw noAnswer(e) ? new UnansweredError() : e;
+});
+
 export function createRemindersSource(api: RemindersApi, o: RemindersOptions = {}): RemindersSource {
   const newKey = o.newKey ?? (() => crypto.randomUUID());
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
@@ -127,7 +134,7 @@ export function createRemindersSource(api: RemindersApi, o: RemindersOptions = {
       return (await api.listReminders(org)).reminders.map(reminderView);
     },
     async create(kind, accountId, target, dueAt) {
-      const r = await api.createReminder({
+      const r = await told(api.createReminder({
         ...org,
         idempotencyKey: newKey(),
         body: {
@@ -136,17 +143,17 @@ export function createRemindersSource(api: RemindersApi, o: RemindersOptions = {
           ...('messageId' in target ? { message_id: target.messageId } : { thread_id: target.threadId }),
           due_at: dueAt.toISOString(),
         },
-      });
+      }));
       return reminderView(r);
     },
     async cancel(reminderId) {
-      return reminderView(await api.cancelReminder({ ...org, reminderId, idempotencyKey: newKey() }));
+      return reminderView(await told(api.cancelReminder({ ...org, reminderId, idempotencyKey: newKey() })));
     },
     async scheduledSends() {
       return (await api.listScheduledSends(org)).sends.map(sendView);
     },
     async cancelSend(operationId) {
-      await api.cancelOperation({ ...org, operationId, idempotencyKey: newKey() });
+      await told(api.cancelOperation({ ...org, operationId, idempotencyKey: newKey() }));
     },
     async workingHours() {
       return hoursView(await api.getWorkingHours(org));

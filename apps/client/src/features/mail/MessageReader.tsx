@@ -46,6 +46,7 @@ import { messageDate, useToday } from './rowDate';
 import { toolItems } from './MailActions';
 import type { MessageTool, MessageTools, ReaderPanel } from './messageTools';
 import { AttachmentList } from './Attachments';
+import { useReachable } from './SyncHealth';
 import type { AttachmentServices } from './attachmentFiles';
 
 export type ReaderState =
@@ -170,6 +171,8 @@ export interface MessageCardProps {
   readSource?: BodySource['source'];
   /** P22.04: the mailbox of the message; omitted = neither named nor called "you". */
   account?: ReaderAccount | undefined;
+  /** One more message of a conversation: the subject in the head of the reader is not its own (P22.34). */
+  nested?: boolean;
   /** P22.04: a bar shows what the message offers; null = nothing (now). Omitted = the head of the message has the menu. */
   onTools?(tools: MessageTools | null): void;
 }
@@ -357,7 +360,7 @@ function useMessageTools(messageId: string | null, unsubscribe: boolean, panel: 
 export function MessageCard({
   message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
   remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true, attachmentFiles,
-  headersLoading = false, onHeadersNeeded, readSource, onTools, account,
+  headersLoading = false, onHeadersNeeded, readSource, onTools, account, nested = false,
 }: MessageCardProps) {
   const t = useT();
   const locale = useLocale();
@@ -374,6 +377,16 @@ export function MessageCard({
     : { kind: 'none' as const };
   const unsub = useUnsubscribe(message, remoteContent.unsubscribe);
   const remoteBox = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+  /** "Try again" while it has the focus: it leaves with the next try, and the focus stays with the message (P22.34). */
+  const retryButton = useRef<Element | null>(null);
+  useEffect(() => {
+    const had = retryButton.current;
+    if (!had || had.isConnected) return;
+    retryButton.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    (nested ? card.current : document.getElementById('reader-subject'))?.focus();
+  }, [state, nested]);
   const loaded = 'images' in remote ? { remoteImages: remote.images } : {};
   const san = sanitizer ? { sanitizer, ...loaded } : loaded;
   const { source, load: loadSource } = useSource(message, body?.source, readSource);
@@ -398,7 +411,7 @@ export function MessageCard({
   });
   useEffect(() => onTools?.(tools), [onTools, tools]);
   return (
-    <section className="reader-message" data-message-id={message.messageId} data-reader={state.step}>
+    <section ref={card} className="reader-message" {...(nested ? { tabIndex: -1, 'aria-label': shownName } : {})} data-message-id={message.messageId} data-reader={state.step}>
       <header className="reader-head">
         <Avatar name={shownName} />
         <div className="reader-who">
@@ -498,7 +511,8 @@ export function MessageCard({
         </>
       ) : null}
       {state.step === 'error' && (
-        <Notice tone="danger" {...(onRetry ? { action: <button type="button" className="btn btn-link" data-action="body-retry" onClick={onRetry}>{t('mail.reader.retry')}</button> } : {})}>
+        <Notice tone="danger" {...(onRetry ? { action: <button type="button" className="btn btn-link" data-action="body-retry" onFocus={(e) => { retryButton.current = e.currentTarget; }}
+          onBlur={(e) => { if (e.currentTarget.isConnected) retryButton.current = null; }} onClick={onRetry}>{t('mail.reader.retry')}</button> } : {})}>
           {t(`mail.reader.${state.reason}`)}
         </Notice>
       )}
@@ -604,14 +618,19 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
   );
 }
 
+/** The pause before a body that got no answer is asked for once more [PROPOSED]. */
+const SECOND_TRY_MS = 700;
+
 /**
  * Loads one message's body (cache first, else skeleton + backend fetch) and its participants. The body belongs to the
  * message's identity: a new object for the same message (flags flipped by star, read/unread) keeps the loaded body.
  * A cached body shows at once (P21.08): its `cid:` images are asked for again, and a copy that is only the text is
  * replaced by the fetched message; without a connection both stay as they are. The participants of a message this device
- * does not hold come through `readEnvelope` (P21.03), with every try.
+ * does not hold come through `readEnvelope` (P21.03), with every try. A request that got no answer is made once more by itself
+ * after a moment (P22.34: the network changed under it), and what still failed once more when the connection or the server is back.
  */
 function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: BodySource, readEnvelope?: LoadedProps['readEnvelope']) {
+  const reachable = useReachable();
   const [state, setState] = useState<ReaderState>({ step: 'skeleton' });
   const [participants, setParticipants] = useState<readonly Participant[]>([]);
   const [attempt, setAttempt] = useState(0);
@@ -624,7 +643,13 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     const mine = { signal: ctrl.signal, fetched: false };
     run.current = mine;
     const fetched = async () => {
-      const body = await fetchBody(store, bodySource, { accountId, messageId }, ctrl.signal);
+      const load = () => fetchBody(store, bodySource, { accountId, messageId }, ctrl.signal);
+      const body = await load().catch(async (e: unknown) => {
+        if (!(e instanceof BodyOfflineError)) throw e;
+        await new Promise((res) => setTimeout(res, SECOND_TRY_MS));
+        if (ctrl.signal.aborted || globalThis.navigator?.onLine === false) throw e;
+        return load();
+      });
       mine.fetched = true;
       return body;
     };
@@ -669,6 +694,18 @@ function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: 
     setState({ step: 'skeleton' });
     setAttempt((n) => n + 1);
   };
+  // what was said stays until the new try ends
+  const waits = state.step === 'error' && state.reason !== 'failed';
+  const waiting = useRef(waits);
+  useEffect(() => {
+    waiting.current = waits;
+  }, [waits]);
+  const was = useRef(reachable);
+  useEffect(() => {
+    const back = reachable && !was.current;
+    was.current = reachable;
+    if (back && waiting.current) setAttempt((n) => n + 1);
+  }, [reachable]);
   // P21.12, P21.14: a copy kept before header fields (or the trusted result) were asks for them when Details opens, once per opening
   const needHeaders = () => {
     const now = run.current;
@@ -711,7 +748,7 @@ function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, j
   const { state, participants, retry, details } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
-  return <MessageCard message={message} account={account} state={state} participants={participants} {...details} onRetry={retry} quotedOpen={quotedOpen}
+  return <MessageCard nested message={message} account={account} state={state} participants={participants} {...details} onRetry={retry} quotedOpen={quotedOpen}
     onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})}
     {...(remoteContent ? { remoteContent } : {})} {...junkProps(message, junkFolders)} {...(attachmentFiles ? { attachmentFiles } : {})} />;
 }
@@ -720,10 +757,18 @@ export interface MessageReaderProps extends LoadedProps {
   onArchive?(): void;
   /** P22.04: the bar over the reader shows what the opened message offers; a stable function. */
   onTools?(tools: MessageTools | null): void;
+  /** P22.34: the opened message whose text is on the screen, null once it is not; a stable function. */
+  onShown?(messageId: string | null): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools, account }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools, onShown, account }: MessageReaderProps) {
   const { state, participants, retry, details } = useMessage(message, store, bodySource, readEnvelope);
+  const shownId = state.step === 'ready' ? message.messageId : null;
+  useEffect(() => {
+    if (shownId === null) return undefined;
+    onShown?.(shownId);
+    return () => onShown?.(null);
+  }, [shownId, onShown]);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
   const [thread, setThread] = useState<readonly StoredMessage[]>([message]);

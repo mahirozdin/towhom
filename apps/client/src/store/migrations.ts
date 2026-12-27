@@ -400,6 +400,15 @@ CREATE TABLE send_holds (
     // On Gmail a move adds a label and keeps the others: the undo names the label the move had added. NULL = none.
     sql: 'ALTER TABLE pending_actions ADD COLUMN from_folder_id TEXT;',
   },
+  {
+    version: 21,
+    name: 'what an action waits for (P22.34)',
+    // confirmed_at: the provider has it, but the synced base does not show it yet. throttled: the pause until not_before
+    // was asked for by the server (429), so a connection that is back does not end it.
+    sql: `
+ALTER TABLE pending_actions ADD COLUMN confirmed_at TEXT;
+ALTER TABLE pending_actions ADD COLUMN throttled INTEGER NOT NULL DEFAULT 0 CHECK (throttled IN (0, 1));`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

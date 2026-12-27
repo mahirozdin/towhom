@@ -126,6 +126,11 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await sent(app, 'GET', new RegExp(`/messages/${TASK}/body\\?grant=grant-body$`));
     await need(app, 'article.reader[data-reader="ready"]');
   } },
+  // only a message whose text is on the screen is marked as read (P22.34)
+  onShown: { async probe(app) {
+    await tap(app, row(TASK));
+    expect((await sent(app, 'POST', /^\/v1\/actions$/)).body).toMatchObject({ action: 'set_read', message_ids: [TASK], value: true });
+  } },
   listAttachments: { async probe(app) {
     // a message whose preview the backend cannot give: only the list says what a forward carries
     app.box.deliver(mail('m-big', '2026-12-21T09:00:00Z', [INBOX], { headersOnly: true }));

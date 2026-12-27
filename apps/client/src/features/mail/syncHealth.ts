@@ -105,7 +105,7 @@ export function buildSyncHealth(i: HealthInputs): SyncHealthView {
     running,
     waiting: waiting.length,
     retrying: waiting.filter((a) => a.state === 'RETRY_WAIT').length,
-    confirming: actions.filter((a) => a.state === 'ACCEPTED').length,
+    confirming: actions.filter((a) => a.state === 'ACCEPTED' && a.confirmedAt === null).length,
     queuedSends: sends.filter((d) => d.status === 'pending_send' || (d.status === 'sending' && !scheduledLater(d, Date.now()))).length,
     failedSends,
     rolledBack,

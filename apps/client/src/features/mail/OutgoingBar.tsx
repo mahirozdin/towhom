@@ -2,7 +2,7 @@
 // Outgoing messages (P21.06, UX-04; docs/product/ux.md "What becomes of a send"): what the user sent and no provider is
 // known to have accepted yet, one of the notices of the shell (P22.02), so it is there without the composer and in Settings.
 // It reads the local store, the only place that knows: held for Undo Send (with the countdown), on its way, waiting for
-// the connection. Messages that were not sent, or that may have been, are one line that leads to the list "Not sent"
+// the connection, or for a new sign-in to its mailbox (P22.34). Messages that were not sent, or that may have been, are one line that leads to the list "Not sent"
 // (UnsentList.tsx, P22.03). A send scheduled for later belongs to the Scheduled view until its time. "Sent" says that the provider
 // accepted the message, never that anybody received it.
 import { useContext, useEffect, useId, useRef, useState } from 'react';
@@ -30,11 +30,13 @@ export interface OutgoingBarProps {
   onShown?(shown: boolean): void;
 }
 
-type Phase = 'held' | 'sending' | 'waiting';
+type Phase = 'held' | 'sending' | 'waiting' | 'signIn';
 
-function phaseOf(d: LocalDraft, now: number): Phase {
+/** `signIn`: the mailboxes whose provider refused the sign-in; the server keeps their messages until it is renewed (P22.34). */
+function phaseOf(d: LocalDraft, now: number, signIn: ReadonlySet<string>): Phase {
+  if (d.status === 'pending_send' && holdRunning(d, new Date(now).toISOString())) return 'held';
+  if (signIn.has(d.accountId)) return 'signIn';
   if (d.status !== 'pending_send') return 'sending';
-  if (holdRunning(d, new Date(now).toISOString())) return 'held';
   return d.waiting ? 'waiting' : 'sending';
 }
 
@@ -70,6 +72,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   const openDrafts = useContext(OpenDraftsContext);
   const [turn, setTurn] = useState(0);
   const [sends, setSends] = useState<readonly LocalDraft[]>([]);
+  const [signIn, setSignIn] = useState<ReadonlySet<string>>(new Set());
   const [now, setNow] = useState(() => Date.now());
   const [sent, setSent] = useState<readonly LocalDraft[]>([]);
   const [tooLate, setTooLate] = useState(false);
@@ -87,6 +90,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
       setSends(all.filter(isUnsent));
       setNow(Date.now());
     }, () => undefined);
+    store.call('listAccounts').then((all) => live && setSignIn(new Set(all.filter((a) => a.connectionState === 'auth_required').map((a) => a.accountId))), () => undefined);
     return () => {
       live = false;
     };
@@ -105,10 +109,10 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   const held = useRef(new Set<string>());
   useEffect(() => {
     for (const d of sends) {
-      if (phaseOf(d, now) === 'held') held.current.add(d.draftId);
+      if (phaseOf(d, now, signIn) === 'held') held.current.add(d.draftId);
       else if (held.current.delete(d.draftId) && d.status === 'pending_send') kick?.(d.accountId);
     }
-  }, [sends, now, kick]);
+  }, [sends, now, signIn, kick]);
 
   // Focus stays in the page when the row or button that had it goes away.
   const section = useRef<HTMLElement>(null);
@@ -133,7 +137,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   // what can still be undone comes first: a long list scrolls inside its card
   const unsent = sends.filter(isNotSent).length;
   const all = sends.filter((d) => !isNotSent(d) && !scheduledLater(d, now));
-  const shown = [...all.filter((d) => phaseOf(d, now) === 'held'), ...all.filter((d) => phaseOf(d, now) !== 'held')];
+  const shown = [...all.filter((d) => phaseOf(d, now, signIn) === 'held'), ...all.filter((d) => phaseOf(d, now, signIn) !== 'held')];
   const any = shown.length > 0 || unsent > 0 || sent.length > 0 || tooLate;
   useEffect(() => {
     onShown?.(any);
@@ -153,7 +157,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
       ) : null}
       <ul className="outgoing-list">
         {shown.map((d) => {
-          const phase = phaseOf(d, now);
+          const phase = phaseOf(d, now, signIn);
           const about = `${title}-${d.draftId}`;
           return (
             <li key={d.draftId} data-send={phase} data-draft-id={d.draftId}>
@@ -162,7 +166,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
               {phase === 'held' ? (
                 <span data-part="countdown">{t('mail.outgoing.countdown', { seconds: secondsLeft(Date.parse(d.sendAfter ?? ''), now) })}</span>
               ) : null}
-              {phase === 'held' || phase === 'waiting' ? (
+              {phase !== 'sending' && d.status === 'pending_send' ? (
                 <button type="button" className="btn btn-quiet" data-action="undo-send" aria-describedby={about} onClick={() => void undo(d)}>
                   {t('mail.actions.undo')}
                 </button>

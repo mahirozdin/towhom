@@ -222,7 +222,7 @@ describe('sync health view model (P11.09, UX-13)', () => {
   let n = 0;
   const action = (accountId: string, state: LocalActionState, errorCode: string | null = null): LocalAction => ({
     actionId: `x${++n}`, accountId, seq: n, kind: 'archive', value: null, targetFolderId: null, alsoFolderIds: [], fromFolderId: null, messageIds: ['m1', 'm2'],
-    baseRevisions: [1, 1], state, idempotencyKey: `x${n}`, attempts: 0, notBefore: null, operationId: null, errorCode, createdAt: NOW, updatedAt: NOW,
+    baseRevisions: [1, 1], state, idempotencyKey: `x${n}`, attempts: 0, notBefore: null, operationId: null, confirmedAt: null, errorCode, createdAt: NOW, updatedAt: NOW,
   });
   const draft = (accountId: string, status: LocalDraft['status']) => ({ accountId, status }) as LocalDraft;
   const rt = (accountId: string, status: RuntimeHealth['status'], problem: RuntimeHealth['problem'] = null): RuntimeHealth =>

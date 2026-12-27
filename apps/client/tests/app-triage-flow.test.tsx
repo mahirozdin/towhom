@@ -39,6 +39,11 @@ async function start(o: { mails?: Mail[]; junk?: boolean; two?: boolean; width?:
   const net: Net = { online: true, accounts: o.two ? [ACC, ACC2] : [ACC] };
   mailbox(net, ACC, { folders: o.junk === false ? FOLDERS : [...FOLDERS, JUNK], mails: o.mails ?? ABC });
   if (o.two) mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox'), folder('g-junk', 'Spam', 'junk')], mails: [mail('n-a', 5, { folders: ['g-inbox'] })] });
+  // the text of every message: only one that is on the screen is marked as read (P22.34)
+  net.routes?.push(
+    { method: 'GET', path: /\/stream-grant\?/, answer: () => ({ grant: 'g', expires_at: '2099-01-01T00:00:00Z' }) },
+    { method: 'GET', path: /\/body\?/, answer: () => ({ kind: 'text', content: 'Merhaba', simplified: false, remote_images: 0, inline: [] }) },
+  );
   const app = await openApp(net);
   const has = (selector: string) => app.el.querySelector(selector) !== null;
   const shown = async (selector: string, there = true) => {

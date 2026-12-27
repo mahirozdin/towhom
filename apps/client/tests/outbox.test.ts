@@ -280,7 +280,13 @@ describe('outbox and optimistic projection (P6.05)', () => {
     await outbox.flush();
     b.applyDeferred();
     expect(await outbox.poll()).toBe(1);
+    // P22.34: confirmed, but the base does not show it: nothing jumps back, and it is not asked for again
+    expect(await store.listActions(ACC)).toMatchObject([{ state: 'ACCEPTED', confirmedAt: NOW }]);
+    expect((await store.getMessage(idOf(ms, 4)))?.flags.seen).toBe(true);
+    expect(await outbox.poll()).toBe(0);
+    await engine.sync(ACC);
     expect(await store.listActions(ACC)).toEqual([]);
+    expect(await store.getMessage(idOf(ms, 4))).toMatchObject({ pending: false, flags: { seen: true } });
   });
 
   // P20.11 (ADR-0031): one Gmail message is in several folders. The later base is what the server syncs after the action
@@ -661,7 +667,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
   });
 
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
-    const { b, store, engine, outbox, ms } = await setup();
+    const { b, store, engine, outbox, ms, clock } = await setup();
     const m = idOf(ms, 0);
     // our intent is accepted and applied; another device then marks it unread → its later intent wins
     await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [m] }, NOW);
@@ -670,6 +676,12 @@ describe('outbox and optimistic projection (P6.05)', () => {
     await engine.sync(ACC);
     // the base alone cannot tell whether our intent was applied before or after the other device's: the operation says
     expect(await outbox.poll()).toBe(1);
+    // a feed read that began right after the confirmation may be older than it (P22.34); one 30 s later is not
+    clock.advance(29_999);
+    expect(await outbox.feedRead(ACC, clock.now())).toBe(0);
+    expect((await store.getMessage(m))?.flags.seen).toBe(true);
+    clock.advance(1);
+    expect(await outbox.feedRead(ACC, clock.now())).toBe(1);
     expect(await store.getMessage(m)).toMatchObject({ pending: false, flags: { seen: false } });
 
     // offline: another device flags it while our unflag + read are queued → ours are later explicit intents
@@ -685,7 +697,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
   });
 
   it('an accepted action is not reconciled early while an earlier one on the same message is still open', async () => {
-    const { b, store, engine, outbox, ms } = await setup();
+    const { b, store, engine, outbox, ms, clock } = await setup();
     const m = idOf(ms, 0);
     b.deferApply = true;
     await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [m] }, NOW);
@@ -700,6 +712,8 @@ describe('outbox and optimistic projection (P6.05)', () => {
     await engine.sync(ACC);
     expect((await store.getMessage(m))?.flags.seen).toBe(false);
     expect(await outbox.poll()).toBe(2); // the earlier intent's final base no longer shows it: the operation settles it
+    clock.advance(30_000);
+    await outbox.feedRead(ACC, clock.now());
     expect(await store.listActions(ACC)).toEqual([]);
     expect(await store.getMessage(m)).toMatchObject({ pending: false, flags: { seen: false } });
   });
@@ -798,6 +812,29 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(new Set(keys)).toEqual(new Set([a.idempotencyKey]));
   });
 
+  it('a connection that is back makes a waiting action due at once, never one the server told to wait (P22.34)', async () => {
+    const { b, store, ms, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'archive', messageIds: [idOf(ms, 0)] }, NOW);
+    let failure: unknown = new TypeError('Failed to fetch');
+    const api: OutboxApi = { createAction: (o) => (failure ? Promise.reject(failure) : b.createAction(o)), getOperation: (o) => b.getOperation(o) };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1 });
+    for (let i = 0; i < 8; i++) { await outbox.flush(); clock.advance(300_000); }
+    await outbox.flush();
+    const pause = async () => Date.parse((await store.listActions(ACC))[0]?.notBefore ?? '') - clock.now().getTime();
+    expect(await pause()).toBe(256_000);
+    expect(await outbox.wake('acc-other')).toBe(0);
+    expect(await outbox.wake(ACC)).toBe(1);
+    failure = httpError(429, 'rate_limited');
+    expect(await outbox.flush()).toMatchObject({ sent: 1, retrying: 1 });
+    expect(await pause()).toBe(1000); // the backoff begins again
+    expect(await outbox.wake(ACC)).toBe(0);
+    expect((await outbox.flush()).sent).toBe(0);
+    failure = null;
+    clock.advance(1000);
+    expect(await outbox.flush()).toMatchObject({ sent: 1, accepted: 1 });
+    expect(b.applied).toHaveLength(1);
+  });
+
   it('an app that dies mid-send 20 times does not use up the attempts either (P20.01)', async () => {
     const { store, ms, reopen, clock } = await setup();
     await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
@@ -888,6 +925,7 @@ describe('outbox properties (P6.05)', () => {
           if (r() < 0.3) b.applyDeferred();
           if (r() < 0.1) b.prune(b.head);
           await engine.sync(ACC);
+          await outbox.feedRead(ACC, clock.now());
         } else if (op < 0.92) {
           await outbox.poll();
         } else if (op < 0.96) {
@@ -917,6 +955,7 @@ describe('outbox properties (P6.05)', () => {
       await outbox.flush();
       b.applyDeferred();
       await engine.sync(ACC);
+      await outbox.feedRead(ACC, clock.now());
       await outbox.poll();
     }
     const left = await cur.listActions(ACC);

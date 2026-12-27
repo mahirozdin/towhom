@@ -37,7 +37,7 @@ const answers: Record<string, () => unknown> = {
   listActions: () => (state === 'offline' ? [1, 2].map((n) => ({ actionId: `a-${n}`, accountId: ID, kind: 'archive', state: 'QUEUED', messageIds: [`m-${n}`], errorCode: null, value: null })) : []),
 };
 const store = { call: async (m: string) => (m in answers ? answers[m]?.() : []) } as unknown as MailStoreCaller;
-const runtime = { health: { accountId: ID, status: 'online', problem: state === 'offline' ? 'offline' : null, lastSuccessAt: null }, subscribe: () => () => undefined, kick: async () => undefined } as unknown as HealthRuntime;
+const runtime = { health: { accountId: ID, status: 'online', problem: state === 'offline' ? 'offline' : null, lastSuccessAt: null }, subscribe: () => () => undefined, kick: async () => undefined, retryNow: async () => undefined } as unknown as HealthRuntime;
 
 const reconnector = { returning: () => false, forgetReturn: () => undefined } as unknown as Reconnector;
 

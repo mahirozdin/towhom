@@ -189,6 +189,95 @@ describe('mail runtime: offline round trip (P6.10, E04)', () => {
     expect(b.applied).toHaveLength(1);
   });
 
+  /** A runtime over one device, online and synced; `hint` is the browser's `online` event. */
+  async function synced() {
+    const n = network();
+    const client = await (await device()).start();
+    const clock = { t: Date.parse('2026-12-09T10:00:00Z') };
+    let hint: () => void = () => undefined;
+    const rt = new MailRuntime({
+      api: n.api, store: client as unknown as RuntimeStoreCaller, accountId: ACC,
+      connectivity: { addEventListener: (_t, fn) => { hint = fn; }, removeEventListener: () => undefined },
+      timers: { setInterval: () => 1, clearInterval: () => undefined }, outbox: { now: () => new Date(clock.t), random: () => 1 },
+    });
+    await rt.start();
+    const target = (n.ms[0] as { message_id: string }).message_id;
+    const listed = async () => (await inboxIds(client, n.inbox.folder_id)).includes(target);
+    return { ...n, client, clock, rt, target, listed, online: () => hint() };
+  }
+
+  it.each(['online event', 'next run'])('what waited for a retry goes at once when the connection is back: %s (P22.34)', async (how) => {
+    const x = await synced();
+    x.net.online = false;
+    await x.rt.archive([x.target]);
+    for (let i = 0; i < 9; i++) { x.clock.t += 300_000; await x.rt.kick(); }
+    expect((await x.client.call('listActions', ACC))[0]).toMatchObject({ state: 'RETRY_WAIT' });
+    x.net.online = true;
+    if (how === 'online event') x.online();
+    await x.rt.kick(); // joins the run of the event; the clock did not move
+    expect(x.b.applied).toHaveLength(1);
+    expect(x.b.messages.get(x.target)?.folder_ids).toEqual([x.archive.folder_id]);
+    x.rt.stop();
+  });
+
+  it('"Retry now" does not wait for the pause of an earlier try (P22.34)', async () => {
+    const x = await synced();
+    vi.spyOn(x.api, 'createAction').mockRejectedValueOnce(new TypeError('connection reset'));
+    await x.rt.archive([x.target]);
+    await x.rt.kick();
+    expect(x.b.applied).toHaveLength(0);
+    await x.rt.kick();
+    expect(x.b.applied).toHaveLength(0); // no problem was known, so the pause counts
+    await x.rt.retryNow();
+    expect(x.b.applied).toHaveLength(1);
+    x.rt.stop();
+  });
+
+  it('a page of the feed older than the archive does not bring the message back, also when the connection drops then (P22.34)', async () => {
+    const x = await synced();
+    let release: () => void = () => undefined;
+    const real = x.api.getAccountChanges;
+    const slow = vi.spyOn(x.api, 'getAccountChanges').mockImplementationOnce(async (o) => {
+      const page = await real(o); // read at the server now, here only later
+      await new Promise<void>((res) => { release = res; });
+      return page;
+    });
+    const run = x.rt.kick();
+    await vi.waitFor(() => expect(slow).toHaveBeenCalled());
+    await x.rt.archive([x.target]);
+    await vi.waitFor(async () => expect((await x.client.call('listActions', ACC))[0]?.state).toBe('ACCEPTED'));
+    vi.spyOn(x.api, 'getAccountChanges').mockRejectedValue(new TypeError('Failed to fetch'));
+    release();
+    await run;
+    expect(await x.client.call('listActions', ACC)).toMatchObject([{ state: 'ACCEPTED', confirmedAt: new Date(x.clock.t).toISOString() }]);
+    expect(await x.listed()).toBe(false);
+    vi.restoreAllMocks();
+    await x.rt.kick();
+    expect(await x.client.call('listActions', ACC)).toEqual([]);
+    expect(await x.client.call('getMessage', x.target)).toMatchObject({ folderIds: [x.archive.folder_id], pending: false });
+    x.rt.stop();
+  });
+
+  it('what another device did later wins over a confirmed action, 30 s after it (P22.34)', async () => {
+    const x = await synced();
+    // archived and moved back elsewhere before this device reads the feed: the base never shows the archive
+    const real = x.api.createAction;
+    vi.spyOn(x.api, 'createAction').mockImplementation(async (o) => {
+      const op = await real(o);
+      x.b.move(x.target, [x.inbox.folder_id]);
+      return op;
+    });
+    await x.rt.archive([x.target]);
+    await x.rt.kick();
+    await x.rt.kick();
+    expect(await x.client.call('listActions', ACC)).toMatchObject([{ state: 'ACCEPTED', confirmedAt: expect.any(String) as string }]);
+    x.clock.t += 30_000;
+    await x.rt.kick();
+    expect(await x.client.call('listActions', ACC)).toEqual([]);
+    expect(await x.listed()).toBe(true);
+    x.rt.stop();
+  });
+
   it('runs are single-flight and an online hint starts one', async () => {
     const { api } = network();
     const dev = await device();

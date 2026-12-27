@@ -43,6 +43,11 @@ async function start(o: { mails?: Mail[]; two?: boolean } & SignInOptions = {}) 
   const net: Net = { online: true, accounts: o.two ? [ACC, ACC2] : [ACC] };
   const box = mailbox(net, ACC, { folders: FOLDERS, mails: o.mails ?? [mail('m-a', 30), mail('m-b', 20), mail('m-c', 10)] });
   if (o.two) mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: [mail('n-a', 5, { folders: ['g-inbox'] })] });
+  // the text of every message: only one that is on the screen is marked as read (P22.34)
+  net.routes?.push(
+    { method: 'GET', path: /\/stream-grant\?/, answer: () => ({ grant: 'g', expires_at: '2099-01-01T00:00:00Z' }) },
+    { method: 'GET', path: /\/body\?/, answer: () => ({ kind: 'text', content: 'Merhaba', simplified: false, remote_images: 0, inline: [] }) },
+  );
   const app = await openApp(net, o);
   const has = (selector: string) => app.el.querySelector(selector) !== null;
   const shown = async (selector: string, there = true) => {

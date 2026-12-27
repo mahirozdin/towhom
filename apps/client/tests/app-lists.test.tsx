@@ -115,14 +115,15 @@ describe('the lists of the tree (P22.03c)', () => {
     expect(app.has('[data-library="followups"]')).toBe(false);
   }, TIMEOUT);
 
-  it('a snooze that did not go through is said over the list', async () => {
+  it('a snooze that did not go through is told in a notice, which the user closes (P22.34)', async () => {
     const app = await start();
     app.server.refuse = true;
     await app.press(ROW('m-a'));
     await app.shown('.workspace-reader [data-action="snooze"]');
     await app.press('.workspace-reader [data-action="snooze"]');
     await app.press('[data-reminder-picker="snooze"] [data-preset="nextWeek"]');
-    await app.shown('.mail-list .reminder-error[role="alert"]');
+    await app.shown('.mail-notice[data-phase="failed"] [role="alert"]');
+    expect(app.text('.mail-notice [role="alert"]')).toBe('Not snoozed. The server did not accept it. Try again.');
     expect(app.has(ROW('m-a'))).toBe(true);
   }, TIMEOUT);
 

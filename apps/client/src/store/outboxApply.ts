@@ -94,6 +94,8 @@ export interface LocalAction {
   attempts: number;
   notBefore: string | null;
   operationId: string | null;
+  /** When the provider's confirmation was read; the action is still ACCEPTED while the base does not show it (P22.34). */
+  confirmedAt: string | null;
   errorCode: string | null;
   createdAt: string;
   updatedAt: string;
@@ -212,7 +214,7 @@ function baseOf(db: SqlDb, accountId: string, messageId: string): BaseRow | null
 }
 
 const ACTION_COLS = `action_id, account_id, seq, kind, value, target_folder_id, state, idempotency_key, attempts, not_before,
-  operation_id, error_code, created_at, updated_at, also_folder_ids, from_folder_id`;
+  operation_id, error_code, created_at, updated_at, also_folder_ids, from_folder_id, confirmed_at`;
 
 const folderIdsOf = (json: unknown): string[] => (json === null ? [] : JSON.parse(String(json)) as string[]);
 
@@ -238,6 +240,7 @@ function toAction(db: SqlDb, r: unknown[]): LocalAction {
     updatedAt: String(r[13]),
     alsoFolderIds: folderIdsOf(r[14]),
     fromFolderId: r[15] === null ? null : String(r[15]),
+    confirmedAt: r[16] === null ? null : String(r[16]),
   };
 }
 
@@ -411,6 +414,26 @@ export function reconcileTx(db: SqlDb, accountId: string, now: string): Reconcil
   return out;
 }
 
+/**
+ * How long the base may take to show what the provider confirmed (P22.34) [PROPOSED]: the server writes the operation
+ * before its next delta run brings the change into the feed.
+ */
+export const CONFIRMED_GRACE_MS = 30_000;
+
+/**
+ * Drops the confirmed actions that a complete read of the feed, begun at `readFrom`, did not show although it began
+ * `CONFIRMED_GRACE_MS` after their confirmation: something later replaced them (another device's intent wins).
+ */
+export function dropConfirmedTx(db: SqlDb, accountId: string, readFrom: string, now: string): number {
+  const before = new Date(Date.parse(readFrom) - CONFIRMED_GRACE_MS).toISOString();
+  const rows = db.selectArrays(`SELECT ${ACTION_COLS} FROM pending_actions
+    WHERE account_id = ? AND state = 'ACCEPTED' AND confirmed_at <= ? ORDER BY seq`, [accountId, before]).map((r) => toAction(db, r));
+  if (rows.length === 0) return 0;
+  for (const a of rows) dropReconciled(db, a, now);
+  reconcileTx(db, accountId, now);
+  return rows.length;
+}
+
 /** The attempts of a claimed action without the send its claim counted. */
 function withoutThisSend(a: LocalAction): number {
   return Math.max(0, a.attempts - 1);
@@ -451,6 +474,17 @@ export function claimNextTx(db: SqlDb, now: string): LocalAction[] {
 }
 
 /**
+ * The connection is back, or the user asked: the waiting actions of an account are due at once (P22.34), but not one that
+ * the server told to wait (429). Returns how many.
+ */
+export function wakeActionsTx(db: SqlDb, accountId: string, now: string): number {
+  const waits = "account_id = ? AND state = 'RETRY_WAIT' AND throttled = 0 AND not_before > ?";
+  const n = Number(db.selectValue(`SELECT count(*) FROM pending_actions WHERE ${waits}`, [accountId, now]));
+  if (n > 0) run(db, `UPDATE pending_actions SET not_before = NULL WHERE ${waits}`, [accountId, now]);
+  return n;
+}
+
+/**
  * The error code of a try the backend recorded nothing of: it never left the device (no network, or no session token;
  * P20.24), or it was refused with 429 (P20.25). A waiting action has it only while that is true of every try, so its
  * undo can simply drop it.
@@ -460,15 +494,19 @@ export const NOT_SENT = 'not_sent';
 /** What the dispatcher learned about an action. */
 export type ActionOutcome =
   | { type: 'operation'; operation: Operation }
-  /** `uncounted`: nothing proves the backend handled the send, so it gives its attempt back (P20.01). */
-  | { type: 'retry'; notBefore: string; code: string; uncounted?: boolean }
+  /**
+   * `uncounted`: nothing proves the backend handled the send, so it gives its attempt back (P20.01). `throttled`: the server
+   * asked for the pause (429).
+   */
+  | { type: 'retry'; notBefore: string; code: string; uncounted?: boolean; throttled?: boolean }
   | { type: 'conflict'; code: string }
   | { type: 'failed'; code: string }
   | { type: 'unknown_outcome'; code: string };
 
 /**
  * Applies an outcome to an IN_FLIGHT action (the response of its send) or an ACCEPTED one (an operation poll), then
- * reconciles the account. An outcome for an action in any other state is stale and ignored (returns null).
+ * reconciles the account. A confirmed action keeps its overlay until the base shows it (P22.34): the page of the feed being
+ * read may be older than the confirmation, and the message would jump back. An outcome for an action in any other state is stale and ignored (returns null).
  */
 export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, now: string): LocalAction | null {
   const a = readAction(db, actionId);
@@ -483,9 +521,8 @@ export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, no
       case 'accepted':
         break;
       case 'reconciled':
-        // The provider confirmed it; a later explicit intent from another device may already show in the base
-        // (last accepted intent wins): the overlay is dropped either way.
-        dropReconciled(db, accepted, now);
+        // reconcileTx below drops it when the base shows it, dropConfirmedTx when the feed never does
+        if (accepted.confirmedAt === null) run(db, 'UPDATE pending_actions SET confirmed_at = ?, updated_at = ? WHERE action_id = ?', [now, now, actionId]);
         break;
       case 'conflict':
         setState(db, accepted, 'CONFLICT', now, { error_code: 'conflict' });
@@ -500,7 +537,7 @@ export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, no
   } else if (o.type === 'retry') {
     // the claim kept the code of the try before: none, or NOT_SENT, or one that may have reached the backend
     const code = o.code === NOT_SENT ? a.errorCode ?? NOT_SENT : o.code;
-    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, error_code: code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
+    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, throttled: o.throttled ? 1 : 0, error_code: code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
   } else {
     const to: LocalActionState = o.type === 'conflict' ? 'CONFLICT' : o.type === 'failed' ? 'FAILED' : 'UNKNOWN_OUTCOME';
     setState(db, a, to, now, { error_code: o.code, not_before: null });
@@ -520,7 +557,7 @@ export function retryActionTx(db: SqlDb, actionId: string, now: string): LocalAc
   const seq = Number(db.selectValue('SELECT max(seq) + 1 FROM pending_actions WHERE account_id = ?', [a.accountId]));
   const round = Number(/\.r(\d+)$/.exec(a.idempotencyKey)?.[1] ?? 0) + 1;
   setState(db, a, 'QUEUED', now, {
-    seq, idempotency_key: `${a.actionId}.r${round}`, attempts: 0, not_before: null, operation_id: null, error_code: null,
+    seq, idempotency_key: `${a.actionId}.r${round}`, attempts: 0, not_before: null, operation_id: null, confirmed_at: null, error_code: null,
   });
   recomputeOverlay(db, a.accountId);
   return readAction(db, actionId) as LocalAction;

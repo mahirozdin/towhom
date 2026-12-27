@@ -155,8 +155,8 @@ describe('Undo after a snooze or a follow-up (P22.17)', () => {
     await app.until(() => app.actions().length === 1);
     app.server.refuse.add('m-b');
     await app.remind('snooze');
-    await app.shown('.mail-list .reminder-error');
-    expect(app.text(NOTICE)).not.toContain('Snoozed');
+    await app.says(/^Not snoozed\. The server did not accept it\. Try again\.$/);
+    expect(app.has('.mail-notice [data-action="undo"]')).toBe(false);
     expect(await app.key('z')).toBe(false);
     expect(app.actions()).toEqual(['archive']);
   }, TIMEOUT);
@@ -213,7 +213,7 @@ describe('Undo after a snooze or a follow-up (P22.17)', () => {
     await app.says(/^Snoozed until /);
     await app.shown(row('m-a'), false);
     expect(app.rows()).toEqual(['m-b', 'm-d']);
-    expect(app.text('.mail-list .reminder-error')).toBe('1 of 3 messages could not be changed. Try again.');
+    expect(app.text(NOTICE)).toMatch(/\. 1 of 3 messages could not be changed\. Try again\.$/);
     await app.key('z');
     await app.says(/^Undone$/);
     await app.shown(row('m-a'));
