@@ -228,11 +228,21 @@ impl ApiFixture {
     /// Starts PostgreSQL (`TOWHOM_TEST_DATABASE_URL` or Docker), migrates, seeds and builds the service with
     /// `config`. Fails without a database; never passes silently.
     pub async fn start_with(config: ServiceConfig) -> Result<Self, String> {
-        let server = TestServer::start()
-            .await
-            .map_err(|e| format!("API tests need PostgreSQL: {e}"))?;
-        let admin = server.fresh_db().await.map_err(|e| e.to_string())?;
-        storage::migrate(&admin).await.map_err(|e| e.to_string())?;
+        Self::on(TestServer::shared().await, config).await
+    }
+
+    /// As [`ApiFixture::start`] on a server that syncs every commit to disk ([`TestServer::start_durable`]): the load
+    /// and chaos suites.
+    pub async fn start_durable() -> Result<Self, String> {
+        Self::on(TestServer::start_durable().await, ServiceConfig::default()).await
+    }
+
+    async fn on(
+        server: Result<TestServer, harness::HarnessError>,
+        config: ServiceConfig,
+    ) -> Result<Self, String> {
+        let server = server.map_err(|e| format!("API tests need PostgreSQL: {e}"))?;
+        let admin = server.migrated_db().await.map_err(|e| e.to_string())?;
         admin
             .execute(AssertSqlSafe(seed()))
             .await

@@ -91,7 +91,10 @@ against unknown IDs (both red once with the agent account filter off).
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
 container (`docker run --rm`, label `t3.project=towhom`, removed when the test ends); with neither the test fails,
-never passes silently. Every test gets its own new database.
+never passes silently. Every test gets its own new database. That container does not sync to disk (`fsync` and
+`full_page_writes` off, everything else as in the image); the load and chaos suites, which measure times, start one that
+does (`TestServer::start_durable`). Tests that look only at their own database share one server per test process and copy a
+migrated template instead of migrating (`TestServer::shared`, `migrated_db`: the API and tenant fixtures, the worker's).
 
 <sub>Blueprint §17.1</sub>
 

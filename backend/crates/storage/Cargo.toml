@@ -27,7 +27,7 @@ hmac = "0.13.0"
 sha2 = { version = "0.11.3", default-features = false }
 zeroize = "1.9.2"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
-tokio = { version = "1.54.1", features = ["time"], optional = true }
+tokio = { version = "1.54.1", features = ["sync", "time"], optional = true }
 
 [dev-dependencies]
 storage = { path = ".", features = ["harness"] }

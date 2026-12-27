@@ -866,7 +866,8 @@ async fn concurrent_first_registrations_of_one_device_both_succeed() {
     let mut waiting = false;
     for _ in 0..200 {
         let n: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO devices%'",
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO devices%'",
         )
         .fetch_one(f.admin_pool())
         .await

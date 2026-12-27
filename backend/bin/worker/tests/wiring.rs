@@ -720,7 +720,7 @@ impl BodySink for CountingBodies {
 // ---------------------------------------------------------------- database
 
 async fn setup(db: &PgPool) {
-    storage::migrate(db).await.expect("migrate");
+    storage::migrate(db).await.expect("migrate"); // changes nothing on a migrated_db
     let sql = format!(
         "INSERT INTO organizations (id, kind, name, data_region) VALUES ('{ORG_A}', 'company', 'Org', 'eu');
          INSERT INTO users (id, identity_issuer, identity_subject, locale)
@@ -992,8 +992,8 @@ fn backfill_record_round_trips_and_refuses_garbage() {
 
 #[tokio::test]
 async fn claimed_account_syncs_folders_delta_actions_and_reconciles() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1131,8 +1131,8 @@ async fn claimed_account_syncs_folders_delta_actions_and_reconciles() {
 
 #[tokio::test]
 async fn a_taken_over_worker_is_fenced_and_never_claims_the_account_jobs() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1186,8 +1186,8 @@ async fn a_taken_over_worker_is_fenced_and_never_claims_the_account_jobs() {
 
 #[tokio::test]
 async fn vanished_scheduled_draft_pauses_and_notifies_and_revocation_cancels() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1318,8 +1318,8 @@ async fn vanished_scheduled_draft_pauses_and_notifies_and_revocation_cancels() {
 
 #[tokio::test]
 async fn backfill_job_steps_with_sealed_state_and_completes() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1380,8 +1380,8 @@ async fn backfill_job_steps_with_sealed_state_and_completes() {
 /// record, so `GET /v1/accounts/{id}/backfill` reports `done` with what was fetched (not `fetched = 0`).
 #[tokio::test]
 async fn backfill_finishing_in_one_cycle_persists_its_final_counters() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1458,8 +1458,8 @@ async fn backfill_finishing_in_one_cycle_persists_its_final_counters() {
 
 #[tokio::test]
 async fn process_claims_syncs_and_releases_on_shutdown() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let env = Env::new();
@@ -1587,8 +1587,8 @@ async fn a_folder_created_after_the_claim_is_mapped_on_the_next_delta_and_period
     // P8.29 (P8 review): a mailbox created in another client after the account was taken must reach the folder map
     // on a normal delta run (no refused cursor, no new claim), so its messages keep their location; the same holds
     // for a periodic reconciliation snapshot. Without a hint nothing runs (no delta, no enumeration).
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1722,8 +1722,8 @@ async fn a_move_with_further_folders_brings_a_message_back_to_each_of_them() {
 async fn an_action_job_out_of_attempts_fails_its_operation() {
     // P8 review r1: an account-level refusal on the last attempt dead-letters the job; the operation must not stay
     // `pending` (the client would show `accepted` forever) but fail with the refusal's code.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1750,8 +1750,8 @@ async fn an_action_job_out_of_attempts_fails_its_operation() {
 async fn a_newer_action_never_overtakes_an_older_one_waiting_to_retry() {
     // P8 review r1: read, then unread. The read is deferred (Retry-After); the unread must wait behind it, in the
     // same claim and in later ones, so the user's last action is the one that stands.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1845,8 +1845,8 @@ async fn immediate_send(pool: &PgPool, env: &Env, n: u64, now: i64) -> Operation
 async fn a_worker_that_lost_its_lease_mid_cycle_submits_nothing_more() {
     // P8 review r1: the lease expires while a submission is in flight and worker B takes the account. A must stop
     // before the next provider call: one mailbox is never driven by two workers.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1876,8 +1876,8 @@ async fn an_accepted_send_is_reconciled_when_its_copy_shows_up_in_sent() {
     // P8 review r1: after the submission the next sync sees the copy in Sent (same Message-ID as the provider
     // draft): the send becomes `sent_reconciled` (GET /v1/operations: reconciled, provider_confirmed) and the clients
     // get an `operation.updated`. A Message-ID match outside Sent proves nothing.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -1942,8 +1942,8 @@ async fn a_dead_lettered_action_job_never_leaves_its_operation_pending() {
     // P8 review r2: the job's dead letter and the operation's failure are separate writes. A worker that dies (or
     // loses the lease) between them, or a final attempt whose job lease expires and is dead-lettered by the reaper,
     // must still end with a failed operation: the next claim settles it from the dead letter.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2004,8 +2004,8 @@ async fn a_dead_lettered_action_job_never_leaves_its_operation_pending() {
 async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_draft_check() {
     // P8 review r2: the lease is renewed before the due scheduled send, then the provider draft check stalls until
     // the lease expires and worker B takes the account. A must not move the send to `submitting` nor submit it.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2086,8 +2086,8 @@ async fn a_sent_copy_reconciles_an_unsynced_draft_and_an_unknown_outcome() {
     // P8 review r2: (1) the draft is submitted without the sync ever storing its Message-ID, the provider removes it
     // and files a copy in Sent under another key: the copy alone must reconcile the send. (2) The SMTP reply after
     // DATA is lost (`unknown_outcome`); a later sync finds the copy in Sent: the send was delivered after all.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2139,8 +2139,8 @@ async fn an_older_sent_message_with_the_same_message_id_never_confirms_a_send() 
     // Message-ID and cannot be told apart from the older one by anything the provider guarantees (keys change on a
     // UIDVALIDITY reset, local discovery time says nothing about arrival): the Message-ID is ambiguous evidence and
     // the send stays `accepted`, never falsely confirmed.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2191,8 +2191,8 @@ async fn an_older_sent_copy_synced_late_never_confirms_an_undelivered_send() {
     // P8 review r3 (referee repro): Sent at the provider already holds an unrelated message with the draft's
     // Message-ID that the sync has not stored yet. The submission is ambiguous and delivers nothing; the next sync
     // stores the old copy with a fresh local `created_at`. Local discovery time is no evidence of the submission.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2226,8 +2226,8 @@ async fn a_sent_message_the_provider_removed_before_the_submission_never_confirm
     // P8 review r3: the store still holds a Sent message with the draft's Message-ID that the provider removed before
     // the submission (the sync has not seen the expunge yet). The pre-submission check finds nothing at the provider,
     // so the send records its check; the stale local row was stored before that check and proves nothing.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2303,8 +2303,8 @@ async fn a_transient_sent_check_failure_postpones_the_submission_until_the_check
     // confirm it. The submission waits on the transient-retry path instead (`retry_wait`, the submit backoff: 1 s
     // after the first attempt), the check runs again, and the send that is then submitted reaches `sent_reconciled`.
     // A check that keeps failing uses up the same attempts as a failing submission and ends `permanent`, unsent.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2381,8 +2381,8 @@ async fn an_older_sent_copy_whose_message_id_differs_only_in_case_never_confirms
     // the draft carries `m8@example.test`. The reconciliation hash treats both ids alike (normalized), so the
     // pre-submission provider lookup must as well: it finds the older copy and records no evidence. The submission
     // is accepted, nothing new reaches Sent, and the later sync of the old copy never confirms the send.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2428,8 +2428,8 @@ async fn the_sent_check_and_the_reconciliation_use_the_mails_own_message_id() {
     // Sent already holds a message with the *draft's* id (Gmail shows a draft's id only there when an older client
     // submitted it): it says nothing about this mail. The check is clear, the outcome after DATA is unknown, and only
     // the copy with the mail's id confirms it. Nothing is submitted twice.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2479,8 +2479,8 @@ async fn the_sent_check_and_the_reconciliation_use_the_mails_own_message_id() {
 
 #[tokio::test]
 async fn every_attempt_of_a_send_checks_and_records_the_same_message_id() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2516,8 +2516,8 @@ async fn every_attempt_of_a_send_checks_and_records_the_same_message_id() {
 
 #[tokio::test]
 async fn the_draft_goes_once_when_the_sent_copy_appears_later_and_restarts_do_not_repeat_it() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2586,8 +2586,8 @@ async fn the_draft_goes_once_when_the_sent_copy_appears_later_and_restarts_do_no
 
 #[tokio::test]
 async fn a_draft_removal_is_tried_five_times_and_spares_what_is_not_the_draft() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2684,8 +2684,8 @@ async fn copies(env: &Env, op: OperationId) -> usize {
 #[tokio::test]
 async fn a_missing_sent_copy_is_filed_later_and_the_mail_is_never_sent_again() {
     // The provider accepted the mail, then the connection was lost: no copy in Sent, the draft still in Drafts.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2741,8 +2741,8 @@ async fn a_missing_sent_copy_is_filed_later_and_the_mail_is_never_sent_again() {
 #[tokio::test]
 async fn a_sent_copy_is_filed_only_for_an_accepted_send_with_the_same_draft_and_five_times_at_most()
 {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -2842,8 +2842,8 @@ impl Connector for CountingConnector {
 /// is reused, a failed call drops it (the next call connects again), and a revoked credential is `unauthorized`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let ids = [
         ("inbox", "01900000-0000-7000-8000-0000000000f1", "NULL"),
@@ -2945,8 +2945,8 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
 /// connecting again, so provider search covers the new folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_api_provider_port_refreshes_the_folder_map_of_an_open_account() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let insert = |provider_id: &'static str, id: &'static str| {
         let db = db.clone();
@@ -3033,8 +3033,8 @@ async fn due_reminders_are_pushed_through_the_process_gateways() {
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use events::push::{MockGateway, PushGateways, Subscription};
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3223,8 +3223,8 @@ async fn wait_synced(db: &PgPool, n: usize) {
 
 #[tokio::test]
 async fn a_first_sync_longer_than_the_lease_keeps_the_account() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3294,8 +3294,8 @@ async fn hang_past_the_lease(db: &PgPool, env: &Env, now: &AtomicI64) {
 
 #[tokio::test]
 async fn a_hung_account_goes_to_another_worker_and_the_first_writes_nothing() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3333,8 +3333,8 @@ async fn a_hung_account_goes_to_another_worker_and_the_first_writes_nothing() {
 
 #[tokio::test]
 async fn a_single_worker_ends_its_hung_task_and_claims_the_account_again() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3356,8 +3356,8 @@ async fn a_single_worker_ends_its_hung_task_and_claims_the_account_again() {
 
 #[tokio::test]
 async fn a_worker_never_claims_an_account_it_still_drives() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3379,8 +3379,8 @@ async fn a_worker_never_claims_an_account_it_still_drives() {
 
 #[tokio::test]
 async fn a_submission_running_during_a_takeover_ends_normally_and_is_not_repeated() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3447,7 +3447,7 @@ async fn a_submission_running_during_a_takeover_ends_normally_and_is_not_repeate
 
 /// Syncs three messages and runs a backfill through a worker process with `bodies`; the messages fetched.
 async fn fetches_with<B: BodySink + Send + Sync + 'static>(server: &TestServer, bodies: B) -> u64 {
-    let db = server.fresh_db().await.expect("db");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3488,7 +3488,7 @@ async fn fetches_with<B: BodySink + Send + Sync + 'static>(server: &TestServer, 
 
 #[tokio::test]
 async fn a_worker_whose_sink_wants_no_bodies_downloads_none() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     assert_eq!(fetches_with(&server, NoBodies).await, 0);
     // A real sink gets the three prefetched and the three backfilled ones.
     assert_eq!(fetches_with(&server, CountingBodies::default()).await, 6);
@@ -3507,8 +3507,8 @@ async fn send_row(db: &PgPool, op: OperationId) -> (String, i32) {
 
 #[tokio::test]
 async fn a_failing_delta_does_not_hold_back_a_due_send() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3533,8 +3533,8 @@ async fn a_failing_delta_does_not_hold_back_a_due_send() {
 
 #[tokio::test]
 async fn actions_and_sends_reach_the_provider_before_the_delta() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3554,8 +3554,8 @@ async fn actions_and_sends_reach_the_provider_before_the_delta() {
 
 #[tokio::test]
 async fn a_send_that_falls_due_during_a_snapshot_leaves_before_the_next_page() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3591,8 +3591,8 @@ async fn a_send_that_falls_due_during_a_snapshot_leaves_before_the_next_page() {
 
 #[tokio::test]
 async fn a_worker_that_lost_its_lease_between_two_pages_reads_no_further_page() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3659,8 +3659,8 @@ async fn scheduled_send(
 
 #[tokio::test]
 async fn a_due_scheduled_send_whose_draft_vanished_unsynced_is_paused_and_told_once() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3691,8 +3691,8 @@ async fn a_due_scheduled_send_whose_draft_vanished_unsynced_is_paused_and_told_o
 
 #[tokio::test]
 async fn sends_leave_while_the_folder_listing_fails() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3747,8 +3747,8 @@ fn user_work_is_looked_for_every_two_seconds_at_most() {
 
 #[tokio::test]
 async fn an_idle_worker_sends_and_acts_without_a_notice_and_without_a_delta() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3793,8 +3793,8 @@ async fn an_idle_worker_sends_and_acts_without_a_notice_and_without_a_delta() {
 
 #[tokio::test]
 async fn a_shutdown_during_the_wait_lets_a_running_submission_finish() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3826,8 +3826,8 @@ async fn a_shutdown_during_the_wait_lets_a_running_submission_finish() {
 async fn an_outage_of_the_provider_uses_up_no_attempt() {
     // Listing, header read and action all fail: the user's work waits as it is until the provider answers again,
     // however long that takes. Before P20.06 it was not tried at all while the sync failed.
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3898,8 +3898,8 @@ fn hold_next_snapshot(env: &Env) -> Arc<Notify> {
 
 #[tokio::test]
 async fn user_work_leaves_during_one_long_listing() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -3943,8 +3943,8 @@ async fn user_work_leaves_during_one_long_listing() {
 
 #[tokio::test]
 async fn a_lease_lost_during_one_long_listing_stops_both_sides() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4070,8 +4070,8 @@ async fn give_back(pool: &PgPool, w: AccountWorker<TestAdapter, CountingBodies>)
 
 #[tokio::test]
 async fn a_successful_sync_says_connected_once_and_user_work_alone_says_nothing() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     webhook_endpoint(&db).await;
     set_state(&db, "pending").await;
@@ -4153,8 +4153,8 @@ async fn a_successful_sync_says_connected_once_and_user_work_alone_says_nothing(
 
 #[tokio::test]
 async fn a_refused_password_costs_one_login_and_no_attempt_of_the_waiting_work() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     webhook_endpoint(&db).await;
     let pool = app_pool(&db).await;
@@ -4224,8 +4224,8 @@ async fn job_attempts(db: &PgPool, id: Uuid) -> (String, i32) {
 /// Whatever meets the refusal first (an action, the Sent check, the submission, the wait for a notice) reports it.
 #[tokio::test]
 async fn user_work_and_the_wait_report_a_refused_password_at_once() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4282,8 +4282,8 @@ async fn user_work_and_the_wait_report_a_refused_password_at_once() {
 /// A refusal that user work meets during the pause after another failure ends the account too.
 #[tokio::test]
 async fn a_password_refused_during_the_pause_stops_the_account() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4320,8 +4320,8 @@ async fn a_password_refused_during_the_pause_stops_the_account() {
 
 #[tokio::test]
 async fn a_refusal_by_the_submission_server_alone_leaves_the_account_as_it_is() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4343,8 +4343,8 @@ async fn a_refusal_by_the_submission_server_alone_leaves_the_account_as_it_is() 
 
 #[tokio::test]
 async fn three_provider_failures_in_a_row_say_degraded_and_a_success_says_connected() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4392,8 +4392,8 @@ async fn three_provider_failures_in_a_row_say_degraded_and_a_success_says_connec
 
 #[tokio::test]
 async fn a_vault_failure_says_nothing_and_a_refusal_while_connecting_stops_the_account() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4421,8 +4421,8 @@ async fn a_vault_failure_says_nothing_and_a_refusal_while_connecting_stops_the_a
 /// cancelled all the same.
 #[tokio::test]
 async fn a_grant_withdrawn_in_mid_life_cancels_the_scheduled_sends() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4439,8 +4439,8 @@ async fn a_grant_withdrawn_in_mid_life_cancels_the_scheduled_sends() {
 
 #[tokio::test]
 async fn a_worker_that_lost_the_lease_writes_no_state() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4483,8 +4483,8 @@ async fn envelopes(port: &worker::routing::ConnectedAccounts<CountingConnector>)
 /// P20.13a: the API process does not present a refused password either.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_api_provider_port_never_repeats_a_refused_sign_in() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4600,7 +4600,7 @@ async fn hook_count(db: &PgPool, event_type: &str) -> i64 {
 
 /// Trash, then the move back, with or without a sync in between.
 async fn there_and_back(server: &TestServer, sync_between: bool) {
-    let db = server.fresh_db().await.expect("db");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     webhook_endpoint(&db).await;
     let pool = app_pool(&db).await;
@@ -4658,20 +4658,20 @@ async fn there_and_back(server: &TestServer, sync_between: bool) {
 
 #[tokio::test]
 async fn a_trashed_message_keeps_its_row_and_comes_back_after_a_sync() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     there_and_back(&server, true).await;
 }
 
 #[tokio::test]
 async fn a_trashed_message_comes_back_before_the_next_sync() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     there_and_back(&server, false).await;
 }
 
 #[tokio::test]
 async fn a_move_without_a_usable_new_key_is_applied_and_leaves_the_row() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4706,9 +4706,9 @@ async fn a_move_without_a_usable_new_key_is_applied_and_leaves_the_row() {
 /// The first message moved, then the account refused: the retry must not look for it under its old key.
 #[tokio::test]
 async fn a_batch_cut_short_keeps_the_new_keys_of_what_did_move() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     for sign_in in [false, true] {
-        let db = server.fresh_db().await.expect("db");
+        let db = server.migrated_db().await.expect("db");
         setup(&db).await;
         let pool = app_pool(&db).await;
         let now = Arc::new(AtomicI64::new(T0));
@@ -4770,7 +4770,7 @@ enum Moment {
 
 #[tokio::test]
 async fn a_message_moved_during_a_snapshot_survives_its_sweep_as_one_row() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     for (moment, uid) in [
         (Moment::BetweenPages, 1),
         (Moment::BetweenPages, 6),
@@ -4778,7 +4778,7 @@ async fn a_message_moved_during_a_snapshot_survives_its_sweep_as_one_row() {
         (Moment::Listing, 6),
         (Moment::PageOnItsWay, 6),
     ] {
-        let db = server.fresh_db().await.expect("db");
+        let db = server.migrated_db().await.expect("db");
         setup(&db).await;
         let pool = app_pool(&db).await;
         let now = Arc::new(AtomicI64::new(T0));
@@ -4830,8 +4830,8 @@ async fn a_message_moved_during_a_snapshot_survives_its_sweep_as_one_row() {
 /// The delta sees both ends of the move before the action is written down.
 #[tokio::test]
 async fn a_delta_that_overtakes_the_action_does_not_replace_the_row() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4869,8 +4869,8 @@ async fn a_delta_that_overtakes_the_action_does_not_replace_the_row() {
 
 #[tokio::test]
 async fn a_worker_that_lost_the_lease_during_the_move_rewrites_nothing() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -4923,7 +4923,7 @@ struct GmailEnv {
 
 async fn gmail_env(server: &TestServer) -> GmailEnv {
     use imap_support::gmail::{CAPS, GmailBox, INBOX, LABEL};
-    let db = server.fresh_db().await.expect("db");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     webhook_endpoint(&db).await;
     let pool = app_pool(&db).await;
@@ -5060,7 +5060,7 @@ async fn gmail_there_and_back(server: &TestServer, trash: bool, sync_between: bo
 
 #[tokio::test]
 async fn an_archived_gmail_message_keeps_its_row_and_comes_back() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     for sync_between in [true, false] {
         gmail_there_and_back(&server, false, sync_between).await;
     }
@@ -5068,7 +5068,7 @@ async fn an_archived_gmail_message_keeps_its_row_and_comes_back() {
 
 #[tokio::test]
 async fn a_deleted_gmail_message_keeps_its_row_and_comes_back() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     for sync_between in [true, false] {
         gmail_there_and_back(&server, true, sync_between).await;
     }
@@ -5079,7 +5079,7 @@ async fn a_deleted_gmail_message_keeps_its_row_and_comes_back() {
 #[tokio::test]
 async fn an_archive_is_tried_again_when_the_folder_refuses_once() {
     use imap_support::gmail::INBOX;
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     let GmailEnv {
         db,
         pool,
@@ -5155,8 +5155,8 @@ async fn with_projects(
 
 #[tokio::test]
 async fn an_empty_folder_list_deletes_nothing_and_fails_the_cycle() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let mut env = Env::new();
@@ -5179,8 +5179,8 @@ async fn an_empty_folder_list_deletes_nothing_and_fails_the_cycle() {
 
 #[tokio::test]
 async fn only_a_folder_missing_from_two_lists_in_a_row_is_deleted() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let mut env = Env::new();
@@ -5218,8 +5218,8 @@ async fn only_a_folder_missing_from_two_lists_in_a_row_is_deleted() {
 
 #[tokio::test]
 async fn a_renamed_folder_is_replaced_within_one_run() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let mut env = Env::new();
@@ -5239,8 +5239,8 @@ async fn a_renamed_folder_is_replaced_within_one_run() {
 /// again too, and it never deletes a folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_api_provider_port_asks_again_after_a_short_list_and_deletes_nothing() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let mut env = Env::new();
@@ -5305,8 +5305,8 @@ async fn mark_watched(pool: &PgPool, lifetime: Duration) {
 async fn the_wait_is_short_from_the_first_subscriber_to_the_last() {
     use events::cursor::{CursorKey, CursorKeyring};
     use events::live::{LiveHub, LiveSession, ServerFrame, announce_watched};
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
@@ -5422,8 +5422,8 @@ impl Restarted {
 /// longer than the test, so it cannot run out on a busy machine.
 #[tokio::test]
 async fn a_throttled_account_stays_on_the_long_wait_after_a_restart_of_its_task() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let next = Restarted::after_throttling(&pool, Duration::from_secs(3_600)).await;
@@ -5442,8 +5442,8 @@ async fn a_throttled_account_stays_on_the_long_wait_after_a_restart_of_its_task(
 /// The other half: the calm ends. A machine so busy that it is over before the next task starts changes nothing here.
 #[tokio::test]
 async fn a_throttled_account_is_asked_often_again_once_the_calm_is_over() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
     setup(&db).await;
     let pool = app_pool(&db).await;
     let next = Restarted::after_throttling(&pool, Duration::from_millis(500)).await;
@@ -5464,7 +5464,7 @@ async fn a_throttled_account_is_asked_often_again_once_the_calm_is_over() {
 #[tokio::test]
 async fn mail_that_gmail_does_not_push_is_stored_while_the_app_is_open() {
     use imap_support::gmail::{INBOX, LABEL};
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
     let mut e = gmail_env(&server).await;
     let mut report = CycleReport::default();
     let mut wait = async |e: &GmailEnv, max| {
