@@ -23,10 +23,11 @@
 //!
 //! **A session closed while idle (P20.31).** Providers close a quiet session long before [`OPEN_TTL`]. When a call on a
 //! reused session finds its connection lost ([`ProviderError::connection_lost`]), it is repeated once on a new session.
-//! Repeated are reads, desired-state actions and the calls that look before they write. A draft save is not: the lost one
-//! may have left a copy, so a reused session is checked first ([`MailboxAdapter::check_connection`]) and a save that is
-//! lost all the same fails; the client repeats it under its own idempotency key. A submission and a sender check are
-//! never repeated, nor are the calls with a sync cursor, which belongs to one session.
+//! Repeated are reads, flag and label actions and the calls that look before they write. A draft save is not, nor is a
+//! move, delete or archive (without `MOVE`, IMAP copies the message and then removes it): the lost one may have left a
+//! copy, so a reused session is checked first ([`MailboxAdapter::check_connection`]) and a call that is lost all the
+//! same fails; repeating it is the caller's decision. A submission and a sender check are never repeated, nor are the
+//! calls with a sync cursor, which belongs to one session.
 //!
 //! It holds no lease and writes nothing: syncing stays the worker's. Nothing is persisted here (I-06); errors are
 //! taxonomy kinds only (a revoked credential is `unauthorized`).
@@ -38,9 +39,9 @@ use std::time::{Duration, Instant};
 use domain::id::{FolderId, OperationId};
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
-    MessagePayload, OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef,
-    ProviderError, ProviderErrorKind, ProviderKey, ProviderQuery, ProviderRef, SearchPage,
-    SnapshotPage, SubmissionOutcome,
+    MessagePayload, OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand,
+    ProviderDraftRef, ProviderError, ProviderErrorKind, ProviderKey, ProviderQuery, ProviderRef,
+    SearchPage, SnapshotPage, SubmissionOutcome,
 };
 use provider_sync::folders::FolderMap;
 use sqlx::Row;
@@ -371,6 +372,32 @@ impl<C: Connector> ConnectedAccounts<C> {
             _ => Ok(None),
         }
     }
+
+    /// The account's session for a call that must not run twice: a reused one is asked first whether its connection
+    /// still answers, and replaced once when it was lost (P20.31).
+    async fn checked(&self, account: &AccountRef) -> provider_core::Result<Handle<C::Adapter>> {
+        let used = self.adapter(account).await?;
+        if !used.reused {
+            return Ok(used);
+        }
+        let answered = used.check_connection().await;
+        let answered = self.settle(account, &used, answered);
+        match self.again(account, &used, &answered).await? {
+            Some(new) => Ok(new),
+            None => answered.map(|()| used),
+        }
+    }
+}
+
+/// Whether running `action` twice leaves what running it once does. A move may be a copy and a removal (IMAP without
+/// `MOVE`): lost between the two, a second run would leave a second copy (P20 review r1).
+fn may_run_twice(action: ProviderAction) -> bool {
+    match action {
+        ProviderAction::SetSeen(_)
+        | ProviderAction::SetFlagged(_)
+        | ProviderAction::SetLabel { .. } => true,
+        ProviderAction::Move { .. } | ProviderAction::Archive | ProviderAction::Trash => false,
+    }
 }
 
 /// Runs `$call` on the account's session, and once more on a new one when it lost a reused one (P20.31). Only for calls
@@ -446,7 +473,12 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
 
     async fn apply(&self, command: &ProviderCommand) -> provider_core::Result<CommandOutcome> {
         let account = command.target.account();
-        repeatable!(self, account, a => a.apply(command))
+        if may_run_twice(command.action) {
+            return repeatable!(self, account, a => a.apply(command));
+        }
+        let used = self.checked(account).await?;
+        let r = used.apply(command).await;
+        self.settle(account, &used, r)
     }
 
     async fn save_draft(
@@ -455,15 +487,7 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         draft: &DraftMessage,
         replaces: Option<&ProviderKey>,
     ) -> provider_core::Result<ProviderKey> {
-        let mut used = self.adapter(account).await?;
-        if used.reused {
-            let answered = used.check_connection().await;
-            let answered = self.settle(account, &used, answered);
-            match self.again(account, &used, &answered).await? {
-                Some(new) => used = new,
-                None => answered?,
-            }
-        }
+        let used = self.checked(account).await?;
         let r = used.save_draft(account, draft, replaces).await;
         self.settle(account, &used, r)
     }

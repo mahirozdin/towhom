@@ -4565,8 +4565,8 @@ async fn the_api_provider_port_never_repeats_a_refused_sign_in() {
 }
 
 /// P20.31: a session the provider closed while it was idle does not fail the user's next call. Expected: a call that may
-/// be repeated is repeated once, on a new session, and only when a reused one was lost; a draft save is not repeated, the
-/// session is checked before it, so there is one copy; a submission is never repeated.
+/// be repeated is repeated once, on a new session, and only when a reused one was lost; a draft save and a move (P20 review
+/// r1) are not repeated, the session is checked before them, so there is one copy; a submission is never repeated.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_api_provider_port_survives_a_session_closed_while_idle() {
     use provider_core::fake::{Op, ScriptedFailure};
@@ -4659,6 +4659,33 @@ async fn the_api_provider_port_survives_a_session_closed_while_idle() {
     env.calls.take();
     port.save_draft(&a, &draft, None).await.expect("saved");
     assert!(!env.calls.take().contains(&"check"));
+
+    // A move, a delete and an archive (P20 review r1): without MOVE the provider copies first, so one that is lost
+    // between the copy and the removal would leave a second copy when repeated.
+    use provider_core::ProviderAction;
+    let archive = ProviderAction::Archive;
+    let to = ProviderAction::Move {
+        to: env.folder("trash"),
+    };
+    for action in [ProviderAction::Trash, to, archive] {
+        let command = ProviderCommand::new(op, refs[0].clone(), action);
+        port.fetch_headers(&refs).await.expect("opened");
+        let applied = env.fake.calls(&a, Op::Apply);
+        lose(Op::Apply, 1);
+        let e = port.apply(&command).await.expect_err("not repeated");
+        assert!(e.connection_lost(), "{action:?}");
+        assert_eq!(env.fake.calls(&a, Op::Apply), applied + 1, "{action:?}");
+    }
+    // Lost while idle: the check meets it and the delete runs once on the new session.
+    let draft_key = port.save_draft(&a, &draft, None).await.expect("saved");
+    count();
+    let applied = env.fake.calls(&a, Op::Apply);
+    env.lost.next(1);
+    let copy = ProviderRef::new(a, draft_key);
+    port.apply(&ProviderCommand::new(op, copy, ProviderAction::Trash))
+        .await
+        .expect("deleted");
+    assert_eq!((count(), env.fake.calls(&a, Op::Apply)), (1, applied + 1));
 
     // The folder list a changed map asks for first meets the lost session.
     count();
