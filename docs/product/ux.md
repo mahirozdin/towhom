@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-26 — P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-26 — P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -169,7 +169,7 @@ dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus 
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
-end), mirrored in RTL; each also has a shortcut (one per direction of read / unread), a palette entry and an action-bar
+end), mirrored in RTL, also from the avatar on (P22.20; `e2e/phone.spec.ts` with a real browser's touch events); each also has a shortcut (one per direction of read / unread), a palette entry and an action-bar
 button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
 
 **UX-06 in the shipped app (P21.10):** the default keys are Gmail's, each remappable in the list that `?` opens.
@@ -718,7 +718,12 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
 - **One pane at a time:** boxes → list → message. Back shows the list at the same place with the focus on the row that was
   opened; this holds for a search, for the lists that are not received mail (`EntryList.tsx`) and on the way back from
   Settings. Choosing the box that is shown already also keeps its place; another box starts at its top.
-- **The bar under the list** leads to the boxes, the search and a new message. It takes its room from the list and covers no row.
+- **The bar under the list** leads to the boxes, the search and a new message. It takes its room from the list, covers no row and
+  is one row at 360 px in both languages.
+- **Keyboard on the screen** (P22.20): it takes its room from the app, so the lower bar of the composer stands on it. Android's
+  browser shrinks the page (`interactive-widget` in `index.html`); for Safari on iOS `src/app/keyboardInset.ts` follows
+  `visualViewport`. Seen on a real phone: NOT RUN, in the owner's trial.
+- **Heads:** the date of a message stands under its addresses; the server's name in onboarding has a line of its own.
 - **Composer:** alone on the screen. Close and Send are in its head, the send times in its bar, so the keyboard hides neither. The
   save state is a check mark there, with its words for screen readers and as a tooltip, so Send never moves (P22.18). It
   has no smaller or larger size. Close keeps the draft and goes back to where the composer was opened. When a window
@@ -726,9 +731,10 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
 - **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
   and the file preview fill the screen. Shortcut keys are not shown in menus.
 - **Settings** is its list of pages first; a page leads back to it (`data-stage`).
-- **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px; text in a field is at least 16 px, because iOS
+- **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px, a link too: its text keeps its place and the
+  area around it takes the press; text in a field is at least 16 px, because iOS
   zooms into smaller text. The edges of the screen keep the insets of the device free.
-- Tests: `apps/client/tests/app-phone.test.tsx`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
+- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/phone.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
   Turkish, right to left and at text size 2; `e2e/states.spec.ts` runs axe on every screen at 390 px.
 
 ### States

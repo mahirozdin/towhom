@@ -67,6 +67,8 @@ ${under}
 .workspace[data-layout="one"] .reader > h2 { margin-block-end: 1rem; font-size: calc(1.375rem * var(--text-scale)); line-height: 1.28; }
 .workspace[data-layout="one"] .reader-collapsed-snippet { visibility: hidden; }
 .workspace[data-layout="one"] .reader-from .reader-address { display: block; }
+/* under the addresses, in line with them: beside them it breaks an ordinary address (P22.20) */
+.workspace[data-layout="one"] .reader-date { order: 1; flex: 1 1 100%; margin-block: 0; margin-inline-start: 3rem; }
 .workspace[data-layout="one"] .reply-actions { gap: 0.375rem; padding: 0.5rem 0.5rem max(0.5rem, env(safe-area-inset-bottom)); }
 .workspace[data-layout="one"] .reply-actions .btn { flex: 1 1 auto; padding-inline: 0.5rem; }
 

@@ -1503,7 +1503,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <span className="spacer" />
               {onSettings ? (
                 <span className="settings-way">
-                  <IconButton icon={settingsIcon} data-action="settings" tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)}
+                  <IconButton icon={settingsIcon} data-action="settings" tooltip="up-end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)}
                     label={waiting ? `${t('shell.openSettings')}. ${t('approvals.pendingCount', { count: waiting })}` : t('shell.openSettings')} />
                   {waiting ? <span className="settings-waiting" data-waiting={waiting} aria-hidden="true">{waiting}</span> : null}
                 </span>
@@ -1513,8 +1513,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         </aside>
       ) : null}
       {panes.list ? (
-        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind}
-          {...(commands ? { style: { touchAction: 'pan-y pinch-zoom' } } : {})}>
+        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind}>
           {bulk.length > 0 ? (
             <header>
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>

@@ -147,7 +147,9 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
     onPointerDown: (e) => {
       // a new gesture starts: touch fires no click after a long drag, so a stale swipe flag must not swallow this tap
       swiped.current = false;
-      const row = (e.target as Element).closest<HTMLElement>('.inbox-row[data-message-id]');
+      // the box of a row lies over its avatar: a finger that starts there swipes the same row (P22.20)
+      const at = e.target as Element;
+      const row = (at.closest('.inbox-select-hit')?.parentElement?.querySelector<HTMLElement>('.inbox-row[data-message-id]')) ?? at.closest<HTMLElement>('.inbox-row[data-message-id]');
       track.current = row ? { x: e.clientX, y: e.clientY, t: e.timeStamp, pointerType: e.pointerType, id: row.dataset.messageId ?? '', row } : null;
     },
     onPointerUp: (e) => {

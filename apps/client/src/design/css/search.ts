@@ -6,7 +6,7 @@ export const searchCss = `
 .search-input { position: relative; flex: 1; min-inline-size: 0; }
 .search-go { position: absolute; z-index: 1; inset-block: 1px; inset-inline-start: 1px; display: grid; place-items: center; inline-size: 2.5rem; border-radius: var(--radius-md); color: var(--color-text-muted); }
 .search-go:focus-visible { outline-offset: -2px; }
-.search-input > .input { padding-inline: 2.5rem; }
+.search-input > .input { padding-inline: 2.5rem; text-overflow: ellipsis; }
 .search-input > .input::-webkit-search-cancel-button { display: none; }
 .search-input > .tooltip-anchor { position: absolute; inset-block: 0; inset-inline-end: 0.25rem; align-items: center; }
 .search-input > .tooltip-anchor > .btn-icon { inline-size: 2rem; block-size: 2rem; }

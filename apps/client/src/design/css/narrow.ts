@@ -23,8 +23,8 @@ export const narrowCss = `
 @media (max-width: 47.9375rem) { .workspace[data-layout="two"] .pane-title { font-size: var(--font-size-md); } }
 .workspace[data-layout="one"] { --density-control: 3rem; }
 .workspace[data-layout="one"] .pane-header { padding-inline: 1.25rem 0.5rem; }
-.list-bar { position: sticky; inset-block-end: 0; z-index: 3; display: flex; flex: none; flex-wrap: wrap; gap: 0.5rem; margin-block-start: auto; padding: 0.375rem 0.75rem max(0.375rem, env(safe-area-inset-bottom)); border-block-start: 1px solid var(--color-border); background: var(--color-surface); }
-.list-bar > .btn { flex: 1 1 auto; min-inline-size: 0; }
+.list-bar { position: sticky; inset-block-end: 0; z-index: 3; display: flex; flex: none; flex-wrap: wrap; gap: 0.25rem; margin-block-start: auto; padding: 0.375rem 0.5rem max(0.375rem, env(safe-area-inset-bottom)); border-block-start: 1px solid var(--color-border); background: var(--color-surface); }
+.list-bar > .btn { flex: 1 1 auto; min-inline-size: 0; padding-inline: 0.5rem; }
 .workspace[data-layout="one"] .composer-row[data-field="to"] > .chips { flex: 1 1 calc(100% - 4.75rem * var(--text-scale)); }
 .workspace[data-layout="one"] .composer-row[data-field="to"] > .btn-link { margin-inline: 0 1rem; }
 .workspace[data-layout="one"] .composer-about { padding-inline-start: 1rem; }
@@ -42,11 +42,18 @@ export const narrowCss = `
   .switch::after { content: ""; position: absolute; inset: -0.625rem 0; }
   :is(.notice > .btn, .inbox-aside > .btn, .filter-chip, .reader-more-messages, .sync-foot):not(.btn-link) { min-block-size: 2.75rem; }
   .notice > .btn:not(.btn-link) { margin-block: 0; }
+  /* a link beside fields or rows, which would lie over its area (base.ts), has the height itself */
+  :is(.composer-about, .coverage-line) > .btn-link, .search-more { min-block-size: 2.75rem; }
+  .composer .composer-about { align-items: center; padding-block-end: 0; }
+  .mail-search-coverage { padding-block: 0 0.25rem; }
+  .notice :is(.notice-actions .btn, .mailbox-reconnect .btn:not(.btn-link)) { min-block-size: 2.75rem; margin-block: 0; }
+  .notice .mailbox-reconnect, .notice .mailbox-reconnect form { gap: 0.75rem; }
   :is(.mail-notice, .outgoing) .btn { min-block-size: 2.75rem; }
   :is(.mail-notice, .outgoing) .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
   .search-input > .tooltip-anchor > .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
   .search-input > .tooltip-anchor { inset-inline-end: 0; }
-  .search-input > .input { padding-inline-end: 3rem; }
+  .search-input > .input { padding-inline-end: 0.75rem; }
+  .search-input:has(> .tooltip-anchor) > .input { padding-inline-end: 3rem; }
   .composer :is(.composer-signature, .composer-quote) summary { display: list-item; min-block-size: 2.75rem; line-height: 2.75rem; }
   /* 36 px to the eye: the clear edge belongs to the chip, and its two buttons reach over it */
   .chip { min-block-size: 2.75rem; border-block: 0.25rem solid transparent; border-radius: 1.375rem; background-clip: padding-box; }
@@ -72,7 +79,7 @@ export const narrowCss = `
   .command-palette-list { flex: 1; }
   .command-palette-option { min-block-size: 3rem; }
   .shortcut-settings-table :is(th, td) { overflow-wrap: anywhere; }
-  .shortcut-actions .btn { display: block; margin-block: 0.5rem; margin-inline: auto 0; text-align: end; }
+  .shortcut-settings-table .shortcut-actions .btn { display: flex; justify-content: flex-end; min-block-size: 2.75rem; margin-inline: auto 0; white-space: nowrap; }
   .command-palette-foot { display: none; }
 
   .settings { display: block; padding: 0; }
