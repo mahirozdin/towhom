@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type LivePage, TAG, act, compose, openMessage, ownAddresses, requireManualMarkOnOpen, send, shot } from '../e2e/live-support';
+import { type LivePage, OutageWatch, TAG, act, compose, openMessage, ownAddresses, requireManualMarkOnOpen, send, shot } from '../e2e/live-support';
 import { replySubject } from '../src/composer/reply';
 import { step } from './act-support';
 import { ACC, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net } from './app-support';
@@ -386,6 +386,20 @@ describe('writing', () => {
 });
 
 describe('the rules', () => {
+  it('counts what the app says of an outage only while the server is away, and lost rows always', () => {
+    const late = new OutageWatch(4);
+    late.look({ named: false, rows: 4 }, 1_000);
+    late.end();
+    late.look({ named: true, rows: 3 }, 61_000);
+    expect([late.named, late.fewest]).toEqual([null, 3]);
+    const inTime = new OutageWatch(4);
+    inTime.look({ named: true, rows: 4 }, 30_000);
+    inTime.look({ named: true, rows: 4 }, 40_000);
+    inTime.end();
+    inTime.look({ named: true, rows: 4 }, 61_000);
+    expect([inTime.named, inTime.fewest]).toEqual([30_000, 4]);
+  });
+
   it('needs both addresses of the run', () => {
     expect(ownAddresses({ TOWHOM_LIVE_GMAIL_ADDRESS: OWNER.toUpperCase(), TOWHOM_LIVE_PEER_ADDRESS: PEER })).toEqual(OWN);
     expect(() => ownAddresses({ TOWHOM_LIVE_GMAIL_ADDRESS: OWNER })).toThrow(/addresses/);

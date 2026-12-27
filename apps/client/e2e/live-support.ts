@@ -285,6 +285,25 @@ export async function send(page: LivePage, own = ownAddresses()): Promise<void> 
   refuse('send: the app did not take it');
 }
 
+/** What the app showed while the mail server was away and after (step 7). Only what it said during the outage counts as said. */
+export class OutageWatch {
+  /** When the app named the provider. */
+  named: number | null = null;
+  fewest: number;
+  private away = true;
+  constructor(rows: number) {
+    this.fewest = rows;
+  }
+  /** The server is about to be started again: what the app says from now on is late. */
+  end(): void {
+    this.away = false;
+  }
+  look(seen: { named: boolean; rows: number }, at = Date.now()): void {
+    if (seen.named && this.away) this.named ??= at;
+    this.fewest = Math.min(this.fewest, seen.rows);
+  }
+}
+
 const APP_TEXTS = [...Object.values(en), ...Object.values(tr)];
 
 /** The text of every frame in the page; a frame that cannot be read makes all of them hidden. */

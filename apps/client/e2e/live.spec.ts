@@ -10,7 +10,7 @@ import {
   HOST, MAILBOX, OWN, PEER, USER, bodyOf, bulk, changePassword, foldersOf, held, mailPassword, note, openFolder, openInbox,
   refusedLogins, row, seed, startMail, stopMail, tick,
 } from './live-local';
-import { TAG, compose, openDesktop, openWeb, requireManualMarkOnOpen, send, shot } from './live-support';
+import { OutageWatch, TAG, compose, openDesktop, openWeb, requireManualMarkOnOpen, send, shot } from './live-support';
 import { shortUndo } from './session-support';
 
 const surface = () => test.info().project.name;
@@ -287,13 +287,11 @@ if (process.env['LIVE_LOCAL'] === '1') {
       await openFolder(page, 'inbox');
       await expect(row(page, kept)).toHaveCount(1);
       const rows = await page.locator('.mail-list .inbox-row').count();
-      /** Since the server is away: when the app named the provider, and the fewest rows the inbox had. */
-      const seen = { at: 0, fewest: rows };
-      const look = async () => {
-        const said = await page.locator('.sync-health[data-level="provider_outage"]').isVisible();
-        if (said && seen.at === 0) seen.at = Date.now();
-        seen.fewest = Math.min(seen.fewest, await page.locator('.mail-list .inbox-row').count());
-      };
+      const seen = new OutageWatch(rows);
+      const look = async () => seen.look({
+        named: await page.locator('.sync-health[data-level="provider_outage"]').isVisible(),
+        rows: await page.locator('.mail-list .inbox-row').count(),
+      });
       await compose(page, { subject, to: PEER, body: 'Merhaba Bora,\nbu ileti kesintide yazıldı: çğıöşü.' }, OWN);
       const away = Date.now();
       try {
@@ -307,6 +305,7 @@ if (process.env['LIVE_LOCAL'] === '1') {
         const words = async (part: string) => (await page.locator(part).first().innerText()).replace(/\s+/g, ' ');
         note(`step 7 ${surface()}: after 1 minute the outgoing card says "${await words('.outgoing')}" and the foot "${await words('[data-sync-foot]')}"`);
       } finally {
+        seen.end();
         startMail();
       }
       const back = Date.now();
@@ -315,14 +314,14 @@ if (process.env['LIVE_LOCAL'] === '1') {
         await look();
         await page.waitForTimeout(1_000);
       }
-      note(`step 7 ${surface()}: arrived ${seconds(back)} s after the server was back; provider named ${seen.at === 0 ? 'never' : `after ${Math.round((seen.at - away) / 1000)} s`}; rows ${rows}, fewest ${seen.fewest}`);
+      note(`step 7 ${surface()}: arrived ${seconds(back)} s after the server was back; provider named during the outage ${seen.named === null ? 'never' : `after ${Math.round((seen.named - away) / 1000)} s`}; rows ${rows}, fewest ${seen.fewest}`);
       expect(arrived()).toHaveLength(1);
       expect(arrived()[0]?.text).toContain('bu ileti kesintide yazıldı: çğıöşü.');
       await expect(page.locator(MAILBOX)).toHaveAttribute('data-state', 'connected', { timeout: 180_000 });
       await page.waitForTimeout(60_000); // a second try would come now
       expect(arrived(), 'exactly once').toHaveLength(1);
       expect(seen.fewest, 'no list becomes empty').toBe(rows);
-      expect(seen.at, 'the app says that the provider cannot be reached').toBeGreaterThan(0);
+      expect(seen.named, 'during the outage the app says that the provider cannot be reached').not.toBeNull();
     });
   });
 
