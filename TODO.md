@@ -674,6 +674,10 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] **P20.29 — An undo does not cut folders beyond 101 without saying so.** The client sends the target and 100 further folders and drops the rest (`apps/client/src/store/outboxApply.ts:588`). Kaynak: P20 faz review.
 - [ ] **P20.30 — A firm refusal of a move stays firm when the folder lookup fails.** After `forbidden`, a 429 from `Mailbox/get` turns it into a temporary error that is retried (`backend/crates/provider-jmap/src/adapter.rs:676`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.31 — A pause does not cost the first request.** A provider session that was closed while idle fails the next request with 503; the log does not say why. [Points](docs/development/live-mvp/p22-walk-2.md#p2031--a-pause-does-not-cost-the-first-request). Kritik yol.
+- [ ] **P20.32 — Two smoke cases that failed once are stable.** The tr-TR shortcut dialog contrast (`apps/client/e2e/a11y.spec.ts:589`) and the web sign-in journey (`apps/client/e2e/journeys.spec.ts:12`) each failed one smoke run and passed a later one. Kaynak: P20 faz review.
+- [ ] **P20.33 — A repeated delete or move of a large message makes no second copy.** Without `MOVE`, a lost answer to `UID COPY` still copies twice above the read limit or past the newest 20 candidates (`backend/crates/provider-imap/src/unfinished.rs`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.34 — A read mark on the copy does not cause a second copy.** A retry rejects the `COPYUID` copy whose flags changed and copies again (`backend/crates/provider-imap/src/unfinished.rs:210`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.35 — A restart does not make a half-done move copy twice.** The note of the copy lives in memory only (`backend/crates/provider-imap/src/unfinished.rs:162`). Kaynak: P20 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
