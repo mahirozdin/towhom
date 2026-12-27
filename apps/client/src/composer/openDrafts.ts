@@ -9,6 +9,8 @@
 // draft run one after the other (`exclusive`).
 // P21.06: the runtimes also tell here that the provider accepted a send (`sent`): its local copy is gone by then, so the
 // outgoing bar could not read it from the store.
+// P22.16: and a composer tells of a send it holds for Undo (`held`): with a large file the store takes seconds to read its
+// drafts again, and the time to undo runs.
 import { createContext } from 'react';
 import type { LocalDraft } from '../store/drafts';
 
@@ -25,6 +27,7 @@ export class OpenDrafts {
   private readonly owners = new Map<string, number>();
   private readonly saving = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<() => void>();
+  private readonly heldListeners = new Set<(draft: LocalDraft) => void>();
   private readonly sentListeners = new Set<(draft: LocalDraft) => void>();
 
   /** Registers a composer; returns the unregister function. */
@@ -110,6 +113,16 @@ export class OpenDrafts {
 
   changed(): void {
     for (const fn of [...this.listeners]) fn();
+  }
+
+  /** Told about every send that starts its Undo Send hold. Returns the unsubscribe function. */
+  onHeld(fn: (draft: LocalDraft) => void): () => void {
+    this.heldListeners.add(fn);
+    return () => void this.heldListeners.delete(fn);
+  }
+
+  held(draft: LocalDraft): void {
+    for (const fn of [...this.heldListeners]) fn(draft);
   }
 
   /** Told about every send the provider accepted. Returns the unsubscribe function. */

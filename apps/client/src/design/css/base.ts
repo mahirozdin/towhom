@@ -42,6 +42,7 @@ kbd { display: inline-block; min-inline-size: 1.375rem; padding: 0 0.3125rem; bo
 .btn-icon { display: inline-grid; place-items: center; inline-size: var(--density-control); block-size: var(--density-control); flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
 .btn-icon:is(:hover, .hover, [aria-pressed="true"]) { color: var(--color-text); }
 .btn-icon[aria-pressed="true"] .icon { fill: var(--color-star); stroke: var(--color-star); }
+.btn[aria-busy="true"] { opacity: 0.7; cursor: progress; }
 .btn-icon:is(:disabled, [aria-disabled="true"]:not([aria-busy])) { background: none; color: var(--color-text-muted); opacity: 0.5; cursor: default; }
 .btn-split { display: inline-flex; }
 .btn-split > :first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
@@ -59,7 +60,7 @@ select.input { appearance: none; padding-inline-end: 2.25rem; background: var(--
 [dir="rtl"] select.input { background-position: left 0.75rem center; }
 .input-with-button { display: flex; gap: var(--space-2); }
 .field-hint { font-size: var(--font-size-sm); color: var(--color-text-muted); }
-.field-error { display: flex; gap: 0.375rem; font-size: var(--font-size-sm); color: var(--color-danger); }
+.field-error { display: flex; scroll-margin-block: 1rem; gap: 0.375rem; font-size: var(--font-size-sm); color: var(--color-danger); }
 .field-error .icon { inline-size: 1rem; block-size: 1rem; margin-block-start: 1px; }
 .checkbox, .radio { appearance: none; inline-size: 1.25rem; block-size: 1.25rem; flex: none; margin: 0; border: 1.5px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-bg); cursor: pointer; }
 .checkbox:checked { border-color: var(--color-accent); background: var(--color-accent) var(--check) center / 0.875rem no-repeat; }
@@ -75,6 +76,9 @@ select.input { appearance: none; padding-inline-end: 2.25rem; background: var(--
 .check-row > span { display: grid; }
 @media (max-width: 39.9375rem) {
   .check-row { min-block-size: 2.75rem; }
+  /* a link keeps its place in the text; the finger meets it on 44 px */
+  .btn-link { position: relative; }
+  .btn-link::after { content: ""; position: absolute; inset-inline: 0; inset-block: min(0px, (100% - 2.75rem) / 2); }
   label.check-row { align-items: center; }
   .check-row > .checkbox { position: relative; }
   .check-row > .checkbox::after { content: ""; position: absolute; inset: -0.875rem; }
@@ -126,6 +130,8 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .tooltip { position: absolute; z-index: 45; inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.625rem; border-radius: 0.5rem; background: var(--color-toast); color: var(--color-on-toast); font-size: var(--font-size-xs); white-space: nowrap; }
 .tooltip-end { inset-inline: auto 0; }
 .tooltip::before { content: ""; position: absolute; inset-inline: 0; inset-block-end: 100%; block-size: 0.25rem; }
+.tooltip-up { inset-block: auto calc(100% + 0.25rem); }
+.tooltip-up::before { inset-block: 100% auto; }
 .tooltip kbd { background: transparent; border-color: currentColor; color: inherit; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: var(--space-3); background: var(--color-scrim); }
 .dialog { display: grid; gap: var(--space-3); inline-size: min(28rem, 100%); max-block-size: 100%; overflow: auto; padding: var(--space-4); border-radius: 1.25rem; background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test as base } from '@playwright/test';
 import { ridesOutNetworkChange } from './network-change';
-import { SessionBackend, expectMail, signIn } from './session-support';
+import { SessionBackend, asksAboutDraft, expectMail, signIn } from './session-support';
 
 const test = base.extend({
   context: async ({ context, playwright, browserName, baseURL, launchOptions }, provide) => {
@@ -58,10 +58,7 @@ test('session: a second tab takes the mail and the unsaved text over, and gives 
   await expectMail(second);
   await expect(page.getByRole('heading', { name: 'ToWhom is open in another tab' })).toBeVisible();
   // The text came along: signing out here would lose exactly this draft.
-  await second.getByRole('button', { name: 'Settings', exact: true }).click();
-  await second.locator('[data-action="sign-out"]').click();
-  await expect(second.locator('[data-unsent="drafts"]')).toHaveText('Drafts: 1');
-  await second.getByRole('button', { name: 'Stay signed in', exact: true }).click();
+  await asksAboutDraft(second);
   // Back to the first tab.
   await page.getByRole('button', { name: 'Use here', exact: true }).click();
   await expectMail(page);

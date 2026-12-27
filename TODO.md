@@ -33,9 +33,9 @@
 | P17 | BLOCKED | Hardening, beta | P17.08 (⏸M18), P17.09 (⏸M22), P17.10 (⏸M17,M18,M22,M23), P17.14 (⏸M23) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
-| P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) |
+| P20 | IN_PROGRESS | Live MVP: trust | P20.26 (faz review) (park: park/towhom-202612261633-P20) |
 | P21 | DONE | Live MVP: wiring | — |
-| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.13, P22.14 |
+| P22 | IN_PROGRESS | Live MVP: design, direction B | P22.22 (faz review) |
 | P23 | NOT_STARTED | Live MVP: live acceptance | P23.01 |
 
 ## Sıradaki iş
@@ -669,7 +669,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] **P20.24 — Undo after a lost answer moves the mail back.** A `RETRY_WAIT` action already sent once is only dropped locally, yet reported as undone (`apps/client/src/store/localStore.ts:1133`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.25 — Undo of an action refused with 429 queues no move.** The client takes a refusal that recorded nothing for a lost answer; on JMAP the move back strips other folders (`apps/client/src/store/outboxApply.ts:509`). Kaynak: P20 faz review. Kritik yol.
 - [ ] **P20.26 — Undo while the first request is under way keeps the other folders.** A 429 that then answers that request leaves the queued move back, which on JMAP strips the message's other folders (`apps/client/src/store/localStore.ts:1142`). Kaynak: P20 faz review. Kritik yol.
-- [ ] **P20.27 — The separate security reviews of the phase are recorded.** The acceptance criterion names P20.02a, P20.03a, P20.04 and P20.13b; the repository records no result that meets it. Kaynak: P20 faz review.
+- [ ] **P20.27 — The separate security reviews of the phase are recorded.** The acceptance criterion names P20.02a, P20.03a, P20.04 and P20.13b; the repository records no result that meets it. Input: the checked findings in the git-ignored `.ceo/research/2026-12-24/security-p20-verified.md`; read again what changed since. Kaynak: P20 faz review.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
@@ -715,8 +715,18 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.10 — A first search that fails says "no results".** `apps/client/src/features/mail/InboxList.tsx:147` returns the empty state before the error check, so Retry is out of reach. Kaynak: P22 faz review.
 - [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** With `--bypass-lock` (`infra/smoke/run.sh:195`) the second server invalidates the shared cache, and the first can answer 504. Kaynak: P22 faz review.
 - [x] **P22.12 — Undo pressed right after an action is not lost.** `Z` (or Undo) before the action is saved and the list read again does nothing (`apps/client/src/features/shell/useMailNotices.ts`, `undoable` is set in `settled`); it must take that action back once it is saved, and never the one before it.
-- [ ] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** `apps/client/src/features/shell/useMailNotices.ts:140`: 101 messages marked unread, two parts sent, Undo while the list read is late, one message marked unread again during the undo: it ends read (major). Kaynak: P22 faz review.
-- [ ] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** `apps/client/src/features/shell/useMailNotices.ts:99`: X unread, `Z` before it is saved, X and Y unread, then Y read: Y is saved first and ends unread (major). Kaynak: P22 faz review.
+- [x] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** `apps/client/src/features/shell/useMailNotices.ts:140`: 101 messages marked unread, two parts sent, Undo while the list read is late, one message marked unread again during the undo: it ends read (major). One rule for this and P22.14: a save or an undo waits for every earlier unfinished step that shares a message. Kaynak: P22 faz review.
+- [x] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** `apps/client/src/features/shell/useMailNotices.ts:99`: X unread, `Z` before it is saved, X and Y unread, then Y read: Y is saved first and ends unread (major). Kaynak: P22 faz review.
+- [x] **P22.15 — What is typed never acts on mail and never sends by accident.** Letters typed right after Reply act as shortcuts and can archive the message; Enter in Subject sends; a chosen send time sounds final. [Points](docs/development/live-mvp/p22-walk.md#p2215--what-is-typed-never-acts-on-mail-and-never-sends-by-accident).
+- [x] ⛓P22.15 **P22.16 — A large attachment: Send says what it does, and the time to undo starts after the save.** Send looks frozen while a large file is stored, and the time to undo runs out meanwhile. [Points](docs/development/live-mvp/p22-walk.md#p2216--a-large-attachment-send-says-what-it-does-and-the-time-to-undo-starts-after-the-save). Kritik yol.
+- [x] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** After a snooze, Undo takes back an older action; Delete in Trash reports success; J and K are dead in some lists. [Points](docs/development/live-mvp/p22-walk.md#p2217--undo-and-the-keys-always-mean-the-last-action).
+- [x] ⛓P22.16 **P22.18 — The composer in daily use.** Send jumps on a phone; Reply all writes to oneself; a reopened reply loses its form. [Points](docs/development/live-mvp/p22-walk.md#p2218--the-composer-in-daily-use).
+- [x] **P22.19 — First sign-in and settings say what happened.** A refused password shows no visible reason in "Other (IMAP)"; typed signatures are lost. [Points](docs/development/live-mvp/p22-walk.md#p2219--first-sign-in-and-settings-say-what-happened).
+- [x] **P22.20 — Phone: gestures, targets and heads.** Swipes do nothing on a touch screen; small targets; broken words. [Points](docs/development/live-mvp/p22-walk.md#p2220--phone-gestures-targets-and-heads).
+- [x] **P22.21 — Texts in English and Turkish.** "1 messages", two names for Spam, a lock button that reads as unlock. [Points](docs/development/live-mvp/p22-walk.md#p2221--texts-in-english-and-turkish).
+- [ ] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** `apps/client/src/features/mail/Composer.tsx:1267`: the reopened draft gets no `rest`, so Send is not held back. Kaynak: P22 faz review.
+- [ ] **P22.23 — The sign-out test does not prove that the question opens a second time.** `apps/client/e2e/p22-k2-repro.spec.ts:98` can pass without any retry. Kaynak: P22 faz review.
+- [ ] **P22.24 — A long self-host lock wait can time out the performance tests.** `infra/smoke/run.sh:146`: they give up after 1,000 s without progress. Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.

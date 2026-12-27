@@ -4,6 +4,8 @@
 //     reminders, scheduled sends and working hours; which list rows a live snooze hides (the row returns by itself at
 //     its time, also offline); the menu for Snooze / Follow up in the bar of the open message or
 //     of the selection, and the dialog for a time of the user's own (P22.04).
+//   - P22.17: a snooze or a follow-up is told in the notices of the shell once the server took it; its Undo and `Z` end it, or
+//     bring back the time it replaced. Changes of the same message go out one after the other, so the last one is the last word.
 //   - `list`: the three lists of the list pane (ReminderLists.tsx, P22.03), `counts` for their entries in the mailbox tree.
 //   - P12.10: a send scheduled in the composer waits on this device until the backend takes it (offline, or the
 //     backend answered `waiting_for_sync`): Scheduled lists it first as waiting for sync, cancellable here
@@ -29,6 +31,7 @@ import { type MailStoreCaller, cancelSend as cancelLocalSend } from '../../store
 import type {
   ReminderKind, ReminderView, RemindersSource, ScheduledSendView, WorkingHoursView,
 } from '../../sync/reminders';
+import type { MailNotices } from '../shell/useMailNotices';
 import type { MailHints } from '../../sync/hints';
 import { ReminderLoads } from './reminderLoads';
 import { ReminderList, type ReminderListName, type ReminderListProps, type ReminderListsData, type ReminderLoad, type WaitingSend, reminderCounts } from './ReminderLists';
@@ -94,7 +97,7 @@ async function localScheduled(store: MailStoreCaller): Promise<WaitingSend[]> {
 }
 
 export function useReminders(config: WorkspaceReminders | undefined, store: MailStoreCaller, refreshKey?: number,
-  onChanged?: () => void, onSnoozed?: (messageIds: readonly string[]) => void): RemindersState {
+  onChanged?: () => void, onSnoozed?: (messageIds: readonly string[]) => void, notices?: Pick<MailNotices, 'remind' | 'forget'>): RemindersState {
   const now = useNow(config?.now);
   const [reminders, setReminders] = useState<ReminderView[]>([]);
   const [sends, setSends] = useState<ScheduledSendView[]>([]);
@@ -103,7 +106,10 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   const [load, setLoad] = useState<ReminderLoad>('loading');
   const [picking, setPicking] = useState<Picking | null>(null);
   const [tick, setTick] = useState(0);
-  const [failed, setFailed] = useState(false);
+  /** What the last change left undone: of `total` messages, or (`true`) all of it. */
+  const [failed, setFailed] = useState<{ count: number; total: number } | boolean>(false);
+  const remind = notices?.remind;
+  const forget = notices?.forget;
 
   const openDrafts = useContext(OpenDraftsContext);
   const showWaiting = useCallback((local: WaitingSend[]) => setWaiting((was) => (was.length + local.length === 0 ? was : local)), []);
@@ -158,25 +164,62 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
       : items.filter((m) => !hidden.messages.has(m.messageId) && !hidden.threads.has(m.threadId))
   );
 
+  /** The changes that have not ended, by their messages. */
+  const turns = useRef(new Set<{ ids: readonly string[]; over: Promise<void> }>());
+  /** Runs `work` once every earlier change of one of these messages has ended. */
+  const inTurn = useCallback(<T,>(ids: readonly string[], work: () => Promise<T>): Promise<T> => {
+    const before = [...turns.current].filter((turn) => turn.ids.some((id) => ids.includes(id))).map((turn) => turn.over);
+    const done = before.length > 0 ? Promise.all(before).then(work) : work();
+    const end = () => void turns.current.delete(turn);
+    const turn = { ids, over: done.then(end, end) };
+    turns.current.add(turn);
+    return done;
+  }, []);
   const pick = useCallback((at: Date) => {
     if (!config || !picking) return;
     const { kind, messages } = picking;
+    const { source } = config;
+    const ids = messages.map((m) => m.messageId);
+    /** A new one replaces the one that waits on the same message: Undo brings that time back. */
+    const before = new Map(reminders.filter((r) => r.kind === kind && r.state === 'pending').map((r) => [r.messageId, Date.parse(r.dueAt)]));
+    const told = { back: false };
     setPicking(null);
     setFailed(false);
-    void Promise.all(messages.map((m) => config.source.create(kind, m.accountId, { messageId: m.messageId }, at)))
-      .then(() => {
+    const made = inTurn(ids, () => Promise.allSettled(messages.map((m) => source.create(kind, m.accountId, { messageId: m.messageId }, at)))).then((all) => {
+      const taken = messages.flatMap((message, i) => {
+        const r = all[i];
+        return r?.status === 'fulfilled' ? [{ message, id: r.value.id }] : [];
+      });
+      const count = messages.length - taken.length;
+      if (count > 0) setFailed(taken.length === 0 || { count, total: messages.length });
+      if (taken.length > 0 && !told.back) {
         // before the rows leave the list, so the workspace still knows what comes next (P21.02)
-        if (kind === 'snooze') onSnoozed?.(messages.map((m) => m.messageId));
-        return reload();
-      }, () => setFailed(true))
-      .then(() => onChanged?.());
-  }, [config, picking, reload, onChanged, onSnoozed]);
+        if (kind === 'snooze') onSnoozed?.(taken.map((x) => x.message.messageId));
+        void reload().then(() => onChanged?.());
+      } else onChanged?.();
+      return taken;
+    });
+    const takeBack = async () => {
+      told.back = true;
+      const taken = await made;
+      const all = await inTurn(ids, () => Promise.allSettled(taken.map(({ message, id }) => {
+        const was = before.get(message.messageId);
+        return was !== undefined && was > now().getTime() ? source.create(kind, message.accountId, { messageId: message.messageId }, new Date(was)) : source.cancel(id);
+      })));
+      const undone = all.filter((r) => r.status === 'fulfilled').length;
+      if (taken.length > 0) await reload();
+      onChanged?.();
+      return { undone, notUndone: taken.length - undone };
+    };
+    remind?.({ kind, at, takeBack }, made.then((taken) => taken.length));
+  }, [config, picking, reminders, inTurn, now, reload, onChanged, onSnoozed, remind]);
 
   const cancel = useCallback((id: string) => {
     if (!config) return;
     setFailed(false);
+    forget?.(); // this is the last thing done now, and it has no Undo
     void config.source.cancel(id).then(() => reload(), () => setFailed(true)).then(() => onChanged?.());
-  }, [config, reload, onChanged]);
+  }, [config, reload, onChanged, forget]);
   const cancelSend = useCallback((operationId: string) => {
     if (!config) return;
     setFailed(false);
@@ -202,7 +245,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
     start,
     list: (name, props) => (lists ? <ReminderList name={name} {...lists} {...props} /> : null),
     counts: lists && reminderCounts(lists),
-    problem: failed ? <ReminderProblem /> : null,
+    problem: failed ? <ReminderProblem {...(failed === true ? {} : { partly: failed })} /> : null,
     menu: (at, messages) => {
       if (!config) return undefined;
       const mine = picking?.at === at && !picking.custom ? picking : null;
@@ -217,8 +260,9 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   };
 }
 
-function ReminderProblem() {
-  return <p role="alert" className="reminder-error list-notice">{useT()('reminders.actionFailed')}</p>;
+function ReminderProblem({ partly }: { partly?: { count: number; total: number } }) {
+  const t = useT();
+  return <p role="alert" className="reminder-error list-notice">{partly ? t('reminders.actionPartial', { failed: partly.count, count: partly.total }) : t('reminders.actionFailed')}</p>;
 }
 
 const PRESET_ICON = { laterToday: clock, tomorrow: sun, nextWeek: calendar } as const;

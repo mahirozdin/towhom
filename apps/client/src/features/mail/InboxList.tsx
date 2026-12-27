@@ -50,7 +50,7 @@ export interface InboxListProps {
   /** P22.08: reads the list again after it could not be read. */
   onRetry?(): void;
   /** P11.06: a checkbox before each row this device holds selects it for a batch action (omitted = no selection). */
-  selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage): void };
+  selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage, range: boolean): void };
   /** P11.07: a short marker of where a row came from (search results the server added); null = none. */
   rowBadge?(message: StoredMessage): string | null;
   /** P22.03: the words of the search whose results these are. */

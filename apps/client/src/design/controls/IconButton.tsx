@@ -4,6 +4,7 @@ import { Icon, type IconShape } from '../Icon';
 import { loaderCircle } from '../icons/entry';
 
 const TOOLTIP_DELAY_MS = 500;
+const TOOLTIP = { start: 'tooltip', end: 'tooltip tooltip-end', 'up-end': 'tooltip tooltip-end tooltip-up' } as const;
 
 export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'children' | 'aria-label' | 'aria-pressed' | 'type'> {
   icon: IconShape;
@@ -15,8 +16,8 @@ export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, '
   pressed?: boolean;
   /** What it started is running: it shows a spinner and does nothing. */
   busy?: boolean;
-  /** The side of the button its tooltip starts from; `end` near the end of the page. */
-  tooltip?: 'start' | 'end';
+  /** The side of the button its tooltip starts from; `end` near the end of the page, `up-end` also above it, at the foot. */
+  tooltip?: keyof typeof TOOLTIP;
 }
 
 export function IconButton({ icon, label, keys, pressed, busy = false, tooltip = 'start', className, onClick, ...rest }: IconButtonProps) {
@@ -52,7 +53,7 @@ export function IconButton({ icon, label, keys, pressed, busy = false, tooltip =
         }}>
         <Icon of={busy ? loaderCircle : icon} {...(busy ? { className: 'spin' } : {})} />
       </button>
-      {shown ? <span className={tooltip === 'end' ? 'tooltip tooltip-end' : 'tooltip'} role="tooltip">{label}{keys ? <kbd id={`${id}-keys`}>{keys}</kbd> : null}</span> : null}
+      {shown ? <span className={TOOLTIP[tooltip]} role="tooltip">{label}{keys ? <kbd id={`${id}-keys`}>{keys}</kbd> : null}</span> : null}
     </span>
   );
 }

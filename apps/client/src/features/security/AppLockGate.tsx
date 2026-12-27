@@ -102,7 +102,7 @@ export function AppLockGate({ store, onLockout, revision = 0, startLocked = fals
         <>
           <form onSubmit={unlock}>
             <Field label={t('security.lock.passcode')}
-              error={wrong > 0 ? t('security.lock.wrong', { left: Math.max(0, MAX_UNLOCK_ATTEMPTS - wrong) }) : null}>
+              error={wrong > 0 ? t('security.lock.wrong', { count: Math.max(0, MAX_UNLOCK_ATTEMPTS - wrong) }) : null}>
               {(input) => (
                 <input {...input} ref={field} className="input" type="password" autoComplete="current-password" autoFocus value={code}
                   onChange={(e) => setCode(e.target.value)} />

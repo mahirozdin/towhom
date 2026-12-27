@@ -7,7 +7,11 @@
 //   * U closes the message and asks nothing of the server; the next key goes on from that row;
 //   * Z undoes the last action once, also after its notice closed, and never an older one;
 //     pressed before the action is saved it takes that action back once it is saved (P22.12);
+//     a save and an undo of the same message happen in the order the user asked for them (P22.13),
+//     also when a bulk action waits between them (P22.14);
 //   * a key typed in a field is text; Reply puts the focus where the user writes, so the next letter is text too;
+//     also while the original is still being read: nothing typed is lost, and Send waits for the rest (P22.15);
+//   * Enter in the subject goes on to the text and never sends (P22.15);
 //   * Mod+Enter is the Send button: the review of a Reply all still asks;
 //   * a browser on a Mac uses Cmd.
 // P22.02c: V moves to a folder found by typing, Ctrl+, opens Settings, the palette goes to Drafts and searches the mail for
@@ -73,15 +77,28 @@ async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boole
 }
 const SHIFT = { shiftKey: true };
 
-/** A device that saves mail actions only when told to: each waits while `on`, until `release`; `fail` refuses it then. */
+/**
+ * A device that saves mail actions only when told to: each waits while `on`, until `release`; `fail` refuses it then.
+ * Any other store call named in `hold` waits until `letGo` names it (P22.13).
+ */
 function slowSave() {
   const held: (() => void)[] = [];
+  const others: { method: string; go: () => void }[] = [];
   const gate = {
     on: false,
     fail: false,
     /** Runs between a save and its answer. */
     saved: undefined as (() => Promise<void>) | undefined,
     waiting: () => held.length,
+    hold: new Set<string>(),
+    holding: (method: string) => others.filter((o) => o.method === method).length,
+    letGo: (method: string) => act(async () => {
+      gate.hold.delete(method);
+      for (const o of others.splice(0)) {
+        if (o.method === method) o.go();
+        else others.push(o);
+      }
+    }),
     release: () => act(async () => {
       gate.on = false;
       for (const go of held.splice(0)) go();
@@ -99,6 +116,7 @@ function slowSave() {
                 await gate.saved?.();
                 return answer;
               }
+              if (gate.hold.has(method)) await new Promise<void>((go) => others.push({ method, go }));
               return call(method, ...args);
             };
           }
@@ -341,6 +359,82 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
   }, TIMEOUT);
 
+  it('an action during an undo that began while the notice still said it was saving is the last word (P22.13)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    const LISTS = ['listInbox', 'listMessages'];
+    for (const method of LISTS) save.hold.add(method);
+    save.hold.add('undoAction');
+    await app.key('U', SHIFT);
+    await app.requests(1);
+    await app.press('.mail-notice[data-notice="saving"] [data-action="undo"]');
+    expect(save.holding('undoAction')).toBe(1);
+    await app.key('U', SHIFT);
+    await save.letGo('undoAction');
+    for (const method of LISTS) await save.letGo(method);
+    await app.requests(3);
+    expect(app.asked().map((a) => [a.action, a.value])).toEqual([['set_read', false], ['set_read', true], ['set_read', false]]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+    await app.shown('.mail-notice[data-notice="done"]');
+  }, TIMEOUT);
+
+  it.each([['saved', false], ['not saved yet', true]])('an undo of an action that is %s waits for a later one on the same message that is not saved (P22.13)', async (_, early) => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = early;
+    // the first save reaches the server before the page hears that it is saved: its undo has to be sent too
+    save.saved = async () => {
+      save.saved = undefined;
+      app.c.online();
+      for (let i = 0; i < 100 && app.box.feed.messages.get('m-a')?.flags.seen !== false; i++) await new Promise((res) => setTimeout(res, 20));
+    };
+    await app.key('U', SHIFT);
+    await app.shown(`.mail-notice[data-notice="${early ? 'saving' : 'done'}"]`);
+    if (!early) await app.requests(1);
+    save.on = true;
+    // Undo on the older notice, while that of the second action is on its way
+    await act(async () => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'U', code: 'KeyU', bubbles: true, cancelable: true, ...SHIFT }));
+      app.el.querySelector<HTMLElement>('.mail-notice [data-action="undo"]')?.click();
+    });
+    await app.settle();
+    await save.release();
+    await app.shown('.mail-notice[data-notice="undone"]');
+    await app.until(() => app.asked().at(-1)?.value === true);
+    await app.settle();
+    expect(app.asked().at(-1)).toEqual({ action: 'set_read', message_ids: ['m-a'], value: true });
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(true);
+  }, TIMEOUT);
+
+  it('an action on one of the messages of a bulk action that still waits for an early Z is the last word (P22.14)', async () => {
+    const save = slowSave();
+    const app = await start({ store: save.store });
+    await app.key('j');
+    await app.shown(reading('m-a'));
+    save.on = true;
+    await app.key('U', SHIFT);
+    expect(await app.key('z')).toBe(true);
+    await app.press('[data-select="m-a"]');
+    await app.press('[data-select="m-b"]');
+    await app.key('U', SHIFT);
+    await app.press('[data-select="m-b"]');
+    await app.key('I', SHIFT);
+    await save.release();
+    // the first action never left, so its Z sends nothing
+    expect(await app.requests(2)).toEqual([
+      { action: 'set_read', message_ids: ['m-a', 'm-b'], value: false },
+      { action: 'set_read', message_ids: ['m-b'], value: true },
+    ]);
+    expect(app.box.feed.messages.get('m-a')?.flags.seen).toBe(false);
+    expect(app.box.feed.messages.get('m-b')?.flags.seen).toBe(true);
+    await app.shown(`${row('m-a')}[data-unread="true"]`);
+    await app.shown(`${row('m-b')}[data-unread="true"]`, false);
+  }, TIMEOUT);
+
   it('Z after a deleted draft brings the draft back, not the mail archived before it', async () => {
     const app = await start();
     await app.key('j');
@@ -417,6 +511,96 @@ describe('Gmail keys in the shipped app (P21.10)', () => {
     await act(async () => void frame?.contentDocument?.body.dispatchEvent(e));
     expect(e.defaultPrevented).toBe(true);
     expect(await app.requests(1)).toEqual([{ action: 'archive', message_ids: ['m-a'] }]);
+  }, TIMEOUT);
+});
+
+describe('typing right after an answer was asked for (P22.15)', () => {
+  const ID = '01900000-0000-7000-8000-0000000000a1'; // an answer names its original by UUID
+  const TO = '[data-field="to"]';
+  const SEND = '.composer button[type="submit"]';
+  /** The message is open and read; what an answer reads of it now waits. */
+  async function reader() {
+    const device = slowSave();
+    const app = await start({ mails: [mail(ID, 30), mail('m-b', 20)], store: device.store });
+    await app.key('j');
+    await app.shown(`${reading(ID)}[data-reader="ready"]`);
+    for (const method of ['getParticipants', 'getBody']) device.hold.add(method);
+    const arrive = async () => {
+      await device.letGo('getParticipants');
+      await app.settle();
+      await device.letGo('getBody');
+      await app.settle();
+    };
+    const drafts = () => app.store.call('listDrafts');
+    return Object.assign(app, { device, arrive, drafts });
+  }
+
+  it.each(['key', 'button'])('Reply by %s: the letters are text at once, and the rest of the original joins them', async (way) => {
+    const app = await reader();
+    if (way === 'key') await app.key('r');
+    else await app.press('.reply-actions [data-action="reply"]');
+    expect(app.field()).toBe('composer-body');
+    for (const k of ['e', 's', '#', 'u']) expect(await app.key(k)).toBe(false);
+    expect(app.asked()).toEqual([]);
+    await app.type('#composer-body', 'Everything is fine');
+    // nothing leaves without the people and the text it answers
+    expect(app.has(`${SEND}:disabled`)).toBe(true);
+    await app.key('Enter', { code: 'Enter', ctrlKey: true });
+    expect(app.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('editing');
+    await app.shown('.composer [data-part="waiting"]');
+    await app.arrive();
+    await app.shown(`${SEND}:not(:disabled)`);
+    expect(app.has('.composer [data-part="waiting"]')).toBe(false);
+    expect(app.el.querySelector(TO)?.getAttribute('data-value')).toBe('ayse@example.com');
+    expect(app.el.querySelector('[data-part="quote"] pre')?.textContent).toContain('> Merhaba');
+    expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Everything is fine');
+    expect(app.field()).toBe('composer-body');
+    await app.press(SEND);
+    await app.shown('.outgoing [data-send="held"]');
+    const [sent] = await app.drafts();
+    expect(sent).toMatchObject({ status: 'pending_send', to: ['ayse@example.com'], originalMessageId: ID });
+    expect(sent?.body).toMatch(/^Everything is fine\n\n[^]*Ayşe Yılmaz[^]*\n> Merhaba$/);
+  }, TIMEOUT);
+
+  it('a recipient typed before the original was there stays beside its sender', async () => {
+    const app = await reader();
+    await app.key('r');
+    await app.type('#composer-to', 'can@acme.com.tr, ');
+    await app.arrive();
+    expect(app.el.querySelector(TO)?.getAttribute('data-value')?.split(',').map((x) => x.trim()).filter(Boolean)).toEqual(['ayse@example.com', 'can@acme.com.tr']);
+  }, TIMEOUT);
+
+  it('closed before the original was there, the draft still gets it; without a letter there is no draft', async () => {
+    const app = await reader();
+    await app.key('r');
+    await app.type('#composer-body', 'Yarım kalan');
+    await app.press('[data-action="composer-close"]');
+    await app.settle();
+    expect(await app.drafts()).toMatchObject([{ status: 'draft', body: expect.stringMatching(/^Yarım kalan/) as string }]);
+    await app.arrive();
+    expect(await app.drafts()).toMatchObject([{ status: 'draft', to: ['ayse@example.com'], body: expect.stringMatching(/^Yarım kalan[^]*> Merhaba$/) as string }]);
+    for (const method of ['getParticipants', 'getBody']) app.device.hold.add(method);
+    await app.key('r');
+    await app.press('[data-action="composer-close"]');
+    await app.arrive();
+    expect(await app.drafts()).toHaveLength(1);
+  }, TIMEOUT);
+});
+
+describe('Enter in the fields of the composer (P22.15)', () => {
+  it('in the subject goes on to the text; an input method keeps the focus; nothing is sent', async () => {
+    const app = await start();
+    await app.key('c');
+    await app.type('#composer-to', 'can@acme.com.tr');
+    await app.type('#composer-subject', 'Toplantı');
+    await app.focus('#composer-subject');
+    expect(await app.key('Enter', { code: 'Enter', isComposing: true })).toBe(false);
+    expect(await app.key('Enter', { code: 'Enter', keyCode: 229 })).toBe(true);
+    expect(app.field()).toBe('composer-subject');
+    expect(await app.key('Enter', { code: 'Enter' })).toBe(true);
+    expect(app.field()).toBe('composer-body');
+    expect(app.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('editing');
+    expect(await app.key('Enter', { code: 'Enter' })).toBe(false); // a new line
   }, TIMEOUT);
 });
 

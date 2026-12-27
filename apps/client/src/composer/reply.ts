@@ -53,6 +53,8 @@ export interface QuoteLabels {
   readonly subject: string;
   readonly to: string;
   readonly cc: string;
+  /** When the original arrived, as a reader sees it: this text goes out (P22.18). */
+  readonly when: string;
 }
 
 // A leading run of reply/forward prefixes, e.g. "Re: Fwd: ", "RE[2]: ", "YNT: ", "İLT: ".
@@ -111,7 +113,7 @@ export function quotedHistory(ctx: ReplyContext, labels: QuoteLabels): string {
     const head = [
       labels.forwarded,
       `${labels.from}: ${o.sender}`,
-      `${labels.date}: ${o.receivedAt}`,
+      `${labels.date}: ${labels.when}`,
       `${labels.subject}: ${bareSubject(o.subject) || o.subject}`,
       ...(o.to.length ? [`${labels.to}: ${o.to.join(', ')}`] : []),
       ...(o.cc.length ? [`${labels.cc}: ${o.cc.join(', ')}`] : []),

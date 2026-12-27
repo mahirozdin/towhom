@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // One screen of onboarding (P22.06b): the head with the way back, the server and the way out, "Step n of 4", the question and
 // what answers it. The way back is at the same place on every screen; every screen has a way back or "Sign out".
-import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from 'react';
+import { type ReactNode, createContext, useContext, useEffect, useRef } from 'react';
 import { Icon } from '../../design/Icon';
-import { Field, type FieldInput } from '../../design/controls/Field';
 import { Notice } from '../../design/controls/Notice';
-import { arrowLeft, check, eye, eyeOff, server as serverIcon } from '../../design/icons/entry';
+import { arrowLeft, check, server as serverIcon } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { AuthPage } from '../signin/AuthPage';
@@ -45,7 +44,12 @@ export function Screen({ step = 3, title, lead, back, aside, screen = title, dat
   const t = useT();
   const head = useContext(HeadContext);
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), [screen]);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    // the page around it scrolls, and the screen before may have been longer (P22.19)
+    const page = heading.current?.closest('.onboarding-screen');
+    if (page) page.scrollTop = 0;
+  }, [screen]);
   return (
     <AuthPage
       start={back ? (
@@ -80,7 +84,7 @@ export function Screen({ step = 3, title, lead, back, aside, screen = title, dat
 
 export type Busy = { kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; problem: ConnectProblem | OAuthError | 'not_opened' };
 
-/** What went wrong with the last try, above the fields. */
+/** What went wrong with the last try, in the panel of the password: the focus goes to that field. */
 export function Problem({ busy, action }: { busy: Busy; action?: ReactNode }) {
   const t = useT();
   return busy.kind === 'error' ? <Notice tone="danger">{t(`onboarding.connect.problem.${busy.problem}`)}{action ? <> {action}</> : null}</Notice> : null;
@@ -97,37 +101,6 @@ export function ConnectButton({ busy }: { busy: Busy }) {
       </div>
       <p role="status" className="field-hint">{working ? t('onboarding.first.state.pending') : null}</p>
     </>
-  );
-}
-
-/** A password that can be shown. It is hidden again as soon as it was sent, and the field takes the focus when it was refused. */
-export function SecretField({ id, label, hint, error, value, onChange, busy }: {
-  id: string;
-  label: string;
-  hint?: string;
-  error?: string | null;
-  value: string;
-  onChange(value: string): void;
-  busy: Busy;
-}) {
-  const t = useT();
-  const field = useRef<HTMLInputElement>(null);
-  const [asked, setAsked] = useState(false);
-  const shown = asked && value !== '';
-  useEffect(() => {
-    if (busy.kind === 'error') field.current?.focus();
-  }, [busy]);
-  return (
-    <Field id={id} label={label} hint={hint} error={error}>
-      {(input: FieldInput) => (
-        <div className="secret-field">
-          <input {...input} ref={field} className="input" type={shown ? 'text' : 'password'} autoComplete="off" autoCapitalize="off" spellCheck={false}
-            readOnly={busy.kind === 'busy'} value={value} onChange={(e) => onChange(e.target.value)} />
-          <button type="button" className="btn-icon" aria-label={t(shown ? 'onboarding.secret.hide' : 'onboarding.secret.show')}
-            onClick={() => setAsked(!shown)}><Icon of={shown ? eyeOff : eye} /></button>
-        </div>
-      )}
-    </Field>
   );
 }
 

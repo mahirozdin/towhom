@@ -6,6 +6,11 @@
 //     room of a window, and gives it back;
 //   * the review of a Reply all shows its heading, the warning about outside recipients and both buttons at once;
 //   * a composer that covers the message takes the message out of the keyboard's way;
+//   * letters typed right after Reply are in the answer, Enter in the subject goes on to the text, a scheduled message closes
+//     the composer (P22.15);
+//   * with a large file Send says that it works, and the whole time to undo is left once the message is stored (P22.16);
+//   * daily use (P22.18): on a phone Send stays in the first row of the head once the draft is saved, as far from the edge as Close;
+//     a refused Send keeps the focus; a file added under a long text is seen; the format buttons say what is on;
 //   * every state has no serious axe finding, in EN and TR, light and dark.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -132,6 +137,160 @@ test('a composer over the whole message keeps the keyboard out of it', async ({ 
   });
   expect(inside).toBe(false);
 });
+
+for (const [width, query, text] of [[1440, '', 'Everything is fine'], [390, '?locale=tr', 'Selin merhaba']] as const) {
+  test(`typed right after Reply at ${width} px${query}, every letter is in the answer; Enter in the subject sends nothing (P22.15)`, async ({ page }) => {
+    await start(page, query, width, 844);
+    await page.locator('.reply-actions [data-action="reply"]').click();
+    await page.keyboard.type(text);
+    await expect(page.locator('#composer-body')).toHaveValue(text);
+    await expect(page.locator('[data-field="to"] .chip')).toHaveCount(1);
+    await expect(page.locator('[data-part="quote"] pre')).toContainText('> Deniz merhaba,');
+    await expect(page.locator('.mail-notice')).toHaveCount(0);
+    await page.locator('[data-action="change-subject"]').click();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#composer-body')).toBeFocused();
+    await expect(page.locator('form.composer')).toHaveAttribute('data-composer', 'editing');
+  });
+}
+
+test('a scheduled message closes the composer, and its notice leads to the list (P22.15)', async ({ page }) => {
+  await start(page, '', 1440, 900);
+  await compose(page);
+  await page.locator('#composer-to').fill('selin@example.org');
+  await page.locator('[data-action="schedule-open"]').click();
+  await page.locator('[data-send-time="tomorrow"]').click(); // "next week" is not offered when tomorrow is Monday
+  await expect(page.locator('[data-part="schedule"]')).toContainText('Not scheduled yet');
+  await page.locator('[data-action="schedule-send"]').click();
+  const confirm = page.locator('[data-action="confirm-send"]');
+  await expect(confirm.or(page.locator('.mail-notice'))).toBeVisible();
+  if (await confirm.isVisible()) await confirm.click();
+  await expect(page.locator('form.composer')).toHaveCount(0);
+  await expect(page.locator('.mail-notice')).toContainText('Scheduled for');
+  expect(await serious(page)).toEqual([]);
+  await page.locator('[data-action="show-scheduled"]').click();
+  await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'library:scheduled');
+  await expect(page.locator('.reminder-item')).toHaveCount(1);
+});
+
+for (const [width, query, busy, note] of [
+  [1440, '?', 'Sending…', 'Saving the message first. The time to undo starts after that.'],
+  [390, '?locale=tr&theme=dark', 'Gönderiliyor…', 'Önce ileti kaydediliyor. Geri alma süresi bundan sonra başlar.'],
+] as const) {
+  test(`a large file: Send says what it does, and the whole time to undo is left after it at ${width} px${query} (P22.16)`, async ({ page }) => {
+    // The first write of a send takes longer, as on a disk.
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function late(this: Worker, message: { method?: string }, ...rest: never[]) {
+        const wait = message?.method === 'saveDraft' ? 3000 : 0;
+        if (wait === 0) post.call(this, message, ...rest);
+        else setTimeout(() => post.call(this, message, ...rest), wait);
+      };
+    });
+    await start(page, query, width, 800, false);
+    await compose(page);
+    await page.locator('#composer-to').fill('selin@example.org');
+    await page.locator('#composer-attach').setInputFiles({ name: 'Katalog.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(8 * 1024 * 1024, 7) });
+    await expect(page.locator('[data-attachment]')).toHaveCount(1);
+    await page.locator('[data-action="send"]').click();
+    await expect(page.locator('[data-action="send"]')).toHaveText(busy);
+    await expect(page.locator('.composer-notices [data-part="sending"]')).toHaveText(note);
+    await expect(page.locator('[data-action="send"]')).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.evaluate(() => {
+      new MutationObserver((_, o) => {
+        if (document.querySelector('form.composer')) return;
+        o.disconnect();
+        Object.assign(globalThis, { __closedAt: Date.now() });
+      }).observe(document.body, { subtree: true, childList: true });
+    });
+    expect(await serious(page)).toEqual([]);
+    await expect(page.locator('form.composer')).toHaveCount(0, { timeout: 20_000 });
+    const left = await page.evaluate(async () => {
+      const g = globalThis as unknown as { __closedAt: number; __towhomE2E: { drafts(): Promise<{ sendAfter: string }[]> } };
+      return Date.parse((await g.__towhomE2E.drafts())[0]?.sendAfter ?? '') - g.__closedAt;
+    });
+    expect(left).toBeGreaterThan(8_000); // of 10 s
+  });
+}
+
+for (const [width, query, state] of [
+  [360, '?locale=tr', 'Taslak kaydedildi'], [360, '?', 'Draft saved'], [390, '?locale=tr&textScale=1.15', 'Taslak kaydedildi'], [390, '?textScale=1.3', 'Draft saved'],
+] as const) {
+  test(`phone: the saved draft leaves Send where it was at ${width} px${query} (P22.18)`, async ({ page }) => {
+    const places = async () => {
+      const [head, close, send] = [await page.locator('.composer-head').boundingBox(), await page.locator('[data-action="composer-close"]').boundingBox(), await page.locator('[data-action="send"]').boundingBox()];
+      if (!head || !close || !send) throw new Error('no head');
+      return { close: close.y - head.y, send: send.y - head.y, end: head.x + head.width - send.x - send.width };
+    };
+    await start(page, query, width, 740);
+    await page.locator('.reply-actions [data-action="reply"]').click();
+    await expect(page.locator('[data-action="send"]')).toBeEnabled();
+    const reply = await places(); // its subject stands in a second row of the head
+    expect(reply.send).toBeGreaterThanOrEqual(3.5);
+    expect(reply.send).toBeCloseTo(reply.close, 0);
+    await page.locator('[data-action="composer-close"]').click();
+    await page.locator('[data-action="reader-back"], [data-action="back"]').first().click();
+    await compose(page);
+    const before = await places();
+    await page.locator('#composer-to').fill('selin@example.org,');
+    await page.locator('#composer-body').fill('Merhaba');
+    const hint = page.locator('.composer-hint[role="status"]');
+    await expect(hint).toHaveText(state);
+    await expect(hint).toHaveAttribute('title', state);
+    expect(await places()).toEqual(before);
+    expect(before.send).toBeCloseTo(before.close, 0);
+    expect(before.end).toBeLessThanOrEqual(9);
+    expect(await serious(page)).toEqual([]);
+  });
+}
+
+test('a refused Send keeps the focus; a file added under a long text is seen (P22.18)', async ({ page }) => {
+  await start(page, '', 1440, 900, false);
+  await compose(page);
+  await page.locator('#composer-to').fill('half@,');
+  await page.locator('[data-action="send"]').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.composer-notices [role="alert"]')).toBeVisible();
+  await expect(page.locator('[data-action="send"]')).toBeFocused();
+  await page.locator('#composer-body').fill('Merhaba,\n'.repeat(80));
+  await page.locator('#composer-body').focus();
+  await page.keyboard.press('Control+Home');
+  await page.locator('#composer-attach').setInputFiles(files.slice(0, 2));
+  await expect(page.locator('[data-attachment]')).toHaveCount(2);
+  await expect(page.locator('[data-attachment]').last()).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#composer-body')).toBeFocused();
+});
+
+for (const query of ['?', '?theme=dark']) {
+  test(`the format buttons say what is on, by keyboard and pointer${query} (P22.18)`, async ({ page }) => {
+    await start(page, query, 1440, 900, false);
+    await compose(page);
+    await page.locator('#composer-body').fill('Merhaba');
+    await page.locator('#composer-body').press('Control+a');
+    const bold = page.locator('[data-rich="bold"]');
+    await bold.click();
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(5, 5);
+    // on is not the star's colour
+    expect(await bold.locator('.icon').evaluate((el) => getComputedStyle(el).fill)).toBe('none');
+    expect(await serious(page)).toEqual([]);
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+b');
+    await expect(bold).toHaveAttribute('aria-pressed', 'false');
+    await page.keyboard.type(' ince');
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    const list = page.locator('[data-rich="bullets"]');
+    await list.click();
+    await expect(list).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#composer-body li')).toHaveCount(1);
+    await list.click();
+    await expect(list).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#composer-body li')).toHaveCount(0);
+  });
+}
 
 /** Serious and critical findings of WCAG 2.0 to 2.2 A and AA. */
 const serious = async (page: Page) => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()).violations

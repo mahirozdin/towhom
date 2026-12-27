@@ -27,6 +27,7 @@ import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
 import { Settings, type SettingsPage, type SettingsProps } from '../settings/Settings';
+import type { TypedSignatures } from '../settings/SignatureSettings';
 import { useWaitingApprovals } from '../approvals/useWaitingApprovals';
 import { MODEL_COMMANDS } from '../commands/shortcuts';
 import { Notices } from '../shell/Notices';
@@ -104,15 +105,17 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
     show('mail');
   }, [show]);
   const [draftId, setDraftId] = useState<string | null>(null);
-  const [unsent, setUnsent] = useState(false);
+  const [list, setList] = useState<'unsent' | 'scheduled' | null>(null);
   const openInMail = useCallback((id: string) => {
     setDraftId(id);
     showMail();
   }, [showMail]);
-  const showUnsent = useCallback(() => {
-    setUnsent(true);
+  const showList = useCallback((name: 'unsent' | 'scheduled') => {
+    setList(name);
     showMail();
   }, [showMail]);
+  const showUnsent = useCallback(() => showList('unsent'), [showList]);
+  const showScheduled = useCallback(() => showList('scheduled'), [showList]);
   // Without a decision model only boxes from before are here, to be deleted; the section stays until the user leaves it.
   const remaining = useRemainingBoxes(smartBoxes, !classification, refreshKey);
   const hasBoxes = classification || (remaining.boxes?.length ?? 0) > 0;
@@ -128,10 +131,10 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   // P21.12: a mailbox has the same name in every section
   const { accounts, addresses } = useMailboxAddresses(store, senders, refreshKey);
   const labels = useMemo(() => mailboxLabels(accounts, t, addresses), [accounts, t, addresses]);
-  const reopen = useMemo(() => ({ draftId, unsent, done: () => {
+  const reopen = useMemo(() => ({ draftId, list, done: () => {
     setDraftId(null);
-    setUnsent(false);
-  } }), [draftId, unsent]);
+    setList(null);
+  } }), [draftId, list]);
   const openDrafts = useContext(OpenDraftsContext);
   const notices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
   const openBoxes = useCallback(() => setBoxesOpen(true), []);
@@ -139,6 +142,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   const openSettings = useCallback(() => show('settings'), [show]);
   // the page stays chosen while the app is open
   const [page, setPage] = useState<SettingsPage>('accounts');
+  const [signatures, setSignatures] = useState<TypedSignatures>({});
   const [waiting, setWaiting] = useWaitingApprovals(settings?.approvals?.approvals, settings?.approvals?.now);
   const devices = settings?.security;
   const security = useMemo(() => devices && ({ ...devices, onLockChanged: lockChanged }), [devices, lockChanged]);
@@ -163,6 +167,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {...(actionViews ? { actionViews } : {})}
           library={library}
           notices={notices}
+          {...(shell.inbox === undefined ? {} : { inboxTurn: shell.inbox })}
           {...(settings ? { onSettings: openSettings, waiting } : {})}
           {...(reminders ? { reminders } : {})}
           {...(senders ? { senders } : {})}
@@ -183,7 +188,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
         <div className="settings-screen">
           <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
             reading={{ markRead: actions !== undefined, screener: screener !== undefined, commands, ...(classification ? {} : { absent: MODEL_COMMANDS }) }}
-            {...(reminders ? { hours: reminders.source } : {})} page={page} onPage={setPage} waiting={waiting} onWaiting={setWaiting}
+            {...(reminders ? { hours: reminders.source } : {})} page={page} onPage={setPage} signatures={signatures} onSignatures={setSignatures} waiting={waiting} onWaiting={setWaiting}
             onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
         </div>
       ) : null}
@@ -195,7 +200,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {classification ? <SmartBoxes source={smartBoxes} store={store} /> : <RemainingBoxes {...remaining} />}
         </div>
       ) : null}
-      <Notices notices={notices} closeAfterMs={actions?.noticeMs}
+      <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={showScheduled}
         outgoing={(onShown) => <OutgoingBar store={store} onOpen={openInMail} onUnsent={showUnsent} onShown={onShown} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />}
         prompt={notifyQuestion ? <NotifyPrompt store={store} question={notifyQuestion} /> : null} />
     </div>

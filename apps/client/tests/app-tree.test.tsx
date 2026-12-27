@@ -136,7 +136,7 @@ describe('sections and counts of the tree (P22.03b)', () => {
     await app.press('.workspace-reader [data-action="snooze"]');
     await app.press('[data-reminder-picker="snooze"] [data-preset]');
     await app.shown('[data-library="snoozed"] .tree-count');
-    expect(app.q('[data-library="snoozed"]')?.textContent).toContain('1 messages');
+    expect(app.q('[data-library="snoozed"]')?.textContent).toMatch(/1 message$/);
   }, TIMEOUT);
 
   it('"Not sent" comes with a failed send, stands first, and goes with it', async () => {
@@ -151,7 +151,7 @@ describe('sections and counts of the tree (P22.03b)', () => {
     await act(async () => app.c.online());
     await app.shown('[data-library="unsent"]');
     expect(app.q('[data-section="views"] .tree-item')?.getAttribute('data-library')).toBe('unsent');
-    expect(app.q('[data-library="unsent"]')?.textContent).toContain('1 messages');
+    expect(app.q('[data-library="unsent"]')?.textContent).toMatch(/1 message$/);
     await app.press('[data-library="unsent"]');
     await app.press('[data-action="dismiss-send"]');
     await app.press('[data-action="dismiss-send-confirm"]');

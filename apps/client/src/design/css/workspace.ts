@@ -12,7 +12,7 @@ const inGrid = (state: string, what: string) => grid(state).split(', ').map((g) 
 const WIDE = ':is(.workspace:not([data-layout="three"]), .signed-in-mail:has(> .workspace:not([data-layout="three"])), .signed-in-mail:not([data-mail-section="mail"]))';
 
 export const workspaceCss = `
-.signed-in { display: flex; flex-direction: column; block-size: 100dvh; background: var(--color-app); }
+.signed-in { display: flex; flex-direction: column; block-size: calc(100dvh - var(--keyboard, 0px)); background: var(--color-app); }
 .signed-in > * { flex: none; }
 .signed-in > :is(.signed-in-mail, .onboarding-screen, .shell-opening) { flex: 1 1 0; min-block-size: 0; }
 .signed-in[data-screen="onboarding"] > .signed-in-mail { flex: none; }

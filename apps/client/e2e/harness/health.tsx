@@ -7,6 +7,8 @@
 // days), each with a cached body, and Outlook with b1. Every mailbox keeps all mail offline at first ('full').
 // Hooks: setNetwork(mode), kick() (one run of every runtime), degrade() (Outlook reported degraded by the backend),
 // actions(), body(id). Query parameters: `locale=tr`, `net=offline|down` (the mode before the first run).
+// A message that opens by itself after an archive is not marked read here: that change, and the run it starts, would come
+// after two seconds, in a different step of the scenario on each machine.
 import { StrictMode, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -122,7 +124,7 @@ function Harness() {
       offs.forEach((off) => off());
     };
   }, []);
-  const actions = useMemo(() => ({ onQueued: () => void kick(), noticeMs: 0 }), []);
+  const actions = useMemo(() => ({ onQueued: () => void kick(), noticeMs: 0, markReadDelayMs: 3_600_000 }), []);
   const health = useMemo(() => ({ runtimes, storage }), []);
   return (
     <main id="app-root" data-seeded={ready}>

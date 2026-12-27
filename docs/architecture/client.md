@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-26 — P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-26 — P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -188,8 +188,10 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   of ≤ 100 (`MAX_ACTION_MESSAGES`) through `enqueueAction`; a chunk the store refuses is retried message by message, so
   the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
   the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)); one pressed before
-  the action is saved waits for it (`useMailNotices.ts`, P22.12), runs before the outbox is told to send, and a later action on
-  the same messages is saved after it. The
+  the action is saved waits for it (`useMailNotices.ts`, P22.12) and runs before the outbox is told to send. A save
+  or an undo waits for every earlier unfinished one that shares a message (`inTurn`, P22.13). A snooze or a follow-up is the
+  last action there too (`remind`, P22.17); its undo is a request to the server (`Reminders.tsx`). `movedBy` drops the messages
+  an archive, a delete or a move would leave where they are. The
   mark-read preference (`mail.markRead` setting: at once — default, after 3 s, never) applies on open; bodies open
   cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
   `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell
@@ -225,7 +227,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   platform}}`; sign-in and web links open in SFSafariViewController/Custom Tabs, `mailto` stays in the app; the
   sign-in redirect `towhom://auth/callback` arrives as a URL open (launch URL once, then live). No service worker, Web
   Push or local notifications. Push credentials stay with the operator (M07/M08).
-- Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend. Desktop: the Electron shell adds exactly the chosen server origin to `connect-src` of the page it serves (`apps/shell-electron/src/serverOrigin.cjs`, one reload; P16 review r1). Mobile (P16.21): the mobile build (`TOWHOM_SURFACE=mobile`) has no static meta; its first `<head>` element, the boot script `/csp-boot.js` (`cspBootScript`), writes the same policy plus the remembered and the checked server origin from localStorage/sessionStorage (`admitBackend`/`rememberBackend` of the Capacitor adapter; one reload); `native.cjs` refuses any other build.
+- Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend. A browser page cannot widen its own policy, so today only the second way works: `admitBackend` of the web adapter answers `elsewhere` for an origin the policy does not name, nothing is sent, and the screen says to open that server's own address (P22.19). Desktop: the Electron shell adds exactly the chosen server origin to `connect-src` of the page it serves (`apps/shell-electron/src/serverOrigin.cjs`, one reload; P16 review r1). Mobile (P16.21): the mobile build (`TOWHOM_SURFACE=mobile`) has no static meta; its first `<head>` element, the boot script `/csp-boot.js` (`cspBootScript`), writes the same policy plus the remembered and the checked server origin from localStorage/sessionStorage (`admitBackend`/`rememberBackend` of the Capacitor adapter; one reload); `native.cjs` refuses any other build.
 - Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
 
 <sub>Blueprint §6.3</sub>

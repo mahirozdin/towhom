@@ -34,7 +34,8 @@ export interface InboxRowProps {
   onOpen(message: StoredMessage): void;
   /** Selection checkbox state; undefined = no selection checkbox. */
   checked?: boolean;
-  onToggle?(message: StoredMessage): void;
+  /** `range`: with Shift, the rows from the last one to here (P22.17). */
+  onToggle?(message: StoredMessage, range: boolean): void;
   account?(accountId: string): RowAccount | undefined;
   showImportance: boolean;
   rowAside?(message: StoredMessage): ReactNode;
@@ -67,7 +68,7 @@ export function InboxRowView({
       {checked !== undefined && onToggle ? (
         <label className="inbox-select-hit">
           <input type="checkbox" className="inbox-select checkbox" data-select={m.messageId} checked={checked}
-            aria-label={t('mail.actions.select', { subject })} onChange={() => onToggle(m)} />
+            aria-label={t('mail.actions.select', { subject })} onChange={(e) => onToggle(m, (e.nativeEvent as MouseEvent).shiftKey)} />
         </label>
       ) : null}
       <button type="button" className="inbox-row" data-message-id={m.messageId} data-unread={!m.flags.seen}

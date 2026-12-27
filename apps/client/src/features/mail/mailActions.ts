@@ -235,17 +235,31 @@ export function leavesView(r: ActionRequest, view: 'starred' | 'sent', m: Stored
 
 const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targetFolderId ?? null });
 
+/**
+ * The messages an archive, a delete or a move would take somewhere else (P22.17): Delete in Trash and Archive in Archive change
+ * nothing, so they are not offered and never reported as done. Before the folders are known every message counts.
+ */
+export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): StoredMessage[] {
+  const roles = new Map<string, ReturnType<typeof rolesIn> | null>();
+  return targets.filter((m) => {
+    let own = roles.get(m.accountId);
+    if (own === undefined) {
+      const list = folders.filter((f) => f.accountId === m.accountId);
+      own = list.length === 0 ? null : rolesIn(list);
+      roles.set(m.accountId, own);
+    }
+    if (own === null) return true;
+    const now = [...m.folderIds].sort();
+    return applyIntent({ seen: false, flagged: false, folders: now }, intentOf(r), own).folders.join('\n') !== now.join('\n');
+  });
+}
+
 /** The folders a move of `targets` can go to: those of their one mailbox where it would change something. */
 export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): MailboxFolder[] {
   const accountId = targets[0]?.accountId;
   if (targets.some((m) => m.accountId !== accountId)) return [];
   const own = folders.filter((f) => f.accountId === accountId);
-  const roles = rolesIn(own);
-  return own.filter((f) => targets.some((m) => {
-    const now = [...m.folderIds].sort();
-    const then = applyIntent({ seen: false, flagged: false, folders: now }, { kind: 'move', value: null, targetFolderId: f.folderId }, roles);
-    return then.folders.join('\n') !== now.join('\n');
-  }));
+  return own.filter((f) => movedBy({ kind: 'move', targetFolderId: f.folderId }, targets, own).length > 0);
 }
 
 /**

@@ -236,8 +236,11 @@ export function SearchCoverageBar({ view, labels }: SearchCoverageProps) {
       </div>
       <div id={id} hidden={!details}>
         <p data-part="local">
-          {t('mail.search.coverage.local', { count: view.local.length, mailboxes: coverage.mailboxes.length, messages })}
-          {coverage.needsBodies ? ` ${t('mail.search.coverage.bodies', { bodies, messages })}` : ''}
+          {t('mail.search.coverage.local', {
+            count: view.local.length, mailboxes: t('mail.search.coverage.mailboxes', { count: coverage.mailboxes.length }),
+            messages: t('mail.tree.entries', { count: messages }),
+          })}
+          {coverage.needsBodies ? ` ${t('mail.search.coverage.bodies', { bodies, count: messages })}` : ''}
         </p>
         {syncing.length > 0 ? (
           <p data-part="syncing">{t('mail.search.coverage.syncing', { mailboxes: syncing.map((m) => labels.get(m.accountId) ?? m.accountId).join(', ') })}</p>

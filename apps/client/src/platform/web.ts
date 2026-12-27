@@ -14,6 +14,7 @@ import type {
   SaveOutcome,
   StorageStatus,
 } from './adapter';
+import { pageConnectSources, pagePolicy } from '../sync/csp';
 import { WAKE_UP_MESSAGE } from './wakeUpMessage';
 
 interface PushSubLike {
@@ -69,7 +70,7 @@ export interface WebScope {
   indexedDB?: IDBFactory | undefined;
   showSaveFilePicker?(o: { suggestedName: string } & PickerTypes): Promise<{ createWritable(): Promise<WritableLike> }>;
   showOpenFilePicker?(o: { multiple?: boolean } & PickerTypes): Promise<{ getFile(): Promise<File> }[]>;
-  document?: { createElement(tag: string): HTMLElement } | undefined;
+  document?: { createElement(tag: string): HTMLElement; querySelector?(selector: string): { getAttribute(name: string): string | null } | null } | undefined;
   URL?: { createObjectURL(b: Blob): string; revokeObjectURL(u: string): void } | undefined;
   location?: { origin: string; assign(url: string): void; pathname?: string; href?: string } | undefined;
   history?: { replaceState(data: unknown, unused: string, url?: string): void } | undefined;
@@ -272,12 +273,14 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       return { persisted: (await nav.storage?.persisted?.()) ?? false, ...(await storageSpace()) };
     },
 
-    async admitBackend() {
-      return 'ready' as const;
+    async admitBackend(origin) {
+      const page = scope.document;
+      if (origin === null || origin === scope.location?.origin || pagePolicy(page) === null) return 'ready';
+      return pageConnectSources(page).includes(origin) ? 'ready' : 'elsewhere';
     },
 
     async rememberBackend() {
-      // the page reaches any server address it can choose: nothing to remember (P16 review r2)
+      // admitBackend let through only what this page reaches at every load: nothing to remember (P16 review r2)
     },
 
     async openSystemBrowser(url) {

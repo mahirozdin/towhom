@@ -3,12 +3,17 @@
 // preset's app-password help, or the provider's page for an OAuth mailbox. The field is emptied before the request
 // leaves. The mailbox then is connecting, so the form goes; when the provider refuses that password too, the form is
 // back. Without a recent sign-in the backend asks for one: "Sign in again" ends no session, so nothing local is lost.
-import { type FormEvent, useContext, useId, useState } from 'react';
+import { type FormEvent, useContext, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { Icon } from '../../design/Icon';
 import { Dialog } from '../../design/controls/Dialog';
+import { refuseForm } from '../../design/controls/Field';
+import { externalLink } from '../../design/icons/entry';
 import type { ConnectionState } from '../../generated/api';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { normalizeAppPassword } from '../onboarding/gmailFlow';
+import { SecretField } from '../onboarding/SecretField';
 import { type PresetKey, presetOption } from '../onboarding/presets';
 import { ReconnectContext, type ReconnectProblem, reconnectProblem } from './reconnect';
 
@@ -31,6 +36,9 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState<MessageKey | null>(null);
   const [problem, setProblem] = useState<ReconnectProblem | 'not_opened' | 'unsaved' | null>(null);
+  const place = useRef<HTMLDivElement>(null);
+  // The field takes the focus when a password was refused; a problem with a button of its own leaves it where it is.
+  const answer = useMemo(() => ({ kind: busy ? 'busy' : problem === null || problem === 'step_up' || problem === 'unsaved' ? 'idle' : 'error' } as const), [busy, problem]);
   // The provider took a password: a refusal some other day starts with the notice again.
   if (state === 'connected' && open) setOpen(false);
   if (!reconnector || state !== 'auth_required') return null;
@@ -43,13 +51,15 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
     setProblem(null);
     setBusy(true);
   };
-  const submit = (ev: FormEvent) => {
+  const submit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
+    if (busy) return;
+    const refuse = (why: MessageKey) => refuseForm(ev.currentTarget, () => setInvalid(why));
     let password = preset.method === 'app_password' ? secret.replace(/\s+/g, '') : secret.trim();
-    if (!password) return setInvalid('onboarding.password.error.secret');
+    if (!password) return refuse('onboarding.password.error.secret');
     if (preset.guide === 'gmail') {
       const r = normalizeAppPassword(password);
-      if (!r.ok) return setInvalid(`onboarding.gmail.error.${r.error}`);
+      if (!r.ok) return refuse(`onboarding.gmail.error.${r.error}`);
       password = r.value;
     }
     setSecret('');
@@ -68,10 +78,17 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
     void reconnector.signInAgain(accountId).then((left) => setProblem(left ? 'step_up' : 'unsaved'));
   };
 
+  /** The form and its button stand in the same place: the focus goes to what comes. A dialog does that itself. */
+  const turn = (on: boolean) => {
+    if (inDialog !== undefined) return setOpen(on);
+    const parent = place.current?.parentElement;
+    flushSync(() => setOpen(on));
+    parent?.querySelector<HTMLElement>(`[data-reconnect] ${on ? `:is(input, .btn-primary)` : '[data-action="mailbox-reconnect"]'}`)?.focus();
+  };
   // The button stays behind the dialog, which gives it the focus back.
   const offer = (
-      <div className="mailbox-reconnect" data-reconnect="offer">
-        <button type="button" className={inDialog === undefined ? 'btn btn-link' : 'btn btn-primary'} data-action="mailbox-reconnect" onClick={() => setOpen(true)}>{t('mail.reconnect.action')}</button>
+      <div className="mailbox-reconnect" data-reconnect="offer" ref={place}>
+        <button type="button" className={inDialog === undefined ? 'btn btn-link' : 'btn btn-primary'} data-action="mailbox-reconnect" onClick={() => turn(true)}>{t('mail.reconnect.action')}</button>
       </div>
   );
   if (!open) return offer;
@@ -79,7 +96,7 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
     setSecret('');
     setInvalid(null);
     setProblem(null);
-    setOpen(false);
+    turn(false);
     reconnector.forgetReturn();
   };
   const form = (
@@ -88,20 +105,18 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
       {oauth ? (
         <button type="button" className="btn btn-primary" disabled={busy} onClick={authorize}>{t('onboarding.microsoft.signIn')}</button>
       ) : (
-        <form onSubmit={submit}>
+        <form onSubmit={submit} noValidate>
           {preset.method === 'app_password' ? (
             <p>{t(preset.guide === 'gmail' ? 'onboarding.gmail.createPassword.body' : `onboarding.password.${preset.key as 'icloud'}.steps`)}</p>
           ) : null}
           {preset.passwordPage ? (
-            <p><a href={preset.passwordPage} target="_blank" rel="noopener noreferrer">{t('onboarding.password.open')}</a></p>
+            <a className="btn btn-secondary" href={preset.passwordPage} target="_blank" rel="noopener noreferrer"><Icon of={externalLink} />{t('onboarding.password.open')}</a>
           ) : null}
-          <label htmlFor={`${id}-secret`}>{t(preset.method === 'app_password' ? 'onboarding.password.appLabel' : 'onboarding.password.label')}</label>
-          <input id={`${id}-secret`} className="input" type="password" autoComplete="off" spellCheck={false} value={secret}
-            aria-invalid={invalid !== null} onChange={(e) => setSecret(e.target.value)} />
-          <button type="submit" className="btn btn-primary" disabled={busy}>{t(busy ? 'mail.reconnect.saving' : 'mail.reconnect.submit')}</button>
+          <SecretField id={`${id}-secret`} label={t(preset.method === 'app_password' ? 'onboarding.password.appLabel' : 'onboarding.password.label')}
+            error={invalid ? t(invalid) : null} value={secret} onChange={setSecret} busy={answer} />
+          <button type="submit" className="btn btn-primary" aria-disabled={busy}>{t(busy ? 'mail.reconnect.saving' : 'mail.reconnect.submit')}</button>
         </form>
       )}
-      {invalid ? <p role="alert">{t(invalid)}</p> : null}
       {problem ? (
         <p role="alert">
           {t(problem === 'not_opened' ? 'onboarding.connect.problem.not_opened' : `mail.reconnect.problem.${problem}`)}
@@ -127,7 +142,7 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
     );
   }
   return (
-    <div className="mailbox-reconnect" data-reconnect="open" role="group" aria-label={t('mail.reconnect.action')}>
+    <div className="mailbox-reconnect" data-reconnect="open" ref={place} role="group" aria-label={t('mail.reconnect.action')}>
       {form}
       {cancel}
     </div>

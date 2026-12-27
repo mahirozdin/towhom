@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type ReactNode, useId } from 'react';
+import { flushSync } from 'react-dom';
 import { Icon } from '../Icon';
 import { circleAlert } from '../icons/entry';
 
@@ -32,6 +33,15 @@ export function Field({ label, id: given, hint, error, children }: FieldProps) {
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </div>
   );
+}
+
+/** A check on this device refused a form: `say` shows why, then the first field it is about takes the focus; it and its reason come into view. */
+export function refuseForm(form: HTMLElement, say: () => void): void {
+  flushSync(say);
+  const field = form.querySelector<HTMLElement>('[aria-invalid="true"]');
+  if (!field) return;
+  field.focus();
+  document.getElementById(`${field.id}-error`)?.scrollIntoView?.({ block: 'nearest' }); // jsdom has no such method
 }
 
 export function FieldError({ id, children }: { id: string; children: ReactNode }) {

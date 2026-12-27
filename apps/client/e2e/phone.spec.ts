@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P22.20 — a phone in a real browser (docs/development/live-mvp/p22-walk.md), because only that has touch gestures, hit areas
+// and line breaks. Expected, from docs/product/ux.md "Phone" and UX-06:
+//   * a finger that swipes a row archives it (towards the start) or toggles read (towards the end), also from the avatar on,
+//     and never opens it; a finger that goes up scrolls the list;
+//   * no short word of a button, an address that fits on a line, a server name or a placeholder is broken or cut at 360 px;
+//   * every control, a link too, is met by the finger on 44 px, and no two of them claim the same place;
+//   * the bar under the list is one row; the tooltip of the Settings button stays on the page.
+import AxeBuilder from '@axe-core/playwright';
+import { type CDPSession, expect, type Page } from '@playwright/test';
+import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
+import { test } from './network-change';
+
+const SELIN = 'Sergi duvarı ölçüleri';
+const LANGUAGES = [['en-GB', 'en'], ['tr-TR', 'tr']] as const;
+
+/** How many lines the text of each element takes. */
+const lines = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).evaluateAll((all) => all.map((x) => {
+  const tops: number[] = [];
+  const texts = document.createTreeWalker(x, NodeFilter.SHOW_TEXT);
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const r of range.getClientRects()) if (r.width > 0 && !tops.some((y) => Math.abs(y - r.top) < 6)) tops.push(r.top);
+  }
+  return tops.length;
+}));
+/** Links and buttons that a finger 21 px above or below their middle misses. */
+const small = (page: Page, root: string) => page.locator(root).first().evaluate((el) => [...el.querySelectorAll<HTMLElement>('button, a')].filter((x) => x.checkVisibility()).flatMap((x) => {
+  x.scrollIntoView({ block: 'center' });
+  const r = x.getBoundingClientRect();
+  const met = [-21, 0, 21].every((y) => x.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2 + y)));
+  return met ? [] : [`${x.dataset['action'] ?? ''} "${x.textContent}" ${Math.round(r.height)} px`];
+}));
+const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+const good = async (page: Page) => {
+  const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  expect(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join()}`)).toEqual([]);
+};
+
+/**
+ * The app with the time each event was made. The clock of openDesign gives an event the time the page first looked at it, so a
+ * page that gets no turn in the middle of a swipe would see a slow one.
+ */
+async function openTouch(page: Page): Promise<CDPSession> {
+  await page.addInitScript(() => {  // runs before the clock is there
+    Object.assign(globalThis, { madeAt: Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp') });
+  });
+  await openDesign(page, new DesignBackend());
+  await page.evaluate(() => { Object.defineProperty(Event.prototype, 'timeStamp', (globalThis as unknown as { madeAt: PropertyDescriptor }).madeAt); });
+  return page.context().newCDPSession(page);
+}
+/** How long the finger below is down. */
+const SWIPE_MS = 110;
+/**
+ * A finger that goes from one point to another in ten steps, as the browser itself sees it. A swipe is a fast movement
+ * (SWIPE_MAX_MS), so each step carries the time it was made, and all are sent at once: neither a busy page nor a test process
+ * that gets no turn between two steps makes it a slow one, or a long press.
+ */
+async function finger(cdp: CDPSession, from: [number, number], to: [number, number]): Promise<void> {
+  const start = Date.now() - SWIPE_MS;
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ms: number, touchPoints: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: (start + ms) / 1000 });
+  const steps = Array.from({ length: 10 }, (_, i) => (i + 1) / 10);
+  await Promise.all([
+    touch('touchStart', 0, [{ x: from[0], y: from[1] }]),
+    ...steps.map((s) => touch('touchMove', s * 100, [{ x: from[0] + (to[0] - from[0]) * s, y: from[1] + (to[1] - from[1]) * s }])),
+    touch('touchEnd', SWIPE_MS, []),
+  ]);
+}
+
+test.describe('a finger on the list', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 360, height: 740 }, locale: 'en-GB', timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
+  const place = async (page: Page, subject: string) => {
+    const b = await row(page, subject).boundingBox();
+    if (!b) throw new Error(`no row ${subject}`);
+    return { ...b, middle: b.y + b.height / 2 };
+  };
+
+  test('a swipe archives or toggles read, from the text and from the avatar, and opens nothing', async ({ page }) => {
+    const cdp = await openTouch(page);
+    const took = await page.evaluateHandle(() => {
+      const times: number[] = [];
+      let down = 0;
+      addEventListener('pointerdown', (e) => { down = e.timeStamp; }, true);
+      addEventListener('pointerup', (e) => { times.push(Math.round(e.timeStamp - down)); }, true);
+      return times;
+    });
+    let b = await place(page, SELIN);
+    await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'true');
+    await finger(cdp, [b.x + 120, b.middle], [b.x + 290, b.middle + 6]);
+    await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'false');
+    b = await place(page, SELIN);
+    await finger(cdp, [b.x + 24, b.middle], [b.x + 194, b.middle]);
+    await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'true');
+    await expect(page.locator('.inbox-select:checked')).toHaveCount(0);
+    b = await place(page, SELIN);
+    await finger(cdp, [b.x + 280, b.middle], [b.x + 130, b.middle - 6]);
+    await expect(row(page, SELIN)).toHaveCount(0);
+    await expect(page.locator('.mail-notice')).toBeVisible();
+    await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+    // each swipe took the time it says, not the time this machine needed to send it
+    expect(await took.jsonValue()).toEqual([SWIPE_MS, SWIPE_MS, SWIPE_MS]);
+    // the next press is an ordinary one once the browser has ended the movement of this one: until then it only ends it
+    await expect(async () => {
+      if (!await page.locator('#reader-subject').isVisible()) await row(page, 'Contract draft v3').tap({ timeout: 1_000 });
+      await expect(page.locator('#reader-subject')).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 10_000 });
+  });
+
+  test('a finger that goes up scrolls the list and changes nothing', async ({ page }) => {
+    const cdp = await openTouch(page);
+    const unread = await page.locator('.inbox-row[data-unread="true"]').count();
+    const b = await place(page, 'Marangoz teklifi geldi');
+    await finger(cdp, [b.x + 200, b.middle], [b.x + 180, b.middle - 250]);
+    await expect.poll(() => page.locator('.inbox').evaluate((x) => x.scrollTop)).toBeGreaterThan(100);
+    await page.locator('.inbox').evaluate((x) => { x.scrollTop = 0; });
+    await expect(page.locator('.inbox-row[data-unread="true"]')).toHaveCount(unread);
+    await expect(page.locator('.mail-notice')).toHaveCount(0);
+  });
+});
+
+for (const [locale, name] of LANGUAGES) {
+  test.describe(`360 px, ${name}`, () => {
+    test.use({ viewport: { width: 360, height: 740 }, locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
+
+    test('the bar is one row, the placeholder of the search is whole', async ({ page }) => {
+      await openDesign(page, new DesignBackend());
+      const tops = await page.locator('.list-bar > .btn').evaluateAll((all) => all.map((x) => x.getBoundingClientRect().top));
+      expect(tops).toHaveLength(3);
+      expect(new Set(tops).size).toBe(1);
+      expect(await lines(page, '.list-bar > .btn')).toEqual([1, 1, 1]);
+      await page.locator('.list-bar [data-action="search-open"]').click();
+      const [room, needs] = await page.locator('#mail-search-text').evaluate((x: HTMLInputElement) => {
+        const s = getComputedStyle(x);
+        const pen = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        pen.font = s.font;
+        return [x.clientWidth - Number.parseFloat(s.paddingInlineStart) - Number.parseFloat(s.paddingInlineEnd), pen.measureText(x.placeholder).width];
+      });
+      expect(room).toBeGreaterThanOrEqual(needs as number);
+      // the button that empties the field has its room back
+      await page.locator('#mail-search-text').fill('Konu');
+      const clear = await page.locator('[data-action="search-clear"]').boundingBox();
+      const field = await page.locator('#mail-search-text').boundingBox();
+      const end = await page.locator('#mail-search-text').evaluate((x) => Number.parseFloat(getComputedStyle(x).paddingInlineEnd));
+      expect((field?.x ?? 0) + (field?.width ?? 0) - end).toBeLessThanOrEqual((clear?.x ?? 0) + 1);
+    });
+
+    test('the head of an older message: each address on one line, the date under them', async ({ page }) => {
+      await openDesign(page, new DesignBackend());
+      await row(page, 'Marangoz teklifi geldi').click();
+      await expect(page.locator('.reader-date')).toBeVisible();
+      expect(await lines(page, '.reader-from .reader-address')).toEqual([1]);
+      expect(await lines(page, '.reader-to > *')).not.toContain(2);
+      const [who, date] = await Promise.all(['.reader-to', '.reader-date'].map((s) => page.locator(s).boundingBox()));
+      expect(date?.y).toBeGreaterThanOrEqual((who?.y ?? 0) + (who?.height ?? 0));
+      expect(date?.x).toBeCloseTo(who?.x ?? 0, 0);
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      await good(page);
+    });
+
+    test('the shortcuts: whole words, each with a place of its own for the finger', async ({ page }) => {
+      await page.goto(`/e2e/harness/settings.html?page=reading&locale=${name}`);
+      await page.locator('[data-settings-page="reading"]').click();
+      await page.locator('[data-action="shortcuts"]').click();
+      await expect(page.locator('.shortcut-settings-table')).toBeVisible();
+      expect(new Set(await lines(page, '.shortcut-actions .btn'))).toEqual(new Set([1]));
+      expect(await small(page, '.shortcut-settings-table')).toEqual([]);
+      expect(await page.locator('.dialog').evaluate((x) => x.scrollWidth - x.clientWidth)).toBe(0);
+      await good(page);
+    });
+
+    test('a mailbox that needs a sign-in: every button of the form is 44 px high; "Not now" gives the focus back', async ({ page }) => {
+      const boxes = BOXES();
+      boxes[1] = { ...boxes[1] as (typeof boxes)[number], state: 'auth_required', mails: [] };
+      await openDesign(page, new DesignBackend(boxes));
+      const offer = page.locator('.list-notice [data-action="mailbox-reconnect"]');
+      expect(await small(page, '.list-notice[data-problem="sign-in"]')).toEqual([]);
+      await offer.click();
+      await expect(page.locator('.list-notice .secret-field input')).toBeFocused();
+      expect(await small(page, '.list-notice[data-problem="sign-in"]')).toEqual([]);
+      await good(page);
+      await page.locator('.list-notice .mailbox-reconnect > .btn-quiet').click();
+      await expect(offer).toBeFocused();
+    });
+
+    test('Add account: the name of the server is whole', async ({ page }) => {
+      await page.goto(`/e2e/harness/auth.html?state=onboarding-add&locale=${name}`);
+      await expect(page.locator('.server-id > span')).toBeVisible({ timeout: 20_000 });
+      expect(await page.locator('.server-id > span').evaluate((x) => x.scrollHeight <= x.clientHeight + 1 && x.scrollWidth <= x.clientWidth)).toBe(true);
+      expect(await lines(page, '.server-id > span')).toEqual([1]);
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      expect(await small(page, '.auth-top')).toEqual([]);
+    });
+  });
+}
+
+for (const [width, height] of [[1440, 900], [768, 1024]] as const) {
+  test(`the tooltip of Settings stays on the page at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openDesign(page, new DesignBackend());
+    if (width < 1024) await page.locator('[data-action="toggle-sidebar"]').click();
+    await page.locator('.sidebar-foot [data-action="settings"]').hover();
+    const tip = page.locator('.sidebar-foot .tooltip');
+    await expect(tip).toBeVisible();
+    await expect(tip).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(0);
+    // the pointer reaches the text without losing it
+    await tip.hover();
+    await expect(tip).toBeVisible();
+  });
+}
+
+test('a keyboard laid over the page: the bar of the composer stands on it, the text keeps its room', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDesign(page, new DesignBackend());
+  await page.locator('.list-bar [data-action="compose"]').click();
+  await expect(page.locator('.composer-actions')).toBeVisible();
+  // what Safari on iOS reports; Chromium has no keyboard to show here
+  await page.evaluate(() => {
+    const seen = visualViewport as VisualViewport;
+    Object.defineProperty(seen, 'height', { configurable: true, value: 508 });
+    seen.dispatchEvent(new Event('resize'));
+  });
+  await expect.poll(async () => {
+    const b = await page.locator('.composer-actions').boundingBox();
+    return Math.round((b?.y ?? 0) + (b?.height ?? 0));
+  }).toBe(508);
+  expect((await page.locator('.composer-head').boundingBox())?.y).toBeGreaterThanOrEqual(0);
+  expect((await page.locator('.composer-scroll').boundingBox())?.height).toBeGreaterThan(200);
+});
+
+test('the page asks the browser to shrink it for the on-screen keyboard', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /interactive-widget=resizes-content/);
+});

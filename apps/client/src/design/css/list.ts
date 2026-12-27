@@ -12,6 +12,9 @@ export const listCss = `
 /* The native select lies over its text and icon: it is what is clicked, focused and read. */
 .unified-filter { position: relative; flex: 0 1 auto; min-inline-size: 0; font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
 .unified-filter-text { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The list head also holds the menu button and New message then: the title needs the room (as below 1280 px, narrow.ts). */
+.workspace[data-layout="three"][data-sidebar="closed"] .unified-filter-text { display: none; }
+.workspace[data-layout="three"][data-sidebar="closed"] .unified-filter { padding-inline: 0.5rem; }
 .unified-filter > select { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; opacity: 0; cursor: pointer; }
 .unified-filter > select > option { color: var(--color-text); background: var(--color-surface-raised); }
 .unified-filter:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
@@ -23,7 +26,9 @@ export const listCss = `
 :is(.inbox, .entry-list) { scrollbar-width: thin; scrollbar-color: var(--color-border-strong) transparent; }
 .inbox > ul { position: relative; }
 .inbox > p { padding: 0.5rem 0.75rem; font-size: var(--font-size-sm); color: var(--color-text-muted); }
-.inbox-item { position: absolute; inset-inline: 0; display: flex; align-items: stretch; }
+/* A finger that goes sideways is a swipe (gestures.ts), up and down it scrolls the list; what the list holds says so, because
+   the browser asks only up to the box that scrolls. */
+.inbox-item { position: absolute; inset-inline: 0; display: flex; align-items: stretch; touch-action: pan-y pinch-zoom; }
 .entry-list { flex: 1 1 auto; min-block-size: 0; overflow: auto; padding-inline: 0.5rem; }
 .entry-list > .inbox-item { position: relative; }
 .inbox-row { display: grid; flex: 1 1 0; min-inline-size: 0; grid-template-columns: 2.25rem minmax(0, 1fr) auto; grid-template-rows: ${line(1.25)} ${line(1.1875)} minmax(${line(1.125)}, auto); align-content: center; column-gap: 0.75rem; padding: 0 var(--density-row-padding-x); border-radius: var(--radius-md); }
@@ -42,6 +47,7 @@ export const listCss = `
 .reminders > .reminder-error { padding: 0 1.25rem 0.5rem; }
 .inbox-row:focus-visible { outline-offset: -2px; }
 .inbox-avatar { grid-area: 1 / 1 / 4 / 2; align-self: center; }
+.avatar-nobody { background: var(--color-current); color: var(--color-text-muted); }
 .inbox-sender { grid-area: 1 / 2; font-size: var(--font-size-base); line-height: ${line(1.25)}; }
 .inbox-meta { grid-area: 1 / 3; display: flex; align-items: center; justify-content: flex-end; gap: 0.375rem; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .inbox-meta > span { display: inline-flex; }

@@ -25,7 +25,7 @@ import { folder } from './store-support';
 
 cleanUpApps();
 
-type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width'>;
+type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width' | 'inboxTurn'>; // the way back from onboarding: app-phone.test.tsx
 type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'>;
 /** What the mail area shows beside the workspace; `settings` is SETTINGS below, `shell` is in app-shell-screens.test.tsx. */
 type AreaCapability = Exclude<keyof SignedInMailProps, keyof MailWorkspaceProps | 'settings' | 'shell'>;
@@ -35,6 +35,7 @@ type SettingsCapability = Exclude<
   'store' | 'refreshKey' | 'labels' | 'now' | 'server' | 'checkServer' | 'onSwitchServer' | 'onChanged' | 'saveFile' | 'onAccountDeleted' | 'onBack' | 'onSignOut'
   | 'onAddAccount' // the ways between the screens: app-shell-screens.test.tsx
   | 'page' | 'onPage'
+  | 'signatures' | 'onSignatures' // a text kept while Settings is closed: app-shell-screens.test.tsx
 >;
 
 type World = MountedApp & { box: ReturnType<typeof mailbox> };
@@ -141,6 +142,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await app.settle();
     const before = app.seen.length;
     await tap(app, '.composer button[type="submit"]');
+    await tap(app, '[data-action="confirm-send"]'); // outside the organization of the mailbox's address (P22.18)
     // the next run by itself is 30 s away
     await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/changes`), before);
   } },
@@ -311,6 +313,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await app.type('#composer-body', 'Geri gelsin');
     await app.settle();
     await tap(app, '.composer button[type="submit"]');
+    await tap(app, '[data-action="confirm-send"]'); // outside the organization of the mailbox's address (P22.18)
     await tap(app, '.outgoing [data-action="undo-send"]');
     await need(app, '.composer[data-composer="editing"]');
     expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Geri gelsin');

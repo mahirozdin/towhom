@@ -21,7 +21,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageFlags } from '../src/generated/api';
 import {
-  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, runBatch, splitBatch,
+  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, moveTargets, movedBy, runBatch, splitBatch,
   spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
@@ -403,6 +403,16 @@ describe('batch actions (P11.06)', () => {
     expect(ids(at('g-all', 'g-label'))).toEqual(['g-inbox', 'g-trash', 'g-junk', 'g-sent']);
     expect(ids(at('g-all', 'g-inbox'), at('g-all'))).toContain('g-inbox');
     expect(ids(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toEqual([]);
+  });
+
+  it('only messages that would go somewhere else count as archived or deleted (P22.17)', () => {
+    const moved = (kind: 'archive' | 'trash', folders: Parameters<typeof movedBy>[2], ...m: StoredMessage[]) => movedBy({ kind }, m, folders).map((x) => x.messageId);
+    expect(moved('trash', plain, at('g-inbox'), at('g-trash'), at('g-junk'))).toEqual(['g-inbox', 'g-junk']);
+    // no archive folder: out of the inbox and out of Trash, and nothing else
+    expect(moved('archive', plain, at('g-inbox'), at('g-label'), at('g-trash'))).toEqual(['g-inbox', 'g-trash']);
+    expect(moved('archive', gmail, at('g-all', 'g-inbox'), at('g-all', 'g-label'), at('g-trash'))).toEqual(['g-all,g-inbox']);
+    // each by the folders of its own mailbox; where they are not known yet, every message counts
+    expect(moved('trash', plain, at('g-trash'), { ...at('g-trash'), accountId: 'acc-b', messageId: 'other' })).toEqual(['other']);
   });
 
   it('spam (P21.02): outside Spam it reports, all in Spam takes back, a mixed or cross-mailbox selection offers neither', () => {

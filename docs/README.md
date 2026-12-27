@@ -103,7 +103,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | How is work executed: `/isler`, `/faz`, the phase chain, review and fix loop? | [development/workflow.md](development/workflow.md) |
 | Which verification layer (K1–K4) and which gate runs when? | [development/verification.md](development/verification.md) |
 | I changed X — which documents must change in the same commit? | [development/doc-protocol.md](development/doc-protocol.md) |
-| What exactly must a live MVP task (P20–P23) do: scope, first red tests, acceptance? | P20 [trust](development/live-mvp/p20-trust.md) · P21 [wiring](development/live-mvp/p21-wiring.md) · P22 [design](development/live-mvp/p22-design.md) · P23 [live acceptance](development/live-mvp/p23-live-acceptance.md) |
+| What exactly must a live MVP task (P20–P23) do: scope, first red tests, acceptance? | P20 [trust](development/live-mvp/p20-trust.md) · P21 [wiring](development/live-mvp/p21-wiring.md) · P22 [design](development/live-mvp/p22-design.md) and [what the walks of the screens found](development/live-mvp/p22-walk.md) · P23 [live acceptance](development/live-mvp/p23-live-acceptance.md) |
 | What are the document rules, monorepo layout, engineering workflow and feature Definition of Done? | [development/conventions.md](development/conventions.md) |
 
 ## Reference and decisions

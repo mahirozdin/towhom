@@ -17,13 +17,13 @@ import {
   type NodeKey, type SerializedLexicalNode, type Spread, type TextFormatType,
 } from 'lexical';
 import { $createHeadingNode, $createQuoteNode, HeadingNode, QuoteNode, registerRichText } from '@lexical/rich-text';
-import { INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND, ListItemNode, ListNode, registerList } from '@lexical/list';
+import { INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND, ListItemNode, ListNode, REMOVE_LIST_COMMAND, registerList } from '@lexical/list';
 import { $toggleLink, AutoLinkNode, LinkNode } from '@lexical/link';
 import { createEmptyHistoryState, registerHistory } from '@lexical/history';
 import { $generateHtmlFromNodes, $generateNodesFromDOM } from '@lexical/html';
 import { $insertGeneratedNodes } from '@lexical/clipboard';
 import { $setBlocksType } from '@lexical/selection';
-import { mergeRegister } from '@lexical/utils';
+import { $getNearestNodeOfType, mergeRegister } from '@lexical/utils';
 import { type PasteResult, classifyHref, classifyImageSrc, outgoingHtml, sanitizePaste, sanitizePlainPaste } from './paste';
 
 /** The Lexical version this module was checked with (G-04); package.json pins it exactly. */
@@ -87,6 +87,8 @@ export class CidImageNode extends DecoratorNode<null> {
 
 export type BlockKind = 'paragraph' | 'h2' | 'quote';
 export type ListKind = 'bullet' | 'number';
+/** What can be on where the cursor is. */
+export type ActiveFormat = 'bold' | 'italic' | 'underline' | 'bullets' | 'numbers' | 'quote';
 
 export interface RichEditorOptions {
   /** The inline parts the document can show (Content-ID → data URL). */
@@ -95,6 +97,8 @@ export interface RichEditorOptions {
   onChange(html: string): void;
   /** New inline parts from a paste or drop, and what the paste policy did. */
   onInline?(parts: Record<string, string>, report: PasteResult): void;
+  /** The formats of the selection, when they changed (P22.18). */
+  onActive?(on: ReadonlySet<ActiveFormat>): void;
   /** Content-ID source for pasted images (tests). */
   newCid?: () => string;
   /** CHANGE_DELAY_MS override (tests). */
@@ -119,7 +123,10 @@ export interface RichEditor {
   select(start: number, end: number): void;
   format(kind: TextFormatType): void;
   block(kind: BlockKind): void;
-  list(kind: ListKind): void;
+  /** Null = no list. */
+  list(kind: ListKind | null): void;
+  /** The formats of the selection. */
+  active(): ReadonlySet<ActiveFormat>;
   /** Turns the selection into a link to `href` (http(s) or mailto only; anything else removes the link). */
   link(href: string | null): void;
   destroy(): void;
@@ -151,6 +158,19 @@ function $selection() {
   $setSelection($createRangeSelection());
   $getRoot().selectEnd();
   return $getSelection();
+}
+
+/** The formats of the selection; a block counts by where the selection starts. */
+function $active(): Set<ActiveFormat> {
+  const on = new Set<ActiveFormat>();
+  const sel = $getSelection();
+  if (!$isRangeSelection(sel)) return on;
+  for (const kind of ['bold', 'italic', 'underline'] as const) if (sel.hasFormat(kind)) on.add(kind);
+  const at = sel.anchor.getNode();
+  const list = $getNearestNodeOfType(at, ListNode);
+  if (list) on.add(list.getListType() === 'number' ? 'numbers' : 'bullets');
+  if ($getNearestNodeOfType(at, QuoteNode)) on.add('quote');
+  return on;
 }
 
 let seq = 0;
@@ -192,6 +212,15 @@ export function mountRichEditor(host: HTMLElement, o: RichEditorOptions): RichEd
     editor.getEditorState().read(() => { raw = $generateHtmlFromNodes(editor, null); });
     // The same allowlist as paste: Lexical's own style/class attributes never go out; images stay cid:.
     return outgoingHtml(tidy(sanitizePaste(raw, newCid).html));
+  };
+  const active = () => editor.getEditorState().read($active);
+  let told = '';
+  const tellActive = () => {
+    const on = active();
+    const key = [...on].join(' ');
+    if (key === told) return;
+    told = key;
+    o.onActive?.(on);
   };
   const report = () => {
     timer = null;
@@ -264,6 +293,7 @@ export function mountRichEditor(host: HTMLElement, o: RichEditorOptions): RichEd
       return transfer(event.dataTransfer);
     }, COMMAND_PRIORITY_HIGH),
     editor.registerUpdateListener(({ dirtyElements, dirtyLeaves }) => {
+      tellActive();
       if (loading || (dirtyElements.size === 0 && dirtyLeaves.size === 0)) return;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(report, delay);
@@ -356,8 +386,9 @@ export function mountRichEditor(host: HTMLElement, o: RichEditorOptions): RichEd
       });
     },
     list(kind) {
-      editor.dispatchCommand(kind === 'number' ? INSERT_ORDERED_LIST_COMMAND : INSERT_UNORDERED_LIST_COMMAND, undefined);
+      editor.dispatchCommand(kind === null ? REMOVE_LIST_COMMAND : kind === 'number' ? INSERT_ORDERED_LIST_COMMAND : INSERT_UNORDERED_LIST_COMMAND, undefined);
     },
+    active,
     link(href) {
       const ok = href !== null && classifyHref(href) === 'ok' && !href.startsWith('#');
       editor.update(() => $toggleLink(ok ? href : null));

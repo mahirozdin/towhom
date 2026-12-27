@@ -21,7 +21,9 @@ const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', '
   // P11.09 offline scope and sync health
   'offline_scopes', 'sync_health',
   // P10.06 Screener sender choices
-  'screener_senders'];
+  'screener_senders',
+  // P22.16 the end of an Undo Send window
+  'send_holds'];
 
 const tables = (db: Awaited<ReturnType<typeof memDb>>) =>
   db.selectArrays("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_messages_%'").map((r) => String(r[0]));
@@ -104,6 +106,7 @@ describe('local store migrations (P6.01)', () => {
     // back to the schema of v14
     for (const c of ['kind', 'html', 'parts', 'headers']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
     db.exec('ALTER TABLE sync_cursors DROP COLUMN notify_since');
+    db.exec('DROP TABLE send_holds');
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -139,10 +142,28 @@ describe('local store migrations (P6.01)', () => {
     await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
     await before.putBody('m1', { kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' }, '2026-12-01T11:00:00Z');
     db.exec('ALTER TABLE body_cache DROP COLUMN headers');
+    db.exec('DROP TABLE send_holds');
     db.exec('PRAGMA user_version = 16');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
     expect(await store.getBody('m1')).toEqual({ kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' });
+  });
+
+  it('v18: a send held before this version keeps its time, its text and its key (P22.16)', async () => {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+    const draftId = '00000000-0000-7000-8000-000000000001';
+    const before = await LocalStore.open({ db, profile, keyStore });
+    await before.upsertAccount(account('a1'));
+    await before.saveDraft({ draftId, accountId: 'a1', to: ['bora@client.example'], cc: [], subject: 'Teklif', body: 'Ekte' });
+    const { sendKey, sendAfter } = await before.queueSend(draftId, '2030-01-07T09:00:00.000Z', 10_000);
+    await before.recordDraftProvider(draftId, { revision: 1, saved: 1 }); // the sealed draft holds the time, as it did
+    db.exec('DROP TABLE send_holds');
+    db.exec('PRAGMA user_version = 17');
+    const store = await LocalStore.open({ db, profile, keyStore });
+    expect(sendAfter).toBe('2030-01-07T09:00:10.000Z');
+    expect(await store.getDraft(draftId)).toMatchObject({ status: 'pending_send', subject: 'Teklif', sendKey, sendAfter });
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

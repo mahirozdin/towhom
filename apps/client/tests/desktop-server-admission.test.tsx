@@ -11,11 +11,12 @@
 //   itself (the address is in the field, the instance identity is shown); a second 'reload' for the same address is
 //   an error on the screen, never a reload loop;
 // * the Electron adapter passes the origin to the shell bridge ('' = official); surfaces whose page already reaches
-//   any server address the user can choose (web, Capacitor) answer 'ready'.
+//   the address answer 'ready'; a browser page whose policy does not name it answers 'elsewhere' (P22.19).
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App, CONNECT_RESUME_KEY } from '../src/app/App';
+import { errorMessage } from '../src/features/signin/SignInScreen';
 import { API_VERSION } from '../src/generated/api';
 import type { PlatformAdapter } from '../src/platform/adapter';
 import { createElectronAdapter, electronBridge, type ShellBridge } from '../src/platform/electron';
@@ -153,8 +154,27 @@ describe('surfaces', () => {
     expect(electronBridge({ towhomShell: { ...b, commitServer: undefined } })).toBeNull();
   });
 
-  it('the web page reaches any address it can choose: ready', async () => {
+  it('a web page reaches what its policy names; without a policy nothing holds it back (P22.19)', async () => {
+    const web = (policy: string | null) => createWebAdapter({
+      ...scope, location: { origin: PAGE, assign: () => undefined },
+      document: { createElement: () => { throw new Error('unused'); }, querySelector: () => (policy === null ? null : { getAttribute: () => policy }) },
+    });
     expect(await createWebAdapter(scope).admitBackend(SERVER)).toBe('ready');
+    expect(await web(null).admitBackend(SERVER)).toBe('ready');
+    expect(await web("default-src 'self'; connect-src 'self'").admitBackend(SERVER)).toBe('elsewhere');
+    expect(await web("default-src 'self'; connect-src 'self'").admitBackend(null)).toBe('ready');
+    expect(await web("default-src 'self'; connect-src 'self'").admitBackend(PAGE)).toBe('ready');
+    expect(await web(`connect-src 'self' ${SERVER} ${SERVER.replace('https', 'wss')}`).admitBackend(SERVER)).toBe('ready');
+    expect(await web(`connect-src 'self' ${SERVER}`).admitBackend(`${SERVER}.evil.example`)).toBe('elsewhere');
+  });
+
+  it('a server the web page cannot reach is not blamed for its address, and nothing is sent or remembered (P22.19)', async () => {
+    const fetchFn = vi.fn();
+    const store = new ServerAddressStore(localStorage);
+    const refused = await connectToServer(SERVER, { store, pageOrigin: PAGE, admit: async () => 'elsewhere', fetch: fetchFn }).catch((e: unknown) => e);
+    expect(errorMessage(refused)).toBe('signin.error.elsewhere');
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(store.load().kind).toBe('official');
   });
 });
 

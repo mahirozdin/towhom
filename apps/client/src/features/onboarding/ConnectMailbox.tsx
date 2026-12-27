@@ -66,7 +66,7 @@ function Keep() {
       <ul>{item(true, t('onboarding.keep.details'))}{item(true, t('onboarding.keep.password'))}</ul>
       <h2>{t('onboarding.keep.notTitle')}</h2>
       <ul>{item(false, t('onboarding.keep.not'))}</ul>
-      <p className="muted">{t('onboarding.note.disconnect')}</p>
+      <p className="muted">{t('onboarding.keep.disconnect')}</p>
     </aside>
   );
 }

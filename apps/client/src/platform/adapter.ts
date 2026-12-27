@@ -69,6 +69,9 @@ export interface StorageStatus {
   usage?: number;
 }
 
+/** Whether the page reaches a backend: now, after one reload, or only a page that this backend serves itself. */
+export type BackendAdmission = 'ready' | 'reload' | 'elsewhere';
+
 export interface PlatformAdapter {
   readonly capabilities: PlatformCapabilities;
   registerServiceWorker(url: string): Promise<'registered' | 'unsupported'>;
@@ -118,10 +121,10 @@ export interface PlatformAdapter {
   /**
    * Lets the page reach the backend the user chose (P16 review r1, ADR-0013, I-03): `origin` is a custom server's
    * origin, null the build's official backend. 'ready' = the loaded page reaches it now; 'reload' = it does after one
-   * reload (Electron: the shell adds exactly that origin to connect-src of the page it serves). Web: the page served
-   * by the chosen server reaches it, so always 'ready'.
+   * reload (Electron: the shell adds exactly that origin to connect-src of the page it serves). Web: the policy
+   * of the page is fixed, so a server it does not name is 'elsewhere': this page never reaches it (P22.19).
    */
-  admitBackend(origin: string | null): Promise<'ready' | 'reload'>;
+  admitBackend(origin: string | null): Promise<BackendAdmission>;
   /**
    * The backend the user chose passed its handshake and is now this device's saved server (P16 review r2): `origin`
    * as in admitBackend. Electron keeps exactly that origin in the page CSP across restarts, so a later check of

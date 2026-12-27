@@ -9,8 +9,9 @@
 //   * the size estimate counts binary parts base64-encoded; warn from 90 % of the limit, block over it;
 //   * the Undo Send window is a whole number within 5–30 s (default 10 s);
 //   * the store holds a queued send until its window ends: no dispatcher claims it earlier, a cancel within the window
-//     always succeeds, the hold survives a restart, and it is capped at 30 s.
-import { describe, expect, it } from 'vitest';
+//     always succeeds, the hold survives a restart, and it is capped at 30 s; it starts once the message is stored, also
+//     when the device stopped between the two writes (P22.16).
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   bareAddress, bccLeak, domainOf, externalRecipients, receivedAsBcc, replyAllRecipients, sendReview,
 } from '../src/composer/guards';
@@ -133,6 +134,10 @@ async function openStore(db?: Awaited<ReturnType<typeof memDb>>, keyStore = new 
 }
 
 describe('store: the Undo Send hold', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('no claim before the window ends; a cancel within it takes the send back', async () => {
     const { store } = await openStore();
     await store.upsertAccount(account('acc-1'));
@@ -179,6 +184,103 @@ describe('store: the Undo Send hold', () => {
     await store.putEnvelope('i1', { sender: 'Bora', subject: 'c', snippet: '' }, [{ role: 'from', address: 'bora@client.example' }, { role: 'to', address: 'ayse@acme.com.tr' }]);
     expect((await store.ownAddresses('acc-1')).sort()).toEqual(['ayse@acme.com.tr', 'satis@acme.com.tr']);
     expect(await store.ownAddresses('acc-2')).toEqual([]);
+    await store.close();
+  });
+
+  // P22.16: a large file takes seconds to store. A database whose writes of a draft take `ms` of the fake clock.
+  async function slowDb(ms: number, broken: { hold: boolean } = { hold: false }) {
+    const real = await memDb();
+    return wrapDb(real, {
+      close: () => undefined,
+      exec: (sql, opts) => {
+        if (broken.hold && sql.includes('INTO send_holds')) throw new Error('disk I/O error');
+        if (sql.startsWith('INSERT INTO local_drafts')) vi.setSystemTime(Date.now() + ms);
+        return opts ? real.exec(sql, opts) : real.exec(sql);
+      },
+    });
+  }
+  const save = (store: LocalStore) =>
+    store.saveDraft({ draftId: D1, accountId: 'acc-1', to: ['bora@client.example'], cc: [], subject: 'Plan', body: 'Ekte' });
+
+  it('the window starts when the message is stored, however long that took (P22.16)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(T(0)) });
+    const { store, db, keyStore } = await openStore(await slowDb(8_000));
+    await store.upsertAccount(account('acc-1'));
+    await save(store); // until T(8)
+    const q = await store.queueSend(D1, undefined, 5_000); // stored at T(16)
+    expect(q).toMatchObject({ status: 'pending_send', sendAfter: T(21) });
+    expect(await store.getDraft(D1)).toEqual(q);
+    expect(await store.listDrafts('acc-1')).toEqual([q]);
+    expect(await store.listDrafts()).toEqual([q]);
+    expect(await store.claimSend(D1, q.sendKey as string, T(20.999))).toBeNull();
+    await store.close();
+    const again = await openStore(db, keyStore);
+    expect((await again.store.getDraft(D1))?.sendAfter).toBe(T(21));
+    // a later write of the row (what a save at the provider reached) keeps it
+    await again.store.recordDraftProvider(D1, { revision: 1, saved: 1 });
+    expect((await again.store.getDraft(D1))?.sendAfter).toBe(T(21));
+    expect(await again.store.claimSend(D1, q.sendKey as string, T(21))).not.toBeNull();
+    await again.store.close();
+  });
+
+  it('a cancelled send leaves no window behind for the next one (P22.16)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(T(0)) });
+    const { store, db } = await openStore();
+    await store.upsertAccount(account('acc-1'));
+    await save(store);
+    await store.queueSend(D1, undefined, 30_000);
+    expect(await store.cancelSend(D1)).toMatchObject({ status: 'draft', sendAfter: null });
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'draft', sendAfter: null });
+    const holds = () => db.selectValue('SELECT count(*) FROM send_holds');
+    expect(holds()).toBe(0);
+    await store.queueSend(D1, undefined, 30_000);
+    expect(holds()).toBe(1);
+    await store.deleteDraft(D1);
+    expect(holds()).toBe(0);
+    await save(store);
+    const q = await store.queueSend(D1);
+    expect((await store.getDraft(D1))?.sendAfter).toBeNull();
+    expect(await store.claimSend(D1, q.sendKey as string)).not.toBeNull();
+    await store.close();
+  });
+
+  it('interrupted between the message and its window: kept, held for a whole window after the restart, one key (P22.16)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(T(0)) });
+    const broken = { hold: true };
+    const { store, db, keyStore } = await openStore(await slowDb(0, broken));
+    await store.upsertAccount(account('acc-1'));
+    await save(store);
+    const q = await store.queueSend(D1, undefined, 10_000);
+    expect(q).toMatchObject({ status: 'pending_send', sendAfter: null });
+    await store.close();
+    broken.hold = false;
+    vi.setSystemTime(T(3600));
+    const again = await openStore(db, keyStore);
+    const held = await again.store.getDraft(D1);
+    expect(held).toMatchObject({ status: 'pending_send', sendKey: q.sendKey, subject: 'Plan', sendAfter: T(3610) });
+    expect(await again.store.claimSend(D1, q.sendKey as string)).toBeNull();
+    // a second restart does not start it over
+    vi.setSystemTime(T(3605));
+    await again.store.close();
+    const third = await openStore(db, keyStore);
+    expect((await third.store.getDraft(D1))?.sendAfter).toBe(T(3610));
+    expect(await third.store.claimSend(D1, q.sendKey as string, T(3610))).toMatchObject({ sendKey: q.sendKey });
+    expect(await third.store.claimSend(D1, q.sendKey as string, T(3611))).toBeNull();
+    await third.store.close();
+  });
+
+  it('interrupted without a restart: nobody sends it before a whole window; it can be cancelled (P22.16)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(T(0)) });
+    const broken = { hold: true };
+    const { store } = await openStore(await slowDb(0, broken));
+    await store.upsertAccount(account('acc-1'));
+    await save(store);
+    const q = await store.queueSend(D1, undefined, 10_000);
+    broken.hold = false;
+    expect(await store.claimSend(D1, q.sendKey as string, T(60))).toBeNull();
+    expect((await store.getDraft(D1))?.sendAfter).toBe(T(70));
+    expect(await store.claimSend(D1, q.sendKey as string, T(69))).toBeNull();
+    expect(await store.cancelSend(D1, T(69))).toMatchObject({ status: 'draft', sendKey: null, sendAfter: null });
     await store.close();
   });
 });

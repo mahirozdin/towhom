@@ -38,6 +38,8 @@
 // P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (in its bar, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
 // Follow-ups lists (P22.03: entries of the tree, shown in the list pane; features/reminders). View state only (I-07).
+// P22.17: J, K and O also work in the lists of entries (`stepEntry`). Where a row is a message J opens it, as in the lists of
+// mail; a draft, a scheduled or an unsent message only takes the focus.
 // P21.07: a new message starts from the mailbox of the folder, of the filter, of the open message, or the one that sent
 // last (kept on this device); the composer can move its draft to another mailbox.
 // P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
@@ -89,13 +91,13 @@ import { DraftList } from './DraftsView';
 import { EntryPlaceContext, EntryPlaces } from './EntryList';
 import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
-import { type AttachmentLister, loadReplyContext } from './replyContext';
+import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
 import { ActionBar, BulkBar } from './MailActions';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
   type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, leavesList, leavesView, markReadDelay,
-  markReadPreference, moveTargets, nextOpen, optimisticFlags, runBatch,
+  markReadPreference, moveTargets, movedBy, nextOpen, optimisticFlags, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
 import { NothingFound } from './listStates';
@@ -162,10 +164,10 @@ export interface MailWorkspaceProps {
   /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
   drafts?: ComposerProps['autosave'];
   /**
-   * P21.06: a draft to open in the composer now (Undo in the outgoing bar), or `unsent` (P22.03): the list "Not sent"; `done`
+   * P21.06: a draft to open in the composer now (Undo in the outgoing bar), or a `list` ("Not sent", P22.03; Scheduled, P22.15); `done`
    * once it was taken.
    */
-  reopen?: { draftId: string | null; unsent?: boolean; done(): void };
+  reopen?: { draftId: string | null; list?: 'unsent' | 'scheduled' | null; done(): void };
   /** P21.09: new mail notifications: what a click opens, and which inbox needs none; omitted = no notifications. */
   arrivals?: WorkspaceArrivals;
   /** P12.21: the composer's From choices; omitted = From is the account's own address. */
@@ -178,6 +180,8 @@ export interface MailWorkspaceProps {
   notices?: MailNotices;
   /** P22.02: opens Settings, another screen; omitted = no way there. */
   onSettings?(): void;
+  /** P22.19: another number = show the inbox ("Continue to your inbox"); the first one says nothing. */
+  inboxTurn?: number;
   /** P22.07: agent requests that wait for the member's approval, on the way to Settings; 0 or null = nothing to say. */
   waiting?: number | null;
 }
@@ -253,6 +257,11 @@ const Reader = memo(MessageReader);
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 /** Device setting: the mailboxes whose folders show in the tree (P22.03). */
 const OPEN_ACCOUNTS_SETTING = 'tree.open_accounts';
+/** Device setting: the sidebar of the three panes is collapsed (P22.17). */
+const COLLAPSED_SETTING = 'sidebar.collapsed';
+/** The lists of entries whose rows open something, and those whose rows are received messages. */
+const OPENING: readonly ListEntry[] = ['snoozed', 'followups', 'drafts'];
+const OF_MESSAGES: readonly ListEntry[] = ['snoozed', 'followups'];
 /** From this window width the bulk bar has room for "Move to" (p22-design.md, P22.03a). */
 const WIDE_BAR_PX = 1280;
 /** From this window width the reader's bar holds every one of its actions (P22.04a). */
@@ -271,6 +280,8 @@ interface Composing {
   accountId?: string;
   initial?: Partial<ComposerFields>;
   reply?: ReplyContext;
+  /** The whole of `reply`, which holds only what the row knew (P22.15). */
+  rest?: Promise<ReplyContext>;
   draft?: LocalDraft;
   sendAt?: Date | null;
   /** The send it was before did not go through. */
@@ -307,7 +318,7 @@ function composerField(): ComposerField | null {
   return { id: el.id, start: text?.selectionStart ?? null, end: text?.selectionEnd ?? null };
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting, inboxTurn }: MailWorkspaceProps) {
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
@@ -339,21 +350,34 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setRoomy(false);
     setComposing(true);
   }, []);
-  // P12.01: Reply / Reply all / Forward of the open message. It opens once its original is loaded, unless the user went
-  // on to something else meanwhile: a late answer never replaces what is being written (P20 review r2).
   const paneTurn = useRef(0);
   // P21.03: without its headers a message this device does not hold has nobody to answer; Reply asks for them again.
-  const [unanswered, setUnanswered] = useState<string | null>(null);
+  const [answering, setAnswering] = useState<{ messageId: string; mode: ReplyMode; failed: boolean } | null>(null);
+  /** The turn of an answer that waits for those headers; until its composer has the focus. */
+  const awaited = useRef<number | null>(null);
+  // P12.01, P22.15: Reply / Reply all / Forward of the open message. The composer opens at once, so what is typed next is in
+  // it; the rest of the original follows. Only an answer that waits for headers opens later, unless the user went on to
+  // something else meanwhile: it never replaces what is being written (P20 review r2).
   const answer = (message: StoredMessage, mode: ReplyMode) => {
     const turn = ++paneTurn.current;
-    setUnanswered(null);
-    void (async () => {
-      const remote = message.remoteOnly ? await readEnvelope(message) : undefined;
-      const reply = remote === null ? null : await loadReplyContext(store, bodySource, message, mode, listAttachments, remote);
-      if (paneTurn.current !== turn) return;
-      if (reply) startComposing({ accountId: message.accountId, reply });
-      else setUnanswered(message.messageId);
-    })();
+    const begin = (remote?: RemoteEnvelope) => startComposing({
+      accountId: message.accountId, reply: knownOriginal(remote ? { ...message, envelope: remote.envelope } : message, mode),
+      rest: loadReplyContext(store, bodySource, message, mode, listAttachments, remote),
+    });
+    if (!message.remoteOnly) {
+      setAnswering(null);
+      begin();
+      return;
+    }
+    const mine = { messageId: message.messageId, mode, failed: false };
+    awaited.current = turn;
+    setAnswering(mine);
+    void readEnvelope(message).then((remote) => {
+      const here = paneTurn.current === turn;
+      if (here && !remote) awaited.current = null;
+      setAnswering((a) => (a !== mine ? a : here && !remote ? { ...mine, failed: true } : null));
+      if (here && remote) begin(remote);
+    });
   };
   /** Headers of results this device does not hold, by message ID: read once, in memory only (P21.03). */
   const envelopes = useRef(new Map<string, Promise<RemoteEnvelope | null>>());
@@ -375,7 +399,20 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const [chosenStage, setStage] = useState<PaneStage>('list');
   // one pane shows no empty reader (P22.04)
   const stage = layout === 'one' && chosenStage === 'reader' && !open && !composing ? 'list' : chosenStage;
-  const [collapsed, setCollapsed] = useState(false);
+  /** Null until the stored choice was read or the user made one. */
+  const [chosenCollapsed, setCollapsed] = useState<boolean | null>(null);
+  const collapsed = chosenCollapsed ?? false;
+  useEffect(() => {
+    let live = true;
+    store.call('getSetting', COLLAPSED_SETTING).then((v) => live && setCollapsed((now) => now ?? v === true), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store]);
+  const collapse = (on: boolean) => {
+    setCollapsed(on);
+    void store.call('setSetting', COLLAPSED_SETTING, on).catch(() => undefined);
+  };
   const [drawer, setDrawer] = useState(false);
   const [metaKey, setMetaKey] = useState(0);
   const [layer, setLayer] = useState<ReadonlyMap<string, Optimistic>>(new Map());
@@ -455,7 +492,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: !searchFailed && (found === null || (found.serverPhase === 'searching' && found.local.length + found.server.length === 0)), error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
   const snoozed = useRef<(messageIds: readonly string[]) => void>(() => undefined);
-  const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1), (ids) => snoozed.current(ids));
+  const openDrafts = useContext(OpenDraftsContext);
+  const ownNotices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
+  const notices = hostNotices ?? ownNotices;
+  const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1), (ids) => snoozed.current(ids), notices);
   const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
   const shown = rem.visible(optimistic.items);
   // a live snooze keeps its rows out (only then is a new list object made)
@@ -572,6 +612,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const lastFocus = useRef<HTMLElement | null>(null);
   /** P21.10: the current row, by message ID. */
   const lastRow = useRef<string | null>(null);
+  /** The same in a list of entries: its row, and its place for when it is gone (P22.17). */
+  const entryRow = useRef<{ row: Element; at: number } | null>(null);
   useEffect(() => {
     const root = workspaceRoot.current;
     if (!root) return undefined;
@@ -579,9 +621,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (!(e.target instanceof HTMLElement)) return;
       lastFocus.current = e.target;
       lastRow.current = e.target.closest('.mail-list li')?.querySelector<HTMLElement>('.inbox-row')?.dataset.messageId ?? lastRow.current;
+      rememberEntry(e);
+    };
+    // a press too: not every browser gives a pressed button the focus
+    const rememberEntry = (e: Event) => {
+      const li = e.target instanceof Element ? e.target.closest('.entry-list > li') : null;
+      if (li) entryRow.current = { row: li, at: [...(li.parentElement?.children ?? [])].indexOf(li) };
     };
     root.addEventListener('focusin', remember);
-    return () => root.removeEventListener('focusin', remember);
+    root.addEventListener('click', rememberEntry);
+    return () => {
+      root.removeEventListener('focusin', remember);
+      root.removeEventListener('click', rememberEntry);
+    };
   }, []);
   useEffect(() => {
     const last = lastFocus.current;
@@ -680,6 +732,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setSearchOpen(false);
     setPlace((p) => (p?.list === listName(s) ? p : null));
     setEntry(null);
+    entryRow.current = null;
     // on a phone the same box is the way back to its list, at the place where it stood; elsewhere it is read anew, from its top
     setSelection((now) => (layout === 'one' && listName(now) === listName(s) ? now : s));
     if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
@@ -693,7 +746,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     go('list');
   }, [go, layout, tuck, chooseWindow, isSearch, endSearch, openAccounts, showAccounts]);
   // P21.05: the drafts of this device, read again whenever one was saved, queued or deleted
-  const openDrafts = useContext(OpenDraftsContext);
   const [draftTurn, setDraftTurn] = useState(0);
   useEffect(() => openDrafts.subscribe(() => setDraftTurn((n) => n + 1)), [openDrafts]);
   const listsDrafts = library?.entries.includes('drafts') === true;
@@ -730,7 +782,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const composeFrom = compose.accountId ?? sendFrom;
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
-  const answers = compose.reply !== undefined && compose.reply.mode !== 'forward';
+  const composedAs = compose.reply?.mode ?? compose.draft?.answers;
+  const answers = composedAs !== undefined && composedAs !== 'forward';
   const openDraft = (draftId: string, failure?: FailedSend) => {
     const turn = ++paneTurn.current;
     if (draftId === composedId) {
@@ -745,7 +798,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         setDraftTurn((n) => n + 1);
         return;
       }
-      startComposing({ draftId, accountId: draft.accountId, draft, failure, from: stage });
+      // an answer stands under its message, when that is the open one (P22.18)
+      const under = (draft.answers === 'reply' || draft.answers === 'replyAll') && open?.messageId === draft.originalMessageId;
+      startComposing({ draftId, accountId: draft.accountId, draft, failure, under, from: stage });
       go('reader');
     }, () => undefined);
   };
@@ -771,7 +826,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       // an open drawer takes the focus itself
       if (focus?.isConnected && !focus.closest('[inert]')) focus.focus();
       else if (!drawer) (listHeading.current ?? readerHeading.current)?.focus();
-      if (!left || (reopen?.draftId ?? null) !== null || reopen?.unsent || (arrivals?.wanted ?? null) !== null) return;
+      if (!left || (reopen?.draftId ?? null) !== null || reopen?.list || (arrivals?.wanted ?? null) !== null) return;
       const { compose: was, changed, field } = left;
       const turn = ++paneTurn.current;
       void openDrafts.closed().then(() => store.call('getDraft', was.draftId)).then((draft) => {
@@ -790,6 +845,25 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       }, () => undefined);
     };
   });
+  // P22.19: "Continue to your inbox" after one more mailbox. Before the way back below, so that a composer still opens again.
+  const inboxSeen = useRef(inboxTurn);
+  const inboxFocus = useRef(false);
+  useEffect(() => {
+    if (!inboxFocus.current || !listHeading.current) return;
+    inboxFocus.current = false;
+    listHeading.current.focus();
+  });
+  const takeInbox = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    takeInbox.current = () => {
+      if (inboxSeen.current === inboxTurn) return;
+      inboxSeen.current = inboxTurn;
+      setFilter(null);
+      select(start);
+      inboxFocus.current = true;
+    };
+  });
+  useEffect(() => takeInbox.current(), [inboxTurn]);
   // The effects run again when the workspace is on screen again.
   useEffect(() => {
     const from = away.current;
@@ -798,16 +872,20 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, []);
   // P21.06: Undo in the outgoing bar: its draft opens, and the focus goes with it. P22.03: or "Not sent" is asked for.
   const wanted = reopen?.draftId ?? null;
-  const wantsUnsent = reopen?.unsent === true;
-  const focusHeading = useRef(false);
+  const wantedList = reopen?.list ?? null;
+  const focusHeading = useRef<ListEntry | null>(null);
+  /** Opens a list from a notice: the focus goes to its heading. */
+  const showList = (name: ListEntry) => {
+    openEntry(name);
+    focusHeading.current = name;
+  };
   const takeWanted = useRef<() => void>(() => undefined);
   useEffect(() => {
     takeWanted.current = () => {
-      if (wantsUnsent) {
-        setLocalDrafts(null); // what was read before another screen showed may be old
+      if (wantedList !== null) {
+        if (wantedList === 'unsent') setLocalDrafts(null); // what was read before another screen showed may be old
         setDraftTurn((n) => n + 1);
-        openEntry('unsent');
-        focusHeading.current = true;
+        showList(wantedList);
         reopen?.done();
       }
       if (wanted === null) return;
@@ -816,34 +894,37 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       reopen?.done();
     };
   });
-  useEffect(() => takeWanted.current(), [wanted, wantsUnsent]);
+  useEffect(() => takeWanted.current(), [wanted, wantedList]);
   useEffect(() => {
-    if (!focusHeading.current || entry !== 'unsent') return;
-    focusHeading.current = false;
+    if (focusHeading.current === null || entry !== focusHeading.current) return;
+    focusHeading.current = null;
     listHeading.current?.focus();
   });
   useEffect(() => {
     if (composedId === null || focusComposer.current !== composedId) return;
     focusComposer.current = null;
+    awaited.current = null;
     const field = focusField.current;
     focusField.current = null;
-    const el = (field && document.getElementById(field.id)) ?? document.getElementById(answers ? 'composer-body' : 'composer-to');
+    let el = (field && document.getElementById(field.id)) ?? document.getElementById(answers ? 'composer-body' : 'composer-to');
+    if (!el) { // the rich editor is on its way: until then no key is a command
+      composer.current?.focusText();
+      el = document.getElementById('composer-to');
+    }
     el?.focus();
     if (field?.start != null && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.setSelectionRange(field.start, field.end);
   }, [composedId, answers]);
   /** What shows once the composer is closed: one pane goes back to where it was opened. */
   const under: PaneStage = layout === 'one' && compose.from !== undefined && compose.from !== 'reader' ? compose.from : open ? 'reader' : 'list';
-  /** Send was pressed (P21.06): the composer closes and what was there before is back. A scheduled send stays shown. */
+  /** Send was pressed (P21.06): the composer closes and what was there before is back. A notice says when a scheduled one goes (P22.15). */
   const sendQueued = (d: LocalDraft) => {
     setLastSender(d.accountId);
     void store.call('setSetting', LAST_SENDER_SETTING, d.accountId).catch(() => undefined);
-    if (d.sendAt) return;
+    if (d.sendAt) notices.sendScheduled(Date.parse(d.sendAt));
     paneTurn.current++;
     setComposing(false);
     if (under !== 'reader') go(under);
   };
-  const ownNotices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
-  const notices = hostNotices ?? ownNotices;
   const deleteDraft = async (d: Pick<LocalDraft, 'draftId'>) => {
     paneTurn.current++;
     // The composer goes first: its last save is what an Undo brings back.
@@ -905,7 +986,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     paneTurn.current++;
     // the open copy knows more than the row of a result that is not on this device
     setOpen((o) => (m.remoteOnly && o?.messageId === m.messageId ? o : m));
-    setUnanswered(null);
+    setAnswering(null);
     if (m.messageId !== inReader.current) setOpening((o) => ({ turn: o.turn + 1, byUser: true }));
     tuck();
     go('reader');
@@ -951,12 +1032,24 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** The same for the reader, with the mailbox's own address: only that one is "you". */
   const readerAccounts = useMemo(() => new Map([...rowNames].map(([id, a]) => [id, { label: a.label, index: a.index, address: addresses?.get(id) }])), [rowNames, addresses]);
   const fromServer = useCallback((m: StoredMessage) => (found?.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null), [found, t]);
-  const toggleSelected = useCallback((m: StoredMessage) => setSelected((prev) => {
-    const next = new Set(prev);
-    if (next.has(m.messageId)) next.delete(m.messageId);
-    else next.add(m.messageId);
-    return next;
-  }), []);
+  /** The row ticked or unticked last: with Shift the rows from there to the next one become what that one becomes (P22.17). */
+  const lastTicked = useRef<string | null>(null);
+  const toggleSelected = useCallback((m: StoredMessage, range = false) => {
+    const from = range ? rows.current.findIndex((r) => r.messageId === lastTicked.current) : -1;
+    const to = rows.current.findIndex((r) => r.messageId === m.messageId);
+    const between = from === -1 || to === -1 ? [] : rows.current.slice(Math.min(from, to), Math.max(from, to) + 1).filter((r) => !r.remoteOnly);
+    lastTicked.current = m.messageId;
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const on = !prev.has(m.messageId);
+      // with nothing ticked there is no first row
+      for (const { messageId } of prev.size > 0 ? [m, ...between] : [m]) {
+        if (on) next.add(messageId);
+        else next.delete(messageId);
+      }
+      return next;
+    });
+  }, []);
   const whyView = current.kind === 'view' ? current.view : null;
   const screenerView = whyView === 'screener' || whyView === 'screened_out' ? whyView : null;
   const screenerButtons = useCallback((m: StoredMessage) => (
@@ -998,7 +1091,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
    */
   const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false) => {
     // a second click before the next message is there names one that already left; the outbox knows only stored messages
-    const targets = asked.filter((m) => !m.remoteOnly && !layer.get(m.messageId)?.hide);
+    const here = asked.filter((m) => !m.remoteOnly && !layer.get(m.messageId)?.hide);
+    // what is there already is not reported as moved there (P22.17)
+    const flags = request.kind === 'set_read' || request.kind === 'set_flagged';
+    const targets = flags ? here : movedBy(request, here, folders);
     if (targets.length === 0) return;
     if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening.turn;
     const token = ++tokens.current;
@@ -1042,6 +1138,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           for (const id of ids) if (next.get(id)?.token === token) next.delete(id);
           return next;
         });
+        // it stayed in the list, in other folders: what can be done with it is another thing now
+        if (!flags) showStored(ids);
         after();
       });
     };
@@ -1049,11 +1147,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (!quiet) notices.settled(request, saved);
     }), () => settle([], () => undefined));
   };
-  /** The open message is a copy: after an undo it takes the flags the store has now. */
-  const showUndone = (ids: readonly string[]) => {
+  /** The open message is a copy: after an undo or a move it takes the flags and folders the store has now. */
+  const showStored = (ids: readonly string[]) => {
     if (openId === undefined || !ids.includes(openId)) return;
     void store.call('getMessage', openId).then((m) => {
-      if (m) setOpen((o) => (o?.messageId === openId ? { ...o, flags: m.flags, pending: m.pending } : o));
+      if (m) setOpen((o) => (o?.messageId === openId ? { ...o, flags: m.flags, pending: m.pending, folderIds: m.folderIds } : o));
     }, () => undefined);
   };
   // P22.02: an undo may come from the notice while another screen shows; the lists are read again all the same.
@@ -1061,7 +1159,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   useEffect(() => {
     onUndone(async (ids) => {
       setMetaKey((n) => n + 1);
-      showUndone(ids);
+      showStored(ids);
       await pager.refresh();
     });
   });
@@ -1176,6 +1274,23 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (document.activeElement?.matches('.inbox-row')) rowFocus.current = { messageId: next.messageId, orList: false };
     openMessage(next);
   };
+  /** The rows of the list of entries on screen; a row knows itself what it opens. */
+  const entryRows = () => [...(workspaceRoot.current?.querySelectorAll('.entry-list > li') ?? [])];
+  const stepEntry = (by: number) => {
+    const all = entryRows();
+    const was = entryRow.current;
+    const at = was ? all.indexOf(was.row) : -1;
+    // a row that is gone left its place to the next one
+    const row = all[at !== -1 ? at + by : was ? (by > 0 ? was.at : was.at - 1) : by > 0 ? 0 : all.length - 1]?.querySelector<HTMLElement>('.inbox-row');
+    if (!row) return;
+    row.focus();
+    if (entry !== null && OF_MESSAGES.includes(entry) && row.matches('button')) row.click();
+  };
+  const openEntryRow = () => {
+    const all = entryRows();
+    (all.find((li) => li === entryRow.current?.row) ?? all[0])?.querySelector<HTMLElement>('button.inbox-row')?.click();
+  };
+  const hasEntries = panes.list && entry !== null && (entries[entry] ?? 0) > 0;
   /** What had the focus when the search opened. */
   const searchOpener = useRef<HTMLElement | null>(null);
   const showSearch = () => {
@@ -1229,8 +1344,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
     ...(search ? { 'search.focus': openSearch } : {}),
     ...(targets().length > 0 && actions ? {
-      'mail.archive': () => act({ kind: 'archive' }, targets()),
-      'mail.trash': () => act({ kind: 'trash' }, targets()),
+      ...(movedBy({ kind: 'archive' }, targets(), folders).length > 0 ? { 'mail.archive': () => act({ kind: 'archive' }, targets()) } : {}),
+      ...(movedBy({ kind: 'trash' }, targets(), folders).length > 0 ? { 'mail.trash': () => act({ kind: 'trash' }, targets()) } : {}),
       ...(moveTargets(targets(), folders).length > 0 ? { 'mail.move': openMove } : {}),
       'mail.star': () => {
         const list = targets();
@@ -1244,7 +1359,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       },
     } : {}),
     // the action first: a draft deleted before it may still be in the notice for a moment
-    ...(actions && notices.canUndo ? { 'mail.undo': () => notices.undo() }
+    ...(notices.canUndo ? { 'mail.undo': () => notices.undo() }
       : actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts } : {}),
     ...(open && panes.reader && !covers && frame !== 'reply' ? {
       'mail.reply': () => answer(open, 'reply'),
@@ -1268,6 +1383,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets(), barFor()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
     ...(state.items.length > 0 && entry === null ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
+    ...(hasEntries ? { 'nav.next': () => stepEntry(1), 'nav.previous': () => stepEntry(-1), ...(OPENING.includes(entry) ? { 'nav.open': openEntryRow } : {}) } : {}),
     ...(classification ? {
       'nav.important': () => select(IMPORTANT),
       'nav.review': () => select({ kind: 'view', view: 'review' }),
@@ -1289,8 +1405,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (command === 'mail.archive') act({ kind: 'archive' }, [m]);
     else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
   };
+  /** An answer is on its way, or its composer is and its field has the focus in a moment (P22.15). */
+  const typingSoon = () => (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
+  const busyAnswer = (mode: ReplyMode) => (answering && !answering.failed && answering.messageId === openId && answering.mode === mode ? { 'aria-busy': true } : {});
   const cmd = useWorkspaceCommands({
-    store, config: commands, handlers, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), ...(classification ? {} : { absent: MODEL_COMMANDS }),
+    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), ...(classification ? {} : { absent: MODEL_COMMANDS }),
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
 
@@ -1336,13 +1455,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   };
   const toggleSidebar = (
     <IconButton icon={menu} data-action="toggle-sidebar" label={panes.sidebar ? t('mail.workspace.hideSidebar') : t('mail.workspace.showSidebar')}
-      aria-expanded={panes.sidebar} onClick={() => (layout === 'three' ? setCollapsed((c) => !c) : setDrawer((d) => !d))} />
+      aria-expanded={panes.sidebar} onClick={() => (layout === 'three' ? collapse(!collapsed) : setDrawer((d) => !d))} />
   );
   const openKeys = cmd.keysOf('nav.open');
   const stepKeys = [cmd.keysOf('nav.next'), cmd.keysOf('nav.previous')].filter((k) => k !== undefined).join(' / ');
   /** The keys that lead to a message, as they are set now; a command without one is not named. */
   const emptyHint = [
-    ...(stepKeys === '' ? [] : [t('mail.reader.emptyHint.move', { keys: stepKeys })]), ...(openKeys === undefined ? [] : [t('mail.reader.emptyHint.open', { open: openKeys })]),
+    ...(stepKeys === '' ? [] : [t('mail.reader.emptyHint.move', { keys: stepKeys })]), ...(openKeys === undefined || (entry !== null && !OPENING.includes(entry)) ? [] : [t('mail.reader.emptyHint.open', { open: openKeys })]),
   ].join(', ');
   /** The place of the open message in the list on screen. */
   const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
@@ -1384,7 +1503,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <span className="spacer" />
               {onSettings ? (
                 <span className="settings-way">
-                  <IconButton icon={settingsIcon} data-action="settings" tooltip="end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)}
+                  <IconButton icon={settingsIcon} data-action="settings" tooltip="up-end" {...keysProp('settings.open')} onClick={() => leaveTo(onSettings)}
                     label={waiting ? `${t('shell.openSettings')}. ${t('approvals.pendingCount', { count: waiting })}` : t('shell.openSettings')} />
                   {waiting ? <span className="settings-waiting" data-waiting={waiting} aria-hidden="true">{waiting}</span> : null}
                 </span>
@@ -1394,8 +1513,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         </aside>
       ) : null}
       {panes.list ? (
-        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind}
-          {...(commands ? { style: { touchAction: 'pan-y pinch-zoom' } } : {})}>
+        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind}>
           {bulk.length > 0 ? (
             <header>
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
@@ -1527,11 +1645,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                   }} />
                 ) : null}
               </div>
-              {unanswered === open.messageId ? <div className="reader-answer" data-answer="failed"><Notice tone="danger">{t('mail.search.remoteUnread')}</Notice></div> : null}
+              {answering?.failed && answering.messageId === open.messageId ? <div className="reader-answer" data-answer="failed"><Notice tone="danger">{t('mail.search.remoteUnread')}</Notice></div> : null}
               {frame === 'reply' ? null : <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
-                <button type="button" className="btn btn-primary" data-action="reply" onClick={() => answer(open, 'reply')}><Icon of={reply} />{t('mail.compose.reply')}</button>
-                <button type="button" className="btn btn-secondary" data-action="reply-all" onClick={() => answer(open, 'replyAll')}><Icon of={replyAll} />{t('mail.compose.replyAll')}</button>
-                <button type="button" className="btn btn-secondary" data-action="forward" onClick={() => answer(open, 'forward')}><Icon of={forward} />{t('mail.compose.forward')}</button>
+                <button type="button" className="btn btn-primary" data-action="reply" {...busyAnswer('reply')} onClick={() => answer(open, 'reply')}><Icon of={reply} />{t('mail.compose.reply')}</button>
+                <button type="button" className="btn btn-secondary" data-action="reply-all" {...busyAnswer('replyAll')} onClick={() => answer(open, 'replyAll')}><Icon of={replyAll} />{t('mail.compose.replyAll')}</button>
+                <button type="button" className="btn btn-secondary" data-action="forward" {...busyAnswer('forward')} onClick={() => answer(open, 'forward')}><Icon of={forward} />{t('mail.compose.forward')}</button>
               </div>}
             </>
           ) : (
@@ -1540,7 +1658,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           </div>
           {composing && composeFrom ? (
             <Composer key={compose.turn} handle={composer} window={composerWindow} failure={compose.failure} {...(compose.sendAt ? { sendAt: compose.sendAt } : {})} store={store} draftId={compose.draftId} accountId={composeFrom} {...(compose.initial ? { initial: compose.initial } : {})}
-              {...(compose.reply ? { reply: compose.reply } : {})} {...(compose.draft ? { draft: compose.draft } : {})} {...(drafts ? { autosave: drafts } : {})}
+              {...(compose.reply ? { reply: compose.reply, rest: compose.rest } : {})} {...(compose.draft ? { draft: compose.draft } : {})} {...(drafts ? { autosave: drafts } : {})}
               mailboxes={mailboxes} onMoved={(to) => setCompose((c) => ({ ...c, ...to }))} onDiscarded={() => kick?.()}
               {...(senders ? { senders } : {})} {...(composeLimit === undefined ? {} : { messageLimitBytes: composeLimit })}
               {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
@@ -1556,7 +1674,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : null}
         </section>
       ) : null}
-      {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} />}
+      {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={() => showList('scheduled')} />}
       {cmd.overlay}
       {rem.dialog}
     </div>

@@ -139,7 +139,7 @@ export function ContactsExplorer({ store, services, labels, refreshKey, onOpenMe
                   <button type="button" className="contact-item" data-action="contact-open" onClick={() => setChosen(c)}>
                     <span className="contact-name" dir="auto">{c.name || t('mail.contacts.noName')}</span>
                     <span className="contact-address" dir="ltr">{c.address}</span>
-                    <span className="explorer-note contact-summary">{t('mail.contacts.summary', { messages: String(c.messages), last: day(c.lastAt) })}</span>
+                    <span className="explorer-note contact-summary">{t('mail.contacts.summary', { messages: t('mail.tree.entries', { count: c.messages }), last: day(c.lastAt) })}</span>
                   </button>
                 </li>
               ))}

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-26 — P20.25, P22.03, P21.18, P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
+> Last updated: 2026-12-26 — P22.18, P22.16, P22.15, P20.25, P22.03, P21.18, P21.17, P21.16, P20.24, P21.15, P21.13, P20.23, P20.21, P20.20, P21.12, P21.09, P21.03, P21.07, P21.06, P21.05
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -284,6 +284,14 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   (another message, another section, a hidden or closed page, a takeover by another tab, before a sign-out counts what would
   be lost). A composer nobody edited saves nothing. An unfinished address, or too many, does not stop the local save: the
   recipient fields stay as typed (`raw`), the draft stays on this device, and only `queueSend` refuses it.
+  An answer closed before its original was read is saved at once and again with the recipients, quote and files, unless its `edit`
+  moved on or another composer owns it (P22.15). The draft keeps how it answers (`answers`: reply, reply all or forward) for the
+  composer that opens it again; the provider does not get it (P22.18).
+- **The Undo Send hold starts when the message is stored (P22.16).** Two writes, because the first holds the files and can take
+  seconds: the queued draft with its send key and the length of the hold (`holdMs`), then `sendAfter`, counted by the store's clock
+  from the end of the first, in the small table `send_holds`. The next write of the draft takes the time into the draft. A send
+  interrupted between the two stays queued under its one key, and nobody can claim it: its whole hold starts when the store opens
+  again, or at the next claim. Locked by `apps/client/tests/composer-guards.test.ts`.
 - **One provider copy per draft (P21.05):** the local draft carries the number of its content (`edit`) and what is known of
   the provider's copy (`provider`: the revision this device saved last, which `edit` it holds, a conflict, an unanswered
   upload or update); `recordDraftProvider` writes it after every save. An edit is made from that revision only. A copy that moved is a
@@ -323,7 +331,7 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 ### Scheduled send
 
 - Scheduled send while devices are off is possible only after the provider draft exists; until then the UI shows `waiting_for_sync`. At the due time the backend fetches the draft transiently and submits it, or uses native scheduled submission where the provider offers it.
-- Client (P12.10, [`sync/drafts.ts`](../../apps/client/src/sync/drafts.ts)): the composer stores the chosen time with the queued local draft (`sendAt`, no Undo Send hold) and the dispatcher sends it as `send_at`. `409 waiting_for_sync` records nothing at the backend, so the draft stays queued with its send key and pinned revision and the next run replays the same request; until the backend holds the send, the composer and the list Scheduled show it as waiting for sync (cancellable on the device until the revision is pinned, then through the backend operation).
+- Client (P12.10, [`sync/drafts.ts`](../../apps/client/src/sync/drafts.ts)): the composer stores the chosen time with the queued local draft (`sendAt`, no Undo Send hold) and the dispatcher sends it as `send_at`. `409 waiting_for_sync` records nothing at the backend, so the draft stays queued with its send key and pinned revision and the next run replays the same request; until the backend holds the send, the list Scheduled shows it as waiting for sync (cancellable on the device until the revision is pinned, then through the backend operation).
 
 ### Send state chain
 

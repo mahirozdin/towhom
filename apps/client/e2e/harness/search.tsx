@@ -2,7 +2,8 @@
 // E2E harness of mail search (P11.07, UX-05). It mounts the real MailWorkspace with search on over the real store
 // Worker (an in-memory "public computer" profile), seeded through the Worker protocol: a live Turkish mailbox and a
 // live Japanese/English one, with participants, attachment flags and some cached bodies, plus a disabled mailbox.
-// The server search (`POST /v1/search` in production) is a fake that answers after 300 ms and records each request: for
+// The server search (`POST /v1/search` in production) is a fake that answers after 300 ms (after `holdServer()` only once
+// `releaseServer()` is called) and records each request: for
 // the word "ışık" (any casing) it finds t1 (which the device has) and one older message the device does not have, for
 // anything else nothing; `server=none` makes it unavailable. Query parameters: `locale=tr`, `theme=dark`.
 import { StrictMode, useEffect, useState } from 'react';
@@ -43,9 +44,11 @@ const ENVELOPES: [string, string, string, string, boolean, Participant[]][] = [
 ];
 
 const serverCalls: ServerSearchRequest[] = [];
+let held: Promise<void> = Promise.resolve();
+let release = (): void => undefined;
 const fakeServer: ServerSearchSource = async (req) => {
   serverCalls.push(req);
-  await new Promise((r) => setTimeout(r, 300));
+  await Promise.all([held, new Promise((r) => setTimeout(r, 300))]);
   return {
     complete: true,
     hits: [
@@ -77,7 +80,12 @@ async function seed(): Promise<void> {
 }
 
 const seeded = seed();
-Object.assign(globalThis, { __towhomE2E: { seeded, serverCalls: () => [...serverCalls] } });
+Object.assign(globalThis, { __towhomE2E: {
+  seeded,
+  serverCalls: () => [...serverCalls],
+  holdServer: () => { held = new Promise((r) => { release = r; }); },
+  releaseServer: () => release(),
+} });
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';

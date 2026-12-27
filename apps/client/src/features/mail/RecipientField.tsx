@@ -194,7 +194,7 @@ export function RecipientField({ field, id, label, value, readOnly, onChange, pe
           ))}
         </ul>
         <span aria-live="polite" className="visually-hidden" {...(open ? { 'data-suggestions': found.length } : {})}>
-          {open ? t(found.length === 1 ? 'mail.compose.suggestionsOne' : 'mail.compose.suggestionsCount', { count: found.length }) : ''}
+          {open ? t('mail.compose.suggestionsCount', { count: found.length }) : ''}
         </span>
       </div>
       {children}

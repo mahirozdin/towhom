@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Onboarding (P22.06b); only its chunk imports it (src/features/onboarding/Onboarding.tsx). The page around it is in auth.ts.
-export const onboardingCss = `
+import { secretCss } from './secret';
+
+export const onboardingCss = `${secretCss}
 .onboarding { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 2rem 3rem; inline-size: min(33rem, 100% - 2.5rem); margin-inline: auto; padding-block: 1.5rem 3rem; }
 .onboarding[data-aside] { grid-template-columns: minmax(0, 1fr) 19rem; inline-size: min(62.5rem, 100% - 2.5rem); }
 .onboarding-main, .onboarding-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
@@ -49,13 +51,9 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.preset-mark[data-tint="${n}"] { background: va
 .steps > li:not(:last-child)::after { content: ""; position: absolute; inset-block: 2.125rem 0.375rem; inset-inline-start: calc(0.875rem - 1px); inline-size: 2px; background: var(--color-border); }
 .steps > li > div { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 0.5rem; min-inline-size: 0; padding-block-start: 0.1875rem; }
 .steps b { font-weight: var(--font-weight-semibold); }
-.secret-field { position: relative; }
-.secret-field .input { padding-inline-end: calc(var(--density-control) + 0.5rem); font-family: var(--font-mono); font-size: var(--font-size-reading); letter-spacing: 0.04em; }
-.secret-field .btn-icon { position: absolute; inset-block-start: 0; inset-inline-end: 0; }
-.secret-field .btn-icon:hover { background: none; }
 .copy-box { padding: 0.75rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .server-grid { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem 8.25rem; align-items: end; gap: 0.75rem; margin-block-start: 0.375rem; }
-.server-grid:has(.field-error) { align-items: start; }
+.server-grid + .field-error { margin-block-start: 0.375rem; }
 .server-grid[data-columns="2"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .sync-stages { display: grid; }
 .sync-stages > li { display: grid; grid-template-columns: 1.125rem minmax(0, 1fr); gap: 0.75rem; padding-block: 0.75rem; }

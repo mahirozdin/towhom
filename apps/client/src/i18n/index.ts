@@ -31,14 +31,16 @@ export async function loadLocale(locale: Locale): Promise<void> {
 
 const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
-/** Text for `key` in `locale`, falling back to English, then to the key itself; fills {placeholders}. */
+/** Text for `key` in `locale`, falling back to English, then to the key itself; fills {placeholders}. A `count` of 1 takes
+ * the text of `<key>One` where there is one, so a caller only passes the count. */
 export function translate(
   locale: Locale,
   key: string,
   params?: Params,
   cats: Readonly<Record<Locale, Catalogue>> = catalogues,
 ): string {
-  const text = cats[locale]?.[key] ?? cats[DEFAULT_LOCALE][key] ?? key;
+  const find = (texts: Catalogue | undefined) => (Number(params?.count) === 1 ? texts?.[`${key}One`] : undefined) ?? texts?.[key];
+  const text = find(cats[locale]) ?? find(cats[DEFAULT_LOCALE]) ?? key;
   if (!params) return text;
   return text.replace(PLACEHOLDER, (whole, name: string) => {
     const v = params[name];

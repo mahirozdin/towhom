@@ -35,7 +35,7 @@ import {
 import type { MailActionRequest } from '../generated/api';
 import { isDraftId, newDraftId } from '../composer/draftId';
 import {
-  checkDraft, checkSendable, claimLive, DELETE_UNDO_MS, DraftError, holdRunning, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
+  checkDraft, checkSendable, claimLive, DELETE_UNDO_MS, DraftError, holdRunning, holdUnstarted, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
   type LocalDraft, NO_SEND, type SendAnswer, sendOutcome, type SendOutcome,
 } from './drafts';
 import {
@@ -176,6 +176,9 @@ function newCopy(d: LocalDraft): LocalDraft {
   return { ...rest, draftId: newDraftId(), edit: 1, ...(files ? { attachments: files } : {}) };
 }
 
+/** A draft with the end of its Undo Send window, while that stands beside it (P22.16). */
+const SELECT_DRAFT = 'SELECT draft_id, content, (SELECT h.send_after FROM send_holds h WHERE h.draft_id = local_drafts.draft_id) FROM local_drafts';
+
 /** A UUID of any version (a draft ID the store may have to re-key, P16.25); other local IDs are left alone. */
 const LEGACY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DEFAULT_PAGE = 50;
@@ -232,7 +235,7 @@ export class LocalStore {
     const stale = Number(db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
     if (stale > MAX_STALE_KEYS) transaction(db, () => rekeyStaleTx(db, FTS_REINDEX_KEY));
     const store = new LocalStore(db, key, keyStore, keys, outcome);
-    await store.releaseEarlierClaims();
+    await store.recoverSends();
     await store.rekeyOldDrafts();
     if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();
     return store;
@@ -243,12 +246,14 @@ export class LocalStore {
    * admits one connection), so a claim found at open belongs to a dispatcher that closed or crashed mid-dispatch;
    * left alone it would hold the queued send back for SEND_CLAIM_MS after the restart. A pinned revision stays: the
    * send request may have left, so the local cancel remains refused and the next run replays it under the same key.
+   * A send whose Undo Send hold never started (P22.16) gets the whole of it now.
    */
-  private releaseEarlierClaims(): Promise<void> {
+  private recoverSends(): Promise<void> {
     return this.serial(async () => {
       for (const [id] of this.db.selectArrays('SELECT draft_id FROM local_drafts ORDER BY draft_id')) {
         const d = await this.readDraft(String(id));
         if (d?.claimedAt) await this.writeDraft({ ...d, claimedAt: null });
+        if (d && holdUnstarted(d)) this.startHold(d, new Date().toISOString());
       }
     });
   }
@@ -1212,32 +1217,47 @@ export class LocalStore {
    * Queues a draft for sending (the user pressed Send; works offline). The first call sets one send key; a repeat
    * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
    * `holdMs` is the Undo Send window (P12.02, at most MAX_SEND_HOLD_MS): no dispatcher claims the send before
-   * `sendAfter`, so a cancel within the window always takes it back. The hold is stored, so it survives closing the
+   * `sendAfter`, so a cancel within the window always takes it back. The window starts when the message is stored
+   * (P22.16), which takes seconds with a large file: so callers give no `now`, a fixed clock is for tests. Interrupted
+   * before that, the send is still queued and starts its window at the next claim or open. The hold is stored, so it survives closing the
    * composer, going offline and restarts. `sendAt` (P12.10) schedules the send: the chosen time is stored with the
    * queued draft and sent as `send_at`; a scheduled send has no Undo Send hold (it waits for its time, cancellable).
    * A `sendAt` that is not a date is refused (`bad_send_time`), never turned into an immediate send.
    * P21.06: a draft whose provider copy was changed elsewhere is queued under a new draft ID (see the result): this
    * device's text is sent and the other version stays in the provider's Drafts.
    */
-  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0, sendAt: string | null = null): Promise<LocalDraft> {
+  queueSend(draftId: string, now?: string, holdMs = 0, sendAt: string | null = null): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
-      if (prev.status === 'pending_send') return prev;
+      const clock = () => now ?? new Date().toISOString();
+      if (prev.status === 'pending_send') return holdUnstarted(prev) ? this.startHold(prev, clock()) : prev;
       if (prev.status === 'deleted') throw new DraftError('unknown_draft');
       if (prev.status !== 'draft') throw new DraftError('not_editable');
       checkSendable(prev);
       if (sendAt !== null && !Number.isFinite(Date.parse(sendAt))) throw new DraftError('bad_send_time');
       const at = sendAt === null ? null : new Date(Date.parse(sendAt)).toISOString();
       const hold = at === null && Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
-      const sendAfter = hold > 0 ? new Date(Date.parse(now) + hold).toISOString() : null;
+      const pressed = clock();
       const queued: LocalDraft = {
         ...(prev.provider?.conflict ? newCopy(prev) : prev), ...NO_SEND,
-        status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter, sendAt: at,
+        status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: pressed, updatedAt: pressed, holdMs: hold > 0 ? hold : null, sendAt: at,
       };
       await this.replaceDraft(prev.draftId, queued);
-      return queued;
+      if (hold === 0) return queued;
+      try {
+        return this.startHold(queued, clock());
+      } catch {
+        return queued; // the message is queued all the same: its window starts with the next claim
+      }
     });
+  }
+
+  /** The Undo Send window of a stored send starts at `now` (P22.16): a small write, whatever the message holds. */
+  private startHold(d: LocalDraft, now: string): LocalDraft {
+    const sendAfter = new Date(Date.parse(now) + Math.min(d.holdMs ?? 0, MAX_SEND_HOLD_MS)).toISOString();
+    run(this.db, 'INSERT OR REPLACE INTO send_holds (draft_id, send_after) VALUES (?, ?)', [d.draftId, sendAfter]);
+    return { ...d, sendAfter };
   }
 
   /**
@@ -1264,12 +1284,16 @@ export class LocalStore {
   /**
    * The dispatcher claims a queued send (`sync/drafts.ts`): the current draft when it is still queued under
    * `sendKey`, its Undo Send hold is over and no other live claim holds it, else null (cancelled, sent, still held
-   * or claimed elsewhere; a held send is picked up by a later run).
+   * or claimed elsewhere; a held send is picked up by a later run). A hold that never started starts now (P22.16).
    */
   claimSend(draftId: string, sendKey: string, now: string = new Date().toISOString()): Promise<LocalDraft | null> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey || claimLive(prev, now) || holdRunning(prev, now)) return null;
+      if (holdUnstarted(prev)) {
+        this.startHold(prev, now);
+        return null;
+      }
       const claimed: LocalDraft = { ...prev, claimedAt: now };
       await this.writeDraft(claimed);
       return claimed;
@@ -1413,10 +1437,9 @@ export class LocalStore {
   listDrafts(accountId?: string): Promise<LocalDraft[]> {
     return this.serial(async () => {
       const rows = accountId === undefined
-        ? this.db.selectArrays('SELECT draft_id, content FROM local_drafts ORDER BY updated_at DESC, draft_id')
-        : this.db.selectArrays('SELECT draft_id, content FROM local_drafts WHERE account_id = ? ORDER BY updated_at DESC, draft_id', [accountId]);
-      return Promise.all(rows.map(([id, blob]) =>
-        unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array())));
+        ? this.db.selectArrays(`${SELECT_DRAFT} ORDER BY updated_at DESC, draft_id`)
+        : this.db.selectArrays(`${SELECT_DRAFT} WHERE account_id = ? ORDER BY updated_at DESC, draft_id`, [accountId]);
+      return Promise.all(rows.map((r) => this.openDraft(r)));
     });
   }
 
@@ -1730,8 +1753,14 @@ export class LocalStore {
   }
 
   private async readDraft(draftId: string): Promise<LocalDraft | null> {
-    const blob = asBytes(this.db.selectValue('SELECT content FROM local_drafts WHERE draft_id = ?', [draftId]));
-    return blob ? unsealJson<LocalDraft>(this.keys, `local_drafts:${draftId}`, blob) : null;
+    const row = this.db.selectArrays(`${SELECT_DRAFT} WHERE draft_id = ?`, [draftId])[0];
+    return row ? this.openDraft(row) : null;
+  }
+
+  /** A row of SELECT_DRAFT. */
+  private async openDraft([id, blob, sendAfter]: unknown[]): Promise<LocalDraft> {
+    const d = await unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array());
+    return typeof sendAfter === 'string' ? { ...d, sendAfter } : d;
   }
 
   /** Writes `d` in the place of the draft `draftId`, which it may continue under a new ID. */
@@ -1745,9 +1774,12 @@ export class LocalStore {
 
   private async writeDraft(d: LocalDraft): Promise<void> {
     const blob = await sealJson(this.keys, `local_drafts:${d.draftId}`, d);
-    run(this.db, `INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
-    [d.draftId, d.accountId, blob, d.updatedAt]);
+    transaction(this.db, () => {
+      run(this.db, `INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
+      [d.draftId, d.accountId, blob, d.updatedAt]);
+      run(this.db, 'DELETE FROM send_holds WHERE draft_id = ?', [d.draftId]); // `d` holds its time now
+    });
   }
 
   private async readScreener(): Promise<ScreenerSetting> {

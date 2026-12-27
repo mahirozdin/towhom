@@ -106,7 +106,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
     await page.locator('.inbox-row[data-message-id="a1"]').click();
     await expect(page.locator('.workspace-reader .mail-actions')).toBeVisible();
   }, () => feedback(page, { click: '.workspace-reader .mail-actions [data-action="archive"]' }, '.inbox-row[data-message-id="a1"]', true));
-  await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Archived: 1 messages');
+  await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Archived: 1 message');
   await expect.poll(() => outbox(page)).toEqual([['archive', 'acc-a', ['a1'], null, 'QUEUED']]);
   expect(await h(page, (x) => x.queued())).toBeGreaterThan(0);
   // undo: the action has not left the device, so it is cancelled and the message is back in the inbox
@@ -140,7 +140,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   // delete (to the provider's Trash)
   await withinBudget(() => select(page, 'b2'),
     () => feedback(page, { click: `${LIST_BAR} [data-action="trash"]` }, '.inbox-row[data-message-id="b2"]', true));
-  await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Moved to Trash: 1 messages');
+  await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Moved to Trash: 1 message');
 
   // every action is one desired state in the outbox (never a toggle); nothing was sent
   await expect.poll(() => outbox(page)).toEqual([

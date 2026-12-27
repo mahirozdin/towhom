@@ -19,7 +19,7 @@ import type { MessageTools } from './messageTools';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
   type ActionRequest, type BatchResult, type UndoResult, actionLabel,
-  destinationFolder, doneCount, failedCount, moveTargets, spamRequest,
+  destinationFolder, doneCount, failedCount, moveTargets, movedBy, spamRequest,
 } from './mailActions';
 
 /** How much of the reader's bar has room (p22-design.md, P22.04a): what does not stand in it comes first in its More menu. */
@@ -79,6 +79,8 @@ export function ActionBar({ message, size, folders, onAction, move, reminders, t
   const targets = [message];
   const { seen, flagged } = message.flags;
   const moveTo = moveTargets(targets, folders);
+  /** Offered only where it changes something (P22.17). */
+  const leaves = (kind: 'archive' | 'trash') => movedBy({ kind }, targets, folders).length > 0;
   const spam = spamRequest(targets, folders);
   const act = onAction ?? (() => undefined);
   const can = onAction !== undefined;
@@ -111,8 +113,8 @@ export function ActionBar({ message, size, folders, onAction, move, reminders, t
       <div className={can ? 'mail-actions' : 'reader-tools'} role="toolbar" aria-label={t('mail.actions.toolbar')}>
         {can ? (
           <>
-            <IconButton icon={archive} data-action="archive" label={t('mail.actions.archive')} {...withKeys('mail.archive')} onClick={() => act({ kind: 'archive' })} />
-            <IconButton icon={trash2} data-action="trash" label={t('mail.actions.trash')} {...withKeys('mail.trash')} onClick={() => act({ kind: 'trash' })} />
+            {leaves('archive') ? <IconButton icon={archive} data-action="archive" label={t('mail.actions.archive')} {...withKeys('mail.archive')} onClick={() => act({ kind: 'archive' })} /> : null}
+            {leaves('trash') ? <IconButton icon={trash2} data-action="trash" label={t('mail.actions.trash')} {...withKeys('mail.trash')} onClick={() => act({ kind: 'trash' })} /> : null}
             <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')}
               onMove={(f) => act({ kind: 'move', targetFolderId: f.folderId, targetAccountId: message.accountId })} />
             {reminders ? (
@@ -179,6 +181,8 @@ export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onS
   const allSeen = targets.every((m) => m.flags.seen);
   const allFlagged = targets.every((m) => m.flags.flagged);
   const moveTo = moveTargets(targets, folders);
+  /** Offered only where it changes something (P22.17). */
+  const leaves = (kind: 'archive' | 'trash') => movedBy({ kind }, targets, folders).length > 0;
   const spam = spamRequest(targets, folders);
   const onMove = (f: MailboxFolder) => {
     if (single !== undefined) onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single });
@@ -197,8 +201,8 @@ export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onS
       {narrow ? <span className="mail-actions-count" aria-hidden="true">{targets.length}</span> : null}
       <span className={narrow ? 'visually-hidden' : 'mail-actions-count'} data-count="selected">{count}</span>
       <span className="spacer" />
-      <IconButton icon={archive} data-action="archive" label={t('mail.actions.archive')} {...withKeys('mail.archive')} onClick={() => onAction({ kind: 'archive' })} />
-      <IconButton icon={trash2} data-action="trash" label={t('mail.actions.trash')} {...withKeys('mail.trash')} onClick={() => onAction({ kind: 'trash' })} />
+      {leaves('archive') ? <IconButton icon={archive} data-action="archive" label={t('mail.actions.archive')} {...withKeys('mail.archive')} onClick={() => onAction({ kind: 'archive' })} /> : null}
+      {leaves('trash') ? <IconButton icon={trash2} data-action="trash" label={t('mail.actions.trash')} {...withKeys('mail.trash')} onClick={() => onAction({ kind: 'trash' })} /> : null}
       <IconButton icon={allSeen ? mail : mailOpen} data-action={allSeen ? 'unread' : 'read'} label={allSeen ? t('mail.actions.unread') : t('mail.actions.read')} tooltip="end"
         onClick={() => onAction({ kind: 'set_read', value: !allSeen })} />
       {wide ? <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} onMove={onMove} /> : null}
@@ -244,14 +248,14 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
     // a message the provider may still have in Trash is never called "Undone" (P20.09)
     text = [
       movingBack > 0
-        ? notUndone > 0 ? t('mail.actions.undoMovingPartial', { done: undone, total: undone + notUndone })
-          : undone === 1 ? t('mail.actions.undoMovingOne') : t('mail.actions.undoMoving', { count: undone })
+        ? notUndone > 0 ? t('mail.actions.undoMovingPartial', { count: undone, total: undone + notUndone })
+          : t('mail.actions.undoMoving', { count: undone })
         : notUndone === 0 ? t('mail.actions.undone')
         : undone === 0 ? t('mail.actions.undoFailed') : t('mail.actions.undoPartial', { done: undone, total: undone + notUndone }),
       ...left.flatMap(({ accountId, count }) => {
         const folder = destinationFolder(request, accountId, folders)?.name;
         if (folder === undefined) return [];
-        return [count === 1 ? t('mail.actions.undoLeftOne', { folder }) : t('mail.actions.undoLeft', { count, folder })];
+        return [t('mail.actions.undoLeft', { count, folder })];
       }),
     ].join(' ');
   }
@@ -260,7 +264,7 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
     const failed = failedCount(r);
     text = failed === 0 ? t('mail.actions.summary', { label, count: doneCount(r) })
       : t('mail.actions.partial', {
-        label, done: doneCount(r), total: r.total, failed,
+        label, done: doneCount(r), count: r.total, failed,
         reason: t(`mail.actions.reason.${r.failed[0]?.reason ?? 'error'}`),
       });
   }

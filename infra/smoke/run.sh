@@ -142,7 +142,8 @@ playwright_run() {
 SELFHOST_BUILT="$SMOKE_TMP/selfhost-built"
 selfhost_lane() {  # the mark is set even when the build fails, so nothing waits for it in vain
   local rc=0
-  SELFHOST_BUILT_MARK="$SELFHOST_BUILT" bash "$ROOT/infra/compose/e2e/run.sh" || rc=$?
+  # a live run of the same stack (another worktree's smoke, or one that was just stopped) ends within minutes: about 10 each
+  SELFHOST_LOCK_WAIT=1200 SELFHOST_BUILT_MARK="$SELFHOST_BUILT" bash "$ROOT/infra/compose/e2e/run.sh" || rc=$?
   touch "$SELFHOST_BUILT"
   return "$rc"
 }

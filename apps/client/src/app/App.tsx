@@ -109,6 +109,7 @@ import { ReconnectContext, createReconnector } from '../features/mailboxes/recon
 import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
+import { followKeyboard } from './keyboardInset';
 
 /** The mail area (P10.14): its own chunk, loaded once the session's store is open (entry bundle budget, §16.1). */
 const MailArea = lazy(() => import('./mailArea').then((m) => ({ default: m.MailArea })));
@@ -257,6 +258,7 @@ export function App({
   useState(() => {
     if (globalThis.document) applyAppearance(globalThis.document.documentElement, readAppearance(webStorage('localStorage')));
   });
+  useEffect(followKeyboard, []);
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
   useEffect(() => {
     if (appShell) surface.registerServiceWorker(SERVICE_WORKER_URL).catch(() => undefined);

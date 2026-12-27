@@ -53,12 +53,13 @@ const MAILS = [
 async function start(answer: (s: Seen) => unknown, mails = MAILS) {
   const net: Net = { online: true };
   const box = mailbox(net, ACC, { folders: [folder(INBOX, 'INBOX', 'inbox'), folder(JUNK, 'Spam', 'junk'), folder(TRASH, 'Trash', 'trash')], mails });
-  const envelopes = { fails: false };
+  const envelopes = { fails: false, wait: Promise.resolve() };
   net.routes?.unshift(
     { method: 'POST', path: '/v1/search', answer },
     // the backend knows the old message, though this device does not
-    { method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: (s) => {
+    { method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: async (s) => {
       if (!(s.body as { message_ids: string[] }).message_ids.includes(OLD)) return box.envelopes(s);
+      await envelopes.wait;
       if (envelopes.fails) return refused();
       const { from, subject, snippet, attachments, receivedAt } = old;
       return { missing: [], envelopes: [{
@@ -173,6 +174,32 @@ describe('search in the shipped app (P21.03)', () => {
     await app.press('[data-action="reply"]');
     await app.shown('#composer-to');
     expect(app.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toContain('odeme@example.net');
+  }, TIMEOUT);
+
+  it('while Reply waits for the sender of such a message, letters are no commands (P22.15)', async () => {
+    const app = await start(found(hit(OLD)));
+    let release: () => void = () => undefined;
+    app.envelopes.wait = new Promise<void>((res) => { release = res; });
+    await app.find('fatura');
+    await app.open(OLD);
+    const key = async (k: string) => {
+      const e = new KeyboardEvent('keydown', { key: k, code: `Key${k.toUpperCase()}`, bubbles: true, cancelable: true });
+      await act(async () => void (document.activeElement ?? document.body).dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    await app.press('[data-action="reply"]');
+    expect(app.has('.reply-actions [data-action="reply"][aria-busy="true"]')).toBe(true);
+    for (const k of ['u', 'c', 'j']) expect(await key(k), k).toBe(false);
+    expect(app.has(`.reader-message[data-message-id="${OLD}"]`)).toBe(true);
+    expect(app.has('.composer')).toBe(false);
+    await act(async () => release());
+    await app.shown('.composer[data-frame="reply"]');
+    expect(document.activeElement?.id).toBe('composer-body');
+    await app.settle();
+    expect(app.el.querySelector('[data-field="to"]')?.getAttribute('data-value')).toContain('odeme@example.net');
+    // the keys are back once the composer is gone
+    await app.press('[data-action="composer-close"]');
+    expect(await key('u')).toBe(true);
   }, TIMEOUT);
 
   it('is an ordinary message once it arrives by sync', async () => {

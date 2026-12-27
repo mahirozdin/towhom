@@ -673,6 +673,169 @@ describe('onboarding journey — Other (IMAP/JMAP)', () => {
   });
 });
 
+// P22.19 (docs/development/live-mvp/p22-walk.md): a try that failed says so where the user looks, and the focus goes there.
+describe('what happened is said where the user looks (P22.19)', () => {
+  const at = () => document.activeElement?.id;
+  const withReconnect = async (api: OnboardingApi, renew = vi.fn(async () => undefined)) => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const reconnector = { renew, authorize: vi.fn(), signInAgain: vi.fn(async () => true), returning: () => false, forgetReturn: vi.fn() };
+    await act(async () => root?.render(
+      <I18nProvider locale="en"><ReconnectContext value={reconnector}><Onboarding {...baseProps(api)} /></ReconnectContext></I18nProvider>,
+    ));
+    return renew;
+  };
+  const icloud = async (address: string, secret: string) => {
+    await click('iCloud Mail');
+    if (address) await type('#password-email', address);
+    if (secret) await type('#password-secret', secret);
+    await submit('#password-secret');
+  };
+
+  it('Other (IMAP): the reason of a refusal stands directly above the password, in its panel', async () => {
+    await render(baseProps(fakeApi(['pending'], { connectAccount: async () => { throw apiError(400); } })));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'can@example.org');
+    await submit('#other-email');
+    await act(async () => el().querySelector<HTMLInputElement>('#other-confirm')?.click());
+    await type('#other-secret', 'yanlis');
+    await submit('#other-secret');
+    const panel = el().querySelector('#other-secret')?.closest('.panel');
+    expect(panel?.firstElementChild?.textContent).toContain('Your server did not accept these details');
+    expect(el().querySelectorAll('.notice')).toHaveLength(1);
+    expect(at()).toBe('other-secret');
+  });
+
+  it.each(['auth_required', 'disabled'] as const)('step 4 does not promise an inbox to a mailbox that is %s', async (state) => {
+    await render(baseProps(fakeApi([state])));
+    await icloud('ali@icloud.com', 'abcd-efgh');
+    await wait(5);
+    expect(el().querySelector('h1')?.textContent).toBe('The mailbox could not be connected');
+    expect(text()).not.toContain('on its way');
+    expect(text()).not.toContain('Your newest mail appears first');
+  });
+
+  it('step 4 keeps its promise while the provider is only slow', async () => {
+    await render(baseProps(fakeApi(['degraded'])));
+    await icloud('ali@icloud.com', 'abcd-efgh');
+    await wait(5);
+    expect(el().querySelector('h1')?.textContent).toBe('Your inbox is on its way');
+  });
+
+  it('an empty or wrong field takes the focus in every form', async () => {
+    await render(baseProps(fakeApi(['pending'], { discoverAccountSettings: async () => { throw apiError(503); } })));
+    await icloud('', '');
+    expect(at()).toBe('password-email');
+    await type('#password-email', 'ali@icloud.com');
+    await submit('#password-secret');
+    expect(at()).toBe('password-secret');
+    // again, although the same reason is on screen already
+    el().querySelector<HTMLElement>('h1')?.focus();
+    await submit('#password-secret');
+    expect(at()).toBe('password-secret');
+    await click('Back');
+
+    await click('Gmail');
+    await submit('#gmail-email');
+    expect(at()).toBe('gmail-email');
+    await type('#gmail-email', 'ayse@gmail.com');
+    await submit('#gmail-email');
+    await click('No');
+    await click('Yes, it is on');
+    await click('I copied the app password');
+    await submit('#gmail-secret');
+    expect(at()).toBe('gmail-secret');
+    for (let i = 0; i < 5; i++) await click('Back');
+
+    await click('Outlook.com / Hotmail');
+    await submit('#ms-email');
+    expect(at()).toBe('ms-email');
+    await click('Back');
+
+    await click('Other (IMAP/JMAP)');
+    await submit('#other-email');
+    expect(at()).toBe('other-email');
+    await type('#other-email', 'ev@ev.example');
+    await submit('#other-email');
+    await submit('#other-secret');
+    expect(at()).toBe('other-imap-host');
+    await type('#other-imap-host', 'mail.ev.example');
+    await type('#other-smtp-host', 'mail.ev.example');
+    await submit('#other-secret');
+    expect(at()).toBe('other-secret');
+  });
+
+  it('the reason of a wrong port belongs to its field but stands under the whole row', async () => {
+    await render(baseProps(fakeApi()));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'can@example.org');
+    await submit('#other-email');
+    await type('#other-smtp-port', '25');
+    await submit('#other-secret');
+    const port = el().querySelector('#other-smtp-port');
+    const reason = document.getElementById(port?.getAttribute('aria-describedby') ?? '');
+    expect(at()).toBe('other-smtp-port');
+    expect(port?.getAttribute('aria-invalid')).toBe('true');
+    expect(reason?.textContent).toContain('Port 25');
+    expect(reason?.closest('.server-grid')).toBeNull();
+    expect(reason?.closest('fieldset')).toBe(port?.closest('fieldset'));
+  });
+
+  it('Outlook: "I finished signing in" says when Microsoft has not confirmed; the check by itself says nothing', async () => {
+    const api = fakeApi(['auth_required']);
+    await render(baseProps(api, { pollMs: 20 }));
+    await click('Outlook.com / Hotmail');
+    await type('#ms-email', 'mehmet@outlook.com');
+    await submit('#ms-email');
+    await wait(60);
+    expect(text()).not.toContain('Microsoft has not confirmed');
+    await click('I finished signing in');
+    expect([...el().querySelectorAll('[role="status"]')].map((x) => x.textContent).join()).toContain('Microsoft has not confirmed');
+    // the page is opened again: the answer to the last press is old
+    await submit('#ms-email');
+    expect(text()).not.toContain('Microsoft has not confirmed');
+    // a server that does not answer is not Microsoft's doing
+    api.getAccountSnapshot.mockImplementation(async () => { throw new Error('offline'); });
+    await click('I finished signing in');
+    expect(text()).not.toContain('Microsoft has not confirmed');
+    expect(text()).toContain('Check your connection');
+  });
+
+  it('a new screen starts at its top', async () => {
+    host = document.createElement('div');
+    host.className = 'onboarding-screen';
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<I18nProvider locale="en"><Onboarding {...baseProps(fakeApi())} /></I18nProvider>));
+    el().scrollTop = 600;
+    await click('Fastmail');
+    expect(el().scrollTop).toBe(0);
+    expect(document.activeElement?.tagName).toBe('H1');
+  });
+
+  it('a new password: the field has the focus when the form opens, and its reason under it', async () => {
+    const renew = await withReconnect(fakeApi(['auth_required']));
+    await icloud('ali@icloud.com', 'abcd-efgh');
+    await wait(5);
+    await click('Reconnect');
+    const field = el().querySelector<HTMLInputElement>('[data-reconnect] input') as HTMLInputElement;
+    expect(document.activeElement).toBe(field);
+    el().querySelector<HTMLElement>('[data-reconnect] button[type="submit"]')?.focus();
+    await submit('[data-reconnect] input');
+    expect(document.activeElement).toBe(field);
+    expect(document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Enter the password first.');
+    renew.mockRejectedValueOnce(Object.assign(new Error('no'), { code: 'bad_request' }));
+    await type('[data-reconnect] input', 'yanlis');
+    el().querySelector<HTMLElement>('[data-reconnect] button[type="submit"]')?.focus();
+    await submit('[data-reconnect] input');
+    expect(text()).toContain('This password cannot be used for this mailbox');
+    expect(document.activeElement).toBe(field);
+    await click('Not now');
+    expect(document.activeElement?.getAttribute('data-action')).toBe('mailbox-reconnect');
+  });
+});
+
 describe('localization and the redirect tab', () => {
   it('Turkish', async () => {
     await render(baseProps(fakeApi()), 'tr');

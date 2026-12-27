@@ -354,8 +354,8 @@ export function BoxPreviewPanel({ box, preview, failed, messages, busy, onRefres
         <>
           <p className="box-text" data-box-coverage={coverage.complete ? 'complete' : 'partial'}>
             {coverage.candidates === 0 ? t('boxes.coverage.none')
-              : coverage.complete ? t('boxes.coverage.complete', { total: coverage.candidates })
-                : t('boxes.coverage.partial', { scored: coverage.scored, total: coverage.candidates })}
+              : coverage.complete ? t('boxes.coverage.complete', { count: coverage.candidates })
+                : t('boxes.coverage.partial', { scored: coverage.scored, count: coverage.candidates })}
           </p>
           {coverage.window_complete ? null : <p className="box-text" data-box-window="incomplete">{t('boxes.coverage.window')}</p>}
           {preview.clarification ? (

@@ -6,7 +6,7 @@
 //   * the page and its panes are no wider than they are given;
 //   * no text or control leaves its pane, bar, menu or dialog, no two controls of a bar lie on each other;
 //   * text that is cut has its whole text in `title`, or is a line of a list row;
-//   * below 640 px a finger meets every control on at least 44 px of height.
+//   * below 640 px a finger meets every control, a link too, on at least 44 px of height.
 // Also at text size 2, which is what a zoom of 200 % does to the text; 200 % zoom itself is half the width (640 and 195 px).
 import { expect, type Page } from '@playwright/test';
 import { DesignBackend, LONG_BOXES, TIME_ZONE, openDesign } from './design-support';
@@ -51,7 +51,7 @@ const faults = (page: Page) => page.evaluate(() => {
   }
   if (innerWidth < 640) {
     // a control is met by the finger where it, its label or what is in it lies under it
-    for (const x of root.querySelectorAll<HTMLElement>('button:not(.btn-link, :disabled), input:not(:disabled, [type="file"]), select:not(:disabled), summary')) {
+    for (const x of root.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled, [type="file"]), select:not(:disabled), summary')) {
       if (!seen(x)) continue;
       const row = x.closest('label') ?? x;
       const r = row.getBoundingClientRect();

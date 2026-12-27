@@ -79,14 +79,18 @@ export function AccountSettings(props: AccountSettingsProps) {
   const [removed, setRemoved] = useState<string | null>(null);
   const opened = useRef<string | null>(null);
   const page = useRef<HTMLDivElement>(null);
-  // The account that opens takes the focus; on the way back the button it was opened with.
+  // The account that opens takes the focus; on the way back the button it was opened with. The row of a mailbox that was
+  // removed can still be there for a moment: the heading of the page takes the focus instead (P22.19).
   useEffect(() => {
     const before = opened.current;
     opened.current = open;
     if (open === before) return;
     if (open !== null) page.current?.querySelector<HTMLElement>('#settings-account-title')?.focus();
-    else if (before !== null) page.current?.querySelector<HTMLElement>(`[data-account-id="${before}"] [data-action="account-manage"]`)?.focus();
-  }, [open]);
+    else if (before !== null) {
+      const row = removed === null ? page.current?.querySelector<HTMLElement>(`[data-account-id="${before}"] [data-action="account-manage"]`) : null;
+      (row ?? document.getElementById('settings-title'))?.focus();
+    }
+  }, [open, removed]);
   const at = (props.now ?? (() => new Date()))();
   const accounts = data?.accounts ?? [];
   const chosen = accounts.findIndex((a) => a.accountId === open);

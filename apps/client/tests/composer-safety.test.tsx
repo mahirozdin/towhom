@@ -11,6 +11,7 @@
 //   * the window is a device setting chosen in the composer (5/10/20/30 s);
 //   * over the mailbox's message limit Send is blocked, near it a warning shows;
 //   * pasted text loses control characters; typing does no store work (typing budget);
+//   * while the message is stored Send says so, and the whole window is left after that (P22.16);
 //   * who gets the message is who the review listed, whatever changes or is saved for another tab after Send (P20.14);
 //   * English and Turkish.
 import { act } from 'react';
@@ -18,6 +19,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenDrafts, OpenDraftsContext } from '../src/composer/openDrafts';
 import { Composer, type ComposerProps } from '../src/features/mail/Composer';
+import { OutgoingBar } from '../src/features/mail/OutgoingBar';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import { MemoryKeyStore } from '../src/store/keyStore';
@@ -78,6 +80,11 @@ const settle = () => act(async () => {
   }
 });
 
+/** Settles until `done`: the store may take longer than the DOM stays quiet. */
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 100 && !done(); i++) await settle();
+};
+
 async function render(props: ComposerProps, locale: Locale = 'en', drafts = new OpenDrafts()) {
   host = document.createElement('div');
   document.body.append(host);
@@ -115,6 +122,96 @@ async function render(props: ComposerProps, locale: Locale = 'en', drafts = new 
 }
 
 describe('Undo Send', () => {
+  it.each([
+    ['en', 'Sending…', 'Saving the message first. The time to undo starts after that.', 'Sending in 10 s.'],
+    ['tr', 'Gönderiliyor…', 'Önce ileti kaydediliyor. Geri alma süresi bundan sonra başlar.', '10 sn içinde gönderilecek.'],
+  ] as const)('while a large message is stored, Send says so, and then the whole window is left (%s, P22.16)', async (locale, busy, note, countdown) => {
+    const store = await openStore();
+    const inner = caller(store);
+    const gate = () => {
+      const waiting: (() => void)[] = [];
+      let isOpen = false;
+      return {
+        open: () => {
+          isOpen = true;
+          waiting.forEach((go) => go());
+        },
+        pass: () => new Promise<void>((go) => (isOpen ? go() : waiting.push(go))),
+      };
+    };
+    const gates = { saveDraft: gate(), queueSend: gate() };
+    const slow = { call: async (m: string, ...a: unknown[]) => {
+      if (m === 'saveDraft' || m === 'queueSend') await gates[m].pass();
+      return (inner.call as (...x: unknown[]) => Promise<unknown>)(m, ...a);
+    } } as unknown as MailStoreCaller;
+    const ui = await render({ store: slow, accountId: 'acc-1', own: [ME] }, locale);
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    const button = () => ui.el.querySelector<HTMLButtonElement>('[data-action="send"]');
+    const idle = button()?.textContent;
+    expect(idle).not.toBe(busy);
+    await ui.send();
+    // not `disabled`: that would take the focus from it (P22.18)
+    expect([button()?.textContent, button()?.getAttribute('aria-disabled'), button()?.disabled]).toEqual([busy, 'true', false]);
+    const said = () => ui.el.querySelector('.composer-notices[aria-live="polite"] [data-part="sending"]')?.textContent ?? null;
+    expect(said()).toBeNull(); // a quick save needs no words
+    await act(() => new Promise((r) => setTimeout(r, 600)));
+    expect(said()).toBe(note);
+    vi.setSystemTime(Date.now() + 8_000);
+    await act(async () => gates.saveDraft.open());
+    await settle();
+    expect([button()?.textContent, said()]).toEqual([busy, note]); // one notice for both writes
+    vi.setSystemTime(Date.now() + 8_000);
+    await act(async () => gates.queueSend.open());
+    await until(() => ui.step() === 'holding');
+    expect(ui.step()).toBe('holding');
+    expect(ui.text('[data-part="countdown"]')).toBe(countdown);
+    expect(said()).toBeNull();
+    await ui.click('[data-action="undo-send"]');
+    await until(() => ui.step() === 'undone');
+    expect(button()?.textContent).toBe(idle);
+    await ui.unmount();
+  });
+
+  it('the held message is in the notices at once, not only when the store has read every draft again (P22.16)', async () => {
+    const store = await openStore();
+    const inner = caller(store);
+    const slow = { call: (m: string, ...a: unknown[]) => (m === 'listDrafts' ? new Promise(() => undefined) : (inner.call as (...x: unknown[]) => Promise<unknown>)(m, ...a)) } as unknown as MailStoreCaller;
+    const drafts = new OpenDrafts();
+    const bar = document.createElement('div');
+    document.body.append(bar);
+    const root = createRoot(bar);
+    const onOpen = vi.fn();
+    await act(async () => root.render(<I18nProvider locale="en"><OpenDraftsContext.Provider value={drafts}>
+      <OutgoingBar store={slow} onOpen={onOpen} onUnsent={() => undefined} />
+    </OpenDraftsContext.Provider></I18nProvider>));
+    const ui = await render({ store: slow, accountId: 'acc-1', own: [ME] }, 'en', drafts);
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    await ui.send();
+    await until(() => ui.step() === 'holding');
+    expect(bar.querySelectorAll('[data-send="held"]')).toHaveLength(1);
+    expect(bar.querySelector('[data-part="countdown"]')?.textContent).toContain('10');
+    await act(async () => bar.querySelector<HTMLElement>('[data-action="undo-send"]')?.click());
+    await until(() => onOpen.mock.calls.length > 0);
+    expect(onOpen).toHaveBeenCalledWith(D1);
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'draft', sendAfter: null });
+    await ui.unmount();
+    act(() => root.unmount());
+    bar.remove();
+  });
+
+  it('Save draft does not say that anything is sent (P22.16)', async () => {
+    const store = await openStore();
+    const inner = caller(store);
+    const slow = { call: (m: string, ...a: unknown[]) => (m === 'saveDraft' ? new Promise(() => undefined) : (inner.call as (...x: unknown[]) => Promise<unknown>)(m, ...a)) } as unknown as MailStoreCaller;
+    const ui = await render({ store: slow, accountId: 'acc-1', own: [ME] });
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    await ui.click('[data-action="save-draft"]');
+    await act(() => new Promise((r) => setTimeout(r, 600)));
+    expect(ui.text('[data-action="send"]')).toBe('Send');
+    expect(ui.el.querySelector('[data-part="sending"]')).toBeNull();
+    await ui.unmount();
+  });
+
   it('Send holds the message for the window; Undo makes it a draft again and nothing can be dispatched', async () => {
     const store = await openStore();
     const onQueued = vi.fn();
