@@ -86,6 +86,7 @@ test('the running shell enforces the hardening contract', () => {
   assert.equal(r.windowOpen, true, 'window.open is denied');
   assert.equal(r.windows, 1);
   assert.equal(r.urlAfterNavigation, 'app://towhom/index.html', 'navigation off the app origin is cancelled');
+  assert.deepEqual(r.history, [0, 1, 0, 0], 'the back and forward keys step through the entries of the page');
   assert.equal(r.webviewAttached, false, '<webview> never attaches');
   // P16 review r1: the chosen server origin reaches the served page's connect-src after one reload, nothing else does
   assert.deepEqual(r.admission.before, ["'self'"]);

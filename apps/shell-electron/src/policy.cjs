@@ -118,7 +118,23 @@ function authCallbackFromArgv(argv) {
   return null;
 }
 
+/**
+ * The keys a browser has for its history and a shell window does not (P22.30): -1 = back, 1 = forward, 0 = another key.
+ * `input` is Electron's before-input-event. Alt+Arrow moves the cursor on a Mac, where it is Cmd+[ and Cmd+].
+ */
+function historyStep(input, platform) {
+  if (!input || input.type !== 'keyDown') return 0;
+  if (input.key === 'BrowserBack') return -1;
+  if (input.key === 'BrowserForward') return 1;
+  if (input.control || input.shift) return 0;
+  const mac = platform === 'darwin';
+  if (mac ? !input.meta || input.alt : !input.alt || input.meta) return 0;
+  if (input.key === (mac ? '[' : 'ArrowLeft')) return -1;
+  return input.key === (mac ? ']' : 'ArrowRight') ? 1 : 0;
+}
+
 module.exports = {
+  historyStep,
   APP_SCHEME,
   APP_HOST,
   APP_ORIGIN,

@@ -15,6 +15,7 @@
 // opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
 import { Activity, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useBack } from '../../design/back';
 import { Icon } from '../../design/Icon';
 import { arrowLeft } from '../../design/icons/entry';
 import { useT } from '../../i18n/I18nProvider';
@@ -104,6 +105,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
     setBoxesOpen(false);
     show('mail');
   }, [show]);
+  useBack(boxesOpen, showMail);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [list, setList] = useState<'unsent' | 'scheduled' | null>(null);
   const openInMail = useCallback((id: string) => {

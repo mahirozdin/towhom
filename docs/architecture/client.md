@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-27 — P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-27 — P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -116,6 +116,13 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   (`MailWorkspace` `leaveTo`); what can still be undone is kept above it (`features/shell/useMailNotices.ts`). A hidden composer would give its draft free (`OpenDrafts.own`), the runtime would save it and
   move its revision on, and the composer would go on from the old one. Test: `apps/client/tests/app-shell-screens.test.tsx`.
   The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
+- **Back (P22.30, [ux](../product/ux.md#back)):** `src/design/back.ts` ties what is open to the history of the page. A component says
+  `useBack(open, close)`; `startBack` (`main.tsx`) keeps one entry for each. What closes in the app takes its entry along, what
+  takes the place of another thing takes its entry over, and what refuses to close gets it back by a step forward: Chromium's Back
+  skips an entry that was added without a press since. `useBack` uses insertion effects, because those of a screen behind
+  `<Activity>` stay. After a reload the page steps back over the entries of before. The shells add nothing to it: Electron maps the
+  keys to its history (`policy.cjs` `historyStep`), and Capacitor's App plugin goes back in the web view as long as nobody
+  listens to `backButton`, so the client must not.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
   (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,

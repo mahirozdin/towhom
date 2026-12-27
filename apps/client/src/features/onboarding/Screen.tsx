@@ -2,6 +2,7 @@
 // One screen of onboarding (P22.06b): the head with the way back, the server and the way out, "Step n of 4", the question and
 // what answers it. The way back is at the same place on every screen; every screen has a way back or "Sign out".
 import { type ReactNode, createContext, useContext, useEffect, useRef } from 'react';
+import { useBack } from '../../design/back';
 import { Icon } from '../../design/Icon';
 import { Notice } from '../../design/controls/Notice';
 import { arrowLeft, check, server as serverIcon } from '../../design/icons/entry';
@@ -44,6 +45,7 @@ export function Screen({ step = 3, title, lead, back, aside, screen = title, dat
   const t = useT();
   const head = useContext(HeadContext);
   const heading = useRef<HTMLHeadingElement>(null);
+  useBack(back != null, () => back?.go());
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
     // the page around it scrolls, and the screen before may have been longer (P22.19)

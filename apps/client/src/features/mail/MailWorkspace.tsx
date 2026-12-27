@@ -66,6 +66,7 @@ import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
 import { Notice } from '../../design/controls/Notice';
 import { StateView } from '../../design/controls/StateView';
+import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
 import { forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, send, settings as settingsIcon, squarePen, star } from '../../design/icons/mail';
@@ -805,6 +806,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     }, () => undefined);
   };
   const away = useRef<Away | null>(null);
+  /** The composer was closed for another screen and opens again on the way back: for Back it is still open. */
+  const [composerWaits, setComposerWaits] = useState(false);
   /** Opens another screen. The composer closes before it, in this turn, so that its last save is on its way. */
   const leaveTo = (openScreen: () => void) => {
     const field = composerField();
@@ -814,7 +817,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       composer: composing ? { compose: { ...compose, sendAt }, changed: composer.current?.changed() ?? false, field } : null,
     };
     paneTurn.current++;
-    if (composing) flushSync(() => setComposing(false));
+    if (composing) flushSync(() => {
+      setComposing(false);
+      setComposerWaits(!compose.min);
+    });
     away.current = left;
     openScreen();
   };
@@ -826,10 +832,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       // an open drawer takes the focus itself
       if (focus?.isConnected && !focus.closest('[inert]')) focus.focus();
       else if (!drawer) (listHeading.current ?? readerHeading.current)?.focus();
-      if (!left || (reopen?.draftId ?? null) !== null || reopen?.list || (arrivals?.wanted ?? null) !== null) return;
+      if (!left || (reopen?.draftId ?? null) !== null || reopen?.list || (arrivals?.wanted ?? null) !== null) {
+        setComposerWaits(false);
+        return;
+      }
       const { compose: was, changed, field } = left;
       const turn = ++paneTurn.current;
       void openDrafts.closed().then(() => store.call('getDraft', was.draftId)).then((draft) => {
+        setComposerWaits(false);
         if (paneTurn.current !== turn) return;
         const sendAt = was.sendAt ?? null;
         if (draft?.status === 'draft') startComposing({ draftId: was.draftId, accountId: draft.accountId, draft, ...openDrafts.lacking(draft), sendAt, ...sizeOf(was) });
@@ -842,7 +852,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         if (was.min) focusComposer.current = null;
         else if (field) focusField.current = field;
         else focusComposer.current = null;
-      }, () => undefined);
+      }, () => setComposerWaits(false));
     };
   });
   // P22.19: "Continue to your inbox" after one more mailbox. Before the way back below, so that a composer still opens again.
@@ -1318,6 +1328,33 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (searchOpener.current?.isConnected && searchOpener.current !== document.body) searchOpener.current.focus();
     else listHeading.current?.focus();
   };
+  // P22.30: what Back closes, the last one that opened first. Beside a list the composer becomes a bar, alone on the screen it
+  // is saved and closed; Forward opens the message again while the same list still has it.
+  const inTurn = useRef<(messageId: string) => void>(() => undefined);
+  useEffect(() => {
+    inTurn.current = (messageId) => {
+      const m = rows.current.find((r) => r.messageId === messageId);
+      if (!m) return;
+      openMessage(m);
+      setArrivalFocus((n) => n + 1);
+    };
+  });
+  useBack(chosenEntry !== null || listName(current) !== listName(start), () => select(start));
+  useBack(layout === 'one' && stage === 'nav', () => go('list'));
+  useBack(drawerOpen, () => setDrawer(false));
+  useBack(searchOpen, closeSearch);
+  useBack(open !== null && (layout !== 'one' || (stage === 'reader' && (!composing || under === 'reader'))), closeReader,
+    openId === undefined ? undefined : () => inTurn.current(openId));
+  useBack((composing && !compose.min) || composerWaits, () => {
+    if (!composing) {
+      paneTurn.current++;
+      setComposerWaits(false);
+    } else if (layout === 'one') closeComposer();
+    else {
+      if (composerField() !== null || document.activeElement?.closest('form.composer')) setArrivalFocus((n) => n + 1);
+      tuck();
+    }
+  });
   /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
   const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
   const moveMenu = (at: 'list' | 'reader') => ({ open: moveAt === at, onOpen: (on: boolean) => setMoveAt(on ? at : null) });

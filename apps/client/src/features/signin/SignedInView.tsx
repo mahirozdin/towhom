@@ -10,6 +10,7 @@ import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef
 import { AuthPage } from './AuthPage';
 import { AppLockGate } from '../security/AppLockGate';
 import type { AppLockStore } from '../security/deviceSecurity';
+import { useBack } from '../../design/back';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ServerIdentity } from '../../session/handshake';
@@ -107,6 +108,8 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
       setPlace('settings');
     },
   }), []);
+  // Settings stays under "Add account"; a screen of onboarding with a way back has its own (Screen.tsx).
+  useBack(place === 'settings' && flow !== 'first', () => (flow === 'add' ? backToSettings.go() : setPlace('mail')));
   const canAdd = onboarding !== undefined;
   const shell = useMemo<Shell | null>(() => (screen === null ? null
     : { screen, show, inbox, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, inbox, canAdd, addAccount, onSignOut, lockChanged]);

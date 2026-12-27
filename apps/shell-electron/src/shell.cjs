@@ -150,6 +150,22 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
       show: false,
       webPreferences: policy.webPreferences(path.join(__dirname, 'preload.cjs')),
     });
+    // Back and Forward (P22.30): the client closes what is open; its entries are the only ones there are.
+    const step = (by) => {
+      const { navigationHistory } = mainWindow.webContents;
+      if (!navigationHistory.canGoToOffset(by)) return false;
+      navigationHistory.goToOffset(by);
+      return true;
+    };
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      const by = policy.historyStep(input, process.platform);
+      if (by !== 0 && step(by)) event.preventDefault();
+    });
+    // the back and forward buttons of a mouse or keyboard (Windows, Linux)
+    mainWindow.on('app-command', (_event, command) => {
+      if (command === 'browser-backward') step(-1);
+      else if (command === 'browser-forward') step(1);
+    });
     mainWindow.once('ready-to-show', () => {
       mainWindow.show();
       if (updates) updates.ready();

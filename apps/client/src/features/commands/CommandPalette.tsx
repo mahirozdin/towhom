@@ -8,6 +8,7 @@
 import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
 import { useFocusReturn } from '../../design/controls/layer';
+import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon, type IconShape } from '../../design/Icon';
 import { x } from '../../design/icons/entry';
@@ -48,6 +49,7 @@ export function CommandPalette({ commands, bindings, keys, onClose, onSearch }: 
     ? [{ key: 'search-for', label: t('commands.palette.searchFor', { text }), run: searchMail }] : groups.flatMap((g) => g.commands);
   const index = shown.length === 0 ? -1 : Math.min(active, shown.length - 1);
   useFocusReturn(panel);
+  useBack(true, onClose);
   useLayoutEffect(() => input.current?.focus(), []);
 
   const run = (c: PaletteCommand) => {

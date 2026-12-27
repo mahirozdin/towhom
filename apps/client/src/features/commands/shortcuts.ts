@@ -157,9 +157,10 @@ const range = (prefix: string, from: number, to: number) => Array.from({ length:
 
 /** Kept by every surface: editing (text fields), focus movement and dialog keys (accessibility). */
 const EVERYWHERE = ['Mod+A', 'Mod+C', 'Mod+V', 'Mod+X', 'Mod+Z', 'Mod+Shift+Z', 'Mod+Y', 'Tab', 'Shift+Tab', 'Escape', 'Enter', 'Space', 'Mod+Tab', 'Mod+Shift+Tab'];
+/** Also Back and Forward, which the desktop shell has as a browser does (P22.30). */
 const OS: Record<KeyPlatform, string[]> = {
-  mac: ['Mod+Q', 'Mod+H', 'Mod+Alt+H', 'Mod+M', 'Mod+Space', 'Mod+Alt+Escape', 'Mod+`', 'Mod+Shift+3', 'Mod+Shift+4', 'Mod+Shift+5'],
-  other: ['Alt+F4', 'Alt+Tab', 'Alt+Shift+Tab', 'Alt+Space', 'Mod+Alt+Delete', 'Mod+Escape', 'Mod+Shift+Escape'],
+  mac: ['Mod+Q', 'Mod+H', 'Mod+Alt+H', 'Mod+M', 'Mod+Space', 'Mod+Alt+Escape', 'Mod+`', 'Mod+Shift+3', 'Mod+Shift+4', 'Mod+Shift+5', 'Mod+[', 'Mod+]'],
+  other: ['Alt+F4', 'Alt+Tab', 'Alt+Shift+Tab', 'Alt+Space', 'Mod+Alt+Delete', 'Mod+Escape', 'Mod+Shift+Escape', 'Alt+ArrowLeft', 'Alt+ArrowRight'],
 };
 /** A browser tab cannot take these (tabs, windows, address bar, history, zoom, find, print, save, devtools, reload). */
 const BROWSER: Record<KeyPlatform, string[]> = {

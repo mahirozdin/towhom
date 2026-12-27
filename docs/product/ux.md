@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -712,6 +712,24 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
   It waits until no other card is there. Only its button asks the browser; a refusal says once where to allow it. Either
   answer, and either notification switch in Settings, is the last word.
 - Tests: `apps/client/tests/{app-notices,app-notify}.test.tsx`, `apps/client/e2e/shell.spec.ts`.
+
+### Back
+
+The browser's Back, its gesture and the back key of a shell close what opened last (P22.30). While something is open they never
+leave the app.
+
+- **What counts as open:** a message, a box or list other than the first one, the boxes and the drawer, the search, Settings, on a
+  phone each page of it, one mailbox in Settings, the custom boxes, a screen of "Add account" with a way back, every menu and dialog,
+  the palette, the file preview and the composer. Another message, box or page in the same place takes the place of the
+  one before; it is not one more step.
+- **The composer** becomes a bar beside the list; on a phone it is saved and closed. Back never discards a draft.
+- **What cannot be closed now**, such as a dialog whose request runs, stays, and the app stays with it.
+- **Forward** opens the message again while the same list still has it; it opens nothing else.
+- **The address** stays the same. An entry of the history holds the number of open things, never a subject, an address or an ID.
+- **Keys:** a browser has its own. The desktop app has `Alt+Left` / `Alt+Right`, on a Mac `Cmd+[` / `Cmd+]`, and the back
+  button of a mouse on Windows and Linux; no command can take these keys.
+- Tests: `apps/client/tests/back.test.tsx`, `apps/client/e2e/back.spec.ts` (three engines, 390 and 1440 px),
+  `apps/shell-electron/tests/{policy,electron}.test.cjs`. The back key on a real Android phone: NOT RUN.
 
 ### Phone
 
