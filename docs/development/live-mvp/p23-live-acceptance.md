@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.06, P23.05, P23.01
+> Last updated: 2026-12-28 — P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -106,6 +106,7 @@ that claim rests on private scripts, and a mistake in one of them can change som
 | `up` while the project already has a volume | Exit 2; no `down` was called |
 | `down` on a stack labelled with another checkout | Exit 2; no `down` was called |
 | `down` after a fake `up` | Exactly one `down -v` for `towhom-live`; the three `:live` tags removed; keepalive removed last; `.state/` gone |
+| `down` when the keepalive cannot be removed, or Docker does not say whether it is there (P23.07) | Exit 1; the container is named as left behind; no `removed`; the next `down` removes it |
 | Automation boundary | `package.json` scripts, `infra/scripts/{verify,smoke}.sh`, `infra/smoke/`, `.github/workflows/` contain neither `compose/live` nor `.env.live` |
 | `.env.live.example` | `git check-ignore` does not ignore it; it holds exactly the three names, all empty; `.env.live` stays ignored |
 

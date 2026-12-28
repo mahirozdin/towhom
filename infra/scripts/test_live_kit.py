@@ -48,11 +48,16 @@ case " $* " in
   *" build "*) while [ -e "$FAKE/hold" ]; do sleep 0.05; done; [ ! -e "$FAKE/fail-build" ] || { echo "no space left" >&2; exit 1; } ;;
   *" down "*) rm -f "$FAKE/stack$l" ;;
   " run "*) touch "$FAKE/keepalive$l" ;;
-  " rm -f "*) rm -f "$FAKE/${3%1}" ;;
+  " rm -f "*)
+    [ ! -e "$FAKE/rm-gone" ] || { rm -f "$FAKE/${3%1}"; echo "removal of container $3 is already in progress" >&2; exit 1; }
+    [ ! -e "$FAKE/rm-fails" ] || { echo "cannot remove container $3" >&2; exit 1; }
+    rm -f "$FAKE/${3%1}" ;;
   *" ps -q --status running api "*) [ ! -e "$FAKE/stack$l" ] || echo api1 ;;
   *" logs --no-color migrate "*) echo "migrate-1 | TOWHOM_BOOTSTRAP_CODE=twb_fake-code_1" ;;
   *" up "*) touch "$FAKE/stack$l"; echo "$TOWHOM_LIVE_STATE" >"$FAKE/owner$l" ;;
-  *"towhom.live.keepalive="*) [ ! -e "$FAKE/keepalive$l" ] || echo "keepalive${l}1" ;;
+  *"towhom.live.keepalive="*)
+    [ ! -e "$FAKE/keepalives-fail" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    [ ! -e "$FAKE/keepalive$l" ] || echo "keepalive${l}1" ;;
   *" --format {{.Label "*) [ ! -e "$FAKE/stack$l" ] || echo "$owner" ;;
   *" --filter label=com.docker.compose.project=towhom-live"*) [ ! -e "$FAKE/stack$l" ] || echo part1 ;;
 esac
@@ -246,6 +251,40 @@ def test_a_failed_or_interrupted_up_cleans_up():
             p.kill()
         assert p.returncode == 143 and 'interrupted' in err and out == '', (p.returncode, out, err)
         assert len(k.downs()) == 1 and not os.path.exists(k.state) and not os.path.exists(os.path.join(k.fake, 'keepalive'))
+
+
+def test_down_says_removed_only_when_the_keepalive_is_gone():
+    said_removed = re.compile(r'^live: removed$', re.M)
+    with kit() as k:  # it cannot be removed: named, exit 1, and the next `down` finishes the work
+        k.settings()
+        assert k.run('up').returncode == 0
+        k.mark('rm-fails')
+        r = k.run('down')
+        assert r.returncode == 1 and 'left behind' in r.stderr and 'keepalive1' in r.stderr, r
+        assert not said_removed.search(r.stderr), r
+        assert os.path.exists(os.path.join(k.fake, 'keepalive'))
+        os.remove(os.path.join(k.fake, 'rm-fails'))
+        r = k.run('down')
+        assert r.returncode == 0 and said_removed.search(r.stderr), r
+        assert not os.path.exists(os.path.join(k.fake, 'keepalive'))
+    with kit() as k:  # nobody can say whether it is still there
+        k.settings()
+        assert k.run('up').returncode == 0
+        k.mark('keepalives-fail')
+        r = k.run('down')
+        assert r.returncode == 1 and 'keepalive' in r.stderr and not said_removed.search(r.stderr), r
+    with kit() as k:  # it ended by itself (--rm) in that moment: an error of `docker rm`, but nothing is left
+        k.settings()
+        assert k.run('up').returncode == 0
+        k.mark('rm-gone')
+        r = k.run('down')
+        assert r.returncode == 0 and said_removed.search(r.stderr), r
+    with kit() as k:  # a failed `up` cleans up like `down`, and names what it could not remove
+        k.settings()
+        k.mark('fail-build')
+        k.mark('rm-fails')
+        r = k.run('up')
+        assert r.returncode == 1 and 'no space left' in r.stderr and 'keepalive1' in r.stderr, r
 
 
 def test_walk_needs_a_stack_and_a_snapshot():
