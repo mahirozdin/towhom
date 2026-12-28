@@ -45,6 +45,8 @@ function fixture(settings: Record<string, unknown> = {}) {
     ],
     listMailboxFolders: (): MailboxFolder[] => [
       { accountId: 'acc-a', folderId: 'acc-a-in', name: 'Inbox', role: 'inbox', unread: 0, total: 3 },
+      { accountId: 'acc-a', folderId: 'acc-a-ar', name: 'Archive', role: 'archive', unread: 0, total: 0 },
+      // acc-b has no folder to archive to
       { accountId: 'acc-b', folderId: 'acc-b-in', name: 'Inbox', role: 'inbox', unread: 0, total: 1 },
     ],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
@@ -349,6 +351,20 @@ describe('gestures with non-gesture alternatives', () => {
     expect(r.f.enqueued).toMatchObject([{ kind: 'archive', messageIds: ['m2'] }]);
     expect(r.rows()).not.toContain('m2');
     expect(r.openId()).toBeNull();
+    await r.unmount();
+  });
+
+  it('in a mailbox without a folder to archive to neither the swipe, the key nor the button archives (P23.06)', async () => {
+    const r = await mount();
+    await swipe(r.el.querySelector('.inbox-row[data-message-id="m3"]') as Element, 300, 100);
+    await r.press('Shift', { code: 'ShiftLeft' });
+    expect(r.rows()).toContain('m3');
+    await r.click('.inbox-row[data-message-id="m3"]');
+    await r.press('e');
+    await r.click('.workspace-reader .mail-actions [data-action="archive"]');
+    expect(r.el.querySelector('.workspace-reader .mail-actions [data-action="archive"]')?.getAttribute('aria-disabled')).toBe('true');
+    expect(r.f.enqueued.filter((a) => a.kind === 'archive')).toEqual([]);
+    expect(r.rows()).toContain('m3');
     await r.unmount();
   });
 

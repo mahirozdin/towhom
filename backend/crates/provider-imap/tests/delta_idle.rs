@@ -1251,16 +1251,20 @@ fn idle_adapter(
     cert: &TestCert,
     calm: Duration,
 ) -> ImapAdapter<Loopback, AdapterLogin> {
+    ImapAdapter::new(
+        account_ref(),
+        Arc::new(loopback_guard()),
+        idle_config(srv, cert, calm),
+        AdapterLogin,
+    )
+}
+
+fn idle_config(srv: &support::Server, cert: &TestCert, calm: Duration) -> AdapterConfig {
     let mut config = AdapterConfig::new(server(srv.port), None);
     config.trust = cert.trust();
     config.short_round = ROUND;
     config.calm = calm;
-    ImapAdapter::new(
-        account_ref(),
-        Arc::new(loopback_guard()),
-        config,
-        AdapterLogin,
-    )
+    config
 }
 
 /// An [`idle_adapter`] whose IDLE connection is open.
@@ -1413,6 +1417,64 @@ async fn a_throttled_command_ends_the_short_rounds_too() {
     assert_eq!(refused.kind(), ProviderErrorKind::RateLimited);
     assert_eq!(adapter.wait_for_change(ROUND * 4).await, Ok(false));
     assert_eq!(count(&srv, "NOOP"), 0);
+}
+
+#[tokio::test]
+async fn a_lost_connection_ends_the_wait_soon_but_not_again_and_again() {
+    let cert = test_cert(&[HOST]);
+    let mut script = quiet_script();
+    script.idle = vec![IdleMode::Drop];
+    let srv = start(script, &cert).await;
+    let mut config = idle_config(&srv, &cert, LONG);
+    config.after_loss = ROUND;
+    let adapter = ImapAdapter::new(
+        account_ref(),
+        Arc::new(loopback_guard()),
+        config,
+        AdapterLogin,
+    );
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(true), "opened");
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(LONG).await, Ok(false));
+    let took = started.elapsed();
+    assert!(took >= ROUND && took < LONG / 4, "{took:?}");
+
+    // A server that drops every IDLE is not asked more often than before.
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(true), "opened");
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(ROUND * 10).await, Ok(false));
+    assert!(
+        started.elapsed() >= ROUND * 10,
+        "the second loss waits its time"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_went_silent_is_noticed_and_both_connections_are_given_up() {
+    let cert = test_cert(&[HOST]);
+    // The connection stays open and nothing answers any more: a cut network.
+    let mut script = quiet_script();
+    script.idle = vec![IdleMode::Mute];
+    let srv = start(script, &cert).await;
+    let mut config = idle_config(&srv, &cert, LONG);
+    config.after_loss = ROUND;
+    config.answer_within = ROUND * 3;
+    let adapter = ImapAdapter::new(
+        account_ref(),
+        Arc::new(loopback_guard()),
+        config,
+        AdapterLogin,
+    );
+    adapter.list_folders(&account_ref()).await.expect("list");
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(true), "opened");
+    assert_eq!(srv.accepted(), 2);
+    adapter.watch_closely(true);
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(LONG).await, Ok(false));
+    assert!(started.elapsed() < LONG / 4, "{:?}", started.elapsed());
+    // The command connection is as old as the silent one: the next call asks on a new one.
+    adapter.list_folders(&account_ref()).await.expect("list");
+    assert_eq!(srv.accepted(), 3);
 }
 
 #[tokio::test]

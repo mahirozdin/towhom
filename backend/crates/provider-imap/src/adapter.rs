@@ -122,6 +122,10 @@ pub struct AdapterConfig {
     pub short_round: Duration,
     /// How long the account goes without short rounds after the server throttled it.
     pub calm: Duration,
+    /// How long the waiting connection may take to answer before it counts as lost.
+    pub answer_within: Duration,
+    /// How soon [`ImapAdapter::wait_for_change`] ends after it lost its connection.
+    pub after_loss: Duration,
 }
 
 /// One round of the wait for new mail while the app is open (P21.17): some servers push a new message late but tell it
@@ -129,6 +133,12 @@ pub struct AdapterConfig {
 pub const SHORT_ROUND: Duration = Duration::from_secs(5);
 /// No short rounds for this long after a throttling answer. [TARGET]
 pub const CALM_AFTER_THROTTLE: Duration = Duration::from_secs(300);
+/// A waiting connection that does not answer `DONE` or `NOOP` for this long is lost (P23.06). [TARGET]
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// A wait that lost its connection ends after this long, so that the next sync says whether the server is away (P23.06). [TARGET]
+pub const AFTER_LOSS: Duration = Duration::from_secs(1);
+/// Only one loss in this time ends a wait early: a server that drops every IDLE is not asked more often than others. [TARGET]
+const LOSS_EVERY: Duration = Duration::from_secs(60);
 
 impl AdapterConfig {
     /// Settings for `imap` (and `smtp`) with the engineering defaults: 50 MiB responses, 500 messages per page.
@@ -148,6 +158,8 @@ impl AdapterConfig {
             page_size: 500,
             short_round: SHORT_ROUND,
             calm: CALM_AFTER_THROTTLE,
+            answer_within: ANSWER_WITHIN,
+            after_loss: AFTER_LOSS,
         }
     }
 }
@@ -322,6 +334,8 @@ pub struct ImapAdapter<R, L> {
     closely: tokio::sync::watch::Sender<bool>,
     /// The server throttled this account: no short rounds before this time.
     calm_until: StdMutex<Option<Instant>>,
+    /// When a lost connection last ended a wait early.
+    lost_at: StdMutex<Option<Instant>>,
     /// A short round found a change: the next delta serves INBOX on a page of its own first.
     inbox_first: AtomicBool,
 }
@@ -353,6 +367,16 @@ pub(crate) fn broken(e: &ImapError) -> bool {
             | ImapError::ResponseTooLarge
             | ImapError::TlsHandshake
     )
+}
+
+/// `call`, or [`ImapError::Timeout`] after `limit`: the connection is then given up, so nothing of the cut call is read later.
+async fn answered<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, ImapError>>,
+) -> Result<T, ImapError> {
+    tokio::time::timeout(limit, call)
+        .await
+        .unwrap_or(Err(ImapError::Timeout))
 }
 
 /// Tells a server that refuses to open one mailbox (the inner error) from a failure of the connection or the account.
@@ -603,6 +627,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             refused: Mutex::new(false),
             closely: tokio::sync::watch::Sender::new(false),
             calm_until: StdMutex::new(None),
+            lost_at: StdMutex::new(None),
             inbox_first: AtomicBool::new(false),
         }
     }
@@ -880,7 +905,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             let waited = if short {
                 self.short_round(s, left).await
             } else {
-                s.idle_until(left, self.short_rounds_begin()).await
+                let idle = Box::pin(s.idle_until(left, self.short_rounds_begin()));
+                answered(left + self.config.answer_within, idle).await
             };
             match waited {
                 Ok(IdleEvent::Changed) => {
@@ -904,11 +930,33 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         continue;
                     }
                     drop(guard);
-                    tokio::time::sleep_until(deadline).await;
+                    let until = if broken(&e) {
+                        self.after_loss(&e, deadline)
+                    } else {
+                        deadline
+                    };
+                    tokio::time::sleep_until(until).await;
                     return Ok(false);
                 }
             }
         }
+    }
+
+    /// When a wait ends whose connection was lost (`e`): soon, because the caller then syncs and learns whether the server
+    /// is away (P23.06), but at `deadline` when another loss ended a wait early in the last [`LOSS_EVERY`]. A silent
+    /// server left the command connection as dead: the next call opens a new one instead of waiting on the old one.
+    fn after_loss(&self, e: &ImapError, deadline: tokio::time::Instant) -> tokio::time::Instant {
+        if *e == ImapError::Timeout
+            && let Ok(mut session) = self.session.try_lock()
+        {
+            *session = None;
+        }
+        let mut lost_at = self.lost_at.lock().unwrap_or_else(|e| e.into_inner());
+        if lost_at.is_some_and(|t| t.elapsed() < LOSS_EVERY) {
+            return deadline;
+        }
+        *lost_at = Some(Instant::now());
+        deadline.min(tokio::time::Instant::now() + self.config.after_loss)
     }
 
     /// One round of a closely watched wait, at most `left` long. The last one needs no `NOOP`: the caller polls next.
@@ -919,7 +967,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     ) -> Result<IdleEvent, ImapError> {
         let round = self.config.short_round.min(left);
         let end = tokio::time::Instant::now() + round;
-        if s.idle(round).await? == IdleEvent::Changed {
+        let within = self.config.answer_within;
+        if answered(round + within, Box::pin(s.idle(round))).await? == IdleEvent::Changed {
             return Ok(IdleEvent::Changed);
         }
         // Also when the server ended the IDLE early: never more than one question per round.
@@ -927,7 +976,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if round == left {
             return Ok(IdleEvent::Timeout);
         }
-        s.noop().await
+        answered(within, Box::pin(s.noop())).await
     }
 
     fn short_rounds(&self) -> bool {

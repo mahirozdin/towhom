@@ -3,9 +3,10 @@
 // what the device knows — the mail runtimes (running, last problem), the stored per-mailbox health records, each
 // mailbox's connection state as the backend reports it, the outbox and the queued sends. The view never guesses:
 // "offline" is a run that got no response, "server unavailable" a ToWhom backend that answered with an outage, a
-// provider outage is the backend's `degraded` connection state of that mailbox, "sign-in needed" its `auth_required`.
+// provider outage is the backend's `degraded` connection state of that mailbox, or its answer that a queued send found no
+// provider (P23.06: known at once, the state follows after a second failed sync); "sign-in needed" is its `auth_required`.
 import type { MailboxAccount } from '../../store/importance';
-import { type LocalDraft, scheduledLater } from '../../store/drafts';
+import { type LocalDraft, scheduledLater, waitsForProvider } from '../../store/drafts';
 import type { SyncHealthRecord, SyncProblem } from '../../store/offlineScope';
 import { BLOCKING_STATES, ROLLED_BACK_STATES, type LocalAction } from '../../store/outboxApply';
 import type { RuntimeHealth } from '../../sync/runtime';
@@ -77,7 +78,7 @@ export function buildSyncHealth(i: HealthInputs): SyncHealthView {
     return {
       accountId: a.accountId,
       connectionState: a.connectionState,
-      issue: ISSUE[a.connectionState],
+      issue: ISSUE[a.connectionState] ?? (i.drafts.some((d) => d.accountId === a.accountId && waitsForProvider(d)) ? 'provider_outage' : null),
       lastSuccessAt: later(rec?.lastSuccessAt ?? null, rt?.lastSuccessAt ?? null),
       problem,
     };

@@ -49,7 +49,7 @@ export interface DraftQueue {
   moveSend(draftId: string, sendKey: string): Promise<LocalDraft | null>;
   recordDraftProvider(draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
   pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null>;
-  releaseSend(draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
+  releaseSend(draftId: string, sendKey: string, unpin?: boolean, code?: string | null): Promise<void>;
   /** Resolves to what the answer already says about the send. */
   finishSend(draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null | undefined>;
   failSend(draftId: string, sendKey: string, code: string, maybeSent?: boolean): Promise<void>;
@@ -61,7 +61,7 @@ export interface DraftQueueCaller {
   call(method: 'claimSend' | 'moveSend', draftId: string, sendKey: string): Promise<LocalDraft | null>;
   call(method: 'recordDraftProvider', draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
   call(method: 'pinSendRevision', draftId: string, sendKey: string, revision: number): Promise<number | null>;
-  call(method: 'releaseSend', draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
+  call(method: 'releaseSend', draftId: string, sendKey: string, unpin?: boolean, code?: string | null): Promise<void>;
   call(method: 'finishSend', draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null>;
   call(method: 'failSend', draftId: string, sendKey: string, code: string, maybeSent?: boolean): Promise<void>;
 }
@@ -74,7 +74,7 @@ export function storeClientDraftQueue(store: DraftQueueCaller): DraftQueue {
     moveSend: (draftId, sendKey) => store.call('moveSend', draftId, sendKey),
     recordDraftProvider: (draftId, provider, placed) => store.call('recordDraftProvider', draftId, provider, placed),
     pinSendRevision: (draftId, sendKey, revision) => store.call('pinSendRevision', draftId, sendKey, revision),
-    releaseSend: (draftId, sendKey, unpin) => store.call('releaseSend', draftId, sendKey, unpin),
+    releaseSend: (draftId, sendKey, unpin, code) => store.call('releaseSend', draftId, sendKey, unpin, code),
     finishSend: (draftId, sendKey, answer) => store.call('finishSend', draftId, sendKey, answer),
     failSend: (draftId, sendKey, code, maybeSent) => store.call('failSend', draftId, sendKey, code, maybeSent),
   };
@@ -198,7 +198,7 @@ export async function dispatchPendingSends(
       const stale = free && conflict(e);
       const end = result.outcome === 'failed' && !stale
         ? store.failSend(d.draftId, sendKey, result.code, pinned !== null)
-        : store.releaseSend(d.draftId, sendKey, stale);
+        : store.releaseSend(d.draftId, sendKey, stale, e instanceof ApiError ? e.code : null);
       await end.catch(() => undefined);
       return stale ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : result;
     }

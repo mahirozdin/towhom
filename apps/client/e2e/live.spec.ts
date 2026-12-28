@@ -187,9 +187,8 @@ if (process.env['LIVE_LOCAL'] === '1') {
     const three = ['bir', 'iki', 'üç'].map((n) => named(`Toplu ${n}`));
     const spam = named('İstenmeyen');
     const folder = 'Projeler';
-    // a folder of the user's own, and one to archive to: a new mailbox of this server has neither (finding F2)
-    for (const f of [folder, 'Archive']) seed({ subject: named('Klasör'), folder: f });
     for (const subject of [...three, spam]) seed({ subject });
+    const archiveIn = (page: Page) => page.locator(`${MAILBOX} [data-role="archive"]`);
     const places = () => three.map((s) => foldersOf(s).join('+'));
     const inInbox = three.map(() => 'INBOX');
     await on(async (page) => {
@@ -197,11 +196,21 @@ if (process.env['LIVE_LOCAL'] === '1') {
       for (const s of [...three, spam]) await expect(row(page, s)).toHaveCount(1, { timeout: 180_000 });
       await requireManualMarkOnOpen(page);
       await openFolder(page, 'inbox');
+      if (await archiveIn(page).count() === 0) {
+        // a new mailbox of this server has no folder to archive to: Archive is not offered (F2)
+        await tick(page, three);
+        await expect(page.locator('.mail-actions-bulk [data-action="archive"]')).toHaveAttribute('aria-disabled', 'true');
+        await expect(page.locator('.mail-actions-bulk [data-action="trash"]')).not.toHaveAttribute('aria-disabled', 'true');
+        await page.locator('.mail-actions-bulk [data-action="clear-selection"]').click();
+        note(`step 5 ${surface()}: without a folder to archive to Archive is not offered`);
+      }
+      // a folder of the user's own, and one to archive to
+      for (const f of [folder, 'Archive']) seed({ subject: named('Klasör'), folder: f });
       const notice = page.locator('.mail-notice');
       const text = notice.locator('[role="status"]');
       const target = page.locator(`${MAILBOX} [data-kind="folder"]`, { hasText: folder });
       await expect(target).toHaveCount(1, { timeout: 180_000 });
-      await expect(page.locator(`${MAILBOX} [data-role="archive"]`)).toHaveCount(1, { timeout: 180_000 });
+      await expect(archiveIn(page)).toHaveCount(1, { timeout: 180_000 });
       const targetId = await target.getAttribute('data-folder-id') ?? '';
 
       for (const [action, said] of [['archive', 'Archived: 3 messages'], ['trash', 'Moved to Trash: 3 messages'], ['move', 'Moved: 3 messages']] as const) {
@@ -275,6 +284,12 @@ if (process.env['LIVE_LOCAL'] === '1') {
     });
   });
 
+  /**
+   * How long the app may still say "Up to date" after the mail server stopped (P23.06): the server learns of an outage only
+   * from its own next questions, 1 s apart, and takes an account again every 5 s (docs/architecture/sync.md, connection state).
+   */
+  const NOTICED_WITHIN = 10_000;
+
   test('7 [W D] the mail server is away while a message is sent', async () => {
     test.setTimeout(1_200_000);
     const kept = named('Kesintide görünür');
@@ -286,16 +301,29 @@ if (process.env['LIVE_LOCAL'] === '1') {
       await shortUndo(page);
       await openFolder(page, 'inbox');
       await expect(row(page, kept)).toHaveCount(1);
-      const rows = await page.locator('.mail-list .inbox-row').count();
+      // How long the list is, not how many of its rows are drawn: the notice of the outage takes room from the list.
+      const length = async () => {
+        const item = page.locator('.mail-list .inbox-item').first();
+        return await item.count() === 0 ? 0 : Number(await item.getAttribute('aria-setsize'));
+      };
+      const rows = await length();
+      expect(rows, 'the whole list is loaded').toBeGreaterThan(0);
       const seen = new OutageWatch(rows);
       const look = async () => seen.look({
         named: await page.locator('.sync-health[data-level="provider_outage"]').isVisible(),
-        rows: await page.locator('.mail-list .inbox-row').count(),
+        fine: await page.locator('[data-sync-foot]').getAttribute('data-level') === 'ok',
+        rows: await length(),
       });
       await compose(page, { subject, to: PEER, body: 'Merhaba Bora,\nbu ileti kesintide yazıldı: çğıöşü.' }, OWN);
-      const away = Date.now();
+      let away: number;
       try {
         stopMail();
+        away = Date.now();
+        // Nothing waits to be sent yet: only the server can notice the outage (its next answer from the provider fails).
+        while (Date.now() - away < NOTICED_WITHIN) {
+          await look();
+          await page.waitForTimeout(250);
+        }
         await send(page, OWN);
         await expect(page.locator('form.composer')).toHaveCount(0, { timeout: 30_000 });
         while (Date.now() - away < 60_000) {
@@ -314,7 +342,7 @@ if (process.env['LIVE_LOCAL'] === '1') {
         await look();
         await page.waitForTimeout(1_000);
       }
-      note(`step 7 ${surface()}: arrived ${seconds(back)} s after the server was back; provider named during the outage ${seen.named === null ? 'never' : `after ${Math.round((seen.named - away) / 1000)} s`}; rows ${rows}, fewest ${seen.fewest}`);
+      note(`step 7 ${surface()}: arrived ${seconds(back)} s after the server was back; provider named during the outage ${seen.named === null ? 'never' : `after ${Math.round((seen.named - away) / 1000)} s`}; the foot last said "Up to date" ${seen.fine === null ? 'never' : `after ${((seen.fine - away) / 1000).toFixed(1)} s`}; rows ${rows}, fewest ${seen.fewest}`);
       expect(arrived()).toHaveLength(1);
       expect(arrived()[0]?.text).toContain('bu ileti kesintide yazıldı: çğıöşü.');
       await expect(page.locator(MAILBOX)).toHaveAttribute('data-state', 'connected', { timeout: 180_000 });
@@ -322,6 +350,8 @@ if (process.env['LIVE_LOCAL'] === '1') {
       expect(arrived(), 'exactly once').toHaveLength(1);
       expect(seen.fewest, 'no list becomes empty').toBe(rows);
       expect(seen.named, 'during the outage the app says that the provider cannot be reached').not.toBeNull();
+      const fine = seen.fine === null ? 0 : seen.fine - away;
+      expect(fine, 'the foot says "Up to date" only until the server can know better').toBeLessThan(NOTICED_WITHIN);
     });
   });
 

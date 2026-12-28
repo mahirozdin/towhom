@@ -355,7 +355,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
         const state = await mailbox.getAttribute('data-state');
         seen.add(state);
         return state;
-      }, { timeout: 480_000, intervals: [500] }).toBe('degraded'); // three failed attempts: measured 269 s
+      }, { timeout: 120_000, intervals: [500] }).toBe('degraded'); // two failed attempts: 17–42 s on the live kit (P23.06)
       await expect(mailbox.locator('.tree-state')).toHaveText('Sync problems');
       degradedAfter = Math.round((Date.now() - cutAt) / 1000);
     } finally {

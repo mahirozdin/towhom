@@ -125,10 +125,25 @@ stack_env() {
 # --env-file: without it Compose reads infra/compose/.env, the settings of a real deployment.
 dc() { docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_DIR/compose.yaml" "${OVERLAYS[@]}" "$@"; }
 
+# Removes the keepalive containers; prints what is left. An error of `docker rm` alone proves nothing (the container may have
+# ended by itself), so Docker is asked again. After a success it is not: with the last container gone this host may stop dockerd.
+remove_keepalives() {
+  local ids try
+  for try in 1 2 3 4; do
+    ids=$(keepalives) || { echo "keepalive container unknown (Docker does not answer)"; return; }
+    [ -n "$ids" ] || return 0
+    [ "$try" -lt 4 ] || break
+    # shellcheck disable=SC2086 # one word per container
+    ! docker rm -f $ids >/dev/null 2>&1 || return 0
+    sleep 0.5
+  done
+  echo "keepalive container ${ids//$'\n'/ }"
+}
+
 # Takes everything away and says what is left. Without compose files: it works from the project's labels, whatever is
 # missing in .state (and from /, where Compose finds no compose.yaml of its own accord).
 teardown() {
-  local left='' image parts
+  local left='' image parts keepalive
   (cd / && docker compose -p "$PROJECT" --env-file /dev/null down -v --remove-orphans) >/dev/null 2>&1 || true
   docker image rm "${IMAGES[@]}" >/dev/null 2>&1 || true
   rm -rf "$STATE"
@@ -137,10 +152,8 @@ teardown() {
     [ -z "$(docker image ls -q --filter "reference=$image" 2>/dev/null)" ] || left+=" image $image"
   done
   # last: the teardown needs dockerd too, and this host stops it while no container runs
-  local ids
-  ids=$(keepalives) || true
-  # shellcheck disable=SC2086 # one word per container
-  [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
+  keepalive=$(remove_keepalives)
+  [ -z "$keepalive" ] || left+=" $keepalive"
   [ ! -e "$STATE" ] || left+=" $STATE"
   left="${parts//$'\n'/ }$left"
   [ -z "${left// /}" ] || { say "left behind: $left"; return 1; }
