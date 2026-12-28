@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.06, P23.07 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.06, P23.07 (park: park/towhom-202612271501-P23) |
 
 ## Sıradaki iş
 
