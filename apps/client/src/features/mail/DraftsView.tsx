@@ -8,9 +8,7 @@ import { x } from '../../design/icons/entry';
 import { StateView } from '../../design/controls/StateView';
 import { filePen, trash2 } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
-import { parseMailbox } from '../../reader/sender';
 import type { LocalDraft } from '../../store/drafts';
-import type { StoredMessage } from '../../store/localStore';
 import { EntryList } from './EntryList';
 import { EntryRow } from './EntryRow';
 import type { RowAccount } from './rowAccount';
@@ -64,46 +62,6 @@ export function DraftNoticeBar({ deleted, failed, onUndo, onDismiss }: DraftNoti
 export function draftRecipients(d: LocalDraft): string {
   const fields = d.raw ? [d.raw.to, d.raw.cc, d.raw.bcc] : [d.to.join(', '), d.cc.join(', '), (d.bcc ?? []).join(', ')];
   return fields.map((f) => f.split(/[,;\n]/).map((a) => a.trim()).filter(Boolean).join(', ')).filter(Boolean).join(', ');
-}
-
-const addressesOf = (list: readonly string[]) => list.map((a) => parseMailbox(a).address.toLowerCase()).sort().join('\n');
-
-const packed = (text: string) => text.replace(/\s+/g, '');
-
-/** Most characters of a snippet; the server ends it before the word that would not fit (contracts/openapi.yaml, `snippet`). */
-const SNIPPET_CHARS = 200;
-
-/** What follows `begins` (packed) in `text`: '' = nothing; null = the text does not begin with it. */
-function after(text: string, begins: string): string | null {
-  if (!packed(text).startsWith(begins)) return null;
-  let at = 0;
-  for (let left = begins.length; left > 0; at++) if (!/\s/.test(text.charAt(at))) left--;
-  return text.slice(at).trim();
-}
-
-/**
- * The drafts of this device that a message in the provider's Drafts folder can be a copy of (P22.32): one = it is that draft.
- * Nothing in the copy names it, so the mailbox, the subject and the recipients say it; one that was never saved there has no
- * copy. Where they fit several drafts the beginning of the text decides; several stay when it cannot, and none is a guess.
- * A text that is all of the snippet counts before a longer one, unless the snippet may be the longer one's, cut (P22.38).
- */
-export function draftsOf(m: StoredMessage, drafts: readonly LocalDraft[]): readonly LocalDraft[] {
-  if (!m.envelope || m.recipients === undefined) return [];
-  const subject = m.envelope.subject.trim();
-  const to = addressesOf(m.recipients);
-  const alike = drafts.filter((d) => d.accountId === m.accountId && d.provider?.revision != null && d.subject.trim() === subject
-    && addressesOf(d.to.length > 0 ? d.to : [...d.cc, ...(d.bcc ?? [])]) === to);
-  const begins = packed(m.envelope.snippet);
-  if (alike.length < 2 || begins === '') return alike; // an empty snippet may only not be known yet
-  const begun = alike.filter((d) => after(d.body, begins) !== null);
-  const whole = begun.filter((d) => after(d.body, begins) === '');
-  const length = [...m.envelope.snippet].length;
-  const cut = begun.some((d) => {
-    const [next = ''] = (after(d.body, begins) ?? '').split(/\s/, 1);
-    return next !== '' && length + 1 + [...next].length > SNIPPET_CHARS;
-  });
-  if (whole.length === 1 && !cut) return whole;
-  return begun.length === 1 ? begun : alike;
 }
 
 export function DraftList({ drafts, currentId, account, onOpen, onDelete }: DraftListProps) {

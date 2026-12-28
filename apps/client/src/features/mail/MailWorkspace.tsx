@@ -89,7 +89,8 @@ import { DEFAULT_SENDER_SETTING, LAST_SENDER_SETTING, newMessageSender } from '.
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
-import { DraftList, draftsOf } from './DraftsView';
+import { draftsOf } from './draftCopies';
+import { DraftList } from './DraftsView';
 import { EntryPlaceContext, EntryPlaces } from './EntryList';
 import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';

@@ -240,6 +240,14 @@ describe('two drafts of this device with one subject and recipient (P22 review)'
     expect(composed(app)).toBe('Merhaba Can');
   }, TIMEOUT);
 
+  it('the short text has a signature, which the beginning leaves out: it is still the whole one', async () => {
+    const signed = 'Merhaba Can\n\n-- \nMahir';
+    const app = await two([signed, 'Merhaba Can, ek yarın gelir'], 'Merhaba Can');
+    await app.press('[data-action="continue-draft"]');
+    await app.shown('form.composer');
+    expect(composed(app)).toBe(signed);
+  }, TIMEOUT);
+
   // P22.38: the server cuts the beginning before the word that would make it longer than 200 characters (not UTF-16 units)
   it.each([
     ['the next word still fits', 'ş'.repeat(97)],
@@ -260,6 +268,10 @@ describe('two drafts of this device with one subject and recipient (P22 review)'
     ['a word cut in the middle', ['x'.repeat(200), 'x'.repeat(260)], 'x'.repeat(200)],
     ['a text that neither has any more', ['Bir', 'İki'], 'Üç'],
     ['no known text', ['Bir', 'İki'], ''],
+    // P22 review r1: the server leaves the signature, the quoted and the forwarded text out of the beginning
+    ['the same text with a signature', ['Merhaba', 'Merhaba\n\n-- \nMahir'], 'Merhaba'],
+    ['the same text over a quote', ['Merhaba\n\nAyşe şunu yazdı:\n> Selam', 'Merhaba'], 'Merhaba'],
+    ['the same text over a forwarded message', ['Merhaba\n\n---------- İletilen ileti ----------\nKimden: Ayşe', 'Merhaba'], 'Merhaba'],
   ] as [string, [string, string], string][])('with %s none is opened by a guess: the list of drafts is', async (_, texts, snippet) => {
     const app = await two(texts, snippet);
     expect(app.has('[data-action="continue-draft"]')).toBe(false);

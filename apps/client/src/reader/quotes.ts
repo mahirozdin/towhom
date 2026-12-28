@@ -39,7 +39,18 @@ function isOriginalBanner(line: string): boolean {
   return ORIGINAL_BANNERS.has(lower(line).replace(/^[-\s]+|[-\s]+$/g, ''));
 }
 
-function isAttribution(line: string): boolean {
+const FORWARD_BANNERS = new Set([
+  'forwarded message', 'begin forwarded message:', 'iletilen mesaj', 'iletilen ileti', 'yönlendirilen ileti', 'yönlendirilmiş ileti',
+  'yönlendirilen mesaj', 'yönlendirilmiş mesaj', 'message transféré', 'weitergeleitete nachricht',
+]);
+
+/** The line above a forwarded message, as the server segmentation knows it. */
+export function isForwardBanner(line: string): boolean {
+  return FORWARD_BANNERS.has(lower(line).replace(/^[-\s]+|[-\s]+$/g, ''));
+}
+
+/** A line like "On … wrote:". */
+export function isAttribution(line: string): boolean {
   const l = lower(line);
   return l.length > 0 && l.length < 400 && ATTRIBUTION_ENDS.some((e) => l.endsWith(e));
 }

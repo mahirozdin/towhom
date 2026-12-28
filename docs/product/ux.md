@@ -843,7 +843,8 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   draft and goes on where it was written; when this device has the same draft (mailbox, subject, recipients), "Continue
   writing" opens it in the composer. Several drafts with the same mailbox, subject and recipients are told apart by the beginning
   of their text; where that does not decide, the line says so and offers the Drafts list instead of opening one by a guess. That
-  includes a short draft whose whole text is the beginning that the server cut from a longer one (P22.38).
+  includes a short draft whose whole text is the beginning that the server cut from a longer one (P22.38), and two that differ only in the
+  signature or the quoted text, which the server leaves out of the beginning.
 - **An action on a search result (P22.32)** takes the row away only when the message no longer fits: in one folder as in that
   folder's list, else only when it goes to Trash or Spam and those were not searched.
 - Shift with a second checkbox gives the rows between the state that one gets (P22.17).
