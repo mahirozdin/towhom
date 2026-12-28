@@ -136,7 +136,7 @@ pub const CALM_AFTER_THROTTLE: Duration = Duration::from_secs(300);
 /// A waiting connection that does not answer `DONE` or `NOOP` for this long is lost (P23.06). [TARGET]
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// A wait that lost its connection ends after this long, so that the next sync says whether the server is away (P23.06). [TARGET]
-pub const AFTER_LOSS: Duration = Duration::from_secs(1);
+pub const AFTER_LOSS: Duration = Duration::from_secs(5);
 /// Only one loss in this time ends a wait early: a server that drops every IDLE is not asked more often than others. [TARGET]
 const LOSS_EVERY: Duration = Duration::from_secs(60);
 

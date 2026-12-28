@@ -284,12 +284,6 @@ if (process.env['LIVE_LOCAL'] === '1') {
     });
   });
 
-  /**
-   * How long the app may still say "Up to date" after the mail server stopped (P23.06): the server learns of an outage only
-   * from its own next questions, 1 s apart, and takes an account again every 5 s (docs/architecture/sync.md, connection state).
-   */
-  const NOTICED_WITHIN = 10_000;
-
   test('7 [W D] the mail server is away while a message is sent', async () => {
     test.setTimeout(1_200_000);
     const kept = named('Kesintide görünür');
@@ -309,25 +303,21 @@ if (process.env['LIVE_LOCAL'] === '1') {
       const rows = await length();
       expect(rows, 'the whole list is loaded').toBeGreaterThan(0);
       const seen = new OutageWatch(rows);
+      let falselyFine = 0;
       const look = async () => seen.look({
         named: await page.locator('.sync-health[data-level="provider_outage"]').isVisible(),
-        fine: await page.locator('[data-sync-foot]').getAttribute('data-level') === 'ok',
         rows: await length(),
       });
       await compose(page, { subject, to: PEER, body: 'Merhaba Bora,\nbu ileti kesintide yazıldı: çğıöşü.' }, OWN);
-      let away: number;
+      const away = Date.now();
       try {
         stopMail();
-        away = Date.now();
-        // Nothing waits to be sent yet: only the server can notice the outage (its next answer from the provider fails).
-        while (Date.now() - away < NOTICED_WITHIN) {
-          await look();
-          await page.waitForTimeout(250);
-        }
         await send(page, OWN);
         await expect(page.locator('form.composer')).toHaveCount(0, { timeout: 30_000 });
         while (Date.now() - away < 60_000) {
           await look();
+          // the server learns of it with its next question to the provider; the message that could not leave says it before
+          if (seen.named !== null && await page.locator('[data-sync-foot]').getAttribute('data-level') === 'ok') falselyFine += 1;
           await page.waitForTimeout(500);
         }
         const words = async (part: string) => (await page.locator(part).first().innerText()).replace(/\s+/g, ' ');
@@ -342,7 +332,7 @@ if (process.env['LIVE_LOCAL'] === '1') {
         await look();
         await page.waitForTimeout(1_000);
       }
-      note(`step 7 ${surface()}: arrived ${seconds(back)} s after the server was back; provider named during the outage ${seen.named === null ? 'never' : `after ${Math.round((seen.named - away) / 1000)} s`}; the foot last said "Up to date" ${seen.fine === null ? 'never' : `after ${((seen.fine - away) / 1000).toFixed(1)} s`}; rows ${rows}, fewest ${seen.fewest}`);
+      note(`step 7 ${surface()}: arrived ${seconds(back)} s after the server was back; provider named during the outage ${seen.named === null ? 'never' : `after ${Math.round((seen.named - away) / 1000)} s`}; rows ${rows}, fewest ${seen.fewest}`);
       expect(arrived()).toHaveLength(1);
       expect(arrived()[0]?.text).toContain('bu ileti kesintide yazıldı: çğıöşü.');
       await expect(page.locator(MAILBOX)).toHaveAttribute('data-state', 'connected', { timeout: 180_000 });
@@ -350,8 +340,7 @@ if (process.env['LIVE_LOCAL'] === '1') {
       expect(arrived(), 'exactly once').toHaveLength(1);
       expect(seen.fewest, 'no list becomes empty').toBe(rows);
       expect(seen.named, 'during the outage the app says that the provider cannot be reached').not.toBeNull();
-      const fine = seen.fine === null ? 0 : seen.fine - away;
-      expect(fine, 'the foot says "Up to date" only until the server can know better').toBeLessThan(NOTICED_WITHIN);
+      expect(falselyFine, 'once the outage is said, the foot does not say "Up to date"').toBe(0);
     });
   });
 

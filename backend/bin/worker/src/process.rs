@@ -78,7 +78,7 @@ impl Default for WorkerConfig {
             claim_every: Duration::from_secs(5),
             poll: Duration::from_secs(60),
             retry_after: Duration::from_secs(30),
-            first_retry_after: Duration::from_secs(1),
+            first_retry_after: Duration::from_secs(5),
             heartbeat: Duration::from_secs(5),
             stalled_after_ms: 300_000,
             account: AccountConfig::default(),

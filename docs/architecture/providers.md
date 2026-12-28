@@ -484,10 +484,9 @@ is cut into rounds of 5 s [TARGET] (`SHORT_ROUND`): `IDLE`, `DONE`, one `NOOP`, 
 #### A wait that lost its connection (P23.06)
 
 A lost IDLE connection may mean nothing or that the server is away; only the next sync tells. So `wait_for_change` then ends
-after 1 s [TARGET] (`AFTER_LOSS`) and not at its bound, but only once in 60 s: a server that drops every IDLE is not asked more often.
+after 5 s [TARGET] (`AFTER_LOSS`) and not at its bound, but only once in 60 s: a server that drops every IDLE is not asked more often.
 A server that does not answer `DONE` or `NOOP` within 10 s [TARGET] (`ANSWER_WITHIN`) is lost too, and the command connection,
-as old as that one, is given up with it. JMAP does the same for an EventSource stream that broke off; a silent stream runs to the bound of
-the wait (30 s), and the next sync asks on a new connection. Tests: `tests/delta_idle.rs`, `provider-jmap/tests/scripted.rs`.
+as old as that one, is given up with it. JMAP keeps the bound of its wait. Tests: `tests/delta_idle.rs`.
 
 <sub>Blueprint §7.5</sub>
 

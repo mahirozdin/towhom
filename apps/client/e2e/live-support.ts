@@ -289,8 +289,6 @@ export async function send(page: LivePage, own = ownAddresses()): Promise<void> 
 export class OutageWatch {
   /** When the app named the provider. */
   named: number | null = null;
-  /** When the app last said, during the outage, that everything is up to date. */
-  fine: number | null = null;
   fewest: number;
   private away = true;
   constructor(rows: number) {
@@ -300,9 +298,8 @@ export class OutageWatch {
   end(): void {
     this.away = false;
   }
-  look(seen: { named: boolean; fine?: boolean; rows: number }, at = Date.now()): void {
+  look(seen: { named: boolean; rows: number }, at = Date.now()): void {
     if (seen.named && this.away) this.named ??= at;
-    if (seen.fine && this.away) this.fine = at;
     this.fewest = Math.min(this.fewest, seen.rows);
   }
 }

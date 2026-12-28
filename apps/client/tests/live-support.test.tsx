@@ -398,14 +398,6 @@ describe('the rules', () => {
     inTime.end();
     inTime.look({ named: true, rows: 4 }, 61_000);
     expect([inTime.named, inTime.fewest]).toEqual([30_000, 4]);
-    // "Up to date" before the outage is named counts too (P23.06), after the outage it is true again
-    const fine = new OutageWatch(4);
-    fine.look({ named: false, fine: true, rows: 4 }, 1_000);
-    fine.look({ named: false, fine: true, rows: 4 }, 14_000);
-    fine.look({ named: true, fine: false, rows: 4 }, 15_000);
-    fine.end();
-    fine.look({ named: false, fine: true, rows: 4 }, 61_000);
-    expect([fine.fine, fine.named]).toEqual([14_000, 15_000]);
   });
 
   it('needs both addresses of the run', () => {

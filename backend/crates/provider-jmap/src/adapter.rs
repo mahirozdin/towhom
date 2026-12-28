@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex as StdMutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use domain::id::{FolderId, OperationId};
 use domain::mail::{MessageFlags, Timestamp, normalize_message_id};
@@ -73,11 +73,6 @@ struct State {
     listed: BTreeMap<String, Option<String>>,
 }
 
-/// A wait that lost its stream ends after this long, so that the next sync says whether the server is away (P23.06). [TARGET]
-pub const AFTER_LOSS: Duration = Duration::from_secs(1);
-/// Only one loss in this time ends a wait early: a server that ends every stream is not asked more often than others. [TARGET]
-const LOSS_EVERY: Duration = Duration::from_secs(60);
-
 /// One JMAP account.
 pub struct JmapAdapter<R: Resolve> {
     account: AccountRef,
@@ -85,8 +80,6 @@ pub struct JmapAdapter<R: Resolve> {
     page_size: u64,
     state: StdMutex<State>,
     events: Mutex<Option<EventSource>>,
-    /// When a lost stream last ended a wait early.
-    lost_at: StdMutex<Option<Instant>>,
 }
 
 impl<R: Resolve> std::fmt::Debug for JmapAdapter<R> {
@@ -216,7 +209,6 @@ impl<R: Resolve> JmapAdapter<R> {
             page_size: 200,
             state: StdMutex::new(State::default()),
             events: Mutex::new(None),
-            lost_at: StdMutex::new(None),
         }
     }
 
@@ -338,8 +330,7 @@ impl<R: Resolve> JmapAdapter<R> {
 
     /// Waits at most `max` for an EventSource `StateChange`. Opening the stream is a notice itself: the server does not
     /// repeat what changed between the last delta and the open. `false` on timeout, without EventSource (after
-    /// waiting `max`) and on a failure (the stream is dropped and opened again next time; a lost
-    /// one ends the wait after [`AFTER_LOSS`]). `Err` only for a refused
+    /// waiting `max`) and on a failure (the stream is dropped and opened again next time). `Err` only for a refused
     /// sign-in, at once: waiting does not heal it.
     pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         let deadline = tokio::time::Instant::now() + max;
@@ -376,29 +367,14 @@ impl<R: Resolve> JmapAdapter<R> {
                 // The wait ran out with the stream still open.
                 Err(_) | Ok(Err(JmapError::Timeout)) => return Ok(false),
                 Ok(Err(JmapError::Unauthorized)) => return Err(JmapError::Unauthorized.into()),
-                Ok(Err(e)) => {
+                Ok(Err(_)) => {
                     *guard = None;
                     drop(guard);
-                    let until = match e {
-                        JmapError::ConnectionClosed | JmapError::Io => self.after_loss(deadline),
-                        _ => deadline,
-                    };
-                    tokio::time::sleep_until(until).await;
+                    tokio::time::sleep_until(deadline).await;
                     return Ok(false);
                 }
             }
         }
-    }
-
-    /// When a wait ends whose stream was lost: soon, because the caller then syncs and learns whether the server is away
-    /// (P23.06), but at `deadline` when another loss ended a wait early in the last [`LOSS_EVERY`].
-    fn after_loss(&self, deadline: tokio::time::Instant) -> tokio::time::Instant {
-        let mut lost_at = self.lost_at.lock().unwrap_or_else(|e| e.into_inner());
-        if lost_at.is_some_and(|t| t.elapsed() < LOSS_EVERY) {
-            return deadline;
-        }
-        *lost_at = Some(Instant::now());
-        deadline.min(tokio::time::Instant::now() + AFTER_LOSS)
     }
 
     fn remote(&self, e: &JmapEmail) -> Option<RemoteMessage> {
