@@ -72,13 +72,14 @@ const CLUB: Mail[] = [
   { from: ['Kıyı Derneği', 'yonetim@kiyidernegi.example'], subject: 'Yönetim kurulu gündemi, 29 Aralık', snippet: 'Bütçe, gönüllü takvimi ve depo taşınması.', ago: 1100, unread: true },
   { from: ['Zeynep Ulusoy', 'zeynep@kiyidernegi.example'], subject: 'Gönüllü listesi güncellendi', snippet: 'On dört kişi kesinleşti.', ago: 7000 },
 ];
-export const BOXES = (): Mailbox[] => [
+/** The mailboxes, each call with mail of its own: a test may change it, and the next test of the worker sees nothing of that. */
+export const BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
   { address: 'deniz@kuzeyatolye.example', preset: 'google_workspace', state: 'connected', mails: WORK },
   { address: 'deniz.aksoy@posta.example', preset: 'gmail', state: 'connected', mails: HOME },
   { address: 'iletisim@kiyidernegi.example', preset: 'fastmail', state: 'connected', mails: CLUB },
-];
-/** What breaks a layout. */
-export const LONG_BOXES = (): Mailbox[] => [
+]);
+/** What breaks a layout; also a copy for each call. */
+export const LONG_BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
   { address: LONG_ADDRESS, preset: 'google_workspace', state: 'connected', mails: [
     { from: [LONG_WORD, LONG_ADDRESS], subject: `${LONG_WORD} ${LONG_WORD}`, snippet: LONG_WORD.repeat(3), ago: 30, unread: true, star: true, text: `${LONG_WORD.repeat(4)}\n${PLAIN}`,
       files: [[`${LONG_WORD}.pdf`, 'application/pdf', 2_400_000], ['kuzey-duvari.png', 'image/png', 860_000]],
@@ -86,7 +87,7 @@ export const LONG_BOXES = (): Mailbox[] => [
     ...Array.from({ length: 110 }, (_, i): Mail => ({ from: [`Gönderen ${i} ${LONG_WORD}`, `g${i}@kiyidernegi.example`], subject: `Konu ${i} ${LONG_WORD}`, snippet: LONG_WORD, ago: 60 + i })),
   ] },
   { address: `x${LONG_ADDRESS}`.slice(2), preset: 'gmail', state: 'auth_required', mails: HOME },
-];
+]);
 
 export class DesignBackend {
   readonly session = new SessionBackend();
