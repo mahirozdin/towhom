@@ -4416,6 +4416,20 @@ async fn two_provider_failures_in_a_row_say_degraded_and_a_success_says_connecte
     assert_eq!(announced(&db).await, ["degraded", "connected"]);
 }
 
+/// Until the second failure the app still says "Up to date" (P23.06). A server that refuses the connection is found out
+/// after the waits below; the live step 7 allows 10 s (`NOTICED_WITHIN` in `apps/client/e2e/live.spec.ts`).
+#[test]
+fn a_stopped_provider_is_found_out_within_seconds() {
+    let c = WorkerConfig::default();
+    for after_loss in [
+        provider_imap::adapter::AFTER_LOSS,
+        provider_jmap::adapter::AFTER_LOSS,
+    ] {
+        let waits = after_loss + c.first_retry_after + c.claim_every;
+        assert!(waits <= Duration::from_secs(7), "{waits:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_first_failure_is_checked_again_soon_and_the_next_ones_wait_their_time() {
     let server = TestServer::start().await.expect("test database");
