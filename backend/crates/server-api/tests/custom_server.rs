@@ -95,19 +95,26 @@ async fn allowlisted_web_origin_gets_a_cors_grant_and_others_do_not() {
             "{m} missing in {methods:?}"
         );
     }
+    // Every request header the contract names, so that a new one cannot be forgotten here (P23.09: a file never left the
+    // desktop app, because x-attachment-name was missing).
+    let contract = include_str!("../../../../contracts/openapi.yaml");
+    let lines: Vec<&str> = contract.lines().map(str::trim).collect();
+    let mut wanted: Vec<String> = lines
+        .windows(2)
+        .filter_map(|w| match w {
+            [name, "in: header"] | ["in: header", name] => name.strip_prefix("name: "),
+            _ => None,
+        })
+        .map(str::to_ascii_lowercase)
+        .collect();
+    assert!(
+        wanted.contains(&"x-attachment-name".to_owned()),
+        "{wanted:?}"
+    );
+    wanted.extend(["authorization".to_owned(), "content-type".to_owned()]);
     let allowed = list(&h, "access-control-allow-headers");
-    for name in [
-        "authorization",
-        "content-type",
-        "idempotency-key",
-        "if-match",
-        "x-organization-id",
-        "x-request-id",
-    ] {
-        assert!(
-            allowed.contains(&name.to_owned()),
-            "{name} missing in {allowed:?}"
-        );
+    for name in &wanted {
+        assert!(allowed.contains(name), "{name} missing in {allowed:?}");
     }
     assert!(list(&h, "vary").contains(&"origin".to_owned()));
 

@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-28 — P23.04, P22.33, P20.26, P21.15, P21.14, P21.13, P20.19, P20.17, P21.12, P21.11, P21.03, P21.07, P21.06
+> Last updated: 2026-12-28 — P23.09, P23.04, P22.33, P20.26, P21.15, P21.14, P21.13, P20.19, P20.17, P21.12, P21.11, P21.03, P21.07, P21.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -33,6 +33,10 @@ Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send
 | `X-Request-Id` | Request correlation |
 | `Idempotency-Key` | On mutations |
 | Conditional revision / ETag | Conditional requests on revisioned resources |
+| `X-Attachment-Name`, `X-Attachment-Type` | Name and type of an uploaded draft file |
+
+A listed origin (`TOWHOM_CORS_ORIGINS`, the desktop and iOS apps too) may send every request header the contract names;
+`custom_server.rs` reads them from `openapi.yaml` (P23.09).
 
 ### Status mapping
 
