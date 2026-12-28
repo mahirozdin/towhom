@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import pty
 import re
 import shutil
 import signal
@@ -218,17 +219,65 @@ def test_a_whole_trial_opens_one_entry_and_shows_no_passphrase():
             assert PASSPHRASE not in line, line
 
 
-def test_the_https_port_is_left_out_of_the_address():
-    """A browser names port 443 in no origin, and the API compares the redirect address of a sign-in as it is written."""
+def test_a_port_that_can_be_opened_to_the_internet_is_refused():
+    """Funnel is switched on per port, not per path: another project could open the trial's port later without a word."""
+    for port in ('443', '8443', '10000'):
+        with kit() as k:
+            write(os.path.join(k.tmp, 'ss'), '#!/bin/sh\n', 0o755)  # whatever listens on that port of this machine
+            r = k.up('--port', port)
+            assert r.returncode == 2 and 'internet' in r.stderr and k.untouched() and not os.path.exists(k.state), (port, r)
+
+
+def test_a_typed_passphrase_is_kept_as_it_was_typed():
+    """The page sends the spaces around it too; the shell must not cut them."""
     with kit() as k:
-        write(os.path.join(k.tmp, 'ss'), '#!/bin/sh\n', 0o755)  # whatever listens on 443 of this machine
-        up = k.up('--port', '443')
-        assert up.returncode == 0 and up.stdout == f'https://{HOST}\n', up
-        origins = {line for line in k.recorded('env') if line.startswith('TOWHOM_TRIAL_ORIGIN=')}
-        assert origins == {f'TOWHOM_TRIAL_ORIGIN=https://{HOST}'}, origins
-        assert set(k.serve()['TCP']) == {'443'}
-        assert f'address https://{HOST} open' in k.run('status').stdout.splitlines()
-        assert k.run('down').returncode == 0 and k.serve()['TCP'] == {}
+        ours, theirs = pty.openpty()
+        os.write(ours, f' {PASSPHRASE} \n'.encode() * 2)
+        up = subprocess.run(['bash', os.path.join(k.trial, 'trial.sh'), 'up', '--port', str(k.port)], stdin=theirs, env=k.env(),
+                            capture_output=True, text=True, timeout=60)
+        os.close(ours), os.close(theirs)
+        assert up.returncode == 0, up
+        _, n, r, p, salt, key = text(os.path.join(k.state, 'secrets', 'trial_passphrase')).strip().split('$')
+        pad = lambda s: base64.urlsafe_b64decode(s + '=' * (-len(s) % 4))
+        assert pad(key) == hashlib.scrypt(f' {PASSPHRASE} '.encode(), salt=pad(salt), n=int(n), r=int(r), p=int(p), maxmem=2 ** 27, dklen=32)
+
+
+def test_a_running_trial_does_not_change_with_the_checkout():
+    """`main` moves on while the trial runs; a restart of a container must not pick up files the images do not know."""
+    with kit() as k:
+        assert k.up().returncode == 0
+        for name in ('idp.mjs', 'Caddyfile'):
+            copy = os.path.join(k.state, 'files', name)
+            assert text(copy) == text(os.path.join(k.trial, name)) and os.stat(copy).st_mode & 0o777 == 0o644, name
+            write(os.path.join(k.trial, name), 'the next version\n')
+            assert text(copy) != 'the next version\n', name
+        assert k.run('down').returncode == 0 and k.run('up').returncode == 0
+        assert text(os.path.join(k.state, 'files', 'idp.mjs')) == 'the next version\n'
+
+
+def test_a_full_disk_costs_neither_the_settings_nor_the_data():
+    with kit() as k:
+        assert k.up().returncode == 0 and k.run('down').returncode == 0
+        settings, script = os.path.join(k.state, 'settings'), os.path.join(k.trial, 'trial.sh')
+        before, source = text(settings), text(script)
+        limited = os.path.join(k.trial, 'limited.sh')  # no file may grow: what a write meets on a full disk
+        at = '  loopback=$(free_port) ||'
+        assert source.count(at) == 1
+        write(limited, source.replace(at, "  trap '' XFSZ; ulimit -f 0\n" + at))
+        failed = k.run('up', script=limited)
+        assert failed.returncode != 0 and k.has('data'), failed
+        assert text(settings) == before
+        os.remove(settings)  # lost all the same: the message must not send the owner straight to the end of their data
+        r = k.up()
+        assert r.returncode == 2 and k.has('data') and f'{settings}' in r.stderr and 'port=' in r.stderr and 'for good' in r.stderr, r
+
+
+def test_a_docker_that_does_not_start_with_the_machine_is_said():
+    for answer, said in (('disabled', True), ('enabled', False)):
+        with kit() as k:
+            write(os.path.join(k.tmp, 'systemctl'), f'#!/bin/sh\necho {answer}\n', 0o755)
+            up = k.up()
+            assert up.returncode == 0 and ('systemctl enable docker.service' in up.stderr) is said, (answer, up.stderr)
 
 
 def test_the_state_holds_only_a_hash_of_the_passphrase():

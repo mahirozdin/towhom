@@ -802,6 +802,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] **P23.11 — The last comparison fails when an untagged message is lost from Trash or Spam.** `infra/compose/live/gmail_audit.py` `compare` only counts `gone` and exits 0; expected expiry must be told apart from loss (major). Kaynak: P23 faz review.
 - [ ] **P23.12 — The closed-registration instruction applies the new value.** `docs/self-hosting/deployment.md` says to restart `api`, which keeps the old environment of the container. Kaynak: P23 faz review.
 - [ ] **P23.13 — A repeated peer code never takes an old answer for a new mail.** `apps/client/e2e/live-run.ts` `confirmed` accepts a `CODE yes` left in the answers file. Kaynak: P23 faz review.
+- [x] **P23.14 — The trial address passed a security review.** No blocker or major finding; five minor ones fixed. [Record](docs/security/review-trial.md). Kritik yol.
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.
