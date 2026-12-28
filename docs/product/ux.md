@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-28 — P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-28 — P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -243,7 +243,7 @@ sends with recipients and subject from the draft of this device, else "Scheduled
 and Cancel only for a member who may send; a read-only mailbox lists without Cancel) and, while there is one, **Follow-ups**
 (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop waiting). A change that did not go through
 is told in the [notices](#notices), on every screen (P22.34); without an answer for them, also after a reload, the live
-snoozes and follow-ups last read still hide and list (sealed in the local store). A list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
+snoozes and follow-ups last read still hide and list (sealed in the local store), with every change the server took since then (P22.41). A list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
 hours editor (Settings, Notifications) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the

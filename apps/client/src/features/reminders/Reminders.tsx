@@ -19,6 +19,8 @@
 //   - P22.34: what did not go through is told in those notices too. The live reminders of the last answer stay in the store.
 //   - P22.37: what the server answered to a snooze or a follow-up is shown at once, before the lists are read again; when a
 //     snooze ends the lists are asked for; a send that is cancelled takes the notice "Scheduled for …" with it.
+//   - P22.41: that answer is also in the store at once, for an app that ends before the lists are read again; the answer to an
+//     Undo, "Unsnooze" or "Stop waiting" is taken over the same way.
 //   - The working hours are set in Settings (features/settings/WorkingHours.tsx).
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
 import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -104,7 +106,7 @@ async function localScheduled(store: MailStoreCaller): Promise<WaitingSend[]> {
 export function useReminders(config: WorkspaceReminders | undefined, store: MailStoreCaller, refreshKey?: number,
   onChanged?: () => void, onSnoozed?: (messageIds: readonly string[]) => void, notices?: Pick<MailNotices, 'remind' | 'reminderFailed' | 'forget' | 'dismissScheduled'>): RemindersState {
   const now = useNow(config?.now);
-  const [reminders, setReminders] = useState<ReminderView[]>([]);
+  const [reminders, setReminders] = useState<readonly ReminderView[]>([]);
   const [sends, setSends] = useState<ScheduledSendView[]>([]);
   const [waiting, setWaiting] = useState<WaitingSend[]>([]);
   const [hours, setHours] = useState<WorkingHoursView | null>(null);
@@ -121,7 +123,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
   useEffect(() => {
     if (!config) return undefined;
     let live = true;
-    void kept.earlier().then((all) => live && all && setReminders(all));
+    void kept.earlier().then(() => live && setReminders(kept.current));
     return () => {
       live = false;
     };
@@ -214,9 +216,8 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
       if (made.length > 0 && !told.back) {
         // before the rows leave the list, so the workspace still knows what comes next (P21.02)
         if (kind === 'snooze') onSnoozed?.(made.map((x) => x.message.messageId));
-        kept.changed();
-        setReminders((was) => [...was.filter((r) => !made.some(({ view }) => view.id === r.id
-          || (r.state === 'pending' && r.kind === view.kind && r.messageId !== null && r.messageId === view.messageId))), ...made.map((x) => x.view)]);
+        kept.took(made.map((x) => x.view));
+        setReminders(kept.current);
         void reload().then(() => onChanged?.());
       } else onChanged?.();
       return { made, failure: reasons.length > 0 ? failure(kind, messages.length, reasons) : null };
@@ -228,7 +229,12 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
         const was = before.get(message.messageId);
         return was !== undefined && was > now().getTime() ? source.create(kind, message.accountId, { messageId: message.messageId }, new Date(was)) : source.cancel(id);
       })));
-      const undone = all.filter((r) => r.status === 'fulfilled').length;
+      const answers = all.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      const undone = answers.length;
+      if (undone > 0) {
+        kept.took(answers);
+        setReminders(kept.current);
+      }
       if (back.length > 0) await reload();
       onChanged?.();
       return { undone, notUndone: back.length - undone };
@@ -240,8 +246,12 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
     if (!config) return;
     forget?.(); // this is the last thing done now, and it has no Undo
     const what = reminders.find((r) => r.id === id)?.kind === 'followup' ? 'stop' : 'unsnooze';
-    void config.source.cancel(id).then(() => reload(), (e: unknown) => tellFailure?.(failure(what, 1, [e]))).then(() => onChanged?.());
-  }, [config, reminders, reload, onChanged, forget, tellFailure]);
+    void config.source.cancel(id).then((ended) => {
+      kept.took([ended]);
+      setReminders(kept.current);
+      return reload();
+    }, (e: unknown) => tellFailure?.(failure(what, 1, [e]))).then(() => onChanged?.());
+  }, [config, reminders, reload, onChanged, forget, tellFailure, kept]);
   const cancelSend = useCallback((operationId: string) => {
     if (!config) return;
     tellFailure?.(null);

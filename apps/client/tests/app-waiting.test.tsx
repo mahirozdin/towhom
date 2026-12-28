@@ -71,6 +71,11 @@ async function start(o: { mails?: Mail[]; routes?: Net['routes']; language?: str
       made = [...made, r];
       return r;
     } },
+    { method: 'POST', path: /^\/v1\/reminders\/[^/]+\/cancel$/, answer: (s: Seen) => {
+      const gone = made.find((r) => r['reminder_id'] === s.path.split('/')[3]);
+      made = made.filter((r) => r !== gone);
+      return { ...gone, state: 'cancelled' };
+    } },
   );
   const app = hands(await openApp(net, o.language === undefined ? {} : { language: o.language }));
   await app.tap('.tree-item[data-view="all"]');
@@ -156,6 +161,57 @@ describe('a snooze without a connection (P22.34)', () => {
     await next.tap('[data-library="snoozed"]');
     await next.shown('.reminder-item');
     expect(next.text('.reminder-item .inbox-subject')).toBe('Konu m-a');
+  }, TIMEOUT);
+});
+
+describe('what the server took stays over a restart without a connection, also when the lists were not read after it (P22.41)', () => {
+  const LISTS = ['/v1/reminders', '/v1/sends/scheduled', '/v1/me/working-hours'].map((path) => ({ method: 'GET', path, answer: () => { throw new TypeError('Failed to fetch'); } }));
+  /** The app with `m-a` open; from here on the lists get no answer, changes do. */
+  const unread = async () => {
+    const app = await start();
+    await app.tap(row('m-a'));
+    await app.shown('iframe.reader-frame');
+    app.net.routes?.unshift(...LISTS);
+    return app;
+  };
+  /** The app opened again; the session of a fresh sign-in needs the server, the lists get no answer. */
+  const restart = async (app: Awaited<ReturnType<typeof start>>) => {
+    await unmount();
+    const c = connectivity();
+    const next = hands(Object.assign(await signedIn(app.store, app.seen, app.net, c), { seen: app.seen, net: app.net, c }));
+    await next.tap('.tree-item[data-view="all"]');
+    await next.shown(row('m-b'));
+    await next.settle();
+    return next;
+  };
+
+  it('a snooze', async () => {
+    const app = await unread();
+    await snooze(app);
+    await app.shown(row('m-a'), false);
+    const next = await restart(app);
+    await next.shown(row('m-a'), false);
+    await next.tap('[data-library="snoozed"]');
+    await next.shown('.reminder-item');
+    expect(next.text('.reminder-item .inbox-subject')).toBe('Konu m-a');
+  }, TIMEOUT);
+
+  it('a snooze that Undo took back', async () => {
+    const app = await unread();
+    await snooze(app);
+    await app.shown(row('m-a'), false);
+    await app.tap('.mail-notice [data-action="undo"]');
+    await app.shown(row('m-a'));
+    await (await restart(app)).shown(row('m-a'));
+  }, TIMEOUT);
+
+  it('a snooze that was ended in its list', async () => {
+    const app = await unread();
+    await snooze(app);
+    await app.tap('[data-library="snoozed"]');
+    await app.tap('.reminder-item [data-action="cancel-reminder"]');
+    await app.shown('.reminder-item', false);
+    await (await restart(app)).shown(row('m-a'));
   }, TIMEOUT);
 });
 

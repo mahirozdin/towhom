@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-27 — P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-28 — P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -169,6 +169,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   being back, new mail while a follow-up waits. Any other list refresh asks at most once per five minutes (30 s after a
   failed load), so a change made on another device can show that much later. The answer to a new snooze or follow-up is shown before
   the lists are read again, an answer of the lists that was asked for before it is dropped, and the end of a snooze asks for them (P22.37).
+  `KeptReminders` seals the live reminders in the local store: what the lists say, and at once the answer to a new, undone or
+  ended one, on top of what an earlier session kept (P22.41).
 - **Search in the shipped app (P21.03):** `mailArea.tsx` hands over the server search and `createEnvelopeReader`
   (`sync/envelopes.ts`). The server is asked once per submitted search and mailbox; a refresh keeps its answer and a
   request on its way, and repeats only a failed one. `LocalStore.matchHeld` says which hits the device holds: those are
