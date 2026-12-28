@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-28 — P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-28 — P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -775,9 +775,12 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
 - **Keyboard on the screen** (P22.20): it takes its room from the app, so the lower bar of the composer stands on it. Android's
   browser shrinks the page (`interactive-widget` in `index.html`); for Safari on iOS `src/app/keyboardInset.ts` follows
   `visualViewport`. Seen on a real phone: NOT RUN, in the owner's trial.
+- **While somebody writes and the keyboard is open** (P22.46) at least 72 px of the form stay on screen. Up to 448 px of height the notice of
+  sends shows only the first one, with its state and Undo, and another notice is one line with its button under it; both are whole again
+  without the keyboard or the composer. The notes of the composer itself scroll. A phone turned (up to 320 px) has no format buttons.
 - **Heads:** the date of a message stands under its addresses, as it does below 768 px beside the list (P22.37); the server's name in onboarding has a line of its own.
 - **Composer:** alone on the screen. Close and Send are in its head, the send times in its bar, so the keyboard hides neither. The
-  save state is a check mark there, with its words for screen readers and as a tooltip, so Send never moves (P22.18). It
+  save state is a check mark there, with its words for screen readers and as a tooltip, so Send never moves (P22.18); with the largest text the title is shortened instead (P22.46). It
   has no smaller or larger size. Close keeps the draft and goes back to where the composer was opened. When a window
   shrinks, a minimized draft is saved and closed, and an open composer fills the screen.
 - **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
@@ -788,7 +791,8 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
 - **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px, a link too: its text keeps its place and the
   area around it takes the press; text in a field is at least 16 px, because iOS
   zooms into smaller text. The edges of the screen keep the insets of the device free.
-- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/{phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
+- **Search filters** (P22.46, at every width): the fields scroll, the Search button under them is always whole on screen.
+- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/{phone,small-phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
   Turkish, right to left and at text size 2; `e2e/states.spec.ts` runs axe on every screen at 390 px.
 
 ### States

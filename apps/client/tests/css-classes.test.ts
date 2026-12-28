@@ -13,7 +13,7 @@ import { buildLayoutStylesheet } from '../src/design/layout';
 const HOOKS = new Set(`account-deletion-info ai-credits app-lock approval-queue attachment-explorer attachments boxes-intro box-match
   composer-attachments-files composer-attachments-original composer-rows contact-list contact-messages contact-roles contact-summary contacts-explorer
   developer-settings draft-list draft-row explorer-empty inbox-attachment inbox-count inbox-empty inbox-error inbox-loading inbox-pending inbox-source inbox-why
-  mail mailbox-name mailbox-state outgoing-state pane-kind plan-panel reader-details reader-note reader-panel-empty reader-remote reader-unsubscribe
+  mail mail-search-done mailbox-name mailbox-state outgoing-state pane-kind plan-panel reader-details reader-note reader-panel-empty reader-remote reader-unsubscribe
   reminder-dialog reminder-reason reminder-state settings-account settings-byok-keys settings-mailboxes settings-models settings-senders-list
   settings-server shortcut-keys shortcut-settings sync-health sync-health-explain sync-health-last sync-health-level sync-health-mailboxes sync-health-pending
   sync-health-storage sync-health-waiting tree-badge unified unified-toolbar workspace-reader`.split(/\s+/));

@@ -14,7 +14,8 @@ export const settingsCss = `
 .settings-nav > [data-action="settings-back"] { margin-block-end: 0.75rem; }
 .settings-nav > .spacer { min-block-size: 1rem; }
 .settings-nav .tree-name { padding-block: 0.25rem; white-space: normal; overflow-wrap: anywhere; }
-.settings-content { overflow: auto; border-radius: var(--radius-lg); background: var(--color-bg); }
+/* positioned: it holds the texts that only a screen reader gets, which would else make the page itself scroll */
+.settings-content { position: relative; overflow: auto; border-radius: var(--radius-lg); background: var(--color-bg); }
 .settings-page { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 1.75rem; max-inline-size: 45rem; margin-inline: auto; padding: 2rem 2rem 3rem; }
 .settings-page > h1 { font-size: var(--font-size-2xl); line-height: 1.34; font-weight: var(--font-weight-semibold); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .settings-page :is(h1, h2):focus { outline: none; }
@@ -71,8 +72,8 @@ export const settingsCss = `
 .settings .sync-health-scopes .input { inline-size: 14rem; }
 .settings .scope-result[role="alert"] { color: var(--color-danger); }
 
-.choice-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; max-inline-size: 30rem; }
-.choice-cards[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); max-inline-size: 22rem; }
+.choice-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(6rem * var(--text-scale), 100%), 1fr)); gap: 0.75rem; max-inline-size: 30rem; }
+.choice-cards[data-count="2"] { max-inline-size: 22rem; }
 .choice-card { display: grid; gap: 0.5rem; align-content: start; font-size: var(--font-size-sm); cursor: pointer; }
 .choice-card > span:last-child { display: flex; align-items: center; gap: 0.5rem; min-inline-size: 0; }
 .choice-preview { display: block; block-size: 5.25rem; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }

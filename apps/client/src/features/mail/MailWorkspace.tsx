@@ -1672,7 +1672,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             setDrawer(false);
           } } : {})}>
           <div className="sidebar-head">
-            <span className="wordmark">{t('app.name')}</span>
+            <span className="wordmark" title={t('app.name')}>{t('app.name')}</span>
             <span className="spacer" />
             {layout === 'three' ? toggleSidebar : null}
             {search ? <IconButton icon={searchIcon} data-action="search-open" label={t('mail.search.label')} tooltip="end" {...keysProp('search.focus')} onClick={openSearch} /> : null}

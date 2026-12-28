@@ -771,7 +771,7 @@ export function ComposerView({
       }}>
       <header className="composer-head">
         {phone ? close : null}
-        <h2 id="composer-title">{title}</h2>
+        <h2 id="composer-title" title={title}>{title}</h2>
         {subjectOpen ? null : (
           <span className="composer-about">
             <span className="composer-about-subject" dir="auto" title={fields.subject}>{fields.subject || t('mail.message.noSubject')}</span>

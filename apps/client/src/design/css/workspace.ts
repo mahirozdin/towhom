@@ -28,6 +28,7 @@ export const workspaceCss = `
 :is(.mail-list, .mail-detail) { background: var(--color-bg); }
 .workspace-sidebar { overflow: visible; }
 .sidebar-head { display: flex; align-items: center; flex: none; min-block-size: 3.25rem; padding-inline: 1.5rem 0.75rem; }
+.sidebar-head > .wordmark { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-compose { flex: none; padding: 0.25rem 1rem 0.75rem; }
 /* positioned: it also holds the texts that only a screen reader gets, which would else make the page itself scroll (P22.37) */
 .sidebar-scroll { position: relative; flex: 1 1 auto; min-block-size: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--color-border-strong) transparent; }
@@ -62,7 +63,7 @@ ${inGrid('[data-layout="three"][data-sidebar="open"]', '.shell-notices')} { grid
 [dir="rtl"] .mail-notice-time { transform-origin: right; }
 .mail-notice-time[data-held="true"] { animation-play-state: paused; }
 @keyframes notice-time { from { transform: scaleX(1); } }
-.outgoing { max-block-size: 40dvh; overflow: auto; padding: 0.5rem 0.875rem; }
+.outgoing { max-block-size: calc((100dvh - var(--keyboard, 0px)) * min(0.4 * var(--text-scale), 0.7)); overflow: auto; padding: 0.5rem 0.875rem; }
 .outgoing-hint { padding-block-end: 0.25rem; font-size: var(--font-size-xs); }
 .outgoing-list { display: grid; row-gap: 0.5rem; }
 .outgoing-list > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; }

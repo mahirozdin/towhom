@@ -73,6 +73,9 @@ ${under}
 .workspace[data-layout="one"] .reader > h2 { margin-block-end: 1rem; font-size: calc(1.375rem * var(--text-scale)); line-height: 1.28; }
 .workspace[data-layout="one"] .reader-collapsed-snippet { visibility: hidden; }
 .workspace[data-layout="one"] .reader-from .reader-address { display: block; }
+/* this line lies under the buttons of the message, not beside them: an ordinary address stays whole (P22.46) */
+.workspace[data-layout="one"] .reader-head:has(> .reader-own) .reader-from:has(.reader-address) + .reader-to { margin-inline-end: -3rem; }
+.workspace[data-layout="one"] .reader-head:has(> .reader-own > :nth-child(2)) .reader-from:has(.reader-address) + .reader-to { margin-inline-end: -6rem; }
 /* under the addresses, in line with them: beside them it breaks an ordinary address (P22.20) */
 .workspace[data-layout="one"] .reader-date { order: 1; flex: 1 1 100%; margin-block: 0; margin-inline-start: 3rem; }
 @media (max-width: 47.9375rem) {

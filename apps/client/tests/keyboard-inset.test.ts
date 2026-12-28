@@ -41,6 +41,30 @@ describe('followKeyboard', () => {
     expect(inset()).toBe('');
   });
 
+  // P22.46: the heights at which css/narrow.ts makes the notices short (448 px) and the bar one row (320 px)
+  it('says how little room a keyboard over the page leaves, and nothing without one', () => {
+    const { move } = viewport(844);
+    const room = () => document.documentElement.dataset['room'];
+    const stop = followKeyboard();
+    move({ height: 508 });
+    expect(room()).toBeUndefined();
+    move({ height: 448 });
+    expect(room()).toBe('low');
+    move({ height: 320 });
+    expect(room()).toBe('lowest');
+    move({ height: 844 });
+    expect(room()).toBeUndefined();
+    // a low window without a keyboard is seen by the media queries
+    vi.stubGlobal('innerHeight', 300);
+    move({ height: 300 });
+    expect(room()).toBeUndefined();
+    vi.stubGlobal('innerHeight', 667);
+    move({ height: 407 });
+    expect(room()).toBe('low');
+    stop();
+    expect(room()).toBeUndefined();
+  });
+
   it('a page that shrank itself, a zoom and a bar of the browser take nothing', () => {
     const { move } = viewport(844);
     followKeyboard();

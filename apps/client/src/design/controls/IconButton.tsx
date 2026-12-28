@@ -43,7 +43,10 @@ export function IconButton({ icon, label, keys, pressed, busy = false, tooltip =
     return () => document.removeEventListener('keydown', onKey, true);
   }, [shown]);
   return (
-    <span className="tooltip-anchor" onMouseEnter={soon} onMouseLeave={hide} onFocus={soon} onBlur={hide}>
+    <span className="tooltip-anchor" onMouseEnter={soon} onMouseLeave={hide} onFocus={(e) => {
+      // a finger or a restored focus after it asks for no explanation (P22.46)
+      if (e.target.matches(':focus-visible')) soon();
+    }} onBlur={hide}>
       <button {...rest} type="button" className={className ? `btn-icon ${className}` : 'btn-icon'} aria-label={label}
         {...(pressed === undefined ? {} : { 'aria-pressed': pressed })} {...(busy ? { 'aria-busy': true, 'aria-disabled': true } : {})}
         {...(shown && keys ? { 'aria-describedby': `${id}-keys` } : {})}

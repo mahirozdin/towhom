@@ -207,9 +207,9 @@ export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_
             <input type="checkbox" className="checkbox" name="unread" checked={fields.unread} onChange={(e) => choose('unread', e.currentTarget.checked)} />
             <span>{t('mail.search.field.unread')}</span>
           </label>
-          <button type="submit" className="btn btn-primary mail-search-done">{t('mail.search.submit')}</button>
         </fieldset>
       ) : null}
+      {open ? <button type="submit" className="btn btn-primary mail-search-done">{t('mail.search.submit')}</button> : null}
       {error ? <div className="mail-search-error" data-error={error}><FieldError id="mail-search-error">{t(`mail.search.error.${error}`)}</FieldError></div> : null}
     </form>
   );

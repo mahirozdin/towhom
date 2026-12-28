@@ -72,7 +72,7 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.preset-mark[data-tint="${n}"] { background: va
 @media (max-width: 63.9375rem) { .onboarding[data-aside] { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 39.9375rem) {
   .onboarding { align-content: start; padding-block: 1rem 2.5rem; }
-  .onboarding h1 { font-size: calc(var(--font-size-3xl) * 0.867); }
+  .onboarding h1 { font-size: min(var(--font-size-3xl) * 0.867, 11vw); }
   .panel { padding: 1.25rem; }
   .server-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .server-grid > :first-child { grid-column: 1 / -1; }

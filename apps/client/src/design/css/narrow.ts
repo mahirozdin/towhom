@@ -5,6 +5,21 @@
 // area of 44 px.
 import { grid } from './workspace';
 
+/**
+ * The notices while somebody writes and the keyboard leaves little height (P22.46): of the sends the first with its Undo, of the
+ * others one line. `root` = the keyboard laid over the page, which no media query sees (app/keyboardInset.ts).
+ */
+const shortNotices = (root = ''): string => {
+  const at = `${root}.signed-in-mail:has(> .workspace .composer:not([data-frame="min"])) > .shell-notices`;
+  return `${at} :is(.outgoing-hint, .outgoing-about, .outgoing-list > li:not(:first-child)) { display: none; }
+  ${at} .mail-notice-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`;
+};
+/** On a phone upright the button stands under that line, which else has no room for its words. */
+const buttonBelow = (root = ''): string => `${root}.signed-in-mail:has(> .workspace .composer:not([data-frame="min"])) > .shell-notices .mail-notice-actions { grid-column: 1 / -1; grid-row: auto; }`;
+/** A phone turned, with the keyboard: the lower bar is one row. */
+const oneRow = (root = ''): string => `${root}.composer-format { display: none; }
+  ${root}.composer-actions.composer-actions { padding-block: 0.25rem; }`;
+
 export const narrowCss = `
 @media (max-width: 79.9375rem) {
   ${grid('[data-layout="three"][data-sidebar="open"]')} { grid-template-columns: 14rem 20rem minmax(0, 1fr); }
@@ -99,5 +114,20 @@ export const narrowCss = `
   .settings-row:has(> .settings-row-control > :is(.switch, .btn-icon):only-child):has(> .settings-row-after) { flex-wrap: wrap; }
   .settings-row:has(> .settings-row-control > :is(.switch, .btn-icon):only-child) > div:first-child { flex: 1 1 0; }
   .settings-row-control > .input:not([type="time"]) { flex: 1 1 100%; inline-size: 100%; }
+}
+@media (max-width: 39.9375rem) and (max-height: 28rem), (max-height: 20rem) {
+  ${shortNotices()}
+}
+@media (max-width: 39.9375rem) and (max-height: 28rem) { ${buttonBelow()} }
+@media (min-width: 40rem) and (max-height: 20rem) {
+  ${oneRow()}
+}
+@media (max-width: 39.9375rem) {
+  ${shortNotices(':root[data-room] ')}
+  ${buttonBelow(':root[data-room] ')}
+}
+@media (min-width: 40rem) {
+  ${shortNotices(':root[data-room="lowest"] ')}
+  ${oneRow(':root[data-room="lowest"] ')}
 }
 `;

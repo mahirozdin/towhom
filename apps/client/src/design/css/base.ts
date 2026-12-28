@@ -114,7 +114,8 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-item:has(.menu-text small) { min-block-size: 3.25rem; }
 .menu-item > .menu-text { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }
 .menu-item small { font-size: var(--font-size-xs); color: var(--color-text-muted); }
-.menu-detail { white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.menu-item:has(> .menu-detail) { flex-wrap: wrap; }
+.menu-detail { margin-inline-start: auto; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .menu > .menu-caption { max-inline-size: 20rem; padding-block: 0.375rem; }
 .menu-separator { block-size: 1px; margin: 0.375rem; background: var(--color-border); }
 .menu-layer { position: relative; display: inline-flex; }
