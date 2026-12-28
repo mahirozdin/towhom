@@ -19,7 +19,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use egress::{AddressClass, Deployment, EgressError, EgressGuard, EgressPolicy, Resolve};
+use egress::{AddressClass, EgressError};
 use provider_core::ProviderError;
 use provider_jmap::{
     ChangesOutcome, DataType, EmailFilter, EmailPatch, EmailQuery, EmailSet, JmapAuth, JmapClient,
@@ -1775,46 +1775,4 @@ async fn a_move_leaves_out_a_further_folder_deleted_at_the_provider() {
     let archived = adapter.apply(&back(folder(4), &[bills])).await.unwrap_err();
     assert_eq!(archived.kind(), ProviderErrorKind::PermissionDenied);
     assert_eq!(mail.lock().unwrap().sets, before + 1);
-}
-
-/// Two addresses for every name; the first one accepts TCP and closes, so it never gets through TLS.
-struct Two;
-
-impl Two {
-    const DEAD_END: [u8; 4] = [127, 74, 0, 2];
-
-    async fn guard(port: u16) -> EgressGuard<Self> {
-        let dead_end =
-            tokio::net::TcpListener::bind(std::net::SocketAddr::from((Self::DEAD_END, port)))
-                .await
-                .unwrap();
-        tokio::spawn(async move { while dead_end.accept().await.is_ok() {} });
-        let policy =
-            EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]).unwrap();
-        EgressGuard::with_resolver(policy, Self)
-    }
-}
-
-impl Resolve for Two {
-    async fn lookup(&self, _: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
-        Ok([Self::DEAD_END, [127, 0, 0, 1]]
-            .map(|ip| (ip, port).into())
-            .to_vec())
-    }
-}
-
-/// P23 root cause: an address that accepts TCP but not TLS does not hide the server behind it, and each request is sent once.
-#[tokio::test]
-async fn an_address_that_does_not_get_through_tls_leaves_its_turn_to_the_next() {
-    let server = jmap_server(cert(), json!({}), |_| Reply::empty(404)).await;
-    JmapClient::connect(
-        Two::guard(server.port).await,
-        cert().trust(),
-        &JmapServer::SessionUrl(format!("https://{HOST}:{}/jmap/session", server.port)),
-        &auth(),
-        Limits::default(),
-    )
-    .await
-    .expect("the second address");
-    assert_eq!(server.requests().len(), 1);
 }

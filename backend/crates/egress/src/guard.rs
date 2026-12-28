@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Resolution, pinning, connect and redirect handling.
 
-use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::net::TcpStream;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
 
 use crate::host::{TargetHost, parse_host, parse_name};
@@ -20,14 +19,11 @@ use crate::{EgressError, EgressPolicy, Result};
 pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default deadline per connect attempt.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Default deadline of [`EgressGuard::connect_ready`] for TCP over all addresses of the target (P23.06). [TARGET]
+/// Default deadline of [`EgressGuard::connect`] over all addresses of the target (P23.06). [TARGET]
 pub const DEFAULT_CONNECT_TOTAL: Duration = Duration::from_secs(12);
-/// How long [`EgressGuard::connect_ready`] waits for an address before it also tries the next one (RFC 8305). [TARGET]
+/// How long [`EgressGuard::connect`] waits for an address before it also tries the next one (RFC 8305). [TARGET]
 const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(250);
-/// The same wait beside an address that accepted TCP and is not usable yet: longer, as a far server needs a while for TLS and
-/// its greeting, and a second connection to it helps nobody. [TARGET]
-const NEXT_BESIDE_ACCEPTED: Duration = Duration::from_secs(2);
-/// The most addresses [`EgressGuard::connect_ready`] has open at the same moment: whoever owns a name decides how many it has.
+/// The most addresses [`EgressGuard::connect`] tries at the same moment: whoever owns a name decides how many it has.
 pub const MAX_CONNECTING: usize = 8;
 /// A connection with [`notice_silence`] whose peer's TCP says nothing for this long is lost (P23.06). [TARGET]
 pub const SILENT_FOR: Duration = Duration::from_secs(20);
@@ -168,7 +164,7 @@ impl<R: Resolve> EgressGuard<R> {
         self
     }
 
-    /// Replaces the TCP deadline of [`Self::connect_ready`] over all addresses.
+    /// Replaces the deadline of [`Self::connect`] over all addresses.
     pub fn with_connect_total(mut self, total: Duration) -> Self {
         self.connect_total = total;
         self
@@ -222,85 +218,42 @@ impl<R: Resolve> EgressGuard<R> {
         self.check_url(next, schemes).await
     }
 
-    /// A TCP connection to `target` alone, for a protocol without TLS (plain `http`). An address that accepts TCP is not yet
-    /// one that works: a caller that sets TLS up must do that inside [`Self::connect_ready`].
+    /// Connects to the pinned address that accepts first. Each address is re-checked against the policy before the
+    /// attempt and the peer address after it. The next address is tried once the ones before it failed or are silent for a
+    /// moment, and those go on beside it: each keeps its whole connect deadline, and silent ones do not add up (P23.06). At
+    /// most [`MAX_CONNECTING`] are tried at once, all within one total deadline.
     pub async fn connect(&self, target: &PinnedTarget) -> Result<TcpStream> {
-        let plain = |tcp| std::future::ready(Ok::<_, Infallible>(tcp));
-        self.connect_ready(target, plain).await.map(|Ok(tcp)| tcp)
-    }
-
-    /// Connects to `target` and returns the first address that `make_ready` makes usable: the TLS handshake with its
-    /// certificate check, and what the protocol does before it says who the user is. `make_ready` runs once per accepted
-    /// address, side by side, and the losers are dropped, so it must send no credential and no request.
-    ///
-    /// Each address is re-checked against the policy before the attempt and the peer address after it. The next address is
-    /// tried once one before it failed or they are silent for a moment, and those go on beside it: each keeps its whole
-    /// connect deadline, and silent ones do not add up (P23.06). At most [`MAX_CONNECTING`] are open at once. The total
-    /// deadline is for TCP; the caller bounds `make_ready`.
-    ///
-    /// The inner error is the one of `make_ready` for the first address, in resolver order, that accepted, when no address
-    /// became usable.
-    pub async fn connect_ready<T, E, F>(
-        &self,
-        target: &PinnedTarget,
-        make_ready: impl Fn(TcpStream) -> F,
-    ) -> Result<std::result::Result<T, E>>
-    where
-        F: Future<Output = std::result::Result<T, E>>,
-    {
         let end = Instant::now() + self.connect_total;
         let gaps = u32::try_from(target.addrs.len().saturating_sub(1)).unwrap_or(u32::MAX);
         let spare = self.connect_total.saturating_sub(self.connect_timeout);
         let step = NEXT_ADDRESS_AFTER.min(spare / gaps.max(1));
-        let mut to_try = target.addrs.iter().copied().enumerate().peekable();
-        let mut next_at = Instant::now();
-        // Dropping these ends the attempts still open.
-        let mut connecting = FuturesUnordered::new();
-        let mut accepted = FuturesUnordered::new();
-        let mut unusable: Option<(usize, E)> = None;
+        let mut to_try = target.addrs.iter().copied().peekable();
+        let mut attempts = JoinSet::new(); // dropping it ends the attempts still open
         loop {
-            let more = to_try.peek().is_some();
-            if connecting.is_empty() && accepted.is_empty() && !more {
-                return unusable.map_or(Err(EgressError::ConnectFailed), |(_, e)| Ok(Err(e)));
+            if attempts.len() < MAX_CONNECTING
+                && let Some(addr) = to_try.next()
+            {
+                self.policy.check_ip(addr.ip())?;
+                let attempt = timeout(self.connect_timeout, TcpStream::connect(addr));
+                attempts.spawn(async move { Some((addr, attempt.await.ok()?.ok()?)) });
             }
-            let room = connecting.len() + accepted.len() < MAX_CONNECTING;
-            tokio::select! {
-                biased;
-                Some((nth, ready)) = accepted.next() => match ready {
-                    Ok(usable) => return Ok(Ok(usable)),
-                    Err(e) => {
-                        if unusable.as_ref().is_none_or(|(first, _)| nth < *first) {
-                            unusable = Some((nth, e));
-                        }
-                        next_at = Instant::now();
-                    }
-                },
-                Some((nth, addr, tcp)) = connecting.next() => {
-                    let Some(tcp): Option<TcpStream> = tcp else {
-                        next_at = Instant::now();
-                        continue;
-                    };
-                    let peer = tcp.peer_addr().map_err(|_| EgressError::ConnectFailed)?;
-                    if peer != addr {
-                        return Err(EgressError::ConnectFailed);
-                    }
-                    self.policy.check_ip(peer.ip())?;
-                    let ready = make_ready(tcp);
-                    accepted.push(async move { (nth, ready.await) });
-                    next_at = Instant::now() + NEXT_BESIDE_ACCEPTED;
-                }
-                () = sleep_until(end), if more || !connecting.is_empty() => {
-                    connecting.clear();
-                    to_try.by_ref().for_each(drop);
-                }
-                () = sleep_until(next_at), if more && room => {
-                    let Some((nth, addr)) = to_try.next() else { continue };
-                    self.policy.check_ip(addr.ip())?;
-                    let attempt = timeout(self.connect_timeout, TcpStream::connect(addr));
-                    connecting.push(async move { (nth, addr, attempt.await.ok().and_then(io::Result::ok)) });
-                    next_at = Instant::now() + step;
-                }
+            let next = if attempts.len() < MAX_CONNECTING && to_try.peek().is_some() {
+                end.min(Instant::now() + step)
+            } else {
+                end
+            };
+            let (addr, stream) = match timeout_at(next, attempts.join_next()).await {
+                Ok(Some(Ok(Some(connected)))) => connected,
+                Ok(None) => return Err(EgressError::ConnectFailed),
+                Err(_) if Instant::now() >= end => return Err(EgressError::ConnectFailed),
+                _ => continue, // one failed, or it is the next one's turn
+            };
+            let peer = stream.peer_addr().map_err(|_| EgressError::ConnectFailed)?;
+            if peer != addr {
+                return Err(EgressError::ConnectFailed);
             }
+            self.policy.check_ip(peer.ip())?;
+            return Ok(stream);
         }
     }
 

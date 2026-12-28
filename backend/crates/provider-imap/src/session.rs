@@ -415,75 +415,6 @@ impl fmt::Debug for ImapSession {
     }
 }
 
-/// Secures one accepted connection (implicit TLS, or STARTTLS before anything else) and reads the greeting. An address that
-/// fails here is not the server the user named, whatever it accepted; the guard goes on with the others.
-async fn secure(
-    tcp: TcpStream,
-    host: &str,
-    security: Security,
-    trust: &TlsTrust,
-    limits: &Limits,
-) -> Result<(Wire<TlsStream<TcpStream>>, Status, Option<ImapCapabilities>)> {
-    egress::notice_silence(&tcp);
-    match security {
-        Security::ImplicitTls => {
-            let tls = handshake(trust, host, tcp).await?;
-            let mut wire = Wire::new(tls, limits.max_response);
-            let (status, caps) = greeting(&mut wire).await?;
-            Ok((wire, status, caps))
-        }
-        Security::StartTls => {
-            let mut plain = Wire::new(tcp, limits.max_response);
-            let (status, caps) = greeting(&mut plain).await?;
-            if status == Status::Preauth {
-                // Authenticated without TLS: STARTTLS is no longer possible (RFC 9051 §7.1.4).
-                return Err(ImapError::PlaintextPreauth);
-            }
-            let caps = match caps {
-                Some(c) => c,
-                None => {
-                    let done = run(
-                        &mut plain,
-                        "S1",
-                        encode("S1", &[Arg::Raw("CAPABILITY")], false),
-                        limits.max_untagged,
-                    )
-                    .await?;
-                    if done.status != Status::Ok {
-                        return Err(ImapError::Protocol);
-                    }
-                    capabilities_of(&done).ok_or(ImapError::Protocol)?
-                }
-            };
-            if !caps.has("STARTTLS") {
-                return Err(ImapError::StartTlsUnavailable);
-            }
-            let done = run(
-                &mut plain,
-                "S2",
-                encode("S2", &[Arg::Raw("STARTTLS")], false),
-                limits.max_untagged,
-            )
-            .await
-            .map_err(|e| match e {
-                ImapError::Protocol => ImapError::StartTlsRefused,
-                other => other,
-            })?;
-            if done.status != Status::Ok {
-                return Err(ImapError::StartTlsRefused);
-            }
-            // Anything already received belongs to the plaintext phase: an attacker could have
-            // injected responses to be read as if they came over TLS.
-            if plain.buffered() > 0 {
-                return Err(ImapError::StartTlsInjection);
-            }
-            let tls = handshake(trust, host, plain.into_stream()).await?;
-            // Pre-TLS capabilities are discarded (RFC 9051 §6.2.1); read them again.
-            Ok((Wire::new(tls, limits.max_response), Status::Ok, None))
-        }
-    }
-}
-
 impl ImapSession {
     /// Resolves and checks `server.host` through the SSRF guard, connects to the pinned addresses only,
     /// secures the connection (implicit TLS, or STARTTLS before anything else) and reads the capabilities
@@ -496,8 +427,65 @@ impl ImapSession {
     ) -> Result<Self> {
         let attempt = async {
             let target = guard.resolve_host(&server.host, server.port).await?;
-            let open = |tcp| secure(tcp, target.host(), server.security, trust, &limits);
-            guard.connect_ready(&target, open).await?
+            let tcp = guard.connect(&target).await?;
+            egress::notice_silence(&tcp);
+            match server.security {
+                Security::ImplicitTls => {
+                    let tls = handshake(trust, target.host(), tcp).await?;
+                    let mut wire = Wire::new(tls, limits.max_response);
+                    let (status, caps) = greeting(&mut wire).await?;
+                    Ok::<_, ImapError>((wire, status, caps))
+                }
+                Security::StartTls => {
+                    let mut plain = Wire::new(tcp, limits.max_response);
+                    let (status, caps) = greeting(&mut plain).await?;
+                    if status == Status::Preauth {
+                        // Authenticated without TLS: STARTTLS is no longer possible (RFC 9051 §7.1.4).
+                        return Err(ImapError::PlaintextPreauth);
+                    }
+                    let caps = match caps {
+                        Some(c) => c,
+                        None => {
+                            let done = run(
+                                &mut plain,
+                                "S1",
+                                encode("S1", &[Arg::Raw("CAPABILITY")], false),
+                                limits.max_untagged,
+                            )
+                            .await?;
+                            if done.status != Status::Ok {
+                                return Err(ImapError::Protocol);
+                            }
+                            capabilities_of(&done).ok_or(ImapError::Protocol)?
+                        }
+                    };
+                    if !caps.has("STARTTLS") {
+                        return Err(ImapError::StartTlsUnavailable);
+                    }
+                    let done = run(
+                        &mut plain,
+                        "S2",
+                        encode("S2", &[Arg::Raw("STARTTLS")], false),
+                        limits.max_untagged,
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        ImapError::Protocol => ImapError::StartTlsRefused,
+                        other => other,
+                    })?;
+                    if done.status != Status::Ok {
+                        return Err(ImapError::StartTlsRefused);
+                    }
+                    // Anything already received belongs to the plaintext phase: an attacker could have
+                    // injected responses to be read as if they came over TLS.
+                    if plain.buffered() > 0 {
+                        return Err(ImapError::StartTlsInjection);
+                    }
+                    let tls = handshake(trust, target.host(), plain.into_stream()).await?;
+                    // Pre-TLS capabilities are discarded (RFC 9051 §6.2.1); read them again.
+                    Ok((Wire::new(tls, limits.max_response), Status::Ok, None))
+                }
+            }
         };
         let (wire, status, caps) = tokio::time::timeout(limits.connect_timeout, attempt)
             .await

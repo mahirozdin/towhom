@@ -255,16 +255,14 @@ pub(crate) async fn send<R: Resolve>(
     }
     let exchange = async {
         let target = req.url.target();
+        let tcp = guard.connect(target).await?;
+        egress::notice_silence(&tcp);
         let name =
             ServerName::try_from(target.host().to_owned()).map_err(|_| JmapError::TlsHandshake)?;
-        let connector = trust.connector()?;
-        let handshake = |tcp| {
-            egress::notice_silence(&tcp);
-            connector.connect(name.clone(), tcp)
-        };
-        let tls = guard
-            .connect_ready(target, handshake)
-            .await?
+        let tls = trust
+            .connector()?
+            .connect(name, tcp)
+            .await
             .map_err(|_| JmapError::TlsHandshake)?;
         let (mut sender, conn) = http1::handshake::<_, Full<Bytes>>(TokioIo::new(tls))
             .await

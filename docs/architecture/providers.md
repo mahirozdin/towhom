@@ -492,11 +492,8 @@ as old as that one, is given up with it. JMAP does the same for an EventSource s
 A silently cut network ends no connection by itself. So the kernel gives an IMAP or JMAP connection up once the peer's TCP is silent
 for 20 s [TARGET] (`egress::notice_silence`: keep-alive probes; on Linux also a limit on unacknowledged data). A server that is only slow
 still acknowledges and is not cut. SMTP does without it: a server may stop reading for longer while it takes a large message. A new
-connection gets 12 s [TARGET] for TCP over all addresses of the server (`DEFAULT_CONNECT_TOTAL`). An address that does not answer within
-250 ms [TARGET] goes on beside the next one (at most 8 open at once, `MAX_CONNECTING`). Accepting TCP does not win: the first address
-through TLS wins (`EgressGuard::connect_ready`; for IMAP and SMTP also STARTTLS, greeting and `EHLO`), before any credential or request
-is sent, so an address with a wrong certificate does not hide a working one. One that accepted and is not through after 2 s [TARGET]
-also goes on beside the next. If none works, the error is the one of the first address that accepted. So silent addresses do not
+connection gets 12 s [TARGET] over all addresses of the server (`DEFAULT_CONNECT_TOTAL`). An address that does not answer within
+250 ms [TARGET] goes on beside the next one (at most 8 at once, `MAX_CONNECTING`), and the first to accept wins: silent addresses do not
 add up, and a slow one keeps its 10 s. Tests: `egress/tests/guard.rs`, `backend/bin/worker/tests/outage.rs`.
 
 <sub>Blueprint §7.5</sub>
