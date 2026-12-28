@@ -5,7 +5,8 @@
 # owner's own devices through Tailscale Serve and from nowhere else.
 #
 #   trial.sh up [--port N]   asks for a passphrase the first time (or reads one line from standard input), builds, starts,
-#                            opens https://<this machine>:N in the private network (default 9443) and prints that address.
+#                            opens https://<this machine>:N in the private network (default 9443) and prints that address
+#                            (without the port when it is 443).
 #                            The port is kept: devices store the address.
 #   trial.sh status          the address and whether it is open, service states, number of messages
 #   trial.sh down            closes the address and stops the services; mail data, secrets and images stay for the next `up`
@@ -117,8 +118,12 @@ load_settings() {
   [ -n "$port" ] && [ -n "$loopback" ]
 }
 
+# HOST — as a browser writes it: without the port of https. The API compares redirect addresses character by character.
+origin() { if [ "$port" -eq 443 ]; then echo "https://$1"; else echo "https://$1:$port"; fi; }
+
 stack_env() {  # HOST
-  export TOWHOM_TRIAL_STATE=$STATE TOWHOM_TRIAL_ORIGIN="https://$1:$port" TOWHOM_TRIAL_LOOPBACK_PORT=$loopback
+  TOWHOM_TRIAL_ORIGIN=$(origin "$1")
+  export TOWHOM_TRIAL_ORIGIN TOWHOM_TRIAL_STATE=$STATE TOWHOM_TRIAL_LOOPBACK_PORT=$loopback
   export TOWHOM_DOMAIN=$1 TOWHOM_SECRETS_DIR=$STATE/secrets
   export TOWHOM_BACKEND_IMAGE=${IMAGES[0]} TOWHOM_PROXY_IMAGE=${IMAGES[1]} TOWHOM_DECISION_MODEL_IMAGE=${IMAGES[2]}
 }
@@ -305,7 +310,7 @@ cmd_status() {
   { [ -s "$STATE/settings" ] && load_settings; } || { say "there is no trial in this checkout"; exit 1; }
   host=$(tailnet_host) || { say "Tailscale is not running here"; host=unknown; }
   case $(serve_state "$port" "$target") in ours) open=open ;; taken) open='NOT the trial: another entry has this port' ;; esac
-  echo "address https://$host:$port $open"
+  echo "address $(origin "$host") $open"
   stack_env "$host"
   [ -n "$(dc ps -q --status running api 2>/dev/null)" ] || { say "the services are not running"; exit 1; }
   dc ps -a --format '{{.Service}} {{.Status}}'

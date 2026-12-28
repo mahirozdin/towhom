@@ -218,6 +218,19 @@ def test_a_whole_trial_opens_one_entry_and_shows_no_passphrase():
             assert PASSPHRASE not in line, line
 
 
+def test_the_https_port_is_left_out_of_the_address():
+    """A browser names port 443 in no origin, and the API compares the redirect address of a sign-in as it is written."""
+    with kit() as k:
+        write(os.path.join(k.tmp, 'ss'), '#!/bin/sh\n', 0o755)  # whatever listens on 443 of this machine
+        up = k.up('--port', '443')
+        assert up.returncode == 0 and up.stdout == f'https://{HOST}\n', up
+        origins = {line for line in k.recorded('env') if line.startswith('TOWHOM_TRIAL_ORIGIN=')}
+        assert origins == {f'TOWHOM_TRIAL_ORIGIN=https://{HOST}'}, origins
+        assert set(k.serve()['TCP']) == {'443'}
+        assert f'address https://{HOST} open' in k.run('status').stdout.splitlines()
+        assert k.run('down').returncode == 0 and k.serve()['TCP'] == {}
+
+
 def test_the_state_holds_only_a_hash_of_the_passphrase():
     with kit() as k:
         assert k.up().returncode == 0

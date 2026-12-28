@@ -327,7 +327,7 @@ installation:
 
 | Command | Does |
 |---|---|
-| `trial.sh up [--port N]` | Asks for a passphrase the first time, builds, starts, opens `https://<machine>.<tailnet>.ts.net:N` (default 9443) and prints that address |
+| `trial.sh up [--port N]` | Asks for a passphrase the first time, builds, starts, opens `https://<machine>.<tailnet>.ts.net:N` (default 9443) and prints that address, without the port when it is 443 |
 | `trial.sh status` | The address and whether it is open, the services, the number of messages |
 | `trial.sh down` | Closes the address and stops the services. Mail data, secrets and images stay for the next `up` |
 | `trial.sh down --purge` | Also removes the volumes, the secrets and the images. There is no way back |
