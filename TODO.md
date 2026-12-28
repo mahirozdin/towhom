@@ -678,6 +678,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] **P20.33 — A repeated delete or move of a large message makes no second copy.** Without `MOVE`, a lost answer to `UID COPY` still copies twice above the read limit or past the newest 20 candidates (`backend/crates/provider-imap/src/unfinished.rs`). Kaynak: P20 faz review. Kritik yol.
 - [ ] **P20.34 — A read mark on the copy does not cause a second copy.** A retry rejects the `COPYUID` copy whose flags changed and copies again (`backend/crates/provider-imap/src/unfinished.rs:210`). Kaynak: P20 faz review. Kritik yol.
 - [ ] **P20.35 — A restart does not make a half-done move copy twice.** The note of the copy lives in memory only (`backend/crates/provider-imap/src/unfinished.rs:162`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.36 — A request given up halfway leaves nothing for the next one.** The next command read the rest of the answer and ended in 503 `imap_protocol`. Kaynak: canlı koşu 2026-12-28. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
