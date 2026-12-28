@@ -870,7 +870,9 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
 - **An answer that was begun goes on (P22.44).** Reply, Reply all and Forward open the newest draft of the same kind for that
   message, if there is one, and not a second, empty one. Closing a composer leaves the message scrolled where it was read.
 - **A message that was not sent says so (P22.44).** Minimized, the bar says "Not sent yet: check before sending", or what went wrong. A
-  composer that closes in its review, or while Send waits for the original, leaves a draft and a notice with "Open draft".
+  composer that closes in its review, or while Send waits for the original, leaves a draft and a notice with "Open draft":
+  also when Settings or another screen closes it, or a minimized one has no place in a window as narrow as a phone. The notice goes once that draft is
+  on the screen again.
 - **An answer opens before its original is read (P22.15).** What is typed is in it from the first letter; the recipients, the quoted text
   and a forward's files join it. Send waits for them (the text at most 30 s [PROPOSED], then it goes without a quote, as offline) and
   says so after half a second. Pressed before that, it is remembered (P22.44): the fields are read-only, the button says "Sending…", and the

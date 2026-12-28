@@ -206,6 +206,35 @@ describe('Send while the original is still loading (day-2)', () => {
     expect(app.has(NOT_SENT)).toBe(false);
   }, TIMEOUT);
 
+  it.each([['open', false], ['minimized', true]] as const)('%s, Settings close it: that is said there, and the way back brings the draft', async (_, small) => {
+    const app = await early();
+    await app.send();
+    if (small) await app.tap('[data-action="composer-minimize"]');
+    await app.key(',', { code: 'Comma', ctrlKey: true });
+    await app.shown('[data-screen="settings"]');
+    await app.shown(NOT_SENT);
+    await app.textsCome();
+    expect(await app.drafts()).toMatchObject([{ status: 'draft' }]);
+    await app.backToMail();
+    await app.shown(small ? composer('min') : composer('reply'));
+    // the bar of a minimized one does not say it, so the notice stays until the message is on the screen again
+    expect(app.has(NOT_SENT)).toBe(small);
+    if (small) await app.tap('.composer-min [data-action="composer-open"]');
+    await app.shown(composer('reply'));
+    await app.shown(NOT_SENT, false);
+    expect(app.body()?.value).toMatch(/^Tamam, olur\./);
+  }, TIMEOUT);
+
+  it('its notice in Settings opens the draft', async () => {
+    const app = await early();
+    await app.send();
+    await app.key(',', { code: 'Comma', ctrlKey: true });
+    await app.tap(`${NOT_SENT} [data-action="open-not-sent"]`);
+    await app.shown('form.composer');
+    expect(app.body()?.value).toMatch(/^Tamam, olur\./);
+    expect(app.has(NOT_SENT)).toBe(false);
+  }, TIMEOUT);
+
   it('a chosen time is kept: it says "Scheduling…"', async () => {
     const app = await early();
     await app.tap('[data-action="schedule-open"]');
@@ -250,6 +279,26 @@ describe('a message that waits in "Check before sending" (day-3)', () => {
     const app = await reviewed(390);
     await app.back();
     await app.shown('form.composer', false);
+    await app.shown(NOT_SENT);
+  }, TIMEOUT);
+
+  it('minimized in a window that becomes as narrow as a phone, it closes, and that is said', async () => {
+    const app = await reviewed();
+    await app.tap('[data-action="composer-minimize"]');
+    await app.shown(composer('min'));
+    await act(async () => {
+      vi.stubGlobal('innerWidth', 390);
+      globalThis.dispatchEvent(new Event('resize'));
+    });
+    await app.shown('form.composer', false);
+    await app.shown(NOT_SENT);
+    expect(await app.drafts()).toMatchObject([{ status: 'draft' }]);
+  }, TIMEOUT);
+
+  it('Settings close it, and that is said there', async () => {
+    const app = await reviewed();
+    await app.key(',', { code: 'Comma', ctrlKey: true });
+    await app.shown('[data-screen="settings"]');
     await app.shown(NOT_SENT);
   }, TIMEOUT);
 

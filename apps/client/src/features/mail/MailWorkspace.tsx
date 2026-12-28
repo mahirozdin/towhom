@@ -61,7 +61,7 @@
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
-import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
 import { Notice } from '../../design/controls/Notice';
@@ -364,7 +364,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** Opens the composer; the one before it closes and saves what it holds. */
   const startComposing = useCallback((c: Omit<Composing, 'draftId' | 'turn'> & { draftId?: string }) => {
     const draftId = c.draftId ?? newDraftId();
-    leaveComposer.current(draftId);
+    leaveComposer.current(c.min ? undefined : draftId); // minimized, it does not show the message: its notice stays
     focusComposer.current = draftId;
     focusField.current = null;
     setCompose((before) => ({ ...c, draftId, turn: before.turn + 1 }));
@@ -468,8 +468,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   if (laidOut !== layout) {
     setLaidOut(layout);
     if (layout === 'one' && composing && !compose.min) setStage('reader');
-  // P22.05: where the composer stands. One pane shows it alone; leaving that pane closes it.
-  } else if (composing && layout === 'one' && (compose.min || chosenStage !== 'reader')) setComposing(false);
+  }
+  // P22.05: where the composer stands. One pane shows it alone; leaving that pane closes it (below, before the screen is drawn).
+  const homeless = laidOut === layout && composing && layout === 'one' && (compose.min || chosenStage !== 'reader');
   const frame: ComposerFrame | null = !composing ? null : compose.min ? 'min' : compose.full || layout === 'one' ? 'full' : compose.under !== undefined && compose.under === open?.messageId && !roomy ? 'reply' : 'window';
   /** Nothing of the open message can be seen: no key changes it. */
   const covers = frame === 'full' || (frame === 'window' && width < WINDOW_PX);
@@ -530,6 +531,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (left !== null) draftNotSent(left);
     };
   }, [draftNotSent, dismissNotSent]);
+  const leavePane = useRef(() => {
+    leaveComposer.current();
+    setComposing(false);
+  });
+  // an effect, not the render: the composer is asked what it holds while it is still there
+  useLayoutEffect(() => {
+    if (homeless) leavePane.current();
+  }, [homeless]);
+  // the message is on the screen again: nothing is left to tell
+  const written = composing && !compose.min ? compose.draftId : null;
+  useEffect(() => {
+    if (written !== null) dismissNotSent(written);
+  }, [written, dismissNotSent]);
   const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1), (ids) => snoozed.current(ids), notices);
   const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
   const shown = rem.visible(optimistic.items);
@@ -898,6 +912,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     };
     paneTurn.current++;
     if (composing) flushSync(() => {
+      leaveComposer.current();
       setComposing(false);
       setComposerWaits(!compose.min);
     });
