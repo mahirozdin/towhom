@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.07, P23.06, P23.05, P23.01
+> Last updated: 2026-12-28 — P23.09, P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -410,6 +410,29 @@ them) · `docs/README.md` (map row) · `docs/development/verification.md` if the
 
 ---
 
+### P23.09 — Steps 9–32 written and tried on the local server
+
+**Why.** Steps 9–32 run on a real mailbox, where a mistake in a test costs somebody's mail. They are written and tried first
+where nothing can be lost.
+
+**Scope**
+
+- Implement steps 9–32 of the [checklist](#checklist) in `apps/client/e2e/live.spec.ts`, web and desktop, with the guards of
+  P23.02b. What the peer does is behind one interface with two implementations: on the live account a wait for the peer's
+  tagged message, on the local server a script that sends from the second local mailbox.
+- `live.sh walk --local` runs all of them. A step that only Gmail can show (labels, All Mail, the Sent copy of the provider) has
+  a local form that is named as such, or is skipped with a reason.
+- Every action on a message asks the guard first: the subject starts with the tag, the recipient is the peer or the account
+  itself. A test proves that the guard stops an untagged message and a third address.
+- Nothing of a real account is needed, read or written in this task.
+
+**Acceptance**
+
+- `live.sh walk --local` is green on web and desktop, twice in a row on one stack.
+- The record names the commit and says "local" for these results; the live cells stay `NOT RUN` until P23.02.
+
+**Depends on.** P23.05, P23.06.
+
 ### P23.03 — Fix findings, update docs and the record
 
 **Why.** A finding that is only written down still hits the user. This task closes what the run found and makes the
@@ -487,6 +510,11 @@ visitor without a password, which would open the mailbox to anyone who can reach
   is created; the first sign-in with the bootstrap code still works. New setting: write the ADR first (next free number).
 - Address: TLS ends at Tailscale Serve, which proxies to a loopback port; no container publishes on another interface and
   Funnel is never used. The proxy must pass `WS /v1/live`, the sign-in callback and attachment uploads.
+  Tailscale Serve is shared: other projects of the machine have entries of their own. The trial takes one free HTTPS port,
+  adds and removes only that entry (`tailscale serve --https=<port> … off`), never `serve reset`, and `up` refuses a port that
+  is taken. Building and testing add no entry: the tests replace the `tailscale` command; the first real `up` is the owner's
+  handover.
+- The live kit and the trial can exist side by side: own project name, own subnet, own lock, own image tags.
 - One command up, one down, one status. `down --purge` removes volumes, secrets and images. The guide says plainly that this
   machine is a development machine: other processes of the same user can read the trial's secrets, there is no backup, and it
   is not a permanent installation.
@@ -508,7 +536,8 @@ visitor without a password, which would open the mailbox to anyone who can reach
 
 **Out of scope.** Google sign-in, backup, monitoring, updates, a separate machine: the permanent installation round.
 
-**Depends on.** P23.03.
+**Depends on.** P23.05. It is built and tested before the live run ends, and handed to the owner after P23.03, when no serious
+finding is open.
 
 **Critical path rules.** [credentials.md](../../../.claude/rules/credentials.md) for the API setting; security review of the
 passphrase service and of the published ports.
