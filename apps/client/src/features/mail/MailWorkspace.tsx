@@ -362,8 +362,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   // something else meanwhile: it never replaces what is being written (P20 review r2).
   const answer = (message: StoredMessage, mode: ReplyMode) => {
     const turn = ++paneTurn.current;
-    // in a conversation the open message, which may not be the answered one
-    const under = mode === 'forward' ? undefined : open?.messageId;
+    // in a conversation the answered message may not be the open one (P22.40)
+    const under = mode === 'forward' ? undefined : message.messageId;
     const begin = (remote?: RemoteEnvelope) => startComposing({
       under, accountId: message.accountId, reply: knownOriginal(remote ? { ...message, envelope: remote.envelope } : message, mode),
       rest: loadReplyContext(store, bodySource, message, mode, listAttachments, remote),
