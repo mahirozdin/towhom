@@ -26,7 +26,8 @@ import { folder } from './store-support';
 cleanUpApps();
 
 type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width' | 'inboxTurn'>; // the way back from onboarding: app-phone.test.tsx
-type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'>;
+type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'
+  | 'onAnswer' | 'onRead' | 'readAfterMs' | 'onMailto'>; // inside a conversation (P22.35): app-conversation.test.tsx, over the same app
 /** What the mail area shows beside the workspace; `settings` is SETTINGS below, `shell` is in app-shell-screens.test.tsx. */
 type AreaCapability = Exclude<keyof SignedInMailProps, keyof MailWorkspaceProps | 'settings' | 'shell'>;
 /** Settings without its data and the session's own callbacks (src/app/App.tsx; app-settings.test.tsx covers those). */

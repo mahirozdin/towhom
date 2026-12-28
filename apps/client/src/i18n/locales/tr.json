@@ -171,6 +171,7 @@
   "mail.reader.moreMessages": "{count} ileti daha göster",
   "mail.reader.moreMessagesOne": "1 ileti daha göster",
   "mail.reader.expand": "Gönderen {sender}: iletiyi göster",
+  "mail.reader.collapse": "Gönderen {sender}: iletiyi gizle",
   "mail.reader.remoteBlocked": "Gizliliğinizi korumak için bu iletideki uzak görseller engellendi.",
   "mail.reader.loadRemote": "Görselleri yükle",
   "mail.reader.remoteLoading": "Görseller ToWhom sunucusu üzerinden yükleniyor…",

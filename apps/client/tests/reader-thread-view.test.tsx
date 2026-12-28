@@ -3,6 +3,8 @@
 // P22.04b — a conversation and who is in it (docs/development/live-mvp/p22-design.md). Expected:
 //   * four messages: a row for each; nine: the first, a button for six, the last two; the button shows all of them and the first
 //     of those has the focus; the opened message is never behind the button;
+//   * P22.35: one button for each run of folded messages, with its own count; it brings only that run; a row that was on the
+//     screen does not go behind a button when a new message comes; an unread one says so, with the picture it has when it is open;
 //   * the mailbox's own address is "you", and only that one: an alias or a look-alike is called by its name;
 //   * up to three recipients are named; of more, two and the number of the others.
 import { act } from 'react';
@@ -53,7 +55,41 @@ describe('a long conversation (P22.04)', () => {
 
   it('the opened message and an expanded one stay where they are', async () => {
     await render({ message: message(4), thread: thread(9), expanded: new Set(['m6']), renderExpanded: (m) => <p>{m.messageId}</p> }, 'tr');
-    expect(rows()).toEqual(['m1', '4 ileti daha göster', 'm4', 'm6', 'm8', 'm9']);
+    expect(rows()).toEqual(['m1', '2 ileti daha göster', 'm4', '1 ileti daha göster', 'm6', '1 ileti daha göster', 'm8', 'm9']);
+  });
+
+  it('a button brings the messages of its own place, and the first of them has the focus (P22.35)', async () => {
+    await render({ message: message(5), thread: thread(9) });
+    expect(rows()).toEqual(['m1', 'Show 3 more messages', 'm5', 'Show 2 more messages', 'm8', 'm9']);
+    await act(async () => host.querySelectorAll<HTMLElement>('[data-action="more-messages"]')[1]?.click());
+    expect(rows()).toEqual(['m1', 'Show 3 more messages', 'm5', 'm6', 'm7', 'm8', 'm9']);
+    expect((document.activeElement as HTMLElement).dataset).toMatchObject({ action: 'expand', messageId: 'm6' });
+  });
+
+  it('a new message folds no row that was there (P22.35)', async () => {
+    await render({ message: message(4), thread: thread(4) });
+    await act(async () => root?.render(<I18nProvider locale="en"><MessageReaderView state={{ step: 'skeleton' }} account={ACCOUNT} message={message(4)} thread={thread(6)} /></I18nProvider>));
+    expect(rows()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+  });
+
+  it('an unread message says so in its row, for the eye and for the ear (P22.35)', async () => {
+    const unread = { ...message(1), flags: { ...message(1).flags, seen: false } };
+    await render({ message: message(3), thread: [unread, message(2), message(3)] }, 'tr');
+    const [first, second] = [...host.querySelectorAll<HTMLElement>('.reader-collapsed')];
+    expect(first?.dataset['unread']).toBe('true');
+    expect(first?.textContent).toMatch(/Okunmamış/);
+    expect(second?.dataset['unread']).toBe('false');
+    expect(second?.textContent).not.toMatch(/Okunmamış/);
+  });
+
+  it('the own message has the same picture closed and open (P22.35)', async () => {
+    const own = message(1, 'Işık Öz <deniz@example.org>');
+    await render({ message: own, thread: [own, message(2)] });
+    const open = host.querySelector('.reader-head .avatar')?.outerHTML.replace(' avatar-sm', '');
+    act(() => root?.unmount());
+    await render({ message: message(2), thread: [own, message(2)] });
+    expect(host.querySelector('.reader-collapsed-sender')?.textContent).toBe('You');
+    expect(host.querySelector('.reader-collapsed .avatar')?.outerHTML.replace(' avatar-sm', '')).toBe(open);
   });
 });
 

@@ -195,6 +195,8 @@ export interface Mail {
   draft?: boolean;
   /** Already read at the provider (default: unread). */
   seen?: boolean;
+  /** The conversation it is in (default: one of its own). */
+  thread?: string;
   classification?: MessageMeta['classification'];
 }
 
@@ -215,6 +217,7 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
   const put = (m: Mail): MessageMeta => {
     const meta = message(m.id, m.receivedAt, m.folders, {
       flags: { seen: m.seen ?? false, flagged: false, answered: false, draft: m.draft ?? false },
+      ...(m.thread === undefined ? {} : { thread_id: m.thread }),
       ...(m.classification ? { classification: m.classification } : {}),
     });
     mails.set(m.id, m);

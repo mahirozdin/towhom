@@ -29,6 +29,8 @@ interface Mail {
   text?: string;
   html?: string;
   headers?: { name: string; value: string }[];
+  /** The conversation it is in (default: one of its own). */
+  thread?: string;
 }
 export interface Mailbox { address: string; preset: string; state: ConnectionState; mails: Mail[] }
 
@@ -106,7 +108,7 @@ export class DesignBackend {
         // a draft names what it answers by a UUID, as the backend's IDs are
         const id = `01900000-0000-7000-8000-${String((i + 1) * 100_000 + n).padStart(12, '0')}`;
         const meta: MessageMeta = {
-          message_id: id, thread_id: `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
+          message_id: id, thread_id: m.thread ?? `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
           flags: { seen: m.unread !== true, flagged: m.star === true, answered: false, draft: false },
         };
         b.messages.set(id, meta);

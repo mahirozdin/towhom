@@ -84,6 +84,7 @@ import { MessageAi } from '../ai/MessageAi';
 import type { AiSource } from '../ai/aiPanel';
 import { Composer, type ComposerFields, type ComposerFrame, type ComposerHandle, type ComposerProps, type ComposerWindow, type FailedSend } from './Composer';
 import type { ReplyContext, ReplyMode } from '../../composer/reply';
+import { mailtoFields } from '../../reader/mailto';
 import { DEFAULT_SENDER_SETTING, LAST_SENDER_SETTING, newMessageSender } from '../../composer/sendFrom';
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
@@ -1191,6 +1192,24 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (open) act({ kind: 'set_read', value: true }, [open], true);
     };
   });
+  /** Unread messages the user opens inside a conversation follow the same choice (P22.35). */
+  const readAfterMs = actions && markRead !== null ? markReadDelay(markRead, actions.markReadDelayMs) : null;
+  // what a message of the open conversation asks for; stable, so the memoized reader keeps its props across an action
+  const inConversation = useRef<{ answer: typeof answer; read(m: StoredMessage): void; write(url: string): void }>({ answer, read: () => undefined, write: () => undefined });
+  useEffect(() => {
+    inConversation.current = {
+      answer,
+      read: (m) => act({ kind: 'set_read', value: true }, [m], true),
+      write: (url) => {
+        if (!open) return;
+        paneTurn.current++;
+        startComposing({ accountId: open.accountId, initial: mailtoFields(url) });
+      },
+    };
+  });
+  const answerInside = useCallback((m: StoredMessage, mode: ReplyMode) => inConversation.current.answer(m, mode), []);
+  const readInside = useCallback((m: StoredMessage) => inConversation.current.read(m), []);
+  const writeTo = useCallback((url: string) => inConversation.current.write(url), []);
   const openUnread = open !== null && !open.remoteOnly && !open.flags.seen && bodyShown === open.messageId;
   useEffect(() => {
     if (!actions || !openUnread || markRead === null || readDecided.current === opening.turn) return undefined;
@@ -1284,14 +1303,30 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     },
     onRoom: setRoomy,
   };
-  const step = (by: number) => {
+  /** The text of the open message takes the focus once it is there, so that the keys that scroll reach it (P22.35). */
+  const textFocus = useRef(false);
+  const focusText = () => workspaceRoot.current?.querySelector<HTMLElement>('.reader-scroll')?.focus({ preventScroll: true });
+  useEffect(() => {
+    if (!textFocus.current) return;
+    textFocus.current = false;
+    focusText();
+  });
+  /** The next or previous message. `byKey`: J or K, not the button of the bar, which keeps the focus. */
+  const step = (by: number, byKey = false) => {
     const from = open?.messageId ?? lastRow.current;
     const at = state.items.findIndex((m) => m.messageId === from);
     const next = state.items[at === -1 ? (by > 0 ? 0 : state.items.length - 1) : at + by];
     if (!next) return;
     // a focused row hands the focus on, so Enter never opens the message before
     if (document.activeElement?.matches('.inbox-row')) rowFocus.current = { messageId: next.messageId, orList: false };
+    else if (byKey) textFocus.current = true;
     openMessage(next);
+  };
+  /** The row is the open message already: opening it goes on into its text (P22.35). */
+  const intoText = (row: Element) => {
+    if (!open || !panes.reader || covers || row.getAttribute('aria-current') !== 'true' || (entry !== null && !OF_MESSAGES.includes(entry))) return false;
+    focusText();
+    return true;
   };
   /** The rows of the list of entries on screen; a row knows itself what it opens. */
   const entryRows = () => [...(workspaceRoot.current?.querySelectorAll('.entry-list > li') ?? [])];
@@ -1307,7 +1342,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   };
   const openEntryRow = () => {
     const all = entryRows();
-    (all.find((li) => li === entryRow.current?.row) ?? all[0])?.querySelector<HTMLElement>('button.inbox-row')?.click();
+    const row = (all.find((li) => li === entryRow.current?.row) ?? all[0])?.querySelector<HTMLElement>('button.inbox-row');
+    if (row && !intoText(row)) row.click();
   };
   const hasEntries = panes.list && entry !== null && (entries[entry] ?? 0) > 0;
   /** What had the focus when the search opened. */
@@ -1419,7 +1455,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(panes.list && entry === null && state.items.length > 0 ? {
       'nav.open': () => {
         const m = currentRow();
-        if (m) openMessage(m);
+        if (m && m.messageId === openId && panes.reader && !covers) focusText();
+        else if (m) openMessage(m);
       },
       ...(actions ? { 'mail.select': () => {
         const m = currentRow();
@@ -1428,7 +1465,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     } : {}),
     ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets(), barFor()) }
       : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
-    ...(state.items.length > 0 && entry === null ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
+    ...(state.items.length > 0 && entry === null ? { 'nav.next': () => step(1, true), 'nav.previous': () => step(-1, true) } : {}),
     ...(hasEntries ? { 'nav.next': () => stepEntry(1), 'nav.previous': () => stepEntry(-1), ...(OPENING.includes(entry) ? { 'nav.open': openEntryRow } : {}) } : {}),
     ...(classification ? {
       'nav.important': () => select(IMPORTANT),
@@ -1563,7 +1600,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         </aside>
       ) : null}
       {panes.list ? (
-        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind}>
+        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind} onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.target instanceof Element && e.target.matches('.inbox-row') && intoText(e.target)) e.preventDefault();
+        }}>
           {bulk.length > 0 ? (
             <header>
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
@@ -1685,6 +1724,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               <div key={open.messageId} className="reader-scroll" role="region" aria-labelledby="reader-subject" tabIndex={0}>
                 {open.remoteOnly ? <div className="reader-remote-only" data-remote-only="true"><Notice role="note">{t('mail.search.remoteOnly')}</Notice></div> : null}
                 <Reader message={open} account={readerAccounts.get(open.accountId)} store={store} bodySource={bodySource} readEnvelope={readEnvelope} onTools={takeTools} onShown={setBodyShown}
+                  refreshKey={`${refreshKey ?? ''} ${metaKey}`} onAnswer={answerInside} onRead={readInside} readAfterMs={readAfterMs} onMailto={writeTo}
                   {...(attachmentFiles ? { attachmentFiles } : {})} {...(remoteContent ? { remoteContent } : {})} />
                 {ai && !open.remoteOnly ? (
                   <MessageAi source={ai} store={store} message={open} onReplyDraft={(body) => {

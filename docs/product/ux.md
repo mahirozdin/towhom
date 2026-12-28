@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -199,6 +199,9 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - **`Delete`** is a fixed second key: it works while Delete has a shortcut, and no other command can take it then.
 - **The current message** is the row focused or opened last. `U` closes the open message, puts the focus on its row and
   changes nothing on the server; its button is "Back to the list". The list follows `J` / `K`.
+- **Into the text (P22.35).** `J` / `K` give the focus to the text of the message they open, so Space, PageDown, End and the
+  arrows scroll it; a focused row hands the focus to the next row instead, and the buttons of the bar keep it. `O` or `Enter` on
+  the row of the message that is open already goes into its text.
 - **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
   older is undone. Pressed before the action is saved, `Z` or Undo takes that action back once it is saved (P22.12).
   Undo on a notice takes back the action that notice names. Actions and undos on the same message are done in the order
@@ -511,16 +514,21 @@ mailboxes and does not wait for them; two that would read the same show the end 
 From 768 px: archive, delete, move, snooze, star, read / unread, More, and at the end the previous and the next message. From
 640 px star, read / unread, previous and next are the first entries of More; below that the bar starts with Back, and there is
 no previous and next. More also has Follow up, Report spam / Not spam, Unsubscribe (only when offered), Details, Show source
-and, where there is no Back, "Back to the list". The other open messages of a conversation have their own More with the last
-three tools. A message that is not on this device has only the tools that read. The answers stand in a bar below the text and
+and, where there is no Back, "Back to the list". The other open messages of a conversation have their own More with Reply, Reply all
+and Forward (not on a draft; also while the text is missing) and the last three tools, and a button that folds them (P22.35). A message that is not on this device has only the tools that read. The answers stand in a bar below the text and
 cover nothing. Without an open message the pane says so and names the keys that lead to one, as they are set; a touch screen
 gets no keys, and one pane shows the list instead. Locked by `apps/client/tests/{app-reader-bar,app-reader-empty}.test.tsx`
 and, for sizes, overflow, themes and axe, `apps/client/e2e/{reader-pane,a11y}.spec.ts`.
 
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
-collapsed (sender, snippet, time) until clicked. Of more than four, the first and the last two stay and one button brings the
-rest; the opened one is never behind it (P22.04, `apps/client/tests/reader-thread-view.test.tsx`). **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
+collapsed (sender, snippet, time) until clicked. Of more than four, the first and the last two stay and a button in each gap
+brings the messages of that gap; the opened one is never behind it (P22.04, `apps/client/tests/reader-thread-view.test.tsx`).
+**In place (P22.35):** a collapsed message that is unread says so; opened, it is marked by the
+[mark-read preference](#mail-actions-and-undo) once its text is there, at most once per opening. Opening and folding take the focus
+along. A message that arrives shows in the open conversation, and nothing that had a row goes behind a button then. A mail address
+clicked in a message starts a message here, from the mailbox of that message, with only the To, Cc, subject and text of the link,
+bounded; nothing is sent. Locked by `apps/client/tests/{app-conversation,mailto}.test.ts*` and `apps/client/e2e/conversation.spec.ts`. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
 address always shows next to the display name, with "To: you and …" and the mailbox under it; "you" is only the mailbox's own
 address, never an alias or a look-alike. A display name showing another address gets one warning directly under the head,
 before everything the sender wrote; Reply-To shows whenever replies would not go to the sender, in that warning or, alone, as a

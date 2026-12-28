@@ -14,8 +14,9 @@
 // P22.04: the head says who, to whom and in which mailbox; warnings stand under it, before the text; a long conversation keeps
 // its middle behind one button; text messages have the look of the app (reader/theme.ts), HTML mail stays on white.
 // message's attachments from its metadata (Attachments.tsx): sandboxed preview and save on click, never auto-open.
+// P22.35: each message of a conversation that the user opened is answered from its own menu, counts as read once its text is
+// there and folds again; the conversation is read again when the mail changed.
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import { AccountDot, Avatar } from '../../design/controls/Avatar';
 import { Dialog } from '../../design/controls/Dialog';
 import { IconButton } from '../../design/controls/IconButton';
@@ -23,7 +24,7 @@ import { Menu } from '../../design/controls/Menu';
 import { Notice } from '../../design/controls/Notice';
 import { circleCheck } from '../../design/icons/entry';
 import { Icon } from '../../design/Icon';
-import { ellipsis, image, imageOff, mailX, shieldAlert } from '../../design/icons/mail';
+import { chevronUp, ellipsis, image, imageOff, mailX, shieldAlert } from '../../design/icons/mail';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
 import { splitQuoted } from '../../reader/quotes';
@@ -43,7 +44,8 @@ import {
 } from '../../store/mailbox';
 import type { RemoteEnvelope } from './mailSearch';
 import { messageDate, useToday } from './rowDate';
-import { toolItems } from './MailActions';
+import type { ReplyMode } from '../../composer/reply';
+import { answerItems, toolItems } from './MailActions';
 import type { MessageTool, MessageTools, ReaderPanel } from './messageTools';
 import { AttachmentList } from './Attachments';
 import { useReachable } from './SyncHealth';
@@ -95,16 +97,17 @@ export function shownHeaders(headers: readonly MessageHeader[]): MessageHeader[]
 }
 
 /** What the message offers itself, in its own head: the other open messages of a conversation, and readers without a bar. */
-function MessageMenu({ tools }: { tools: MessageTools }) {
+function MessageMenu({ tools, onAnswer }: { tools: MessageTools | null; onAnswer?: ((mode: ReplyMode) => void) | undefined }) {
   const t = useT();
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const { unsubscribe, view } = toolItems(tools, t);
+  const { unsubscribe, view } = tools ? toolItems(tools, t) : { unsubscribe: [], view: [] };
+  const groups = [onAnswer ? answerItems(onAnswer, t) : [], unsubscribe, view].filter((g) => g.length > 0);
   return (
     <span className="menu-layer">
       <IconButton ref={button} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
       <Menu open={open} onClose={() => setOpen(false)} opener={button} label={t('mail.actions.more')} placement="end"
-        entries={[...unsubscribe, ...(unsubscribe.length > 0 ? ['separator' as const] : []), ...view]} />
+        entries={groups.flatMap((g, i) => (i === 0 ? g : ['separator' as const, ...g]))} />
     </span>
   );
 }
@@ -175,6 +178,12 @@ export interface MessageCardProps {
   nested?: boolean;
   /** P22.04: a bar shows what the message offers; null = nothing (now). Omitted = the head of the message has the menu. */
   onTools?(tools: MessageTools | null): void;
+  /** P22.35: the answers to this message, in the menu of its head. */
+  onAnswer?: ((mode: ReplyMode) => void) | undefined;
+  /** P22.35: folds this message again. */
+  onCollapse?: (() => void) | undefined;
+  /** P22.35: takes a clicked mail address; omitted = the system's mail program. */
+  onMailto?: ((url: string) => void) | undefined;
 }
 
 type SourceStep =
@@ -360,7 +369,7 @@ function useMessageTools(messageId: string | null, unsubscribe: boolean, panel: 
 export function MessageCard({
   message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
   remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true, attachmentFiles,
-  headersLoading = false, onHeadersNeeded, readSource, onTools, account, nested = false,
+  headersLoading = false, onHeadersNeeded, readSource, onTools, account, nested = false, onAnswer, onCollapse, onMailto,
 }: MessageCardProps) {
   const t = useT();
   const locale = useLocale();
@@ -388,7 +397,7 @@ export function MessageCard({
     (nested ? card.current : document.getElementById('reader-subject'))?.focus();
   }, [state, nested]);
   const loaded = 'images' in remote ? { remoteImages: remote.images } : {};
-  const san = sanitizer ? { sanitizer, ...loaded } : loaded;
+  const san = { ...(sanitizer ? { sanitizer } : {}), ...loaded, onMailto };
   const { source, load: loadSource } = useSource(message, body?.source, readSource);
   const goToPanel = useRef(false);
   const panelBox = useRef<HTMLDivElement>(null);
@@ -427,7 +436,12 @@ export function MessageCard({
           ) : null}
         </div>
         {when ? <time className="reader-date" dateTime={message.receivedAt} title={when.full}>{when.short}</time> : null}
-        {tools && !onTools ? <MessageMenu tools={tools} /> : null}
+        {onCollapse || onAnswer || (tools && !onTools) ? (
+          <span className="reader-own">
+            {onCollapse ? <IconButton icon={chevronUp} data-action="collapse" label={t('mail.reader.collapse', { sender: shownName })} tooltip="end" aria-expanded onClick={onCollapse} /> : null}
+            {onAnswer || (tools && !onTools) ? <MessageMenu tools={onTools ? null : tools} onAnswer={onAnswer} /> : null}
+          </span>
+        ) : null}
       </header>
       {facts.nameLooksLikeOtherAddress || facts.replyTo.length > 0 ? (
         // a different address for replies alone is common (newsletters): it is said, but it is no warning
@@ -530,14 +544,18 @@ function CollapsedMessage({ message, account, onExpand }: { message: StoredMessa
   const when = useDateText(message.receivedAt);
   const you = t('mail.reader.you');
   const name = calledBy(message.envelope?.sender ?? '', account, `${you.slice(0, 1).toLocaleUpperCase(locale)}${you.slice(1)}`) || t('mail.message.noSender');
+  const { name: real, address } = parseMailbox(message.envelope?.sender ?? '');
+  const unread = !message.flags.seen;
   const hint = useId();
   // P12.08 (WCAG 2.5.3 label in name): the accessible name is the visible sender/date/snippet, so voice control can
   // say what is seen; the action ("show the message from …") is the description.
   return (
     <>
-      <button type="button" className="reader-collapsed" data-action="expand" data-message-id={message.messageId} aria-expanded={false}
+      <button type="button" className="reader-collapsed" data-action="expand" data-message-id={message.messageId} data-unread={unread} aria-expanded={false}
         aria-describedby={hint} onClick={onExpand}>
-        <Avatar name={name} small />
+        {/* the picture of the open message: "you" is only the word for it (P22.35) */}
+        <Avatar name={real || address || name} small />
+        {unread ? <><span className="reader-unread"><span className="visually-hidden">{t('mail.message.unread')}</span></span>{' '}</> : null}
         <span className="reader-collapsed-sender" dir="auto">{name}</span>{' '}
         <span className="reader-collapsed-snippet" dir="auto">{message.envelope?.snippet ?? ''}</span>{' '}
         {when ? <time dateTime={message.receivedAt} title={when.full}>{when.short}</time> : null}
@@ -556,7 +574,7 @@ export function foldedMessages(thread: readonly StoredMessage[], openedId: strin
   return new Set(thread.slice(1, -2).map((m) => m.messageId).filter((id) => id !== openedId && !expanded?.has(id)));
 }
 
-export interface MessageReaderViewProps extends Omit<MessageCardProps, 'message'> {
+export interface MessageReaderViewProps extends Omit<MessageCardProps, 'message' | 'onCollapse'> {
   message: StoredMessage;
   /** P6.10: archive this message (shown only when given). */
   onArchive?(): void;
@@ -565,23 +583,48 @@ export interface MessageReaderViewProps extends Omit<MessageCardProps, 'message'
   /** Other thread messages the user expanded. */
   expanded?: ReadonlySet<string>;
   onExpand?(messageId: string): void;
+  /** Folds one of them again (P22.35). */
+  onCollapse?(messageId: string): void;
   /** Renders an expanded thread message other than the opened one (it loads its own body). */
-  renderExpanded?(message: StoredMessage): ReactNode;
+  renderExpanded?(message: StoredMessage, onCollapse: () => void): ReactNode;
 }
 
-export function MessageReaderView({ message, onArchive, thread, expanded, onExpand, renderExpanded, ...card }: MessageReaderViewProps) {
+export function MessageReaderView({ message, onArchive, thread, expanded, onExpand, onCollapse, renderExpanded, ...card }: MessageReaderViewProps) {
   const t = useT();
   const subject = message.envelope?.subject || t('mail.message.noSubject');
   const opened = <MessageCard message={message} {...card} />;
   const list = thread && thread.length > 1 ? thread : null;
-  const [unfolded, setUnfolded] = useState(false);
+  /** The messages that had a row: none goes behind a button later, when a new message comes or one is folded (P22.35). */
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
   const rows = useRef<HTMLOListElement>(null);
-  const folded = list && !unfolded ? foldedMessages(list, message.messageId, expanded) : null;
-  const firstFolded = list?.find((m) => folded?.has(m.messageId))?.messageId;
-  const unfold = () => {
-    flushSync(() => setUnfolded(true));
-    // the button is gone: the first message that came for it has the focus
-    [...(rows.current?.querySelectorAll<HTMLElement>('.reader-collapsed') ?? [])].find((b) => b.dataset['messageId'] === firstFolded)?.focus();
+  const folded = list ? foldedMessages(list, message.messageId, new Set([...seen, ...(expanded ?? [])])) : new Set<string>();
+  const appeared = (list ?? []).map((m) => m.messageId).filter((id) => !folded.has(id) && !seen.has(id));
+  if (appeared.length > 0) setSeen(new Set([...seen, ...appeared]));
+  /** Each run of folded messages by its first one: a button stands where they are (P22.35). */
+  const runs = new Map<string, string[]>();
+  let run: string[] | null = null;
+  for (const { messageId: id } of list ?? []) {
+    if (!folded.has(id)) run = null;
+    else if (run) run.push(id);
+    else runs.set(id, (run = [id]));
+  }
+  // what had the focus is gone: what came for it has it, at the same place
+  const [focusOn, setFocusOn] = useState<{ selector: string; id: string } | null>(null);
+  useEffect(() => {
+    if (!focusOn) return;
+    [...(rows.current?.querySelectorAll<HTMLElement>(focusOn.selector) ?? [])].find((x) => x.dataset['messageId'] === focusOn.id)?.focus({ preventScroll: true });
+  }, [focusOn]);
+  const unfold = (ids: readonly string[]) => {
+    setSeen((s) => new Set([...s, ...ids]));
+    setFocusOn({ selector: '.reader-collapsed', id: ids[0] ?? '' });
+  };
+  const expand = (id: string) => {
+    onExpand?.(id);
+    setFocusOn({ selector: '.reader-message', id });
+  };
+  const collapse = (id: string) => {
+    onCollapse?.(id);
+    setFocusOn({ selector: '.reader-collapsed', id });
   };
   return (
     <article className="reader" aria-labelledby="reader-subject" data-reader={card.state.step}>
@@ -594,10 +637,11 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
       {list ? (
         <ol ref={rows} className="reader-thread" aria-label={t('mail.reader.thread', { count: String(list.length) })} data-thread-size={list.length}>
           {list.map((m) => {
-            if (folded?.has(m.messageId)) {
-              return m.messageId === firstFolded ? (
-                <li key="more">
-                  <button type="button" className="reader-more-messages" data-action="more-messages" onClick={unfold}>{t('mail.reader.moreMessages', { count: folded.size })}</button>
+            if (folded.has(m.messageId)) {
+              const ids = runs.get(m.messageId);
+              return ids ? (
+                <li key={`more-${m.messageId}`}>
+                  <button type="button" className="reader-more-messages" data-action="more-messages" onClick={() => unfold(ids)}>{t('mail.reader.moreMessages', { count: ids.length })}</button>
                 </li>
               ) : null;
             }
@@ -607,8 +651,8 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
                 {m.messageId === message.messageId
                   ? opened
                   : expanded?.has(m.messageId) && renderExpanded
-                    ? renderExpanded(m)
-                    : <CollapsedMessage message={m} account={card.account} {...(onExpand ? { onExpand: () => onExpand(m.messageId) } : {})} />}
+                    ? renderExpanded(m, () => collapse(m.messageId))
+                    : <CollapsedMessage message={m} account={card.account} {...(onExpand ? { onExpand: () => expand(m.messageId) } : {})} />}
               </li>
             );
           })}
@@ -739,21 +783,50 @@ interface LoadedProps {
   readEnvelope?(message: Pick<StoredMessage, 'accountId' | 'messageId'>): Promise<RemoteEnvelope | null>;
 }
 
+/** What a conversation needs from the workspace for each of its messages (P22.35). The functions are stable: the reader is memoized. */
+interface ConversationProps {
+  /** Answers a message other than the opened one. */
+  onAnswer?: ((message: StoredMessage, mode: ReplyMode) => void) | undefined;
+  /** An unread message was opened in the conversation: called once, `readAfterMs` after its text is on the screen. */
+  onRead?: ((message: StoredMessage) => void) | undefined;
+  /** The delay of the mark-read preference; null = the user marks it. */
+  readAfterMs?: number | null | undefined;
+  onMailto?: ((url: string) => void) | undefined;
+}
+
 /** Junk facts of a message for its card: unknown (nothing offered) until the folders loaded, or while its folders are not here. */
 const junkProps = (m: StoredMessage, junk: ReadonlySet<string> | null | undefined) =>
   junk && !m.remoteOnly ? { inJunk: m.folderIds.some((f) => junk.has(f)), riskKnown: true } : { inJunk: false, riskKnown: false };
 
 /** An expanded thread message other than the opened one. */
-function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders, attachmentFiles, account }: LoadedProps) {
+function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders, attachmentFiles, account, onAnswer, onRead, readAfterMs = null, onMailto, onCollapse }: LoadedProps & ConversationProps & { onCollapse(): void }) {
   const { state, participants, retry, details } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
+  const read = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    read.current = () => onRead?.(message);
+  });
+  /** At most once: "Mark as unread" stays, as for the opened message. */
+  const marked = useRef(false);
+  const unread = state.step === 'ready' && !message.flags.seen;
+  useEffect(() => {
+    if (!unread || readAfterMs === null || marked.current) return undefined;
+    const h = setTimeout(() => {
+      marked.current = true;
+      read.current();
+    }, readAfterMs);
+    return () => clearTimeout(h);
+  }, [unread, readAfterMs]);
   return <MessageCard nested message={message} account={account} state={state} participants={participants} {...details} onRetry={retry} quotedOpen={quotedOpen}
-    onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})}
+    onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})} onMailto={onMailto} onCollapse={onCollapse}
+    onAnswer={onAnswer ? (mode) => onAnswer(message, mode) : undefined}
     {...(remoteContent ? { remoteContent } : {})} {...junkProps(message, junkFolders)} {...(attachmentFiles ? { attachmentFiles } : {})} />;
 }
 
-export interface MessageReaderProps extends LoadedProps {
+export interface MessageReaderProps extends LoadedProps, ConversationProps {
+  /** P22.35: another value = the mail of this device changed: the conversation is read again. */
+  refreshKey?: string;
   onArchive?(): void;
   /** P22.04: the bar over the reader shows what the opened message offers; a stable function. */
   onTools?(tools: MessageTools | null): void;
@@ -761,7 +834,7 @@ export interface MessageReaderProps extends LoadedProps {
   onShown?(messageId: string | null): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools, onShown, account }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, readEnvelope, onArchive, onTools, onShown, account, refreshKey, onAnswer, onRead, readAfterMs, onMailto }: MessageReaderProps) {
   const { state, participants, retry, details } = useMessage(message, store, bodySource, readEnvelope);
   const shownId = state.step === 'ready' ? message.messageId : null;
   useEffect(() => {
@@ -773,11 +846,14 @@ export function MessageReader({ message, store, bodySource, sanitizer, remoteCon
   const [panel, setPanel] = useState<ReaderPanel>('none');
   const [thread, setThread] = useState<readonly StoredMessage[]>([message]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [junkFolders, setJunkFolders] = useState<{ account: string; ids: ReadonlySet<string> } | null>(null);
+  const [junkFolders, setJunkFolders] = useState<{ account: string; ids: ReadonlySet<string>; drafts: ReadonlySet<string> } | null>(null);
   useEffect(() => {
     let live = true;
     store.call('listFolders', message.accountId).then(
-      (rows) => live && setJunkFolders({ account: message.accountId, ids: new Set(rows.filter((f) => f.role === 'junk').map((f) => f.folderId)) }),
+      (rows) => {
+        const of = (role: string) => new Set(rows.filter((f) => f.role === role).map((f) => f.folderId));
+        if (live) setJunkFolders({ account: message.accountId, ids: of('junk'), drafts: of('drafts') });
+      },
       () => undefined,
     );
     return () => {
@@ -793,15 +869,19 @@ export function MessageReader({ message, store, bodySource, sanitizer, remoteCon
     return () => {
       live = false;
     };
-  }, [store, message]);
+  }, [store, message, refreshKey]);
   const san = sanitizer ? { sanitizer } : {};
   const rc = { ...(remoteContent ? { remoteContent } : {}), ...(attachmentFiles ? { attachmentFiles } : {}) };
-  const junk = junkFolders?.account === message.accountId ? junkFolders.ids : null;
+  const known = junkFolders?.account === message.accountId ? junkFolders : null;
+  const junk = known?.ids ?? null;
+  /** Nobody sent a draft: it has no answers. */
+  const isDraft = (m: StoredMessage) => m.flags.draft || m.folderIds.some((f) => known?.drafts.has(f));
   return (
     <MessageReaderView message={message} account={account} state={state} participants={participants} {...details} onRetry={retry}
       quotedOpen={quotedOpen} onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel}
-      thread={thread} expanded={expanded} onExpand={(id) => setExpanded((s) => new Set(s).add(id))}
-      renderExpanded={(m) => <ThreadMessage message={m} account={account} store={store} bodySource={bodySource} junkFolders={junk} {...san} {...rc} />}
+      thread={thread} expanded={expanded} onExpand={(id) => setExpanded((s) => new Set(s).add(id))} onMailto={onMailto}
+      onCollapse={(id) => setExpanded((s) => new Set([...s].filter((x) => x !== id)))}
+      renderExpanded={(m, onCollapse) => <ThreadMessage message={m} onCollapse={onCollapse} onAnswer={isDraft(m) ? undefined : onAnswer} onRead={onRead} readAfterMs={readAfterMs} onMailto={onMailto} account={account} store={store} bodySource={bodySource} junkFolders={junk} {...san} {...rc} />}
       {...junkProps(message, junk)} {...san} {...rc} {...(onArchive ? { onArchive } : {})} {...(onTools ? { onTools } : {})} />
   );
 }

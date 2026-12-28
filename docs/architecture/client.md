@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-27 — P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-27 — P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -378,7 +378,8 @@ policy hooks; remote resources removed and counted, `cid:` resolved only to smal
 `frame.ts` (srcdoc document with the reader CSP as the first element, `no-referrer`) and `ReaderFrame.tsx` (the only
 component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
-`noopener,noreferrer`; the app page never navigates). A key pressed inside the frame is dispatched again on the frame element, so shortcuts
+`noopener,noreferrer`; the app page never navigates); in the reader a `mailto:` link opens the composer instead, with the bounded
+to, cc, subject and body that `reader/mailto.ts` takes from it and no other field (P22.35). A key pressed inside the frame is dispatched again on the frame element, so shortcuts
 work there (P21.10); mail has no scripts to send one. Remote images stay blocked until the user loads them (P11.04).
 
 **Theme of text messages (P22.04):** a `text` body (also the simplified copy, the quoted part, the source and a text file) takes

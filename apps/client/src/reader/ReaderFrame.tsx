@@ -7,11 +7,12 @@
 // P21.10: a key pressed while the focus is in the message is dispatched again on the frame element, so the app's
 // shortcuts work there too. The mail cannot send one itself: it has no scripts.
 // P22.31: the frame takes the size of its message again whenever its width changes (reader/fit.ts); web and mail addresses of
-// a text are links.
+// a text are links. P22.35: a mail address goes to the caller when it takes one: a message is started here.
 import { useEffect, useMemo, useRef } from 'react';
 import { platform } from '../platform';
 import { fitFrame } from './fit';
 import { READER_SANDBOX, type ReaderTheme, externalLinkTarget, readerDocument } from './frame';
+import { classifyLinkUrl } from './policy';
 import { type MailSanitizer, type Sanitized, mailSanitizer } from './sanitize';
 
 export interface ReaderBody {
@@ -31,6 +32,8 @@ export interface ReaderFrameProps {
   theme?: ReaderTheme;
   /** Web and mail addresses of a text body are links (P22.31); the source of a message has none. */
   links?: boolean;
+  /** Takes a clicked mail address (P22.35); omitted = the system's mail program. */
+  onMailto?: ((url: string) => void) | undefined;
 }
 
 /** The size of the box that scrolls around the message. */
@@ -39,7 +42,7 @@ function around(frame: HTMLElement): string {
   return box ? `${box.offsetWidth} ${box.offsetHeight}` : '';
 }
 
-export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized, theme, links = true }: ReaderFrameProps) {
+export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized, theme, links = true, onMailto }: ReaderFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null);
   const result = useMemo(
     () => (sanitizer ?? mailSanitizer()).sanitize(body.content, {
@@ -56,8 +59,10 @@ export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized,
     if (measured.current.width > 0) fitFrame(ref.current, html);
   };
   const latest = useRef(fit);
+  const mailto = useRef(onMailto);
   useEffect(() => {
     latest.current = fit;
+    mailto.current = onMailto;
   });
   useEffect(() => {
     const frame = ref.current;
@@ -91,7 +96,9 @@ export function ReaderFrame({ body, title, sanitizer, remoteImages, onSanitized,
       if (!a) return;
       e.preventDefault();
       const url = externalLinkTarget(a.getAttribute('href'));
-      if (url) void platform().openExternalLink(url);
+      if (!url) return;
+      if (mailto.current && classifyLinkUrl(url) === 'mailto') mailto.current(url);
+      else void platform().openExternalLink(url);
     });
     doc.addEventListener('keydown', (e) => {
       const { key, code, ctrlKey, metaKey, altKey, shiftKey, repeat, isComposing } = e;

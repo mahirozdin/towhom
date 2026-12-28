@@ -171,6 +171,7 @@
   "mail.reader.moreMessages": "Show {count} more messages",
   "mail.reader.moreMessagesOne": "Show 1 more message",
   "mail.reader.expand": "Show the message from {sender}",
+  "mail.reader.collapse": "Hide the message from {sender}",
   "mail.reader.remoteBlocked": "Remote images in this message are blocked to protect your privacy.",
   "mail.reader.loadRemote": "Load images",
   "mail.reader.remoteLoading": "Loading images through the ToWhom server…",

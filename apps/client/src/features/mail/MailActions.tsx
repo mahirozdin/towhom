@@ -2,12 +2,13 @@
 // The bar over the open message (P22.04), the bar over ticked rows (P22.03), the result/undo notice and the mark-read
 // preference of the mail workspace (P11.06; logic in mailActions.ts).
 import { type ReactNode, useRef, useState } from 'react';
+import type { ReplyMode } from '../../composer/reply';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu, type MenuEntry, type MenuItem } from '../../design/controls/Menu';
 import type { IconShape } from '../../design/Icon';
 import { arrowLeft, x } from '../../design/icons/entry';
 import {
-  alarmClock, archive, chevronDown, chevronUp, clock, code, ellipsis, folderInput, list, mail, mailOpen, mailX, octagonAlert, star, trash2,
+  alarmClock, archive, chevronDown, chevronUp, clock, code, ellipsis, folderInput, forward, list, mail, mailOpen, mailX, octagonAlert, reply, replyAll, star, trash2,
 } from '../../design/icons/mail';
 import { type Translate, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
@@ -67,6 +68,15 @@ export function toolItems(tools: MessageTools, t: Translate): { unsubscribe: Men
       item('source', t(tools.panel === 'source' ? 'mail.reader.hideSource' : 'mail.reader.showSource'), code, () => tools.run('source')),
     ],
   };
+}
+
+/** The answers to one message, for the menu in its own head: the bar below the text answers the opened one (P22.35). */
+export function answerItems(answer: (mode: ReplyMode) => void, t: Translate): MenuItem[] {
+  return [
+    item('reply', t('mail.compose.reply'), reply, () => answer('reply')),
+    item('reply-all', t('mail.compose.replyAll'), replyAll, () => answer('replyAll')),
+    item('forward', t('mail.compose.forward'), forward, () => answer('forward')),
+  ];
 }
 
 /** Archive or Delete. Where it would change nothing it keeps its place and does nothing: no other button moves under the pointer (P22.32). */
