@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-28 — P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-28 — P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -220,7 +220,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
 - **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the
   folders these messages can go to, by role and then by name; typing narrows it without case and accents, `Enter` takes the
-  first. It acts on the ticked messages, else on the open one. Messages of two mailboxes have no Move.
+  first. It acts on the ticked messages, else on the open one. Snoozed mail leaves the selection and comes back unticked (P22.44). Messages of two mailboxes have no Move.
 - **Palette (P22.02):** the commands stand in the groups "On the open message", "Go to" and "Other", the group with the best
   match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
   "Writing" and "Message".
@@ -594,7 +594,8 @@ Rolled-back actions after the backend answered surface with the pending-operatio
 
 **Search in code (P11.07, UX-05):** the search opens in place of the list head (P22.03) by its icon, by `/` or from the
 palette. `Escape` empties the form, then closes it, and the list from before is back at its place; choosing a mailbox, view or
-folder closes it too. A form (free
+folder closes it too. The down arrow in the field goes to the first result, and the empty reader says so while the field has the focus; from
+there the keys of a list work (P22.44). A form (free
 text plus Filters: From, To, Subject, From date /
 Until date as whole local days with the end day included, Has attachment, Unread only, Mailbox, Folder of that mailbox);
 the chips Files and Unread switch at once, From, Date and Account open the panel at their field, and a filter that is chosen
@@ -737,7 +738,7 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
   Undo works on every screen.
 - A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
   that is not read out shows the rest. A partial result, a refused undo and the line about unsent messages stay until the user
-  acts. The notice of a deleted draft leaves when its undo really ends, also under the pointer: the store deletes it then.
+  acts, and so does the one of a [message that was not sent](#compose) because its composer closed (P22.44). The notice of a deleted draft leaves when its undo really ends, also under the pointer: the store deletes it then.
 - **"Notify you about new mail?"** shows there once per device, when the first new message came, nobody chose yet, the
   browser does not forbid notifications and something would announce mail here ([client](../architecture/client.md#notifications)).
   It waits until no other card is there. Only its button asks the browser; a refusal says once where to allow it. Either
@@ -751,7 +752,7 @@ leave the app.
 
 - **What counts as open:** a message, a box or list other than the first one, the boxes and the drawer, the search, Settings, on a
   phone each page of it, one mailbox in Settings, the custom boxes, a screen of "Add account" with a way back, every menu and dialog,
-  the palette, the file preview and the composer. Another message, box or page in the same place takes the place of the
+  the palette, the file preview, the composer, ticked messages and the form that renews a sign-in over the list (P22.44). Another message, box or page in the same place takes the place of the
   one before; it is not one more step.
 - **The composer** becomes a bar beside the list; on a phone it is saved and closed. Back never discards a draft.
 - **What cannot be closed now**, such as a dialog whose request runs, stays, and the app stays with it.
@@ -853,7 +854,7 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   | | It covers the message | Window from 1280 px | Reply | Minimized |
   |---|---|---|---|---|
   | Archive, move, star … without ticked rows | nothing | the open message | the open message | the open message |
-  | Reply, Reply all, Forward | off | saves and closes this one first | off | saves and closes this one first |
+  | Reply, Reply all, Forward | off | saves and closes this one first, unless it is that answer | off | the same |
   | The open message leaves the list | it closes, the composer stays | the next one opens | the next one opens, the reply is minimized | the next one opens |
   | `U` | saves and closes the composer | the same | the same | closes the message |
   | Another message or box | the draft is minimized | the same | the same | it stays |
@@ -866,9 +867,14 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   address is not shown. Only the bare address is stored and sent; a typed name stays on the chip while the composer is open. Text that is no
   address stays as typed, is a red chip and stops Send; pressed, it is typed on. `Backspace` in the empty input goes to the last chip, a
   second one removes it; the arrow keys walk the chips. In code: `composer/recipients.ts`, `features/mail/RecipientField.tsx`.
+- **An answer that was begun goes on (P22.44).** Reply, Reply all and Forward open the newest draft of the same kind for that
+  message, if there is one, and not a second, empty one. Closing a composer leaves the message scrolled where it was read.
+- **A message that was not sent says so (P22.44).** Minimized, the bar says "Not sent yet: check before sending", or what went wrong. A
+  composer that closes in its review, or while Send waits for the original, leaves a draft and a notice with "Open draft".
 - **An answer opens before its original is read (P22.15).** What is typed is in it from the first letter; the recipients, the quoted text
   and a forward's files join it. Send waits for them (the text at most 30 s [PROPOSED], then it goes without a quote, as offline) and
-  says so after half a second. Closed before that, the draft still gets them; opened again before that, it
+  says so after half a second. Pressed before that, it is remembered (P22.44): the fields are read-only, the button says "Sending…", and the
+  message goes by itself once they are there, minimized too, with the usual checks and Undo; "Back to editing" takes the press back. Closed before that, the draft still gets them; opened again before that, it
   waits for them in the same way and Send with it (P22.22). Only a search result whose headers are not known
   opens its answer once they are: until then the button is busy, and single keys do nothing.
 - **`Enter` in a field never sends;** in Subject it goes on to the text (P22.15).
@@ -894,7 +900,7 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
 - The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the
   action bar; the focus goes to the heading of the review. An address there moves whole to the next line. On a phone the button of a
   notice stands under its text (P22.36).
-- Tests: `apps/client/tests/{composer-truth,composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
+- Tests: `apps/client/tests/{app-kept-intent,composer-truth,composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
 - Rich compose: sanitized paste, signature separation, inline images by CID, Unicode, provider-specific size limits, drafts auto-saved to the provider where possible, Reply-All preview, external-domain warning, BCC leak prevention. (Composer library: [ADR-0004](../adr/0004-composer-library.md), gate G-04.)
 
 ### Follow-up

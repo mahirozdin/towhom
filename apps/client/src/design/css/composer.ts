@@ -10,11 +10,15 @@ export const composerCss = `
 .composer[data-frame="full"] { inline-size: 100%; block-size: 100%; }
 .composer[data-frame="reply"] { flex: none; block-size: 52%; border-block-start: 1px solid var(--color-border-strong); }
 .composer[data-frame="min"] { display: none; }
-.composer-min { position: absolute; z-index: 20; inset-block-end: 0; inset-inline-end: 1rem; display: flex; align-items: center; gap: 0.25rem; inline-size: min(24rem, calc(100% - 2rem)); min-block-size: 3rem; padding-inline: 0.5rem 0.375rem; border: 1px solid var(--color-border-strong); border-block-end: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--color-surface-raised); box-shadow: var(--shadow-pop); }
+.composer-min { position: absolute; z-index: 20; inset-block-end: 0; inset-inline-end: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.25rem; inline-size: min(24rem, calc(100% - 2rem)); min-block-size: 3rem; padding-inline: 0.5rem 0.375rem; border: 1px solid var(--color-border-strong); border-block-end: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--color-surface-raised); box-shadow: var(--shadow-pop); }
 .composer-min > .btn { flex: 1; justify-content: flex-start; min-inline-size: 0; }
+/* always there, so that what comes into it is announced */
+.composer-min-state { flex: 0 0 100%; padding-inline: 0.75rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); }
+.composer-min-state:not(:empty) { padding-block-start: 0.5rem; }
 .composer-min-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the bar covers no button of the message under it */
 .mail-detail:has(> .composer-min) :is(.reply-actions, .pane-empty) { padding-block-end: 3.75rem; }
+.mail-detail:has(> .composer-min > .composer-min-state:not(:empty)) :is(.reply-actions, .pane-empty) { padding-block-end: calc(1.5rem + 4.25rem * var(--text-scale)); }
 
 .composer-head { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 0.125rem; min-block-size: 3.25rem; padding-inline: var(--edge) 0.625rem; }
 .composer-head h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }

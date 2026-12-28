@@ -10,6 +10,7 @@ import { Dialog } from '../../design/controls/Dialog';
 import { refuseForm } from '../../design/controls/Field';
 import { externalLink } from '../../design/icons/entry';
 import type { ConnectionState } from '../../generated/api';
+import { useBack } from '../../design/back';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { normalizeAppPassword } from '../onboarding/gmailFlow';
@@ -41,6 +42,22 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
   const answer = useMemo(() => ({ kind: busy ? 'busy' : problem === null || problem === 'step_up' || problem === 'unsaved' ? 'idle' : 'error' } as const), [busy, problem]);
   // The provider took a password: a refusal some other day starts with the notice again.
   if (state === 'connected' && open) setOpen(false);
+  /** The form and its button stand in the same place: the focus goes to what comes. A dialog does that itself. */
+  const turn = (on: boolean) => {
+    if (inDialog !== undefined) return setOpen(on);
+    const parent = place.current?.parentElement;
+    flushSync(() => setOpen(on));
+    parent?.querySelector<HTMLElement>(`[data-reconnect] ${on ? `:is(input, .btn-primary)` : '[data-action="mailbox-reconnect"]'}`)?.focus();
+  };
+  const close = () => {
+    setSecret('');
+    setInvalid(null);
+    setProblem(null);
+    turn(false);
+    reconnector?.forgetReturn();
+  };
+  // a dialog has its own (P22.44)
+  useBack(open && inDialog === undefined && state === 'auth_required' && reconnector !== null && reconnector !== undefined, close);
   if (!reconnector || state !== 'auth_required') return null;
 
   const preset = presetOption(providerPreset as PresetKey);
@@ -78,13 +95,6 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
     void reconnector.signInAgain(accountId).then((left) => setProblem(left ? 'step_up' : 'unsaved'));
   };
 
-  /** The form and its button stand in the same place: the focus goes to what comes. A dialog does that itself. */
-  const turn = (on: boolean) => {
-    if (inDialog !== undefined) return setOpen(on);
-    const parent = place.current?.parentElement;
-    flushSync(() => setOpen(on));
-    parent?.querySelector<HTMLElement>(`[data-reconnect] ${on ? `:is(input, .btn-primary)` : '[data-action="mailbox-reconnect"]'}`)?.focus();
-  };
   // The button stays behind the dialog, which gives it the focus back.
   const offer = (
       <div className="mailbox-reconnect" data-reconnect="offer" ref={place}>
@@ -92,13 +102,6 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
       </div>
   );
   if (!open) return offer;
-  const close = () => {
-    setSecret('');
-    setInvalid(null);
-    setProblem(null);
-    turn(false);
-    reconnector.forgetReturn();
-  };
   const form = (
     <>
       <p>{t(oauth ? 'mail.reconnect.introOauth' : 'mail.reconnect.intro')}</p>

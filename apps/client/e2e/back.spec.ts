@@ -4,6 +4,7 @@
 //   * a message, a box, the search, a menu, a dialog, Settings and its pages, the boxes of a phone and the composer: Back closes
 //     the one that opened last, and the app is never left while one is open;
 //   * the composer is never discarded; Forward opens a message again;
+//   * Back ends a selection and closes the reconnect form, and closing an answer leaves its message where it was read (P22.44);
 //   * the address stays "/", and an entry holds nothing but a number.
 import { expect, type Page } from '@playwright/test';
 import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
@@ -16,9 +17,9 @@ const SUBJECT = '#reader-subject';
 const depth = (page: Page) => page.evaluate(() => (history.state as { towhomLayers?: number } | null)?.towhomLayers ?? 0);
 
 /** Signs in and marks the page: the mark is gone when the app was left, even when Forward brought it back. */
-async function start(page: Page, width: number): Promise<void> {
+async function start(page: Page, width: number, boxes = BOXES()): Promise<void> {
   await page.setViewportSize({ width, height: width < 640 ? 844 : 900 });
-  await openDesign(page, new DesignBackend(BOXES()));
+  await openDesign(page, new DesignBackend(boxes));
   await page.evaluate(() => { Object.assign(globalThis, { stayed: true }); });
   expect(await depth(page)).toBe(0);
 }
@@ -100,6 +101,59 @@ for (const width of [390, 1440]) {
       await expect(page.locator('#mail-search-text')).toHaveCount(0);
       await expect(page.locator('.workspace')).toHaveAttribute('data-search', 'off');
     });
+
+    test('ticked messages: Back ends the selection (P22.44)', async ({ page }) => {
+      await start(page, width);
+      const ticks = page.locator('.mail-list li input[type="checkbox"]');
+      for (const n of [0, 1, 2]) {
+        await page.locator('.mail-list li').nth(n).hover();
+        await ticks.nth(n).click({ force: true });
+      }
+      await expect(page.locator('.mail-list [data-action="clear-selection"]')).toBeVisible();
+      await opened(page, 1);
+      await back(page, 0);
+      await expect(page.locator('.mail-list [data-action="clear-selection"]')).toHaveCount(0);
+      expect(await ticks.evaluateAll((all) => all.filter((x) => (x as HTMLInputElement).checked).length)).toBe(0);
+      await expect(row(page, NEWEST)).toBeVisible();
+    });
+
+    test('the form that renews a password: Back closes it (P22.44)', async ({ page }) => {
+      const boxes = BOXES();
+      boxes[1] = { ...boxes[1] as (typeof boxes)[number], state: 'auth_required', mails: [] };
+      await start(page, width, boxes);
+      const offer = page.locator('.list-notice [data-action="mailbox-reconnect"]');
+      await offer.click();
+      await page.locator('.list-notice .secret-field input').fill('abcdefghijklmnop');
+      await opened(page, 1);
+      await back(page, 0);
+      await expect(page.locator('.list-notice .secret-field')).toHaveCount(0);
+      await expect(offer).toBeFocused();
+    });
+
+    for (const way of ['Close', 'Escape', 'Back']) {
+      test(`a long message stays where it was read when its answer closes: ${way} (P22.44)`, async ({ page }) => {
+        const boxes = BOXES();
+        const long = boxes[0]?.mails.find((m) => m.subject.includes(NEWEST));
+        if (!long) throw new Error('no such message');
+        delete long.html;
+        long.text = Array.from({ length: 200 }, (_, i) => `Satır ${i + 1}`).join('\n');
+        await start(page, width, boxes);
+        await row(page, NEWEST).click();
+        const text = page.locator('.reader-scroll');
+        await expect.poll(() => text.evaluate((x) => x.scrollHeight - x.clientHeight)).toBeGreaterThan(1500);
+        await text.evaluate((x) => { x.scrollTop = 1500; });
+        await page.locator('.reply-actions [data-action="reply"]').click();
+        await expect(page.locator('#composer-body')).toBeFocused();
+        if (way === 'Back') await page.keyboard.type('a');
+        if (way === 'Close') await page.locator('form.composer [data-action="composer-close"]').click();
+        else if (way === 'Escape') await page.keyboard.press('Escape');
+        else await back(page, 1);
+        await expect(page.locator('form.composer:not([data-frame="min"])')).toHaveCount(0);
+        await expect(page.locator(SUBJECT)).toBeFocused();
+        await page.waitForTimeout(400); // WebKit scrolls to what has the focus a moment later
+        expect(await text.evaluate((x) => x.scrollTop)).toBe(1500);
+      });
+    }
 
     test('the composer keeps what was written', async ({ page }) => {
       await start(page, width);

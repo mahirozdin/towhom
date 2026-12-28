@@ -69,6 +69,8 @@
 // of its text then. The addresses the mailbox sends from are the user's own too: Reply all leaves them out.
 // P22.36: a mailbox without a name for its recipients asks for one under From, once: a name, "Not now" and a sent message are
 // answers. Send in a message nobody changed is checked before it is saved, so it leaves no empty draft.
+// P22.44: Send pressed while the original is read is remembered (`waiting`): the fields are read-only from then on, and the
+// message goes the usual way once the original is in it, minimized too. The bar of a minimized one says that it was not sent.
 import { type ClipboardEvent, type FormEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
 import { Dialog } from '../../design/controls/Dialog';
@@ -130,6 +132,8 @@ export type ComposerStatus =
   /** `send`: the local save before a send (or its queueing), not the Save button's. */
   | { readonly step: 'saving'; readonly send?: true }
   | { readonly step: 'saved' }
+  /** P22.44: Send was pressed before the original was here: it goes on by itself then. Nothing is queued yet. */
+  | { readonly step: 'waiting' }
   | { readonly step: 'review'; readonly review: SendReview }
   | { readonly step: 'holding'; readonly until: number }
   | { readonly step: 'undone' }
@@ -206,7 +210,7 @@ export interface ComposerViewProps {
   onPeopleNeeded?(): void;
   /** P21.05: a public computer: drafts are not kept here. */
   temporary?: boolean;
-  /** P22.15: the original is still being read: nothing can be sent yet. */
+  /** P22.15: the original is still being read: Send waits for it. */
   waiting?: boolean;
 }
 
@@ -578,19 +582,19 @@ const SHORT_STATE: Partial<Record<AutosaveNote, MessageKey>> = {
 /** How long Send waits for the original, or for the message to be stored, before it says so. */
 const LATE_NOTE_MS = 500;
 
-function LateNote({ part, message }: { part: string; message: MessageKey }) {
+function LateNote({ part, message, action }: { part: string; message: MessageKey; action?: ReactNode }) {
   const t = useT();
   const [late, setLate] = useState(false);
   useEffect(() => {
     const h = setTimeout(() => setLate(true), LATE_NOTE_MS);
     return () => clearTimeout(h);
   }, []);
-  return late ? <div data-part={part}><Notice role="note">{t(message)}</Notice></div> : null;
+  return late ? <div data-part={part}><Notice role="note" action={action}>{t(message)}</Notice></div> : null;
 }
 
 /** The notices over the action bar: what the user has to know before the message leaves. */
-function Notices({ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy }: {
-  status: ComposerStatus; failure: FailedSend | null; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; waiting: boolean; locked: boolean; busy: boolean;
+function Notices({ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy, onBackToEdit }: {
+  status: ComposerStatus; failure: FailedSend | null; autosave: AutosaveNote | null; size: ComposerSize | null; schedule: ComposerSchedule | undefined; rich: ComposerRich | undefined; temporary: boolean; waiting: boolean; locked: boolean; busy: boolean; onBackToEdit: (() => void) | undefined;
 }) {
   const t = useT();
   const time = useTimeText();
@@ -602,7 +606,10 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, w
     <div className="composer-notices" aria-live="polite">
       {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}
       {offline && !locked ? <div data-part="offline"><Notice icon={wifiOff}>{t(schedule?.sendAt ? 'mail.compose.offlineScheduled' : 'mail.compose.offline')}</Notice></div> : null}
-      {waiting && !locked ? <LateNote part="waiting" message="mail.compose.waiting" /> : null}
+      {status.step === 'waiting' || (waiting && !locked) ? (
+        <LateNote part="waiting" message={status.step !== 'waiting' ? 'mail.compose.waiting' : schedule?.sendAt ? 'mail.compose.schedule.waitingSend' : 'mail.compose.waitingSend'}
+          action={status.step === 'waiting' ? <button type="button" className="btn btn-link" data-action="send-stop" onClick={onBackToEdit}>{t('mail.compose.review.back')}</button> : null} />
+      ) : null}
       {status.step === 'saving' && status.send ? <LateNote part="sending" message={schedule?.sendAt ? 'mail.compose.schedule.storing' : 'mail.compose.storing'} /> : null}
       {status.step === 'saved' ? <Notice icon={check}>{t('mail.compose.saved')}</Notice> : null}
       {status.step === 'editing' && autosave && !SHORT_STATE[autosave] ? <div data-autosave={autosave}><Notice tone="warning">{t(`mail.compose.autosave.${autosave as LongState}`)}</Notice></div> : null}
@@ -657,9 +664,10 @@ export function ComposerView({
   const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
   const reviewing = status.step === 'review';
-  const leaving = status.step === 'saving' && status.send === true;
+  const waits = status.step === 'waiting';
+  const leaving = waits || (status.step === 'saving' && status.send === true);
   const locked = queued || holding || reviewing || leaving;
-  const busy = status.step === 'saving';
+  const busy = waits || status.step === 'saving';
   const over = size?.state === 'over';
 
   const cramped = useCramped(form);
@@ -681,13 +689,13 @@ export function ComposerView({
     if (id !== null) form.current?.querySelector<HTMLElement>(`#${id}`)?.focus();
   });
   const wasMin = useRef(min);
-  const wasReviewing = useRef(reviewing);
+  const wasReviewing = useRef(reviewing || waits);
   useLayoutEffect(() => {
     const [hidden, reviewed] = [wasMin.current, wasReviewing.current];
     wasMin.current = min;
-    wasReviewing.current = reviewing;
+    wasReviewing.current = reviewing || waits;
     if (min && !hidden && form.current?.contains(document.activeElement)) reopen.current?.focus();
-    if ((hidden && !min) || (reviewed && !reviewing && !min && (document.activeElement === null || document.activeElement === document.body))) goBackToField();
+    if ((hidden && !min) || (reviewed && !reviewing && !waits && !min && (document.activeElement === null || document.activeElement === document.body))) goBackToField();
   });
   const show = (id: string, open: (on: true) => void) => {
     nextField.current = id;
@@ -696,7 +704,7 @@ export function ComposerView({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!locked && !busy && !over && !waiting) onSend();
+    if (!locked && !busy && !over) onSend();
   };
   const field = (k: keyof ComposerFields) => ({
     value: fields[k] ?? '',
@@ -724,7 +732,7 @@ export function ComposerView({
   const close = frame ? <IconButton icon={cross} data-action="composer-close" label={t('mail.compose.saveClose')} tooltip={phone ? 'start' : 'end'} onClick={frame.onClose} /> : null;
   const sendText: MessageKey = schedule?.sendAt ? (leaving ? 'mail.compose.schedule.sending' : 'mail.compose.schedule.send') : leaving ? 'mail.compose.sending' : 'mail.compose.send';
   const send = (
-    <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={over || waiting} {...(busy ? { 'aria-disabled': true } : {})}>
+    <button type="submit" className="btn btn-primary" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={over} {...(busy ? { 'aria-disabled': true } : {})}>
       <Icon of={schedule?.sendAt ? calendarClock : sendIcon} />{t(sendText)}
     </button>
   );
@@ -733,6 +741,9 @@ export function ComposerView({
     <>
     {min ? (
       <div className="composer-min" role="group" aria-label={title}>
+        <span className="composer-min-state" role="status">
+          {leaving ? t(sendText) : reviewing ? t('mail.compose.notSentYet') : status.step === 'error' ? t(problemMessage(status.problem)) : null}
+        </span>
         <button ref={reopen} type="button" className="btn btn-quiet" data-action="composer-open" title={t('mail.compose.open')} onClick={frame.onOpen}>
           <span className="visually-hidden">{t('mail.compose.open')}</span>{' '}<span className="composer-min-subject" dir="auto">{fields.subject || title}</span>
         </button>
@@ -823,7 +834,7 @@ export function ComposerView({
         {extra}
       </div>
       <div className="composer-foot">
-        <Notices {...{ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy }} />
+        <Notices {...{ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy, onBackToEdit }} />
         {status.step === 'review' ? <Review review={status.review} sendAt={schedule?.sendAt ?? null} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : (
           <div className="composer-actions">
             {queued ? (
@@ -862,6 +873,8 @@ export interface ComposerHandle {
   sendAt(): Date | null;
   /** Its message is queued (scheduled): there is nothing left to write. */
   queued(): boolean;
+  /** Its draft, when Send was pressed and the message still waits for its last check or its original (P22.44). */
+  notSent(): string | null;
   /** The focus goes to the text once the rich editor is there. */
   focusText(): void;
 }
@@ -1101,7 +1114,13 @@ export function Composer({
   const [sendAt, setSendAt] = useState<Date | null>(startSendAt);
   const dispatchedNow = isQueued(status);
   const pendingFormat = useRef<PendingFormat | null>(null);
-  useImperativeHandle(handle, () => ({ changed: () => changes.current > 0, sendAt: () => sendAt, queued: () => dispatchedNow, focusText: () => (pendingFormat.current ??= { start: 0, end: 0 }) }), [sendAt, dispatchedNow]);
+  const { step } = status;
+  useImperativeHandle(handle, () => ({
+    changed: () => changes.current > 0, sendAt: () => sendAt, queued: () => dispatchedNow,
+    // without a letter in it there is no draft yet while it waits for the original
+    notSent: () => (step === 'review' || (step === 'waiting' && (draft !== undefined || changes.current > 0)) ? draftId : null),
+    focusText: () => (pendingFormat.current ??= { start: 0, end: 0 }),
+  }), [sendAt, dispatchedNow, step, draft, draftId]);
   const clock = schedule?.now ?? (() => new Date());
   // P12.19: a reopened draft keeps its attachments; a new forward starts with every original attachment kept.
   const originalFiles = draft ? [] : forwardedFiles(reply);
@@ -1223,7 +1242,7 @@ export function Composer({
     setStatus({ step: 'editing' });
   };
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
-  const editing = status.step === 'editing';
+  const editing = status.step === 'editing' || status.step === 'waiting';
   const autosaveOn = autosave !== undefined;
   const latest = useRef({ accountId, fields, signature, editing, status, attachments, inline, richTail, own });
   useEffect(() => {
@@ -1722,6 +1741,68 @@ export function Composer({
     });
   };
 
+  /** Send was pressed. */
+  const send = () => {
+    if (waiting) { // P22.44: nothing leaves without the people and the text it answers
+      setStatus({ step: 'waiting' });
+      return;
+    }
+    if (size?.state === 'over') {
+      setStatus((s) => (s.step === 'waiting' ? { step: 'editing' } : s));
+      return;
+    }
+    const f = current();
+    const html = htmlOf(f, richTail);
+    // An image the document shows but the draft does not hold is refused before anything is queued.
+    if (html !== undefined && inlineForSend(html, inline).missing.length) {
+      setRichNotice('missingImage');
+      setStatus({ step: 'error', problem: 'bad_attachment' });
+      return;
+    }
+    // A change can reopen the composer while this save runs. Once Send is pressed again, only that send counts.
+    const press = { change: changes.current };
+    // Nobody wrote anything: what is missing is said before there is a draft (P22.36).
+    if (press.change === 0 && draft === undefined && movedFrom.current.size === 0) {
+      try {
+        checkSendable(inputOf(f));
+      } catch (e) {
+        fail(e);
+        return;
+      }
+    }
+    lastSend.current = press;
+    setStatus({ step: 'saving', send: true });
+    // a name that is typed but not saved goes first; it holds the message back for a moment only
+    const named = asksName && nameTry.value.trim() !== '' ? Promise.race([saveName(), new Promise((r) => setTimeout(r, NAME_WAIT_MS))]) : undefined;
+    Promise.all([save(f), named]).then(() => {
+      if (lastSend.current !== press || stoppedByChange()) return;
+      try {
+        checkSendable(inputOf(f)); // an unfinished address is kept with the draft, never sent to
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      const review = sendReview({
+        to: parseRecipients(bareRecipients(f.to)), cc: parseRecipients(bareRecipients(f.cc)), bcc: parseRecipients(bareRecipients(f.bcc ?? '')),
+      }, {
+        own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
+      });
+      if (review) setStatus({ step: 'review', review });
+      else hold();
+    }, (e: unknown) => {
+      if (lastSend.current === press) fail(e);
+    });
+  };
+  // The original is there, and every field shows it: the press of before goes on.
+  const sendNow = useRef(send);
+  useEffect(() => {
+    sendNow.current = send;
+  });
+  const here = !waiting && status.step === 'waiting';
+  useEffect(() => {
+    if (here) sendNow.current();
+  }, [here]);
+
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
   const schedNow = clock();
   const offers = mailboxes?.some((m) => m.accountId === accountId) ? mailboxes : [{ accountId, label: sentFrom[0] ?? '' }, ...(mailboxes ?? [])];
@@ -1861,50 +1942,7 @@ export function Composer({
         setStatus({ step: 'saving' });
         save().then(() => setStatus({ step: 'saved' }), fail);
       }}
-      onSend={() => {
-        if (size?.state === 'over') return;
-        const f = current();
-        const html = htmlOf(f, richTail);
-        // An image the document shows but the draft does not hold is refused before anything is queued.
-        if (html !== undefined && inlineForSend(html, inline).missing.length) {
-          setRichNotice('missingImage');
-          setStatus({ step: 'error', problem: 'bad_attachment' });
-          return;
-        }
-        // A change can reopen the composer while this save runs. Once Send is pressed again, only that send counts.
-        const send = { change: changes.current };
-        // Nobody wrote anything: what is missing is said before there is a draft (P22.36).
-        if (send.change === 0 && draft === undefined && movedFrom.current.size === 0) {
-          try {
-            checkSendable(inputOf(f));
-          } catch (e) {
-            fail(e);
-            return;
-          }
-        }
-        lastSend.current = send;
-        setStatus({ step: 'saving', send: true });
-        // a name that is typed but not saved goes first; it holds the message back for a moment only
-        const named = asksName && nameTry.value.trim() !== '' ? Promise.race([saveName(), new Promise((r) => setTimeout(r, NAME_WAIT_MS))]) : undefined;
-        Promise.all([save(f), named]).then(() => {
-          if (lastSend.current !== send || stoppedByChange()) return;
-          try {
-            checkSendable(inputOf(f)); // an unfinished address is kept with the draft, never sent to
-          } catch (e) {
-            fail(e);
-            return;
-          }
-          const review = sendReview({
-            to: parseRecipients(bareRecipients(f.to)), cc: parseRecipients(bareRecipients(f.cc)), bcc: parseRecipients(bareRecipients(f.bcc ?? '')),
-          }, {
-            own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
-          });
-          if (review) setStatus({ step: 'review', review });
-          else hold();
-        }, (e: unknown) => {
-          if (lastSend.current === send) fail(e);
-        });
-      }}
+      onSend={send}
       onConfirmSend={hold}
       onBackToEdit={() => setStatus({ step: 'editing' })}
       onUndoSend={() => {
