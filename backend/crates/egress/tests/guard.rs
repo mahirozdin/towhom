@@ -543,6 +543,79 @@ async fn silent_addresses_share_one_deadline_and_leave_a_turn_for_the_next() {
     assert_eq!(stream.peer_addr().unwrap().ip(), ip("127.61.0.4"));
 }
 
+/// P23 review r2: two addresses, and only the first one answers, late. The silent one behind it takes nothing from its
+/// deadline: the first attempt gets no answer, and the kernel's second one, after 1 s, does.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_slow_address_keeps_its_whole_deadline_beside_a_silent_one() {
+    let policy = EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]);
+    let g = EgressGuard::with_resolver(
+        policy.unwrap(),
+        Scripted::new(vec![Answer::Addrs(vec!["127.62.0.1", "127.62.0.2"])]),
+    )
+    .with_timeouts(Duration::from_secs(1), Duration::from_millis(1_500))
+    .with_connect_total(Duration::from_millis(1_800));
+    let (slow, waiting) = silent("127.62.0.1", 0);
+    let port = slow.local_addr().unwrap().as_socket().unwrap().port();
+    let _silent = silent("127.62.0.2", port);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(waiting);
+        slow.set_nonblocking(true).unwrap();
+        let slow = tokio::net::TcpListener::from_std(slow.into()).unwrap();
+        let mut taken = Vec::new();
+        while let Ok(stream) = slow.accept().await {
+            taken.push(stream);
+        }
+    });
+
+    let target = g.resolve_host("mail.example.com", port).await.unwrap();
+    let started = std::time::Instant::now();
+    let stream = g.connect(&target).await.expect("the slow address");
+    let took = started.elapsed();
+    assert_eq!(stream.peer_addr().unwrap().ip(), ip("127.62.0.1"));
+    assert!(took >= Duration::from_millis(900), "not slow: {took:?}");
+}
+
+/// P23 review r2: however many addresses a name has, only a few connections are opened at once.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn many_silent_addresses_end_with_the_total_deadline() {
+    let names: Vec<&'static str> = (1..=40)
+        .map(|n| &*Box::leak(format!("127.63.0.{n}").into_boxed_str()))
+        .collect();
+    let policy = EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]);
+    let g = EgressGuard::with_resolver(
+        policy.unwrap(),
+        Scripted::new(vec![Answer::Addrs(names.clone())]),
+    )
+    .with_timeouts(Duration::from_secs(1), Duration::from_secs(1))
+    .with_connect_total(Duration::from_millis(1_200));
+    let first = silent(names[0], 0);
+    let port = first.0.local_addr().unwrap().as_socket().unwrap().port();
+    let _more: Vec<_> = names[1..].iter().map(|n| silent(n, port)).collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let target = g.resolve_host("mail.example.com", port).await.unwrap();
+    // state 02 is a connection attempt without an answer; `silent` made some of its own
+    let unanswered = || {
+        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let to = format!(":{port:04X} 02");
+        table.lines().filter(|l| l.contains(&to)).count()
+    };
+    let before = unanswered();
+    let started = std::time::Instant::now();
+    let (result, during) = tokio::join!(g.connect(&target), async {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        unanswered()
+    });
+    assert_eq!(result.unwrap_err(), EgressError::ConnectFailed);
+    assert!(started.elapsed() < Duration::from_millis(1_800));
+    let open = during - before;
+    assert!((2..=egress::MAX_CONNECTING).contains(&open), "{open}");
+}
+
 /// P23 review r1: the kernel is told to give a silent peer up. That it does so is measured on a cut network by
 /// `backend/bin/worker/tests/outage.rs`.
 #[cfg(target_os = "linux")]
