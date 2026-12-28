@@ -12,7 +12,8 @@
 //     → FAILED. Only an answer that proves the backend handled the action uses up an attempt: no answer, no session
 //     token, 429, 502, 503 and 504 (a proxy in front of a stopped backend) wait as long as it takes (P20.01); any
 //     other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry;
-//   - a connection that is back ends the backoff, never a pause the server asked for with 429 (P22.34).
+//   - a connection that is back ends the backoff, never the wait the server asked for: Retry-After of any answer (P22.39),
+//     or the pause after 429 (P22.34).
 import { ApiError, type ApiClient } from '../generated/api';
 import type { ClaimedAction } from '../store/localStore';
 import { type ActionOutcome, type LocalAction, NOT_SENT } from '../store/outboxApply';
@@ -67,11 +68,15 @@ export function outcomeOfError(e: unknown, attempts: number, o: Required<Pick<Ou
     if (!transient) return { type: 'failed', code: e.code };
     const uncounted = NOT_HANDLED.has(e.status);
     if (!uncounted && attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
-    const wait = Math.max(e.retryAfterSeconds === undefined ? 0 : e.retryAfterSeconds * 1000, jittered);
+    const at = (ms: number) => new Date(now.getTime() + ms).toISOString();
+    const asked = e.retryAfterSeconds === undefined ? undefined : e.retryAfterSeconds * 1000;
+    const notBefore = at(Math.max(asked ?? 0, jittered));
+    // 429 without Retry-After asks for a pause too, of no given length
+    const pauseUntil = asked !== undefined ? at(asked) : e.status === 429 ? notBefore : undefined;
     // The backend checks the quota before it records anything, so 429 means the same for an undo as a request that
     // never left (P20.25). The other statuses may come after the record.
     const code = e.status === 429 ? NOT_SENT : e.code;
-    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code, uncounted, ...(e.status === 429 ? { throttled: true } : {}) };
+    return { type: 'retry', notBefore, code, uncounted, ...(pauseUntil === undefined ? {} : { pauseUntil }) };
   }
   const notBefore = new Date(now.getTime() + jittered).toISOString();
   // No network or no session token: the request never left the device (P20.24).
@@ -97,7 +102,7 @@ export class OutboxDispatcher {
     return this.opts.now?.() ?? new Date();
   }
 
-  /** The connection is back, or the user asked (P22.34): the waiting actions of the account are due now; how many. */
+  /** The connection is back, or the user asked (P22.34): the backoff of the account's waiting actions ends; how many are due now. */
   async wake(accountId: string): Promise<number> {
     this.waits.clear();
     return this.opts.store.wakeActions(accountId, this.now().toISOString());

@@ -55,8 +55,8 @@ function seeded(seed = 11, accountId = ACC) {
   return { b, inbox, archive, trash, work, ms };
 }
 
-const httpError = (status: number, code: ApiError['code']) =>
-  new ApiError({ status, code, message: 'x', retryable: status !== 502 && status !== 504, requestId: undefined, retryAfterSeconds: undefined });
+const httpError = (status: number, code: ApiError['code'], retryAfterSeconds?: number) =>
+  new ApiError({ status, code, message: 'x', retryable: status !== 502 && status !== 504, requestId: undefined, retryAfterSeconds });
 
 const idOf = (ms: readonly { message_id: string }[], i: number) => (ms[i] as { message_id: string }).message_id;
 
@@ -831,6 +831,54 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect((await outbox.flush()).sent).toBe(0);
     failure = null;
     clock.advance(1000);
+    expect(await outbox.flush()).toMatchObject({ sent: 1, accepted: 1 });
+    expect(b.applied).toHaveLength(1);
+  });
+
+  it.each([
+    ['503', 503, 120], ['502', 502, 120], ['500 (a counted send)', 500, 120], ['429', 429, 120],
+  ])('a connection that is back does not end the wait of %s with Retry-After, also after a restart (P22.39)', async (_name, status, seconds) => {
+    const { b, store, ms, reopen, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'archive', messageIds: [idOf(ms, 0)] }, NOW);
+    let failure: unknown = httpError(status, 'provider_unavailable', seconds);
+    const api: OutboxApi = { createAction: (o) => (failure ? Promise.reject(failure) : b.createAction(o)), getOperation: (o) => b.getOperation(o) };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1 });
+    expect(await outbox.flush()).toMatchObject({ sent: 1, retrying: 1 });
+    failure = null;
+    expect(await outbox.wake(ACC)).toBe(0);
+    expect((await outbox.flush()).sent).toBe(0);
+    const again = new OutboxDispatcher({ api, store: await reopen(), now: clock.now, random: () => 1 });
+    clock.advance(seconds * 1000 - 1);
+    expect(await again.wake(ACC)).toBe(0);
+    expect((await again.flush()).sent).toBe(0);
+    clock.advance(1);
+    expect(await again.flush()).toMatchObject({ sent: 1, accepted: 1 });
+    expect(b.applied).toHaveLength(1);
+  });
+
+  it('a connection that is back shortens a longer backoff to Retry-After; an answer without one, or with 0, ends it (P22.39)', async () => {
+    const { b, store, ms, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'archive', messageIds: [idOf(ms, 0)] }, NOW);
+    let failure: unknown = new TypeError('Failed to fetch');
+    const api: OutboxApi = { createAction: (o) => (failure ? Promise.reject(failure) : b.createAction(o)), getOperation: (o) => b.getOperation(o) };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1 });
+    const pause = async () => Date.parse((await store.listActions(ACC))[0]?.notBefore ?? '') - clock.now().getTime();
+    for (let i = 0; i < 8; i++) { await outbox.flush(); clock.advance(300_000); }
+    failure = httpError(503, 'provider_unavailable', 5);
+    await outbox.flush();
+    expect(await pause()).toBe(256_000); // the backoff is the longer one
+    expect(await outbox.wake(ACC)).toBe(0); // nothing is due yet
+    expect(await pause()).toBe(5000);
+    expect((await outbox.flush()).sent).toBe(0);
+    clock.advance(5000);
+    // the pause of the answer before does not hold for this one
+    for (const seconds of [undefined, 0]) {
+      failure = httpError(503, 'provider_unavailable', seconds);
+      expect((await outbox.flush()).retrying).toBe(1);
+      expect(await pause()).toBeGreaterThan(0);
+      expect(await outbox.wake(ACC)).toBe(1);
+    }
+    failure = null;
     expect(await outbox.flush()).toMatchObject({ sent: 1, accepted: 1 });
     expect(b.applied).toHaveLength(1);
   });

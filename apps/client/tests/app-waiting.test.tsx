@@ -100,8 +100,8 @@ describe('changes that wait (P22.34)', () => {
     await app.says('[data-sync-foot]', 'Up to date, just now');
   }, TIMEOUT);
 
-  it('while a change waits because the server asked for a pause, the foot does not say "Up to date"', async () => {
-    const app = await start({ routes: [{ method: 'POST', path: '/v1/actions', answer: () => refused(429, { 'Retry-After': '120' }) }] });
+  it.each([429, 503])('while a change waits because the server asked for a pause (%i), the foot does not say "Up to date"', async (status) => {
+    const app = await start({ routes: [{ method: 'POST', path: '/v1/actions', answer: () => refused(status, { 'Retry-After': '120' }) }] });
     await app.tap('[data-select="m-a"]');
     await app.onTicked('archive');
     await app.says('[data-sync-foot]', 'Changes waiting to be sent: 1');

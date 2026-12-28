@@ -474,13 +474,15 @@ export function claimNextTx(db: SqlDb, now: string): LocalAction[] {
 }
 
 /**
- * The connection is back, or the user asked: the waiting actions of an account are due at once (P22.34), but not one that
- * the server told to wait (429). Returns how many.
+ * The connection is back, or the user asked: the waiting actions of an account are due at once (P22.34), but none before
+ * the time the server asked it to wait for (P22.39). Returns how many are due now.
  */
 export function wakeActionsTx(db: SqlDb, accountId: string, now: string): number {
-  const waits = "account_id = ? AND state = 'RETRY_WAIT' AND throttled = 0 AND not_before > ?";
-  const n = Number(db.selectValue(`SELECT count(*) FROM pending_actions WHERE ${waits}`, [accountId, now]));
-  if (n > 0) run(db, `UPDATE pending_actions SET not_before = NULL WHERE ${waits}`, [accountId, now]);
+  run(db, `UPDATE pending_actions SET not_before = pause_until
+    WHERE account_id = ? AND state = 'RETRY_WAIT' AND pause_until > ? AND not_before > pause_until`, [accountId, now]);
+  const waits = "account_id = ? AND state = 'RETRY_WAIT' AND not_before > ? AND (pause_until IS NULL OR pause_until <= ?)";
+  const n = Number(db.selectValue(`SELECT count(*) FROM pending_actions WHERE ${waits}`, [accountId, now, now]));
+  if (n > 0) run(db, `UPDATE pending_actions SET not_before = NULL WHERE ${waits}`, [accountId, now, now]);
   return n;
 }
 
@@ -495,10 +497,10 @@ export const NOT_SENT = 'not_sent';
 export type ActionOutcome =
   | { type: 'operation'; operation: Operation }
   /**
-   * `uncounted`: nothing proves the backend handled the send, so it gives its attempt back (P20.01). `throttled`: the server
-   * asked for the pause (429).
+   * `uncounted`: nothing proves the backend handled the send, so it gives its attempt back (P20.01). `pauseUntil`: the server
+   * asked for no request before then (Retry-After, 429); a part of the wait until `notBefore`.
    */
-  | { type: 'retry'; notBefore: string; code: string; uncounted?: boolean; throttled?: boolean }
+  | { type: 'retry'; notBefore: string; code: string; uncounted?: boolean; pauseUntil?: string }
   | { type: 'conflict'; code: string }
   | { type: 'failed'; code: string }
   | { type: 'unknown_outcome'; code: string };
@@ -537,7 +539,7 @@ export function settleActionTx(db: SqlDb, actionId: string, o: ActionOutcome, no
   } else if (o.type === 'retry') {
     // the claim kept the code of the try before: none, or NOT_SENT, or one that may have reached the backend
     const code = o.code === NOT_SENT ? a.errorCode ?? NOT_SENT : o.code;
-    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, throttled: o.throttled ? 1 : 0, error_code: code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
+    setState(db, a, 'RETRY_WAIT', now, { not_before: o.notBefore, pause_until: o.pauseUntil ?? null, error_code: code, attempts: o.uncounted ? withoutThisSend(a) : a.attempts });
   } else {
     const to: LocalActionState = o.type === 'conflict' ? 'CONFLICT' : o.type === 'failed' ? 'FAILED' : 'UNKNOWN_OUTCOME';
     setState(db, a, to, now, { error_code: o.code, not_before: null });
