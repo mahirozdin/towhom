@@ -4,7 +4,7 @@
 // here, because a mistake would touch or show somebody's mail:
 //   * openMessage and act work only once "When I open a message" was set to manual and read back in this profile: the
 //     default marks a message read, and archiving opens the next one, which is usually real mail;
-//   * act, pressKey, reply, pressFile, openMessage, openDraft, attach, discard and send check their target and press the button in one task of the page: nothing can be rendered in between;
+//   * act, pressKey, reply, pressFile, openMessage, openNotified, openDraft, attach, discard and send check their target and press the button in one task of the page: nothing can be rendered in between;
 //   * compose writes the subject first: autosave could otherwise put an untagged draft into the mailbox;
 //   * shot hides everything, shows only what is proven (our tagged mail, the app's own texts), looks again after the picture
 //     was taken, and only then writes the file. What appears in between was never shown, so it is hidden.
@@ -54,6 +54,7 @@ export type LiveKey = keyof typeof KEYS;
 
 type Task =
   | { do: 'open'; subject: string }
+  | { do: 'notified'; subject: string }
   | { do: 'draft'; subject: string }
   | { do: 'act'; press: string }
   | { do: 'key'; key: LiveKey }
@@ -92,12 +93,20 @@ export function inPage(job: Job): Answer {
     return 'ok';
   };
 
-  if (job.do === 'open') {
+  if (job.do === 'open' || job.do === 'notified') {
     const rows = all('.mail-list button.inbox-row[data-message-id]').filter((r) => {
       const subject = r.querySelector('.inbox-subject')?.textContent;
       return tagged(subject) && subject?.includes(job.subject) && isOwn(r.querySelector('.inbox-sender')?.getAttribute('title'));
     });
-    return rows.length > 1 ? 'more than one tagged row has this subject' : press(rows[0]);
+    if (rows.length > 1) return 'more than one tagged row has this subject';
+    if (job.do === 'open') return press(rows[0]);
+    // the app names the message in the tag of its notification; another one may have come for somebody's mail meanwhile
+    const shown = (globalThis as { __shown?: { tag: string | undefined; onclick: (() => void) | null }[] }).__shown ?? [];
+    const [ours, second] = shown.filter((n) => n.tag !== undefined && n.tag === rows[0]?.dataset['messageId']);
+    if (second) return 'more than one notification is for this message';
+    if (!ours?.onclick) return 'absent';
+    ours.onclick();
+    return 'ok';
   }
 
   if (job.do === 'draft') {
@@ -264,6 +273,35 @@ export async function openMessage(page: LivePage, subject: string, own = ownAddr
   await pressed(page, own, { do: 'open', subject }, 'open');
 }
 
+/** Takes the place of the system's notifications and remembers them; `openNotified` clicks one. */
+export async function recordNotifications(page: LivePage & Pick<Page, 'addInitScript'>): Promise<void> {
+  const record = () => {
+    const shown: { title: string; tag: string | undefined; onclick: (() => void) | null }[] = [];
+    class Recorded {
+      static permission = 'granted';
+      static requestPermission = async () => 'granted';
+      readonly tag: string | undefined;
+      onclick: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(readonly title: string, options?: { tag?: string }) {
+        this.tag = options?.tag;
+        shown.push(this);
+      }
+      close() {}
+    }
+    Object.assign(globalThis, { Notification: Recorded, __shown: shown });
+  };
+  await page.addInitScript(record);
+  await page.evaluate(record);
+}
+export const notified = (page: LivePage) => page.evaluate(() => (globalThis as unknown as { __shown: unknown[] }).__shown.length);
+
+/** Clicks the one notification of the one tagged message whose subject contains `subject`; its row is in the list. */
+export async function openNotified(page: LivePage, subject: string, own = ownAddresses()): Promise<void> {
+  needManual(page);
+  await pressed(page, own, { do: 'notified', subject }, 'notification');
+}
+
 /** The only way to change a message: the open one, checked in the same moment. `folder`: the folder ID for `move`. */
 export async function act(page: LivePage, action: LiveAction, folder?: string, own = ownAddresses()): Promise<void> {
   needManual(page);
@@ -367,6 +405,13 @@ export class OutageWatch {
 }
 
 const APP_TEXTS = [...Object.values(en), ...Object.values(tr)];
+
+const REFUSED = [en, tr].map((texts) => texts['onboarding.connect.problem.refused']);
+
+/** The app shows that the provider refuses the account: in the form, on the page after it, or in the mail. */
+export const providerRefused = (page: LivePage): Promise<boolean> => page.evaluate((refused) =>
+  document.querySelector('[data-connection="auth_required"], section[data-section="mailbox"][data-state="auth_required"]') !== null
+  || [...document.querySelectorAll('.onboarding [role="alert"]')].some((el) => refused.some((text) => el.textContent?.includes(text))), REFUSED);
 
 /** The text of every frame in the page; a frame that cannot be read makes all of them hidden. */
 async function frameTexts(page: LivePage): Promise<string[]> {

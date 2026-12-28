@@ -19,10 +19,10 @@ export default class LiveReporter implements Reporter {
     console.log(`${test.parent.project()?.name ?? ''} step ${step} ${result.status === 'passed' ? 'PASS' : result.status === 'skipped' ? 'NOT RUN' : 'FAIL'}`);
   }
 
-  /** What a step says is dropped, except one form: what the peer is to send now (live-run.ts), which no mail can take. */
+  /** What a step says is dropped, except two forms, which no mail can take: what the peer is to send or to confirm now (live-run.ts). */
   onStdOut(chunk: string | Buffer): void {
-    const ask = /^the peer sends now: ([A-Za-z]{1,20}(?: [a-z0-9]{1,10}){0,2})\n$/.exec(chunk.toString())?.[1];
-    if (ask) console.log(`the peer sends now: ${ask}`);
+    const ask = /^(the peer sends now: [A-Za-z]{1,20}(?: [a-z0-9]{1,10}){0,2}|the peer confirms now: (?:web|desktop) \d{1,2} [0-9a-f]{4})\n$/.exec(chunk.toString())?.[1];
+    if (ask) console.log(ask);
   }
 
   onError(error: TestError): void {

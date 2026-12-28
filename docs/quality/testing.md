@@ -345,6 +345,11 @@ bash infra/compose/live/live.sh down --local
 - Step 0 forgets the profile of its surface, so a walk can be repeated on one stack; step 3 needs a profile whose reading
   settings nobody has changed, step 13 the measurements of step 9. The times and observations of a
   local run are in `.state-local/notes.log`.
+- **The peer confirms.** The provider's Sent copy proves no delivery, so on the live account steps 23, 24 and 26 wait up to 20
+  minutes for a person. The terminal shows `the peer confirms now: web 23 3f2a`; the question behind that code is in
+  `.state/ask-the-peer.txt`. Add the line `3f2a yes` or `3f2a no` to `.state/peer-says.txt`. Without a yes the step is `FAIL`.
+- **A refused sign-in is final.** Once the app or `gmail_audit.py` (called by a step) sees that the provider refuses the account, steps 9–32 are `NOT RUN`
+  on both surfaces, also in a repeated `walk`, until `live.sh down`. Find the cause before the next `up`.
 - **Loopback is the access control.** The test identity provider signs every visitor in as the same user. Never publish
   the ports on another address. While `walk desktop` runs, Playwright controls Electron through a debugging port on
   loopback, which other users of the machine can reach too: use a machine of your own.

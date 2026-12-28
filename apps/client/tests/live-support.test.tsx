@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  type LivePage, OutageWatch, TAG, act, attach, compose, discard, openDraft, openMessage, ownAddresses, pressFile, pressKey, reply, requireManualMarkOnOpen, send, shot,
+  type LivePage, OutageWatch, TAG, act, attach, compose, discard, openDraft, openMessage, openNotified, ownAddresses, pressFile, pressKey, providerRefused, recordNotifications, reply, requireManualMarkOnOpen, send, shot,
 } from '../e2e/live-support';
 import { replySubject } from '../src/composer/reply';
 import { step } from './act-support';
-import { ACC, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, unmount, type Mail, type MountedApp, type Net } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -374,6 +374,28 @@ describe('opening and changing mail', () => {
     await a.shown('form.composer[data-mode="reply"]');
   }, TIMEOUT);
 
+  it('clicks the notification of the tagged message, also when somebody\'s mail was announced after it', async () => {
+    vi.stubGlobal('Notification', undefined);
+    const a = await start([ours('m-1', 30), mail('m-2', 40), ours('m-3', 20, `${TAG} Yabancı`, { from: { name: '', address: 'x@stranger.example' } }), ours('m-4', 10)]);
+    await recordNotifications(Object.assign(a.page, { addInitScript: async () => undefined }) as never);
+    const clicked: string[] = [];
+    const announce = (tag: string) => Object.assign(new Notification('New mail', { tag }), { onclick: () => clicked.push(tag) });
+    announce('m-1');
+    announce('m-2');
+    announce('m-3');
+    await expect(openNotified(a.page, 'Deneme m-1', OWN)).rejects.toThrow(/manual/);
+    await requireManualMarkOnOpen(a.page);
+    await openNotified(a.page, 'Deneme m-1', OWN);
+    expect(clicked).toEqual(['m-1']);
+    await expect(openNotified(a.page, 'Fatura m-2', OWN)).rejects.toThrow(/absent/);
+    await expect(openNotified(a.page, 'Yabancı', OWN)).rejects.toThrow(/absent/);
+    await expect(openNotified(a.page, 'Deneme m-4', OWN)).rejects.toThrow(/absent/); // it was not announced
+    announce('m-1');
+    await expect(openNotified(a.page, 'Deneme m-1', OWN)).rejects.toThrow(/more than one/);
+    expect(clicked).toEqual(['m-1']);
+    vi.unstubAllGlobals();
+  }, TIMEOUT);
+
   it('refuses a tagged message of a stranger, and ticked rows', async () => {
     const a = await start([mail('m-1', 30, { subject: `${TAG} from a stranger` }), ours('m-2', 20)]);
     await requireManualMarkOnOpen(a.page);
@@ -445,6 +467,46 @@ describe('writing', () => {
     await expect(send(a.page, OWN)).rejects.toThrow(/no tag/);
     expect(drafts(a).filter((s) => s.path.endsWith('/send'))).toEqual([]);
     expect((await a.store.call('listDrafts')).filter((d) => d.status === 'pending_send')).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('the provider refuses the account', () => {
+  /** Connects Gmail as step 9 does; `answer`: what the server says to it. */
+  async function connects(answer?: () => Response) {
+    const net: Net = { online: true, accounts: [], ...(answer ? { routes: [{ method: 'POST', path: '/v1/accounts', answer }] } : {}) };
+    const refused = mailbox(net, ACC2, { folders: FOLDERS, mails: [] });
+    const app = await openApp(net);
+    const { page } = pageOf(app);
+    await app.click('Gmail');
+    await app.type('#gmail-email', OWNER);
+    await app.submit('#gmail-email');
+    for (const said of ['No', 'Yes, it is on', 'I copied the app password']) await app.click(said);
+    expect(await providerRefused(page), 'before the password is sent').toBe(false);
+    refused.feed.account = { ...refused.feed.account, connection_state: 'auth_required', revision: 2 };
+    await app.type('#gmail-secret', 'abcd efgh ijkl mnop');
+    await app.submit('#gmail-secret');
+    await app.settle();
+    return { ...app, page };
+  }
+
+  it('is seen on the page after the form, and in the mail after it', async () => {
+    const a = await connects();
+    await a.until(() => a.el.querySelector('[data-connection="auth_required"]') !== null);
+    expect(await providerRefused(a.page)).toBe(true);
+    await a.press('[data-action="open-inbox"]');
+    await a.until(() => a.el.querySelector('.workspace [data-section="mailbox"][data-state="auth_required"]') !== null);
+    expect(a.el.querySelector('[data-connection]')).toBeNull();
+    expect(await providerRefused(a.page)).toBe(true);
+  }, TIMEOUT);
+
+  it('is seen in the form; a server that is busy is no refusal', async () => {
+    const refused = await connects(() => new Response('{}', { status: 400 }));
+    expect(refused.el.querySelector('#gmail-secret')).not.toBeNull();
+    expect(await providerRefused(refused.page)).toBe(true);
+    await unmount();
+    const busy = await connects(() => new Response('{}', { status: 429 }));
+    expect(busy.el.querySelector('[role="alert"]')).not.toBeNull();
+    expect(await providerRefused(busy.page)).toBe(false);
   }, TIMEOUT);
 });
 

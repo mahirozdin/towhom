@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What steps 9–32 of the live acceptance need around the app (P23.09, docs/development/live-mvp/p23-live-acceptance.md): the
 // mailbox seen from outside, the peer, and the run's own stack. Each has two forms. On the live account the mailbox is read by
-// gmail_audit.py, and the peer is a person: a step waits for the tagged message, and what the peer received is written down for
-// a person to confirm. On the local server (live.sh walk --local) local_audit.py reads, and bob's mailbox sends and is read.
+// gmail_audit.py, and the peer is a person: a step waits for the tagged message, and after a mail to the peer
+// it waits until a person has confirmed what the peer received. On the local server (live.sh walk --local) local_audit.py reads, and bob's mailbox sends and is read.
 // Both audits know tagged mail only by its folder, flags and a hash; nothing here opens, changes or shows a message in the app.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect } from '@playwright/test';
 import { CLIENT } from './electron-support';
 import { type Held, OWN, PEER, USER, held, mailPassword, mailPort, submitFromPeer } from './live-local';
-import { TAG, ownAddresses, stateDir } from './live-support';
+import { type LivePage, TAG, ownAddresses, providerRefused, stateDir } from './live-support';
 
 export const LOCAL = process.env['LIVE_LOCAL'] === '1';
 const LIVE = resolve(CLIENT, '../../infra/compose/live');
@@ -40,25 +40,44 @@ export const memo = (): Memo => (existsSync(file('run.json')) ? JSON.parse(readF
 export const remember = (more: Memo) => writeFileSync(file('run.json'), JSON.stringify({ ...memo(), ...more }), { mode: 0o600 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The stop rule: after it, no later step of that surface runs until the step that stopped has passed
+// The stop rules. A step that stopped its surface: no later step of it runs until that step has passed. A refusal of the
+// provider: nothing signs in again, on no surface, until `live.sh down` takes the account off the stack.
 
 const stopFile = (surface: string) => file(`stopped-${surface}`);
 export const stop = (surface: string, why: string) => writeFileSync(stopFile(surface), `${why}\n`, { mode: 0o600 });
 export const goOn = (surface: string) => rmSync(stopFile(surface), { force: true });
-export const stopped = (surface: string) => existsSync(stopFile(surface));
+const REFUSED = 'the provider refused the sign-in';
+const refusedFile = () => file('provider-refused');
+const refuse = () => writeFileSync(refusedFile(), '', { mode: 0o600 });
+const refused = () => existsSync(refusedFile());
+/** This step may not run now. Steps 0–8 never sign in to the live account. */
+export const blocked = (step: number, surface: string) =>
+  (step >= 9 && refused()) || (step > 11 && step < 32 && existsSync(stopFile(surface)));
+
+/** Runs a step on a page. However it ends, an account the provider refuses stops the run: a refusal also makes steps fail. */
+export async function stopWhenRefused(page: () => LivePage, step: () => Promise<void>): Promise<void> {
+  const failure = await step().then(() => null, (cause: unknown) => ({ cause }));
+  const seen = await (async () => providerRefused(page()))().catch(() => false); // the page may be gone
+  if (seen) {
+    refuse();
+    throw new Error(REFUSED, failure ?? {});
+  }
+  if (failure) throw failure.cause;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The mailbox, seen from outside the app
 
 type Audit = 'prepare' | 'snapshot' | 'list' | 'count' | 'clean' | 'compare';
 
-/** Exit code and output. A refusal of the provider ends the run: every surface stops. */
+/** Exit code and output. A refusal of the provider ends the run: every surface stops, and the audit asks no more either. */
 export function audit(command: Audit, ...args: string[]): { code: number; out: string } {
+  if (refused()) throw new Error(REFUSED);
   const r = spawnSync('python3', [join(LIVE, LOCAL ? 'local_audit.py' : 'gmail_audit.py'), command, ...args], {
     encoding: 'utf8', timeout: 300_000,
     env: LOCAL ? { ...process.env, LOCAL_IMAP_PORT: mailPort(), E2E_MAIL_PASSWORD: mailPassword() } : process.env,
   });
-  if (r.status === 3) for (const s of ['web', 'desktop']) stop(s, 'the provider refused');
+  if (r.status === 3) refuse();
   if (r.status === null || r.status > 1 || (r.status === 1 && command !== 'clean' && command !== 'compare')) throw new Error(`audit ${command}: exit ${r.status} ${r.stderr}`);
   return { code: r.status, out: r.stdout };
 }
@@ -133,7 +152,7 @@ export interface Peer {
   letter(name: LetterName): Promise<Letter>;
   /** Sends one more tagged message now; `at`: when it left, null when only the provider's time is known. */
   sends(what: string): Promise<{ subject: string; at: number | null }>;
-  /** What the peer has got with this subject; null: a person has to confirm it. */
+  /** What the peer has got with this subject; null: a person has confirmed `what`, "SURFACE STEP: …". Else it throws. */
   received(subject: string, what: string): Promise<Held[] | null>;
 }
 
@@ -164,6 +183,28 @@ const bob: Peer = {
   },
 };
 
+/** How long a step waits for the person; the steps that ask have more time than this. */
+const ANSWER_WITHIN = 1_200_000;
+
+/**
+ * The provider's Sent copy proves no delivery. The question goes to .state/ask-the-peer.txt with a code of its own, so that no
+ * answer about an earlier mail counts; a person adds the line `CODE yes` or `CODE no` to .state/peer-says.txt.
+ */
+async function confirmed(what: string): Promise<void> {
+  const code = randomBytes(2).toString('hex');
+  const step = /^(?:web|desktop) \d+(?=: )/.exec(what)?.[0];
+  if (!step) throw new Error('a question to the peer names its surface and step');
+  appendFileSync(file('ask-the-peer.txt'), `${code} ${what}. Exactly one, also a minute later?\n`, { mode: 0o600 });
+  process.stdout.write(`the peer confirms now: ${step} ${code}\n`);
+  for (const end = Date.now() + ANSWER_WITHIN; Date.now() < end;) {
+    const said = existsSync(file('peer-says.txt')) ? readFileSync(file('peer-says.txt'), 'utf8').split('\n').map((line) => line.trim()) : [];
+    if (said.includes(`${code} no`)) throw new Error(`the peer did not get what was sent (${step})`);
+    if (said.includes(`${code} yes`)) return;
+    await new Promise((res) => setTimeout(res, 2_000));
+  }
+  throw new Error(`nobody confirmed what the peer got (${step})`);
+}
+
 /** The person who agreed to be the peer of a live run. Nobody reads their mailbox. */
 const person: Peer = {
   async letter(name) {
@@ -176,7 +217,7 @@ const person: Peer = {
     return { subject: `${TAG} ${what}`, at: null };
   },
   async received(_, what) {
-    appendFileSync(file('ask-the-peer.txt'), `${what}\n`, { mode: 0o600 });
+    await confirmed(what);
     return null;
   },
 };

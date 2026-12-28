@@ -476,7 +476,7 @@ def test_the_live_steps_change_mail_only_through_the_guards():
     """Steps 9–32 run on somebody's mailbox: what changes, opens or sends a message is pressed by live-support.ts alone."""
     spec = text(os.path.join(CLIENT, 'e2e', 'live.spec.ts'))
     steps = spec[spec.index('// Steps 9–32'):]
-    pressed = r'''row\([^\n]*\)\.click|bulk\(|tick\(|data-action="(?:archive|trash|star|unstar|read|unread|move|send|confirm-send|reply|reply-all|forward|composer-delete|delete-draft|attachment-save)"'''
+    pressed = r'''row\([^\n]*\)\.click|bulk\(|tick\(|data-action="(?:archive|trash|star|unstar|read|unread|move|send|confirm-send|reply|reply-all|forward|composer-delete|delete-draft|attachment-save)"|onclick'''
     assert not re.findall(pressed, steps), re.findall(pressed, steps)
     assert re.search(pressed, spec), 'the pattern finds the presses of steps 1–8'
     assert not re.search(r"from './live-local'", text(os.path.join(CLIENT, 'e2e', 'live-support.ts')))

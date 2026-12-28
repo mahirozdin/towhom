@@ -437,11 +437,13 @@ where nothing can be lost.
 
 - `apps/client/e2e/live-run.ts` holds what differs between the two runs. The mailbox seen from outside: `gmail_audit.py` or its
   twin `infra/compose/live/local_audit.py` (same commands and output; `count` is new in both). The peer: a person, or bob's
-  mailbox, which sends over SMTP and is read. On the live account a step prints `the peer sends now: …`, the only sentence the
-  reporter lets through, and what the peer must confirm is collected in `.state/ask-the-peer.txt`.
-- New guards in `live-support.ts`: `pressKey`, `reply`, `pressFile`, `openDraft`, `attach`, `discard`. `test_live_kit.py` fails when a
+  mailbox, which sends over SMTP and is read. On the live account a step prints `the peer sends now: …` or
+  `the peer confirms now: …`, the only sentences the reporter lets through. After a mail to the peer (23, 24, 26) the step passes
+  only when a person has confirmed it ([how](../../quality/testing.md#live-test-kit-real-mailbox-started-by-a-person)).
+- New guards in `live-support.ts`: `pressKey`, `reply`, `pressFile`, `openDraft`, `attach`, `discard`, `openNotified` (step 28: the notification of the tagged message, never the newest one). `test_live_kit.py` fails when a
   step from 9 on presses an action on a message itself.
-- Step 11 is the stop step: until it has passed, no later step of that surface runs. A refusal of the provider stops both.
+- Step 11 is the stop step: until it has passed, no later step of that surface runs. A refusal of the provider,
+  also one that made the step fail, ends steps 9–32 on both surfaces until `live.sh down`.
 - Step 32 is the project `end` of the walk. It ends with `compare`; `live.sh down` stays a command of its own.
 - Local forms: 9 connects through "Other" and not through the Gmail screens; 13 counts folders, not labels; 18–20 and 26 use
   an Archive folder, not All Mail; 23 and 24 see the Sent copy that ToWhom files itself; 32 compares by `Message-ID`. Before

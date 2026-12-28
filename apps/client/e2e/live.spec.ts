@@ -15,11 +15,12 @@ import {
   listLength, wholeList,
 } from './live-local';
 import {
-  AT, LOCAL, type Letter, accountAddress, audit, expectFlag, expectPlace, goOn, hasFlag, memo, note as noted, own, peer, peerAddress, places, remember,
-  roles, serverMessages, startService, stop, stopService, stopped, storedCredentials, writeLetters, SEARCHED,
+  AT, LOCAL, type Letter, accountAddress, audit, blocked, expectFlag, expectPlace, goOn, hasFlag, memo, note as noted, own, peer, peerAddress, places, remember,
+  roles, serverMessages, startService, stop, stopService, stopWhenRefused, storedCredentials, writeLetters, SEARCHED,
 } from './live-run';
 import {
-  OutageWatch, type Surface, TAG, act, attach, compose, discard, forgetProfile, openDesktop, openDraft, openMessage, openWeb, pressFile, pressKey, reply,
+  OutageWatch, type Surface, TAG, act, attach, compose, discard, forgetProfile, notified, openDesktop, openDraft, openMessage, openNotified,
+  openWeb, pressFile, pressKey, recordNotifications, reply,
   requireManualMarkOnOpen, send, shot, stateDir,
 } from './live-support';
 import { shortUndo } from './session-support';
@@ -41,7 +42,7 @@ async function on(step: (page: Page) => Promise<void>): Promise<void> {
 
 test.beforeEach(() => {
   const step = Number(/^\d+/.exec(test.info().title)?.[0]);
-  test.skip(step > 11 && step < 32 && stopped(surface()), 'a stop rule fired before');
+  test.skip(blocked(step, surface()), 'a stop rule fired before');
 });
 
 /** Takes the only mailbox off ToWhom, from the list of messages. False: the server wants a new sign-in first. */
@@ -490,13 +491,10 @@ async function walk(step: (s: Screen, page: Page) => Promise<void>): Promise<voi
   const s = new Screen();
   try {
     await s.open();
-    await step(s, s.page);
-    expect(s.errors).toEqual([]);
-    // the provider refuses the account: nothing more is tried
-    if (await s.page.locator(`${MAILBOX}[data-state="auth_required"]`).count() > 0) {
-      for (const where of ['web', 'desktop']) stop(where, 'the provider refused the sign-in');
-      throw new Error('the provider refused the sign-in');
-    }
+    await stopWhenRefused(() => s.page, async () => {
+      await step(s, s.page);
+      expect(s.errors).toEqual([]);
+    });
   } finally {
     await s.close();
   }
@@ -565,27 +563,6 @@ async function neverTwice(page: Page, subject: string, ms: number): Promise<void
     await page.waitForTimeout(500);
   }
 }
-
-/** Takes the place of the system's notifications and remembers them; a click is `click()` of one. */
-const recordNotifications = async (page: Page) => {
-  const record = () => {
-    const shown: { title: string; onclick: (() => void) | null }[] = [];
-    class Recorded {
-      static permission = 'granted';
-      static requestPermission = async () => 'granted';
-      onclick: (() => void) | null = null;
-      onclose: (() => void) | null = null;
-      constructor(readonly title: string) {
-        shown.push(this);
-      }
-      close() {}
-    }
-    Object.assign(globalThis, { Notification: Recorded, __shown: shown });
-  };
-  await page.addInitScript(record);
-  await page.evaluate(record);
-};
-const notified = (page: Page) => page.evaluate(() => (globalThis as unknown as { __shown: unknown[] }).__shown.length);
 
 const draftOf = (words: string) => `${TAG} ${words} ${surface()} ${randomBytes(3).toString('hex')}`;
 
@@ -990,7 +967,7 @@ test('22 [W D] a mail is written, sent and taken back', async () => {
 });
 
 test('23 [W D] the mail goes out once', async () => {
-  test.setTimeout(900_000);
+  test.setTimeout(2_400_000); // the peer's answer included
   let subject = memo().draft?.[surface()];
   await walk(async (_, page) => {
     await ready(page);
@@ -1002,7 +979,7 @@ test('23 [W D] the mail goes out once', async () => {
     await expect(page.locator('form.composer')).toHaveCount(0, { timeout: 30_000 });
     await expect(page.locator('[data-send="sent"]')).toBeVisible({ timeout: 180_000 });
     await expectPlace(subject, AT.sent); // Sent 1, Drafts 0
-    const got = await peer.received(subject, `${surface()} 23: one mail "Yazılan ${surface()}", from "${SENDER_NAME}", with a list of two and the file "${FILE.name}"`);
+    const got = await peer.received(subject, `${surface()} 23: one mail "Yazılan ${surface()}", from "${SENDER_NAME}", with a list of two and the file "${FILE.name}"; subject "${subject}"`);
     if (!got) return;
     await page.waitForTimeout(30_000); // a second one would come now
     const all = await peer.received(subject, '');
@@ -1014,7 +991,7 @@ test('23 [W D] the mail goes out once', async () => {
 });
 
 test('24 [W D] an answer joins its conversation', async () => {
-  test.setTimeout(900_000);
+  test.setTimeout(2_400_000); // the peer's answer included
   const c = await peer.letter('C');
   const text = `Perşembe uygun, ${surface()} ${randomBytes(3).toString('hex')}.`;
   await walk(async (_, page) => {
@@ -1036,7 +1013,7 @@ test('24 [W D] an answer joins its conversation', async () => {
     const ids = await page.locator('.reader-thread > li[data-message-id]').evaluateAll((all) => all.map((x) => (x as HTMLElement).dataset['messageId']));
     expect(new Set(ids).size).toBe(ids.length);
     expect(await size(), 'each message once').toBe(before + 1);
-    const got = await peer.received(`Re: ${c.subject}`, `${surface()} 24: one answer to "C soru", in the same conversation`);
+    const got = await peer.received(`Re: ${c.subject}`, `${surface()} 24: one answer to "C soru", in the same conversation, with "${text}"`);
     if (!got) return;
     const mine = got.filter((m) => m.text.includes(text));
     expect(mine).toHaveLength(1);
@@ -1077,7 +1054,7 @@ test('25 [W D] a draft survives, and is gone once discarded', async () => {
 });
 
 test('26 [W D] work done offline is done once', async () => {
-  test.setTimeout(1_200_000);
+  test.setTimeout(2_700_000); // the peer's answer included
   const a = await peer.letter('A');
   const subject = draftOf('Çevrimdışı');
   await walk(async (s) => {
@@ -1108,13 +1085,15 @@ test('26 [W D] work done offline is done once', async () => {
     await s.offline(false);
     await expectPlace(a.subject, AT.archived);
     await expectPlace(subject, AT.sent);
-    const got = await peer.received(subject, `${surface()} 26: one mail "Çevrimdışı ${surface()}"`);
+    await s.page.waitForTimeout(30_000); // a second try of either would come now
+    expect(roles(a.subject)).toBe(AT.archived);
+    await backToInbox(s.page, a.subject, 'archive', 'all');
+    // last: A is back for the next surface, whatever the peer says
+    const got = await peer.received(subject, `${surface()} 26: one mail "Çevrimdışı ${surface()}"; subject "${subject}"`);
     if (got) {
       await s.page.waitForTimeout(30_000); // a second one would come now
       expect(await peer.received(subject, '')).toHaveLength(1);
     }
-    expect(roles(a.subject)).toBe(AT.archived);
-    await backToInbox(s.page, a.subject, 'archive', 'all');
   });
 });
 
@@ -1208,7 +1187,7 @@ test('28 [W D] new mail comes by itself', async () => {
     expect(kept, 'the list stays where it was').toEqual(stood);
     await page.waitForTimeout(5_000);
     expect(await notified(page)).toBe(before + 1);
-    await page.evaluate(() => (globalThis as unknown as { __shown: { onclick: (() => void) | null }[] }).__shown.at(-1)?.onclick?.());
+    await openNotified(page, first, own());
     await expect(page.locator('#reader-subject')).toHaveText(first);
     if (surface() !== 'web') return;
     await openFolder(page, 'inbox');
