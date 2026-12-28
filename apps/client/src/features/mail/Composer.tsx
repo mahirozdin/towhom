@@ -352,7 +352,7 @@ function FormatTools({ rich, disabled, body }: { rich: ComposerRich; disabled: b
     rich.onFormat({ format, start: at?.selectionStart ?? 0, end: at?.selectionEnd ?? 0 });
   };
   const tool = (format: RichFormat, icon: typeof bold) => (
-    <IconButton icon={icon} data-rich={format} label={t(RICH_LABEL[format])} pressed={on(format)} disabled={off} onMouseDown={(e) => e.preventDefault()} onClick={() => run(format)} />
+    <IconButton icon={icon} tooltip="up" data-rich={format} label={t(RICH_LABEL[format])} pressed={on(format)} disabled={off} onMouseDown={(e) => e.preventDefault()} onClick={() => run(format)} />
   );
   const entry = (format: RichFormat) => ({ key: format, label: t(RICH_LABEL[format]), toggled: on(format), disabled: off, data: { 'data-rich': format }, onSelect: () => run(format) });
   const kind = (to: boolean) => ({
@@ -367,7 +367,7 @@ function FormatTools({ rich, disabled, body }: { rich: ComposerRich; disabled: b
       {tool('italic', italic)}
       {tool('bullets', listIcon)}
       <span className="menu-layer">
-        <IconButton ref={more} icon={ellipsis} data-action="format-more" label={t('mail.compose.formatMore')} disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+        <IconButton ref={more} icon={ellipsis} tooltip="up" data-action="format-more" label={t('mail.compose.formatMore')} disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
         <Menu open={open} onClose={() => setOpen(false)} opener={more} placement="up" label={t('mail.compose.formatMore')}
           entries={[entry('underline'), entry('numbers'), entry('quote'), 'separator', kind(true), kind(false)]} />
       </span>
@@ -456,7 +456,7 @@ function AttachButton({ a, locked }: { a: ComposerAttachments; locked: boolean }
           e.currentTarget.value = '';
           if (picked.length) a.onAdd(picked);
         }} />
-      <IconButton icon={paperclip} data-action="attach" label={t('mail.compose.attachments.add')} disabled={locked} onClick={() => input.current?.click()} />
+      <IconButton icon={paperclip} tooltip="up" data-action="attach" label={t('mail.compose.attachments.add')} disabled={locked} onClick={() => input.current?.click()} />
     </>
   );
 }
@@ -483,7 +483,7 @@ function SendLater({ schedule, disabled, alone, onPick }: { schedule: ComposerSc
   const [open, setOpen] = useState(false);
   return (
     <span className="menu-layer">
-      {alone ? <IconButton ref={opener} icon={calendarClock} data-action="schedule-open" disabled={disabled} label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+      {alone ? <IconButton ref={opener} icon={calendarClock} tooltip="up" data-action="schedule-open" disabled={disabled} label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
         : <button ref={opener} type="button" className="btn btn-primary" data-action="schedule-open" disabled={disabled} aria-label={t('mail.compose.schedule.open')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon of={chevronDown} small /></button>}
       <Menu open={open} onClose={() => setOpen(false)} opener={opener} placement="up" label={t('mail.compose.schedule.open')} entries={[
         ...schedule.suggestions.map((s) => ({
@@ -852,7 +852,7 @@ export function ComposerView({
                 {attachments ? <AttachButton a={attachments} locked={busy} /> : null}
                 {phone ? later : null}
                 <span className="spacer" />
-                {frame ? <IconButton icon={trash2} data-action="composer-delete" label={t('mail.compose.delete')} tooltip="end" onClick={frame.onDelete} /> : null}
+                {frame ? <IconButton icon={trash2} data-action="composer-delete" label={t('mail.compose.delete')} tooltip="up-end" onClick={frame.onDelete} /> : null}
               </>
             )}
           </div>
@@ -1187,6 +1187,8 @@ export function Composer({
         const n = normalizeSignature(v);
         savedSignature.current = n;
         setSignature((s) => s || n);
+        // the draft was saved without it: closed now, it would stay so (P22.47)
+        if (n && changes.current > 0) changed();
       }, () => undefined);
     return () => {
       live = false;

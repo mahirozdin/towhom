@@ -88,7 +88,7 @@ for (const [width, height, locale] of [[390, 844, 'tr'], [360, 740, 'tr'], [360,
 
 test.describe('the Turkish list heading (recheck-10)', () => {
   test.use({ locale: 'tr-TR' });
-  for (const [width, height, closed, textScale] of [[1100, 800, true, 1], [1024, 768, true, 1], [1279, 800, true, 1], [1440, 900, false, 1.5]] as const) {
+  for (const [width, height, closed, textScale] of [[1100, 800, true, 1], [1024, 768, true, 1], [1279, 800, true, 1], [1440, 900, false, 1.2], [1440, 900, false, 1.5]] as const) {
     test(`is whole at ${width} px, text size ${textScale}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await openDesign(page, new DesignBackend(), { v: 1, textScale });
@@ -96,7 +96,12 @@ test.describe('the Turkish list heading (recheck-10)', () => {
       if (closed) await page.locator('[data-action="toggle-sidebar"]').click();
       await expect(page.locator('.workspace')).toHaveAttribute('data-sidebar', closed ? 'closed' : 'open');
       await page.evaluate(() => document.fonts.ready);
-      expect(await page.locator('.pane-title').evaluate((x) => x.scrollWidth - x.clientWidth)).toBeLessThanOrEqual(0);
+      // the text itself: scrollWidth is a whole number and hid a cut of less than a pixel (recheck-w3-2)
+      expect(await page.locator('.pane-title').evaluate((x) => {
+        const text = document.createRange();
+        text.selectNodeContents(x);
+        return text.getBoundingClientRect().width - x.getBoundingClientRect().width;
+      })).toBeLessThanOrEqual(0.05);
       await expect(page.locator('.unified-filter .icon')).toBeVisible();
       await expect(page.getByRole('combobox', { name: 'Posta kutusu' })).toBeVisible();
       expect(await sideways(page)).toBeLessThanOrEqual(0);

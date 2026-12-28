@@ -102,7 +102,12 @@ ${WIDE} .mail-notice > .tooltip-anchor { grid-column: 3; grid-row: 1; }
 .shortcut-settings-table { inline-size: 100%; border-collapse: collapse; }
 .shortcut-settings-table :is(th, td) { padding: 0.375rem 0.5rem 0.375rem 0; border-block-end: 1px solid var(--color-border); text-align: start; font-weight: inherit; }
 .shortcut-settings-table .shortcut-group { padding-block: 1rem 0.375rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); }
-.shortcut-settings-table .shortcut-actions { text-align: end; }
+.shortcut-settings-table .shortcut-actions { text-align: end; white-space: nowrap; }
+/* the prompt takes the room of the keys: it widens no column, so no other row moves (P22.47) */
+@media (min-width: 40rem) {
+  .shortcut-settings-table td:nth-child(2) { inline-size: 32%; }
+  .shortcut-settings-table td > [role="status"] { display: block; inline-size: 0; min-inline-size: 100%; }
+}
 .shortcut-actions .btn { margin-inline-start: 0.75rem; font-size: var(--font-size-sm); }
 
 /* The folder menu lies under the whole bar, not under its button: so it fits into the narrowest list. */

@@ -5,7 +5,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { RemindersSource, WorkingHoursInput, WorkingHoursView } from '../../sync/reminders';
 import { clockToMinutes, deviceTimeZone, isTimeZone, minutesToClock } from '../reminders/reminderTime';
-import { Row, Section, SwitchRow } from './parts';
+import { Row, Section, SwitchRow, waits } from './parts';
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
@@ -53,6 +53,7 @@ export function WorkingHoursEditor({ value, onSave }: { value: WorkingHoursView 
     setState('idle');
   };
   const changed = JSON.stringify([...form.days].sort()) !== JSON.stringify([...saved.days].sort()) || form.start !== saved.start || form.end !== saved.end || form.zone !== saved.zone;
+  const nothing = !changed || problem !== null || state === 'saving';
   const turn = (on: boolean) => {
     setEnabled(on);
     setState('saving');
@@ -63,7 +64,7 @@ export function WorkingHoursEditor({ value, onSave }: { value: WorkingHoursView 
   };
   const save = (e: FormEvent) => {
     e.preventDefault();
-    if (problem) return;
+    if (nothing) return;
     setState('saving');
     onSave(inputOf(form)).then(() => {
       setSaved(form);
@@ -94,7 +95,7 @@ export function WorkingHoursEditor({ value, onSave }: { value: WorkingHoursView 
           {problem ? <p role="alert" className="settings-problem">{t(`reminders.hours.problem.${problem}`)}</p> : null}
           {state === 'failed' ? <p role="alert" className="settings-problem">{t('reminders.hours.failed')}</p> : null}
           <div className="settings-next">
-            <button type="submit" className="btn btn-secondary" data-action="save-hours" disabled={!changed || problem !== null || state === 'saving'}>{t('reminders.hours.save')}</button>
+            <button type="submit" className="btn btn-secondary" data-action="save-hours" {...waits(nothing)}>{t('reminders.hours.save')}</button>
             <p role="status">{state === 'saved' ? t('reminders.hours.saved') : ''}</p>
           </div>
         </form>

@@ -89,6 +89,7 @@ test.describe('in English', () => {
       };
     });
     const fake = new SessionBackend();
+    fake.keepsDrafts = false;
     await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
     await page.goto('/');
     await signIn(page, fake);

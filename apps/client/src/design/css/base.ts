@@ -71,7 +71,7 @@ select.input { appearance: none; padding-inline-end: 2.25rem; background: var(--
 .switch:checked { background: var(--color-accent); }
 .switch:checked::before { transform: translateX(1.25rem); background: var(--color-on-accent); }
 [dir="rtl"] .switch:checked::before { transform: translateX(-1.25rem); }
-:is(.checkbox, .radio, .switch):disabled { opacity: 0.5; cursor: default; }
+:is(.checkbox, .radio, .switch):is(:disabled, [aria-disabled="true"]) { opacity: 0.5; cursor: default; }
 .check-row { display: flex; gap: 0.75rem; align-items: flex-start; }
 .check-row > span { display: grid; }
 @media (max-width: 39.9375rem) {

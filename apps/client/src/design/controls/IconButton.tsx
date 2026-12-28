@@ -4,7 +4,7 @@ import { Icon, type IconShape } from '../Icon';
 import { loaderCircle } from '../icons/entry';
 
 const TOOLTIP_DELAY_MS = 500;
-const TOOLTIP = { start: 'tooltip', end: 'tooltip tooltip-end', 'up-end': 'tooltip tooltip-end tooltip-up' } as const;
+const TOOLTIP = { start: 'tooltip', end: 'tooltip tooltip-end', up: 'tooltip tooltip-up', 'up-end': 'tooltip tooltip-end tooltip-up' } as const;
 
 export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'children' | 'aria-label' | 'aria-pressed' | 'type'> {
   icon: IconShape;
@@ -16,7 +16,7 @@ export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, '
   pressed?: boolean;
   /** What it started is running: it shows a spinner and does nothing. */
   busy?: boolean;
-  /** The side of the button its tooltip starts from; `end` near the end of the page, `up-end` also above it, at the foot. */
+  /** The side of the button its tooltip starts from; `end` near the end of the page, `up` and `up-end` above it, at the foot. */
   tooltip?: keyof typeof TOOLTIP;
 }
 

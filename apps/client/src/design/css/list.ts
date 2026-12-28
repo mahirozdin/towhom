@@ -11,7 +11,7 @@ export const listCss = `
 .pane-title:focus-visible { outline-offset: -2px; }
 /* The native select lies over its text and icon: it is what is clicked, focused and read. */
 /* its text gives way before the title does (P22.37) */
-.unified-filter { position: relative; flex: 0 1000 auto; min-inline-size: 0; font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.unified-filter { position: relative; flex: 0 1000000 auto; min-inline-size: 0; font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
 .unified-filter-text { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The list head also holds the menu button and New message then: the title needs the room (as below 1280 px, narrow.ts). */
 .workspace[data-layout="three"][data-sidebar="closed"] .unified-filter-text { display: none; }

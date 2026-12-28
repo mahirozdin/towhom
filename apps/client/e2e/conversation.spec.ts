@@ -52,9 +52,9 @@ test('1440 px: in a long conversation each button stands where its messages are'
   await open(page, 1440, 900);
   await page.locator('.mail-list .inbox').evaluate((x) => { x.scrollTop = 700; });
   await row(page, 'Kuzey salonu 13').click();
-  await expect.poll(() => conversation(page)).toEqual(['false', '11 ileti daha göster', 'true', '10 ileti daha göster', 'false', 'false']);
+  await expect.poll(() => conversation(page)).toEqual(['false', '11 ileti daha göster', 'true', 'false', '9 ileti daha göster', 'false', 'false']);
   await page.locator('[data-action="more-messages"]').nth(1).click();
-  await expect(page.locator('.reader-collapsed:focus')).toContainText('Not 14');
+  await expect(page.locator('.reader-collapsed:focus')).toContainText('Not 15');
   await expect.poll(async () => (await conversation(page)).length).toBe(15);
 });
 
@@ -62,8 +62,9 @@ test('360 px: a message of the conversation is read, answered and folded where i
   const fake = await open(page, 360, 740);
   await page.locator('.mail-list .inbox').evaluate((x) => { x.scrollTop = 700; });
   await row(page, 'Kuzey salonu 13').click();
-  await page.locator('[data-action="more-messages"]').nth(1).click();
-  const closed = page.locator('.reader-collapsed:focus');
+  // the unread one stands outside the buttons (P22.47)
+  const closed = page.locator('.reader-collapsed[data-unread="true"]');
+  await closed.focus();
   await expect(closed).toContainText('Okunmamış');
   await page.screenshot({ path: info.outputPath('closed.png') });
   await page.keyboard.press('Enter');

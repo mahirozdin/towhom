@@ -50,9 +50,11 @@ export const composerCss = `
 #composer-subject { font-weight: var(--font-weight-semibold); }
 .composer-row[data-invalid="true"] { border-block-end-color: var(--color-danger); }
 .chips { display: flex; flex: 1 1 8rem; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-inline-size: 0; min-block-size: 2.75rem; padding-block: 0.25rem; }
+/* Many recipients scroll by themselves, so that the place to write stays on screen (P22.47). */
+.chips { max-block-size: 8.5rem; overflow-y: auto; }
 .chips > input { flex: 1 1 6rem; }
 .chip { display: inline-flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; min-block-size: 2rem; padding-inline: 0.75rem 0.25rem; border-radius: 1rem; background: var(--color-current); }
-.chip:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.chip:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .chip:not(:has(> .chip-remove)) { padding-inline-end: 0.75rem; }
 .chip-name { min-inline-size: 1.5rem; min-block-size: 1.5rem; overflow: hidden; outline: 0; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
 .chip[data-invalid="true"] { background: var(--color-danger-soft); color: var(--color-danger); }

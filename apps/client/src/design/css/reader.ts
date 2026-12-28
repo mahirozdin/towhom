@@ -17,6 +17,8 @@ ${under}
 
 .reader-scroll { flex: 1 1 auto; min-block-size: 0; overflow: auto; }
 .reader-scroll:focus-visible { outline-offset: -2px; }
+/* reached with J, K or O: the row beside it shows where the user is (P22.47) */
+.reader-scroll[data-quiet]:focus-visible { outline: none; }
 .reader { max-inline-size: 45rem; margin-inline: auto; padding: 0.25rem 2rem 1.5rem; }
 .reader > h2 { margin-block-end: 1.25rem; font-size: var(--font-size-2xl); line-height: 1.34; font-weight: var(--font-weight-semibold); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
 /* the subject stands at the upper edge of a box that scrolls: a frame around it would be cut */

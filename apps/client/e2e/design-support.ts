@@ -29,6 +29,9 @@ interface Mail {
   text?: string;
   html?: string;
   headers?: { name: string; value: string }[];
+  /** Its recipients beside the mailbox itself. */
+  to?: string[];
+  cc?: string[];
   /** The conversation it is in (default: one of its own). */
   thread?: string;
 }
@@ -167,7 +170,7 @@ export class DesignBackend {
         const x = mails.get(id);
         const [name = '', address = ''] = x?.from ?? [];
         const attachments: AttachmentPart[] = (x?.files ?? []).map(([filename, content_type, size], i) => ({ part_id: `${i + 2}`, filename, content_type, size, inline: false }));
-        return x ? [{ message_id: id, subject: x.subject, sent_at: b.messages.get(id)?.received_at, from: [{ name, address }], sender: [], to: [{ name: 'Deniz Aksoy', address: of.address }], cc: [], bcc: [], reply_to: [],
+        return x ? [{ message_id: id, subject: x.subject, sent_at: b.messages.get(id)?.received_at, from: [{ name, address }], sender: [], to: [{ name: 'Deniz Aksoy', address: of.address }, ...(x.to ?? []).map((to) => ({ name: '', address: to }))], cc: (x.cc ?? []).map((cc) => ({ name: '', address: cc })), bcc: [], reply_to: [],
           snippet: x.snippet, attachments }] : [];
       }) });
     }

@@ -105,9 +105,12 @@ test('a reply whose rows leave too little room for the text gets the room of a w
   await page.locator('.reply-actions [data-action="reply"]').click();
   const form = page.locator('form.composer');
   await expect(form).toHaveAttribute('data-frame', 'reply');
-  await page.locator('#composer-to').fill(`${TEN}, ${TEN.replaceAll('kisi', 'uzak')},`);
+  // one field alone never takes that much: it scrolls (P22.47)
+  await page.locator('#composer-to').fill(`${TEN},`);
+  await page.locator('[data-action="show-cc"]').click();
+  await page.locator('#composer-cc').fill(`${TEN.replaceAll('kisi', 'uzak')},`);
   await expect(form).toHaveAttribute('data-frame', 'window');
-  for (let i = 0; i < 20; i++) await page.locator('[data-field="to"] [data-action="remove-recipient"]').last().click();
+  for (const field of ['to', 'cc']) for (let i = 0; i < 10; i++) await page.locator(`[data-field="${field}"] [data-action="remove-recipient"]`).last().click();
   await expect(form).toHaveAttribute('data-frame', 'reply');
 });
 

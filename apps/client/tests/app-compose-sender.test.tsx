@@ -309,6 +309,19 @@ describe('changing the mailbox moves the draft (P21.07a)', () => {
     expect((await app.drafts()).map((d) => [d.accountId, d.status])).toEqual([[ACC2, 'draft']]);
   }, TIMEOUT);
 
+  it('the signature of the mailbox that was just chosen is in the draft, also when the composer closes at once (edges-3)', async () => {
+    const app = await start(async (store) => {
+      await store.call('setSetting', signature(ACC2), 'İkinci imza');
+    });
+    await app.tap('[data-action="compose"]');
+    await app.type('#composer-body', 'Metin');
+    await app.choose('ikinci@example.org');
+    expect(app.value('#composer-signature')).toBe('İkinci imza');
+    await app.openSettings();
+    await app.settle();
+    expect((await app.drafts()).filter((d) => d.status === 'draft')).toMatchObject([{ accountId: ACC2, body: 'Metin\n\n-- \nİkinci imza' }]);
+  }, TIMEOUT);
+
   it('a change of the mailbox alone, in a message nobody wrote, leaves no draft', async () => {
     const app = await start();
     await app.tap('[data-action="compose"]');

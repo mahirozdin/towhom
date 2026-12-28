@@ -110,9 +110,10 @@ export function SignedInView({ server, onSignOut, onLockout, question, startLock
   }), []);
   // Settings stays under "Add account"; a screen of onboarding with a way back has its own (Screen.tsx).
   useBack(place === 'settings' && flow !== 'first', () => (flow === 'add' ? backToSettings.go() : setPlace('mail')));
+  const [stood] = useState<NonNullable<Shell['stood']>>(() => ({ mail: null }));
   const canAdd = onboarding !== undefined;
   const shell = useMemo<Shell | null>(() => (screen === null ? null
-    : { screen, show, inbox, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, inbox, canAdd, addAccount, onSignOut, lockChanged]);
+    : { screen, show, inbox, stood, ...(canAdd ? { addAccount } : {}), signOut: onSignOut, lockChanged }), [screen, show, inbox, stood, canAdd, addAccount, onSignOut, lockChanged]);
   const opening = <Opening onSignOut={onSignOut} />;
   const openAnyway = (go: () => void) => () => {
     setWaited(true);

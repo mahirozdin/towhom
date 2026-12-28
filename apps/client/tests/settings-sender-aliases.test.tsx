@@ -173,7 +173,7 @@ describe('Sender addresses in Settings', () => {
     const save = () => v.q<HTMLButtonElement>(`${imap} [data-action="sender-name"]`);
     expect(v.q<HTMLInputElement>(field)?.value).toBe('');
     expect(v.text(`${imap} [data-part="sender-preview"]`)).toBe(`Alıcılar şunu görür: ${OWN}`);
-    expect(save()?.disabled).toBe(true);
+    expect(save()?.getAttribute('aria-disabled')).toBe('true');
     await v.type(field, '  Ayşe Yılmaz ');
     expect(v.text(`${imap} [data-part="sender-preview"]`)).toBe(`Alıcılar şunu görür: Ayşe Yılmaz <${OWN}>`);
     await v.click(`${imap} [data-action="sender-name"]`);

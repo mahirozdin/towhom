@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-28 — P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-28 — P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -203,7 +203,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - **`Delete`** is a fixed second key: it works while Delete has a shortcut, and no other command can take it then.
 - **The current message** is the row focused or opened last. `U` closes the open message, puts the focus on its row and
   changes nothing on the server; its button is "Back to the list". The list follows `J` / `K`.
-- **Into the text (P22.35).** `J` / `K` give the focus to the text of the message they open, so Space, PageDown, End and the
+- **Into the text (P22.35).** `J` / `K` give the focus to the text of the message they open (without a frame around the pane; Tab draws it, P22.47), so Space, PageDown, End and the
   arrows scroll it; a focused row hands the focus to the next row instead, and the buttons of the bar keep it. `O` or `Enter` on
   the row of the message that is open already goes into its text.
 - **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
@@ -257,9 +257,10 @@ the backend holds it that list shows it as waiting for sync, cancellable on this
 **Sign-in and sign-out (P20.02, [ADR-0029](../adr/0029-product-session-persists-sealed.md)):** signing out deletes the
 mail data on this device. When drafts, mails waiting to be sent or mail actions not done yet would be lost, a dialog names
 their numbers and the subjects of the first five waiting mails first (P22.02; "Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
-they cannot be counted. This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
+they cannot be counted. A draft the mailbox has as it is now and a scheduled mail the server took are not lost and not counted (P22.47).
+This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
 session that expired the sign-in screen has its own title and says that the mail, drafts and unsent messages are locked on the device
-(P22.06; no numbers, because the store is closed), and still offers "public computer"; after the lock screen it says that the drafts are still here, and after a
+(P22.06; no numbers, because the store is closed) and that what was being written is in Drafts (P22.47), and still offers "public computer"; after the lock screen it says that the drafts are still here, and after a
 remote sign-out that the session's data was removed. It says so only once that is true (P20.18): when the data could not be
 removed, after a sign-out here too, it says that and points to "Remove data from this device"; the next start tries again
 by itself. While data of an earlier session is on the device it offers "Remove
@@ -312,6 +313,9 @@ and no section is on two pages. "Sign out" is at the end of the menu.
   tick in a dialog; a stale sign-in asks for a fresh one, and after the request the app signs out (`onAccountDeleted`).
 - **Devices and lock**: the signed-in devices and the app lock (P12.07). **Agent access**: the approval queue (UX-16), then the
   UX-15 developer settings; without either source there is no such page.
+- **The keyboard's place (P22.47):** a control that saves keeps the focus and takes no second press meanwhile (`aria-disabled`, not
+  `disabled`); when it goes away with what it did, the button of its row or the heading has the focus. A wrong server or alias address is
+  answered by the app, not by the browser. Locked by `apps/client/tests/app-small-truths.test.tsx` and `apps/client/e2e/small-truths.spec.ts`.
 - **Server** (`ServerSettings.tsx`): the server in use (official, or custom by name and address with the I-12 note); another
   address is checked first (the sign-in handshake, not remembered) and a verified different server offers "Switch and sign in"
   (sign out here, sign in there; each server keeps its own local data, ADR-0002); that automatic sorting is off, where it is; the
@@ -409,7 +413,7 @@ offline as soon as there is a connection. If the mailbox refuses that (it has no
 name recipients see. A new message starts from the mailbox of the open folder, else of the account filter, else the default from
 Settings, else of the open message, else the one that sent last on this device, else the first; an answer from the mailbox of its original. Offline the
 mailbox's own address is known from the last time. Choosing another mailbox keeps the text, recipients and files and moves the draft: one
-draft in the new mailbox, the old one and its copy go. A signature the user did not edit becomes the new mailbox's; an edited one stays.
+draft in the new mailbox, the old one and its copy go. A signature the user did not edit becomes the new mailbox's, in the saved draft too, however soon the composer closes (P22.47); an edited one stays.
 A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
 says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/app-compose-sender.test.tsx`.
 
@@ -485,6 +489,8 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
   before, and opens again with its text, its focused field and a chosen send time; one that nobody typed in opens again
   without leaving a draft, and a draft sent or deleted meanwhile does not come back. Images that were still loading are
   offered again; an unsubscribe on its way ends as done or failed after its one request.
+- **After the app lock** (P22.47) the mail stands where it was too: the mailbox, the open message and the composer with its text and its
+  focused field. That place is kept in memory only, as long as the sign-in shows.
 - Code: `apps/client/src/features/mail/SignedInMail.tsx`, its production sources in `apps/client/src/app/mailArea.tsx`
   (own chunk), acting in the store's organization. Tests: `apps/client/tests/app-shell-screens.test.tsx`,
   `apps/client/e2e/shell.spec.ts`.
@@ -537,7 +543,7 @@ and, for sizes, overflow, themes and axe, `apps/client/e2e/{reader-pane,a11y}.sp
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
 collapsed (sender, snippet, time) until clicked. Of more than four, the first and the last two stay and a button in each gap
-brings the messages of that gap; the opened one is never behind it (P22.04, `apps/client/tests/reader-thread-view.test.tsx`).
+brings the messages of that gap; the opened one and an unread one are never behind it (P22.04, P22.47, `apps/client/tests/reader-thread-view.test.tsx`).
 **In place (P22.35):** a collapsed message that is unread says so; opened, it is marked by the
 [mark-read preference](#mail-actions-and-undo) once its text is there, at most once per opening. Opening and folding take the focus
 along. A message that arrives shows in the open conversation, and nothing that had a row goes behind a button then. A mail address
@@ -546,7 +552,7 @@ bounded; nothing is sent. Locked by `apps/client/tests/{app-conversation,mailto}
 address always shows next to the display name, with "To: you and …" and the mailbox under it; "you" is only the mailbox's own
 address, never an alias or a look-alike. A display name showing another address gets one warning directly under the head,
 before everything the sender wrote; Reply-To shows whenever replies would not go to the sender, in that warning or, alone, as a
-neutral note (newsletters do that too). **Quoted history** (`src/reader/quotes.ts`, same markers as the
+neutral note (newsletters do that too). **Encrypted mail** (P22.47): without a text, one line says that ToWhom cannot show it; for S/MIME "encrypted or signed", because its type does not tell. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Details** (P21.12)
 lists From, To, Cc, Bcc, Reply-To, the date and the authentication results, then every header field, all as text and bounded; a cut list says so. The results row (P21.14) shows only what the backend names in `authentication_results`: the topmost
 `Authentication-Results` of a server in `TOWHOM_TRUSTED_AUTHSERV_IDS`. Without one there is no such row; the header itself stays in the
@@ -883,6 +889,9 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   message goes by itself once they are there, minimized too, with the usual checks and Undo; "Back to editing" takes the press back. Closed before that, the draft still gets them; opened again before that, it
   waits for them in the same way and Send with it (P22.22). Only a search result whose headers are not known
   opens its answer once they are: until then the button is busy, and single keys do nothing.
+- **Many recipients** (P22.47) scroll in their own field, so the place to write stays on screen.
+- **An HTML original keeps its quote levels** (P22.47): in the quoted text each line has one `>` for every quote around it, at most 20, and
+  one more for the answer (`quotableText` in `src/composer/reply.ts`).
 - **`Enter` in a field never sends;** in Subject it goes on to the text (P22.15).
 - **While the message is stored after Send (P22.16)** the button says "Sending…" ("Scheduling…" for a chosen time), and after half a
   second a notice says that the message is saved first and that the time to undo starts after that. The held message then shows

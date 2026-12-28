@@ -758,7 +758,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.44 — What is ticked, sent and answered stays what the user meant.** Ticks of snoozed mail come back and the next key acts on them; Ctrl+Enter is dropped while the original loads; Back ignores a selection; Reply starts a second, empty answer. [Points](docs/development/live-mvp/p22-walk-3.md#p2244--what-is-ticked-sent-and-answered-stays-what-the-user-meant).
 - [x] **P22.45 — A sent message is in Sent at once.** The row comes about 20 s after the notice. [Points](docs/development/live-mvp/p22-walk-3.md#p2245--a-sent-message-is-in-sent-at-once). Kritik yol.
 - [x] **P22.46 — Writing on a small phone and with the largest text.** With the keyboard open the notice of a send can hide the text being written. [Points](docs/development/live-mvp/p22-walk-3.md#p2246--writing-on-a-small-phone-and-with-the-largest-text).
-- [ ] **P22.47 — Small truths.** A signature that goes missing, a wrong warning at sign-out, lost focus in Settings. [Points](docs/development/live-mvp/p22-walk-3.md#p2247--small-truths).
+- [x] **P22.47 — Small truths.** A signature that goes missing, a wrong warning at sign-out, lost focus in Settings. [Points](docs/development/live-mvp/p22-walk-3.md#p2247--small-truths).
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.

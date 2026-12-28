@@ -49,7 +49,7 @@ import { type KnownProfiles, markWipe } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
 import type { OpenDrafts } from '../composer/openDrafts';
-import { isUnsent, type LocalDraft, providerSaveDue } from '../store/drafts';
+import { onlyOnThisDevice } from '../store/drafts';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
@@ -141,6 +141,7 @@ export interface MailRuntimes {
 
 /** What a wipe of the open store would lose (P20.02): it exists only on this device. */
 export interface UnsentWork {
+  /** Those the provider's Drafts lack (P22.47). */
   drafts: number;
   /** Mails the user sent that no provider is known to have accepted: queued, on their way, not sent or uncertain (P21.06). */
   sends: number;
@@ -153,12 +154,13 @@ export interface UnsentWork {
 /** Counts the unsent work of every account of the open store. */
 export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  const count = (status: LocalDraft['status']) => drafts.filter((d) => d.status === status).length;
+  const lost = drafts.filter((d) => onlyOnThisDevice(d, Date.now()));
+  const sends = lost.filter((d) => d.status !== 'draft');
   return {
-    drafts: count('draft'),
-    sends: drafts.filter(isUnsent).length,
-    waiting: drafts.filter(isUnsent).map((d) => d.subject),
-    actions: count('deleted') + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
+    drafts: lost.length - sends.length,
+    sends: sends.length,
+    waiting: sends.map((d) => d.subject),
+    actions: drafts.filter((d) => d.status === 'deleted').length + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
   };
 }
 
@@ -168,7 +170,7 @@ export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
  */
 export async function onlyInThisPage(store: MailRuntimeStore): Promise<boolean> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  return drafts.some((d) => d.status !== 'draft' || d.raw !== undefined || d.provider?.conflict || providerSaveDue(d))
+  return drafts.some((d) => d.status === 'deleted' || onlyOnThisDevice(d, Date.now()))
     || actions.some((a) => BLOCKING_STATES.includes(a.state));
 }
 

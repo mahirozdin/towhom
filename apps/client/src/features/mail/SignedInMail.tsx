@@ -169,6 +169,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {...(actionViews ? { actionViews } : {})}
           library={library}
           notices={notices}
+          {...(shell.stood ? { stood: shell.stood } : {})}
           {...(shell.inbox === undefined ? {} : { inboxTurn: shell.inbox })}
           {...(settings ? { onSettings: openSettings, waiting } : {})}
           {...(reminders ? { reminders } : {})}

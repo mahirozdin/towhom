@@ -4,7 +4,7 @@
 // (quoted history outside the editable area); the separator is RFC 3676's "-- " line.
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_SIGNATURE_CHARS, type QuoteLabels, type ReplyContext, composeBody, forwardSubject, normalizeSignature, quotedHistory,
+  MAX_SIGNATURE_CHARS, type QuoteLabels, type ReplyContext, composeBody, forwardSubject, normalizeSignature, quotableText, quotedHistory,
   replyFieldsSubject, replyRecipients, replySubject, signatureSetting,
 } from '../src/composer/reply';
 
@@ -66,6 +66,21 @@ describe('quoted history', () => {
     expect(quotedHistory({ mode: 'reply', original: original() }, LABELS)).toBe(
       'On 12 Dec 2026, Can Yılmaz wrote:\n> Merhaba,\n>\n> Fiyat ekte.\n>> önceki',
     );
+  });
+
+  it('an HTML original keeps its quote levels: one `>` for each blockquote around a line (live4-3)', () => {
+    const html = '<style>p { color: red }</style><div>Tamam.<br>Can</div><div class="gmail_quote"><div>Ece wrote:</div><blockquote class="gmail_quote"><p>İkinci</p>'
+      + '<blockquote type="cite">Birinci &gt; hepsi<br><blockquote>En eski</blockquote></blockquote><p>son</p></blockquote></div>';
+    expect(quotableText(html)).toBe('Tamam.\nCan\nEce wrote:\n> İkinci\n>> Birinci > hepsi\n>>> En eski\n> son');
+    expect(quotedHistory({ mode: 'reply', original: original({ text: quotableText(html) }) }, LABELS)).toContain('\n> Ece wrote:\n>> İkinci\n>>> Birinci > hepsi\n>>>> En eski\n>> son');
+  });
+
+  it('lines that have their `>` get no second one from ToWhom\'s own block; broken markup and deep nesting stay bounded', () => {
+    expect(quotableText('<p>Olur</p><blockquote class="towhom-quote" dir="auto">Can wrote:<br>&gt; Merhaba<br>&gt;&gt; eski</blockquote>')).toBe('Olur\nCan wrote:\n> Merhaba\n>> eski');
+    expect(quotableText('<blockquote>&gt; eski</blockquote>')).toBe('>> eski');
+    expect(quotableText('</blockquote>a<!-- <blockquote>gizli --><blockquote>b')).toBe('a\n> b');
+    expect(quotableText(`${'<blockquote>'.repeat(5000)}x`)).toBe(`${'>'.repeat(20)} x`);
+    expect(quotableText('')).toBe('');
   });
 
   it('a forward puts the original under a header block with From, Date, Subject, To, Cc', () => {

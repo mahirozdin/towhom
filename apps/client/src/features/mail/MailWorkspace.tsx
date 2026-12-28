@@ -170,6 +170,8 @@ export interface MailWorkspaceProps {
    * once it was taken.
    */
   reopen?: { draftId: string | null; list?: 'unsent' | 'scheduled' | null; done(): void };
+  /** Where it stood when the app lock took it off the screen (P22.47); it is written here when it goes. */
+  stood?: { mail: object | null };
   /** P21.09: new mail notifications: what a click opens, and which inbox needs none; omitted = no notifications. */
   arrivals?: WorkspaceArrivals;
   /** P12.21: the composer's From choices; omitted = From is the account's own address. */
@@ -307,6 +309,15 @@ interface Away {
   composer: { compose: Composing; changed: boolean; field: ComposerField | null } | null;
 }
 
+/** Where the workspace stood when the app lock took it off the screen (P22.47, `Shell.stood`). */
+interface Stood {
+  selection: MailboxSelection;
+  filter: string | null;
+  open: StoredMessage | null;
+  stage: PaneStage;
+  away: Away;
+}
+
 /** What a composer that was closed for another screen has again. */
 const sizeOf = ({ under, full = false, min = false, failure, from }: Composing) => ({ under, full, min, failure, ...(from ? { from } : {}) });
 
@@ -336,20 +347,21 @@ function composerField(): ComposerField | null {
   return { id: el.id, start: text?.selectionStart ?? null, end: text?.selectionEnd ?? null };
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting, inboxTurn }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting, inboxTurn, stood }: MailWorkspaceProps) {
   const t = useT();
   const start = classification ? IMPORTANT : ALL_INBOX;
   const actionViews = classification ? corrections : undefined;
   const width = useWidth(fixedWidth);
   const layout = paneLayout(width);
-  const [selection, setSelection] = useState<MailboxSelection>(start);
-  const [filter, setFilter] = useState<string | null>(null);
+  const [before] = useState(() => (stood?.mail ?? null) as Stood | null);
+  const [selection, setSelection] = useState<MailboxSelection>(before?.selection ?? start);
+  const [filter, setFilter] = useState<string | null>(before?.filter ?? null);
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [providerFolders, setFolders] = useState<MailboxFolder[]>([]);
   /** P21.12: under the names shown on screen. */
   const folders = useMemo(() => displayFolders(providerFolders, t), [providerFolders, t]);
   const [counts, setCounts] = useState<InboxCounts | BoxCounts>(NO_COUNTS);
-  const [open, setOpen] = useState<StoredMessage | null>(null);
+  const [open, setOpen] = useState<StoredMessage | null>(before?.open ?? null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
   const [compose, setCompose] = useState<Composing>({ turn: 0, draftId: '' });
@@ -419,7 +431,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** P22.04: what the open message offers in the bar over it. The bar follows a render later: it never delays the text. */
   const [tools, setTools] = useState<MessageTools | null>(null);
   const takeTools = useCallback((next: MessageTools | null) => startTransition(() => setTools(next)), []);
-  const [chosenStage, setStage] = useState<PaneStage>('list');
+  const [chosenStage, setStage] = useState<PaneStage>(before?.stage ?? 'list');
   // one pane shows no empty reader (P22.04)
   const stage = layout === 'one' && chosenStage === 'reader' && !open && !composing ? 'list' : chosenStage;
   /** Null until the stored choice was read or the user made one. */
@@ -445,7 +457,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** One opening of a message: the automatic mark-read belongs to it, not to the message. `byUser`: a row the user chose. */
   const [opening, setOpening] = useState({ turn: 0, byUser: true });
   /** The opening whose read state is decided: marked by itself once, or set by the user. */
-  const readDecided = useRef(-1);
+  const readDecided = useRef(before?.open ? 0 : -1);
   /** The open message whose text is on the screen (P22.34). */
   const [bodyShown, setBodyShown] = useState<string | null>(null);
   const tokens = useRef(0);
@@ -969,9 +981,23 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     };
   });
   useEffect(() => takeInbox.current(), [inboxTurn]);
+  // P22.47: the app lock takes the workspace away with its state. This cleanup runs while the composer still has its handle and its field.
+  const standing = useRef<() => Stood>(() => ({ selection, filter, open, stage: chosenStage, away: { focus: null, composer: null } }));
+  useLayoutEffect(() => {
+    standing.current = () => ({
+      selection, filter, open, stage: chosenStage,
+      away: { focus: null, composer: away.current ? away.current.composer
+        : composing ? { compose: { ...compose, sendAt: composer.current?.sendAt() ?? null }, changed: composer.current?.changed() ?? false, field: composerField() } : null },
+    });
+  });
+  useLayoutEffect(() => () => {
+    if (stood) stood.mail = standing.current();
+  }, [stood]);
+  const returns = useRef(before?.away ?? null);
   // The effects run again when the workspace is on screen again.
   useEffect(() => {
-    const from = away.current;
+    const from = away.current ?? returns.current;
+    returns.current = null;
     away.current = null;
     if (from) back.current(from);
   }, []);
@@ -1399,7 +1425,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   };
   /** The text of the open message takes the focus once it is there, so that the keys that scroll reach it (P22.35). */
   const textFocus = useRef(false);
-  const focusText = () => workspaceRoot.current?.querySelector<HTMLElement>('.reader-scroll')?.focus({ preventScroll: true });
+  const focusText = () => {
+    const text = workspaceRoot.current?.querySelector<HTMLElement>('.reader-scroll');
+    if (!text || text === document.activeElement) return;
+    // no frame around the pane until it is reached with Tab (P22.47); a window that goes to the back blurs it, but keeps it the active element
+    text.dataset['quiet'] = '';
+    const left = () => {
+      if (document.activeElement === text) return;
+      delete text.dataset['quiet'];
+      text.removeEventListener('blur', left);
+    };
+    text.addEventListener('blur', left);
+    text.focus({ preventScroll: true });
+  };
   useEffect(() => {
     if (!textFocus.current) return;
     textFocus.current = false;

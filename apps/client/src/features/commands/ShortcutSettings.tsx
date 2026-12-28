@@ -5,7 +5,7 @@
 // command without a shortcut (it stays in the palette), "Restore default" and "Restore all defaults" undo remaps.
 // P22.02: a wide dialog with the commands in three groups.
 // Every change is handed to `onChange` with the full bindings; the workspace stores the remaps on the device.
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Dialog } from '../../design/controls/Dialog';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -65,6 +65,11 @@ export function ShortcutSettings({ bindings, env, absent = [], onChange, onClose
   const t = useT();
   const [recording, setRecording] = useState<CommandId | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  // the row that asks for the keys may be a line higher now (P22.47)
+  const table = useRef<HTMLTableElement>(null);
+  useEffect(() => {
+    if (recording !== null) table.current?.querySelector(`[data-shortcut="${recording}"]`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [recording]);
   const keys = env.keys;
   const shown = (chord: string | null) => (chord === null ? t('commands.shortcuts.none') : formatChord(chord, keys));
   const label = (c: CommandId) => t(COMMAND_LABEL[c]);
@@ -164,7 +169,7 @@ export function ShortcutSettings({ bindings, env, absent = [], onChange, onClose
     }>
       <p className="shortcut-settings-hint">{t('commands.shortcuts.hint')}</p>
       <p className="shortcut-settings-status" role="status" aria-live="polite" data-status={status?.kind ?? 'none'}>{status ? statusText(status) : ''}</p>
-      <table className="shortcut-settings-table">
+      <table ref={table} className="shortcut-settings-table">
         <thead className="visually-hidden">
           <tr>
             <th scope="col">{t('commands.shortcuts.command')}</th>
