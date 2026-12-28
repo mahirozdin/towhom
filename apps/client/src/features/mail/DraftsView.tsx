@@ -70,10 +70,22 @@ const addressesOf = (list: readonly string[]) => list.map((a) => parseMailbox(a)
 
 const packed = (text: string) => text.replace(/\s+/g, '');
 
+/** Most characters of a snippet; the server ends it before the word that would not fit (contracts/openapi.yaml, `snippet`). */
+const SNIPPET_CHARS = 200;
+
+/** What follows `begins` (packed) in `text`: '' = nothing; null = the text does not begin with it. */
+function after(text: string, begins: string): string | null {
+  if (!packed(text).startsWith(begins)) return null;
+  let at = 0;
+  for (let left = begins.length; left > 0; at++) if (!/\s/.test(text.charAt(at))) left--;
+  return text.slice(at).trim();
+}
+
 /**
  * The drafts of this device that a message in the provider's Drafts folder can be a copy of (P22.32): one = it is that draft.
  * Nothing in the copy names it, so the mailbox, the subject and the recipients say it; one that was never saved there has no
  * copy. Where they fit several drafts the beginning of the text decides; several stay when it cannot, and none is a guess.
+ * A text that is all of the snippet counts before a longer one, unless the snippet may be the longer one's, cut (P22.38).
  */
 export function draftsOf(m: StoredMessage, drafts: readonly LocalDraft[]): readonly LocalDraft[] {
   if (!m.envelope || m.recipients === undefined) return [];
@@ -83,9 +95,14 @@ export function draftsOf(m: StoredMessage, drafts: readonly LocalDraft[]): reado
     && addressesOf(d.to.length > 0 ? d.to : [...d.cc, ...(d.bcc ?? [])]) === to);
   const begins = packed(m.envelope.snippet);
   if (alike.length < 2 || begins === '') return alike; // an empty snippet may only not be known yet
-  const whole = alike.filter((d) => packed(d.body) === begins);
-  if (whole.length === 1) return whole;
-  const begun = alike.filter((d) => packed(d.body).startsWith(begins));
+  const begun = alike.filter((d) => after(d.body, begins) !== null);
+  const whole = begun.filter((d) => after(d.body, begins) === '');
+  const length = [...m.envelope.snippet].length;
+  const cut = begun.some((d) => {
+    const [next = ''] = (after(d.body, begins) ?? '').split(/\s/, 1);
+    return next !== '' && length + 1 + [...next].length > SNIPPET_CHARS;
+  });
+  if (whole.length === 1 && !cut) return whole;
   return begun.length === 1 ? begun : alike;
 }
 

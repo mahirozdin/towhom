@@ -749,7 +749,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** [Detail](docs/todo/archive.md).
 - [x] **P22.36 — The composer says the right thing.** [Detail](docs/todo/archive.md).
 - [x] **P22.37 — Snooze, sign-in and narrow heads.** [Detail](docs/todo/archive.md).
-- [ ] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** `apps/client/src/features/mail/DraftsView.tsx:87`: same account, recipient and subject, a 199-character draft and a longer one with the same start; the preview cut at a word equals the short body, so the long copy opens the short draft. Kaynak: P22 faz review.
+- [x] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** `apps/client/src/features/mail/DraftsView.tsx:87`: same account, recipient and subject, a 199-character draft and a longer one with the same start; the preview cut at a word equals the short body, so the long copy opens the short draft. Kaynak: P22 faz review.
 - [ ] **P22.39 — A retry can skip the wait a 503 asked for.** `apps/client/src/sync/outbox.ts:74`: after `Retry-After: 120`, an `online` event sends the action again at once, because only 429 pauses are kept. Kritik yol. Kaynak: P22 faz review.
 - [ ] **P22.40 — A reply in a conversation can dock under the wrong message.** `apps/client/src/features/mail/MailWorkspace.tsx:366` uses the last message's id for a reply to an older one. Kaynak: P22 faz review.
 - [ ] **P22.41 — A confirmed snooze is lost by an offline restart.** `apps/client/src/features/reminders/Reminders.tsx:217` keeps it only in React state, so the message is back in the inbox too early. Kaynak: P22 faz review.

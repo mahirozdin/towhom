@@ -7,6 +7,7 @@
 //   * Sent and Drafts name the recipients, "No recipient" when there is none, and a received list still names the sender;
 //   * a draft of the provider's Drafts folder is not answered, reported or waited for; one written on this device goes on here;
 //   * of two drafts with one subject and recipient the text says which one is open; where it cannot, the list of drafts is offered;
+//     P22.38: a short draft is not opened for a long one whose cut beginning is all of the short text;
 //   * an archived search result stays where it is; a deleted one leaves;
 //   * P22.33: the undo of a move to a label names the label, so the provider takes it away; where that cannot be, the notice says so.
 import { act } from 'react';
@@ -239,8 +240,24 @@ describe('two drafts of this device with one subject and recipient (P22 review)'
     expect(composed(app)).toBe('Merhaba Can');
   }, TIMEOUT);
 
+  // P22.38: the server cuts the beginning before the word that would make it longer than 200 characters (not UTF-16 units)
+  it.each([
+    ['the next word still fits', 'ş'.repeat(97)],
+    ['the next word still fits, counted in characters', '🙂'.repeat(97)],
+  ])('the beginning is not cut, %s: the short draft is the open one', async (_, end) => {
+    const short = `${'a'.repeat(99)} ${end}`; // 197 characters, and " ek" makes 200
+    const app = await two([short, `${short} ek`], short);
+    await app.press('[data-action="continue-draft"]');
+    await app.shown('form.composer');
+    expect(composed(app)).toBe(short);
+  }, TIMEOUT);
+
+  const CUT = `${'a'.repeat(99)} ${'ş'.repeat(98)}`; // 198 characters: " ek" would make 201
   it.each([
     ['the same text', ['Aynı metin', 'Aynı metin'], 'Aynı metin'],
+    ['a short text that is the cut beginning of the long one', [CUT, `${CUT} ek yarın gelir`], CUT],
+    ['the long one first', [`${CUT}\n\nek yarın gelir`, CUT], CUT],
+    ['a word cut in the middle', ['x'.repeat(200), 'x'.repeat(260)], 'x'.repeat(200)],
     ['a text that neither has any more', ['Bir', 'İki'], 'Üç'],
     ['no known text', ['Bir', 'İki'], ''],
   ] as [string, [string, string], string][])('with %s none is opened by a guess: the list of drafts is', async (_, texts, snippet) => {
