@@ -13,6 +13,7 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalDraft } from '../src/store/drafts';
+import { type MailRuntimeStore, unsentWork } from '../src/app/mailRuntimes';
 import { ACC, cleanUpApps, mailbox, openApp, settle, type Mail, type Net, type Seen } from './app-support';
 import { folder } from './store-support';
 
@@ -238,6 +239,19 @@ describe('two drafts of this device with one subject and recipient (P22 review)'
     await app.press('[data-action="continue-draft"]');
     await app.shown('form.composer');
     expect(composed(app)).toBe('Merhaba Can');
+  }, TIMEOUT);
+
+  it('a sign-out would lose the one whose copy another mail program deleted, though it was saved there', async () => {
+    const app = await two(['Merhaba Can', 'Tamamen başka'], 'Merhaba Can');
+    app.box.deliver({ ...COPY, id: 'd-c', snippet: 'Tamamen başka' });
+    const drafts = async () => {
+      await act(async () => app.c.online());
+      await app.settle();
+      return (await unsentWork(app.store as unknown as MailRuntimeStore)).drafts;
+    };
+    expect(await drafts()).toBe(0);
+    app.box.feed.deleteMessage('d-c');
+    expect(await drafts()).toBe(1);
   }, TIMEOUT);
 
   it('the short text has a signature, which the beginning leaves out: it is still the whole one', async () => {

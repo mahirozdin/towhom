@@ -4,7 +4,7 @@
 import { isAttribution, isForwardBanner, textQuoteStart } from '../../reader/quotes';
 import { parseMailbox } from '../../reader/sender';
 import type { LocalDraft } from '../../store/drafts';
-import type { StoredMessage } from '../../store/localStore';
+import type { ListQuery, StoredFolder, StoredMessage } from '../../store/localStore';
 
 const addressesOf = (list: readonly string[]) => list.map((a) => parseMailbox(a).address.toLowerCase()).sort().join('\n');
 
@@ -69,4 +69,41 @@ export function draftsOf(m: StoredMessage, drafts: readonly LocalDraft[]): reado
   const whole = begun.filter((b) => b.how === 'whole');
   if (whole.length === 1 && !begun.some((b) => b.how === 'cut')) return whole.map((b) => b.d);
   return begun.length === 1 ? begun.map((b) => b.d) : alike;
+}
+
+/** Messages read at once (the store's largest page). */
+const PAGE = 500;
+
+/** What `withoutCopy` reads of the store. */
+export interface DraftCopyStore {
+  call(method: 'listFolders', accountId: string): Promise<StoredFolder[]>;
+  call(method: 'listMessages', q: ListQuery): Promise<StoredMessage[]>;
+}
+
+/**
+ * Those of `drafts` that no message in the provider's Drafts, as this device last read them, is a copy of (P22 review r1): it
+ * was deleted or changed in another mail program, or the last save has not been read back yet. In doubt a draft has no copy, and
+ * one message is the copy of one draft.
+ */
+export async function withoutCopy(store: DraftCopyStore, drafts: readonly LocalDraft[]): Promise<LocalDraft[]> {
+  let left = [...drafts];
+  for (const accountId of new Set(drafts.map((d) => d.accountId))) {
+    for (const folder of await store.call('listFolders', accountId)) {
+      if (folder.role !== 'drafts') continue;
+      let before: ListQuery['before'];
+      while (left.some((d) => d.accountId === accountId)) {
+        const page = await store.call('listMessages', { accountId, folderId: folder.folderId, limit: PAGE, ...(before ? { before } : {}) });
+        for (const m of page) {
+          const snippet = m.envelope?.snippet ?? '';
+          if (snippet.trim() === '' && m.envelope?.attachments === undefined) continue; // not known yet
+          const own = alikeTo(m, left).find((d) => ['whole', 'cut'].includes(fits(d, snippet) ?? ''));
+          if (own) left = left.filter((d) => d !== own);
+        }
+        const last = page.at(-1);
+        if (!last || page.length < PAGE) break;
+        before = { receivedAt: last.receivedAt, messageId: last.messageId };
+      }
+    }
+  }
+  return left;
 }

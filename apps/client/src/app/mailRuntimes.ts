@@ -50,6 +50,7 @@ import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
 import type { OpenDrafts } from '../composer/openDrafts';
 import { onlyOnThisDevice } from '../store/drafts';
+import { type DraftCopyStore, withoutCopy } from '../features/mail/draftCopies';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
@@ -62,7 +63,7 @@ import { NEW_MAIL_SETTING } from '../features/settings/notificationMode';
 import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type RuntimeStoreCaller } from '../sync/runtime';
 
 /** The store the app's runtimes use (the store Worker client, or a test double). */
-export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & NewMailStore & {
+export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & NewMailStore & DraftCopyStore & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
   call(method: 'applyAccountList', accounts: readonly AccountSummary[]): Promise<boolean>;
 };
@@ -141,7 +142,7 @@ export interface MailRuntimes {
 
 /** What a wipe of the open store would lose (P20.02): it exists only on this device. */
 export interface UnsentWork {
-  /** Those the provider's Drafts lack (P22.47). */
+  /** Those the provider's Drafts lack (P22.47), as this device last read them (P22 review r1). */
   drafts: number;
   /** Mails the user sent that no provider is known to have accepted: queued, on their way, not sent or uncertain (P21.06). */
   sends: number;
@@ -154,10 +155,13 @@ export interface UnsentWork {
 /** Counts the unsent work of every account of the open store. */
 export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  const lost = drafts.filter((d) => onlyOnThisDevice(d, Date.now()));
-  const sends = lost.filter((d) => d.status !== 'draft');
+  const now = Date.now();
+  const written = drafts.filter((d) => d.status === 'draft');
+  // the last save says only what was there then: what counts is that the copy is still there
+  const gone = await withoutCopy(store, written.filter((d) => !onlyOnThisDevice(d, now)));
+  const sends = drafts.filter((d) => d.status !== 'draft' && onlyOnThisDevice(d, now));
   return {
-    drafts: lost.length - sends.length,
+    drafts: written.filter((d) => onlyOnThisDevice(d, now)).length + gone.length,
     sends: sends.length,
     waiting: sends.map((d) => d.subject),
     actions: drafts.filter((d) => d.status === 'deleted').length + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,

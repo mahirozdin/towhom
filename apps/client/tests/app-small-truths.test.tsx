@@ -22,6 +22,7 @@ import type { DeviceSession } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { ServerIdentity } from '../src/session/handshake';
 import type { LocalDraft } from '../src/store/drafts';
+import type { StoredMessage } from '../src/store/localStore';
 import { ACC, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
 import { folder } from './store-support';
 
@@ -79,7 +80,22 @@ describe('what a sign-out would lose (edges-2)', () => {
     draftId: 'd', accountId: ACC, to: ['can@example.com'], cc: [], subject: 'Konu', body: 'x', status: 'draft', edit: 2, sendKey: null, queuedAt: null, updatedAt: LATER, ...over,
   });
   const at = (saved: number) => ({ provider: { revision: 1, saved } });
-  const store = (...drafts: LocalDraft[]) => ({ call: async (m: string) => (m === 'listDrafts' ? drafts : []) }) as unknown as MailRuntimeStore;
+  /** A message in the provider's Drafts, as this device has it. */
+  const copy = (snippet: string, over: { id?: string; subject?: string; to?: string; known?: boolean } = {}) => ({
+    messageId: over.id ?? 'c', accountId: ACC, receivedAt: LATER, folderIds: ['f-drafts'], recipients: [over.to ?? 'Can <can@example.com>'],
+    envelope: { sender: 'me@example.com', subject: over.subject ?? 'Konu', snippet, ...(over.known === false ? {} : { attachments: [] }) },
+  }) as unknown as StoredMessage;
+  /** The provider's Drafts have `copies`. */
+  const stored = (copies: StoredMessage[], ...drafts: LocalDraft[]) => ({
+    call: async (m: string, a: { folderId?: string; limit: number; before?: { messageId: string } }) => {
+      if (m === 'listDrafts') return drafts;
+      if (m === 'listFolders') return [{ folderId: 'f-inbox', role: 'inbox' }, { folderId: 'f-drafts', role: 'drafts' }];
+      if (m !== 'listMessages' || a.folderId !== 'f-drafts') return [];
+      const from = a.before ? copies.findIndex((c) => c.messageId === a.before?.messageId) + 1 : 0;
+      return copies.slice(from, from + a.limit);
+    },
+  }) as unknown as MailRuntimeStore;
+  const store = (...drafts: LocalDraft[]) => stored([copy('x')], ...drafts);
 
   it.each<[string, Partial<LocalDraft>, { drafts: number; sends: number }]>([
     ['a draft the provider has as it is', at(2), { drafts: 0, sends: 0 }],
@@ -97,6 +113,28 @@ describe('what a sign-out would lose (edges-2)', () => {
     const work = await unsentWork(s);
     expect(work).toMatchObject({ ...lost, actions: 0, waiting: lost.sends ? ['Konu'] : [] });
     expect(await onlyInThisPage(s)).toBe(lost.drafts + lost.sends > 0);
+  });
+
+  // P22 review r1: the last save says nothing about a copy that another mail program deleted or changed since
+  const LONG = `${'a'.repeat(99)} ${'ş'.repeat(98)}`; // 198 characters: the next word does not fit into the 200 of a snippet
+  it.each<[string, StoredMessage[], string[], number]>([
+    ['the copy was deleted elsewhere', [], ['x'], 1],
+    ['the copy has another text now', [copy('Başka metin')], ['x'], 1],
+    ['the copy is an older, shorter text', [copy('Merhaba')], ['Merhaba Can'], 1],
+    ['what is there has another subject', [copy('x', { subject: 'Başka' })], ['x'], 1],
+    ['what is there goes to somebody else', [copy('x', { to: 'ece@example.com' })], ['x'], 1],
+    ['the text of the copy is not known yet', [copy('', { known: false })], [''], 1],
+    ['two alike and one copy left', [copy('x')], ['x', 'x'], 1],
+    ['two alike and both copies', [copy('x'), copy('x', { id: 'c2' })], ['x', 'x'], 0],
+    ['the copy is on a later page', Array.from({ length: 500 }, (_, i) => copy('y', { id: `y${i}` })).concat(copy('x')), ['x'], 0],
+    ['the copy of an empty text', [copy('')], [''], 0],
+    ['the copy of a long text', [copy(LONG)], [`${LONG} ek yarın gelir`], 0],
+    ['a signature and a quote are not in what the server tells', [copy('Merhaba')], ['Merhaba\n\n-- \nMahir\nToWhom\n\nOn 20 Dec Ayşe wrote:\n> Selam'], 0],
+    ['an answer to a message without a text', [copy('Merhaba')], ['Merhaba\n\nOn 20 Dec Ayşe wrote:'], 0],
+    ['only a signature', [copy('')], ['-- \nMahir'], 0],
+  ])('a saved draft: %s', async (_name, copies, bodies, lost) => {
+    const drafts = bodies.map((body, i) => draft({ ...at(2), draftId: `d${i}`, body }));
+    expect(await unsentWork(stored(copies, ...drafts))).toMatchObject({ drafts: lost, sends: 0 });
   });
 
   it('a deletion that has not reached the provider still counts as an action', async () => {
